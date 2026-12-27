@@ -260,8 +260,15 @@ export async function readStockHabitusInventory(facade,active=()=>true,selected=
   // already registered timer/light/switch identity. Same existing private
   // registry response only; retain own opaque identity even for hidden or
   // foreign rows so a collision or missing competitor denies disclosure.
-  if(fields===directFields.entities&&/^(timer|light|switch)\.[a-z0-9_]{1,192}$/.test(out.entity_id??'')){
+  if(fields===directFields.entities&&(/^(timer|light|switch)\.[a-z0-9_]{1,192}$/.test(out.entity_id??'')||
+     out.platform==='zwave_js'&&/^(fan|cover|siren|lock|climate|humidifier|valve|water_heater|vacuum|media_player|alarm_control_panel|lawn_mower|remote)\.[a-z0-9_]{1,192}$/.test(out.entity_id??''))){
+   // Z-Wave light capture additionally denies another actuator on the
+   // same primary node; these other UIDs are private peer-denial only.
    try{const id=dataField(row,'unique_id');if(directMotionUid(id)&&id.length<=192)out.unique_id=id;}catch{}
+  }
+  if(fields===directFields.entities&&out.platform==='zwave_js'&&/^light\.[a-z0-9_]{1,192}$/.test(out.entity_id??'')){
+   // An omitted/non-normal category is not an ordinary light-capture grant.
+   try{if(dataField(row,'entity_category')===null)out.entity_category=null;}catch{}
   }
   // For the role-only existing Original script, the same full registry
   // row reports its category. Missing/accessor does not nominate a role.
@@ -398,19 +405,26 @@ export async function readStockHabitusInventory(facade,active=()=>true,selected=
    rootRows.every(row=>/^binary_sensor\.[a-z0-9_]{1,128}$/.test(row.entity_id))&&
    result.zones.every(zone=>typeof zone.visual_id==='string'&&/^registry:[a-f0-9]{32}$/.test(zone.visual_id))&&
    new Set(result.zones.map(zone=>zone.visual_id)).size===result.zones.length;
-  // Retain just the three reported sensor classes needed for the direct
+  // Retain just the measurement and window classes needed for the direct
   // overview. The admitted current State and existing delivery already own
   // these attributes; no label/name guess, second read or new State model.
-  const classes=new Map();for(const row of current){
+  const classes=new Map(),contacts=new Map();for(const row of current){
    const kind=row.attributes.device_class;
+   if(completeRoster&&row.entity_id.startsWith('binary_sensor.')&&Object.hasOwn(row.attributes,'device_class')&&
+      kind==='window'&&!directWrapperFields.some(key=>Object.hasOwn(row.attributes,key)))classes.set(row.entity_id,kind);
    if(row.entity_id.startsWith('sensor.')&&(kind==='illuminance'||kind==='temperature'||kind==='humidity'))classes.set(row.entity_id,kind);
   }
   const reported=new Map();
   if(completeRoster)for(const row of current)if(row.automationCurrent!==undefined)reported.set(row.entity_id,row.automationCurrent);
   for(const zone of result.zones)for(const member of zone.members){
-   const kind=classes.get(member.id);if(kind)member.deviceClass=kind;
+   const kind=classes.get(member.id);
+   if(kind==='window')contacts.set(member.id,contacts.has(member.id)?null:member);
+   else if(kind)member.deviceClass=kind;
    if(reported.has(member.id))member.automationCurrent=reported.get(member.id);
   }
+  // Only one admitted zone may claim a contact. Use its existing sanitized
+  // member.state on every delivery, including unknown for restored/assumed.
+  for(const member of contacts.values())if(member)member.windowContact=true;
   if(completeRoster)directZoneEndScripts(source,result.zones);
   return freezeProjection({status:'current',zones:result.zones,completeRoster});
  }
@@ -1221,7 +1235,97 @@ export function readDirectStockStyxMeasurement(publication,anchor,kind,active,re
  }catch{return denied();}
 }
 
- export function mountDirectStockHabitusInventory(host,{facade,active=()=>true,selectedAnchor=null,onSelect,onHouseReview,mini=null}={}){
+// Reduce one selected dashboard in this call. Never follow an action, use
+// card names for membership or retain dashboard objects in the projection.
+export function directStockSubrooms(config,publication,zone,actor){
+ try{
+  const own=directPlanOwn,views=directPlanArray(own(config,'views'),256),index=new Map(),tag=zone.tag,
+   pathOK=path=>typeof path==='string'&&/^[a-z0-9][a-z0-9_-]{0,95}$/.test(path)&&!Number.isFinite(Number(path))&&path!=='hass-unused-entities';
+  if(!views||'strategy' in config||!pathOK(tag)||publication.completeRoster!==true||
+     !publication.zones.includes(zone)||publication.zones.filter(z=>z.tag===tag).length!==1)return [];
+  for(const view of views){
+   if(!view||typeof view!=='object'||Array.isArray(view))return [];
+   const path=own(view,'path');
+   if(!('path' in view))continue;
+   if(typeof path!=='string'||index.has(path))return [];
+   index.set(path,view);
+  }
+  const visible=view=>{
+   if(!view||'strategy' in view||'visibility' in view||'conditions' in view)return false;
+   const allowed=own(view,'visible');
+   if(!('visible' in view)||allowed===true)return true;
+   const users=directPlanArray(allowed,128);
+   return users?.every(u=>typeof own(u,'user')==='string'&&Reflect.ownKeys(u).length===1)&&users.some(u=>own(u,'user')===actor);
+  };
+  const parent=index.get(tag),base='/habitus-zonen/'+tag;
+  if(!visible(parent))return [];
+  let budget=10000;
+  // Only follow stock card containers and explicit display fields. Never
+  // infer room membership from action targets, arbitrary IDs or custom UI.
+  const single=new Set(['tile','button','entity','light','sensor','thermostat','gauge']);
+  const walk=(view,visit)=>{
+   const cards=(nodes,section=false,depth=0)=>{
+    if(depth>32)throw Error();
+    for(const node of directPlanArray(nodes,512)){
+     if(--budget<0)throw Error();
+     if(!node||typeof node!=='object'||'strategy' in node||'visibility' in node||'conditions' in node||'visible' in node)continue;
+     const type=own(node,'type');
+     if(type==='grid'||!section&&(type==='vertical-stack'||type==='horizontal-stack')){
+      if('cards' in node)cards(own(node,'cards'),false,depth+1);
+     }else if(!section&&(single.has(type)||type==='entities'))visit(node,type);
+    }
+   };
+   // Only a stock view determines which collection actually displays cards.
+   const type='type' in view?own(view,'type'):'sections' in view?'sections':'masonry';
+   if(type!=='sections'&&type!=='masonry'||'panel' in view&&own(view,'panel')!==false)return;
+   const sections=type==='sections',other=sections?'cards':'sections';
+   if(other in view&&!directPlanArray(own(view,other),0))return;
+   const nodes=own(view,sections?'sections':'cards');
+   if(Array.isArray(nodes))cards(nodes,sections);
+  };
+  const paths=new Set(),members=new Set(zone.members.map(m=>m.id)),rooms=[];
+  walk(parent,(node,type)=>{
+   if(type!=='button'&&type!=='tile')return;
+   const tap=own(node,'tap_action'),target=own(tap,'navigation_path');
+   if(own(tap,'action')!=='navigate'||typeof target!=='string'||!target.startsWith(base+'-'))return;
+   const path=target.slice('/habitus-zonen/'.length);
+   if(pathOK(path)&&path.length>tag.length+1&&index.has(path)&&!path.endsWith('-')&&
+      !/-(?:geraete|config|diagnose|dokumentation|optionen|auswertung-detail)$/.test(path))paths.add(path);
+  });
+  if(paths.size>32)return [];
+  for(const path of paths){
+   const child=index.get(path);
+   if(!visible(child)||'back_path' in child&&own(child,'back_path')!==base||
+      'subview' in child&&own(child,'subview')!==true||
+      publication.zones.some(z=>z!==zone&&(z.tag===path||path.startsWith(z.tag+'-'))))continue;
+   const ids=new Set(),add=id=>{if(members.has(id))ids.add(id);};
+   walk(child,(node,type)=>{
+    if(single.has(type)){add(own(node,'entity'));return;}
+    for(const row of directPlanArray(own(node,'entities'),512)??[]){
+     if(typeof row==='string')add(row);
+     else if(row&&typeof row==='object'&&!('type' in row||'visibility' in row||'visible' in row||'conditions' in row))add(own(row,'entity'));
+    }
+   });
+   if(ids.size>256)return [];
+   if(!ids.size)continue;
+   const title=own(child,'title'),name=typeof title==='string'&&title.trim()&&title.length<=120&&
+    !/[\p{Cc}\p{Cf}]/u.test(title)?title.trim():path;
+   rooms.push({path,name,ids});
+  }
+  // Duplicate captions must not make distinct navigation targets ambiguous.
+  if(new Set(rooms.map(r=>directSearchKey(r.name))).size!==rooms.length)for(const room of rooms)room.name=room.path;
+  return rooms;
+ }catch{return [];}
+}
+
+// Filter text only, scoped to the current direct roster lease. No State,
+// controls or search text in history. A different owner starts empty.
+const directOverviewSearch=new WeakMap();
+// Same normalization as workspaceSearchKey in the bundled zone panel.
+const directSearchKey=value=>String(value??'').toLocaleLowerCase('de-DE').normalize('NFD')
+ .replace(/\p{M}/gu,'').replaceAll('ß','ss');
+
+ export function mountDirectStockHabitusInventory(host,{facade,active=()=>true,selectedAnchor=null,onSelect,onHouseReview,mini=null,roomSource=null}={}){
   const doc=host.ownerDocument,element=(tag,text='')=>{const el=doc.createElement(tag);el.textContent=text;return el;};
   // Canonical App markup already loads this bundled presentation helper
   // before workspace.js. Only labels, never admission or command identity.
@@ -1242,6 +1346,274 @@ export function readDirectStockStyxMeasurement(publication,anchor,kind,active,re
   const content=element('div');host.replaceChildren(status,content);
   let disposed=false,layoutKey='',layoutLease=null,mounted=[],byZone=new Map(),delivery=null,retired=false,
    cameraOwner=null,cameraPoisoned=false,cameraObserver=null,cameraAutoUsed=false,cameraObservationFailed=false,miniMount=null,miniRetired=false;
+  let finder=null,favoriteMount=null;
+  const stopFavorites=()=>favoriteMount?.stop();
+  const mountFinder=zones=>{
+   const overview=selectedAnchor===null,prior=directOverviewSearch.get(layoutLease);
+   const transfer=!overview&&prior?.next===selectedAnchor;
+   if(prior)prior.next=null;
+   const rooms=!overview&&roomSource&&roomSource.path==='habitus-zonen'?roomSource:null;
+   if(!overview&&!rooms&&!transfer&&zones[0].members.length<=4)return;
+   const tools=element('div'),label=element('label',overview?'Habitus-Zonen suchen':'Geräte und Sensoren suchen'),
+    input=element('input'),reset=element('button','Filter zurücksetzen'),count=element('span'),
+    only=overview?element('button','Nur anwesende Zonen'):null,
+    windows=overview?element('button','Nur offene Fenster'):null;
+   tools.className='selection-tools';tools.setAttribute('data-ps-stock-search','true');
+   input.type='search';input.autocomplete='off';input.maxLength=96;
+   input.placeholder=overview?'Zone, Gerät oder Entität':'Name oder Entitäts-ID';
+   input.value=(overview||transfer)?prior?.query??'':'';
+   label.append(input);tools.append(label);
+   let present=overview&&prior?.present===true,openOnly=overview&&prior?.openOnly===true,unfiltered=false;
+   if(only){only.type=windows.type='button';tools.append(only,windows);}
+   reset.type='button';count.setAttribute('aria-live','polite');tools.append(reset,count);content.append(tools);
+   // The outer route can outlive this finder. Once an edge is lost, its
+   // retained callbacks must never update a later mount on the same lease.
+   const edges=[[status,host],[content,host],[tools,content],[label,tools],[input,label],[count,tools],[reset,tools]];
+   if(only)edges.push([only,tools],[windows,tools]);
+   for(let n=host;n&&n!==doc&&edges.length<128;n=n.parentNode)edges.push([n,n.parentNode]);
+   let lost=edges.at(-1)?.[1]!==doc;
+   const attached=()=>{
+    if(lost||disposed||retired)return false;
+    if(active()&&!disposed&&!retired&&edges.every(([node,parent])=>node.parentNode===parent&&
+     node.isConnected===true&&node.ownerDocument===doc&&node.getRootNode()===doc))return true;
+    lost=true;return false;
+   };
+   let room=null,refreshRooms=null,stopRooms=null;
+   const filter=()=>{
+    if(!attached())return;
+    refreshRooms?.();
+    const terms=directSearchKey(input.value).trim().split(/\s+/u).filter(Boolean);
+    // Never start a camera preview just because filtering brought it into view.
+    if(!overview&&(input.value||room))cameraAutoUsed=true;
+    const idle=!present&&!openOnly&&!input.value&&!room;
+    if(idle&&unfiltered)return;
+    unfiltered=idle;
+    let zonesShown=0,cardsShown=0,total=0,unclear=0;
+    const mark=(row,hit)=>{
+     if(overview){
+      if(!hit&&doc.activeElement&&row.contains(doc.activeElement))input.focus();
+      if(Boolean(row.hidden)===hit)row.hidden=!hit;
+     }else if(row.getAttribute?.('data-ps-stock-miss')!==String(!hit))row.setAttribute('data-ps-stock-miss',String(!hit));
+    };
+    for(const item of mounted){
+     const zone=directSearchKey(item.displayTitle),rest=terms.filter(term=>!zone.includes(term));
+     if(openOnly&&item.windowUnknown)unclear++;
+     const admitted=(!present||item.present)&&(!openOnly||item.windowOpen),groups=new Set();let matches=0;
+     for(const card of item.cards){
+      const key=rest.length?directSearchKey([card.group?.name,card.displayName,card.entity].join(' ')):'';
+      const hit=admitted&&(!room||room.ids.has(card.entity))&&rest.every(term=>key.includes(term));
+      if(hit){matches++;if(card.group)groups.add(card.group);}
+      mark(card.li,hit);
+     }
+     for(const group of item.groups)mark(group.node,groups.has(group));
+     const shown=admitted&&(!rest.length||matches>0);
+     if(overview){if(item.pin)mark(item.pin,shown);mark(item.details,shown);}
+     total+=item.cards.length;cardsShown+=matches;if(shown)zonesShown++;
+    }
+    const text=(overview?zonesShown+' von '+mounted.length+(mounted.length===1?' Zone':' Zonen')+' · ':'')+
+     cardsShown+' von '+total+(total===1?' Karte':' Karten')+
+     (unclear?' · In '+unclear+' von '+mounted.length+(mounted.length===1?' Zone':' Zonen')+' fehlen eindeutige Fenstermeldungen.':'')+
+     (!overview&&cardsShown<total?' · Geöffnete Karten bleiben sichtbar.':'');
+    if(count.textContent!==text)count.textContent=text;
+    if(only&&only.getAttribute?.('aria-pressed')!==String(present))only.setAttribute('aria-pressed',String(present));
+    if(windows&&windows.getAttribute?.('aria-pressed')!==String(openOnly))windows.setAttribute('aria-pressed',String(openOnly));
+    if(reset.hidden!==idle)reset.hidden=idle;
+   };
+   const change=()=>{
+    if(!attached())return;
+    if(overview)directOverviewSearch.set(layoutLease,{query:input.value,present,openOnly,next:null});
+    filter();
+   };
+   input.oninput=change;
+   if(only)only.onclick=()=>{if(attached()){present=!present;change();}};
+   if(windows)windows.onclick=()=>{if(attached()){openOnly=!openOnly;change();}};
+   reset.onclick=()=>{if(attached()){input.value='';present=false;openOnly=false;room=null;change();input.focus();}};
+   if(rooms){
+    const load=element('button','Teilräume anzeigen'),note=element('span','HA-Dashboard „'+rooms.path+'“'),
+     options=new Map(),checkEdges=[[load,tools],[note,tools],...edges.filter(([node])=>node!==reset)];
+    load.type='button';load.setAttribute('aria-description',note.textContent);note.setAttribute('aria-live','polite');tools.append(load,note);
+    let stale=false,busy=false,observer=null;
+    const disconnect=()=>{observer?.disconnect();observer=null;};
+    const initialEdges=checkEdges.length;
+    const clear=()=>{
+     disconnect();checkEdges.length=initialEdges;room=null;
+     for(const button of options.keys()){
+      button.disabled=true;button.textContent='';button.removeAttribute('aria-pressed');button.remove();
+     }
+     options.clear();
+    };
+    stopRooms=()=>{
+     if(stale)return;
+     const filtered=!!room;
+     stale=true;clear();load.disabled=true;load.textContent='Teilräume anzeigen';
+     note.textContent='Teilräume nicht mehr bestätigt.';
+     if(filtered)filter();
+    };
+    const valid=()=>{
+     if(stale)return false;
+     try{
+      if(attached()&&rooms.current()&&groupedMountCurrent(byZone.get(selectedAnchor))&&
+         (!observer||!miniMoved({edges:checkEdges},observer.takeRecords()))&&
+         checkEdges.every(([node,parent])=>node.isConnected&&node.ownerDocument===doc&&node.parentNode===parent&&
+          !node.hidden&&!node.inert&&node.getAttribute?.('aria-hidden')!=='true'))return true;
+     }catch{}
+     stopRooms();return false;
+    };
+    refreshRooms=()=>{
+     if(valid())for(const [button,option] of options)button.setAttribute('aria-pressed',String(option===room));
+    };
+    const clicked=(button,event)=>event?.isTrusted===true&&event.type==='click'&&event.currentTarget===button&&
+     event.target===button&&event.eventPhase===2&&event.composedPath?.().includes(tools)&&!button.disabled&&valid();
+    load.onclick=async event=>{
+     if(busy||!clicked(load,event))return;
+     if(options.size){clear();load.textContent='Teilräume anzeigen';note.textContent='HA-Dashboard „'+rooms.path+'“';filter();return;}
+     busy=true;load.setAttribute('aria-busy','true');note.textContent='Teilräume werden geprüft …';
+     let rows;
+     try{
+      // Retain these exact edges through selection, including same-turn moves.
+      const item=byZone.get(selectedAnchor);
+      checkEdges.push([item.details,content],[item.title,item.details],[item.label,item.title]);
+      observer=new doc.defaultView.MutationObserver(records=>{if(observer&&miniMoved({edges:checkEdges},records))stopRooms();});
+      for(const owner of new Set(checkEdges.map(([,owner])=>owner)))observer.observe(owner,{childList:true});
+      rows=await rooms.read(load,event,valid);
+     }catch{}
+     const ok=valid();busy=false;load.setAttribute('aria-busy','false');
+     if(!ok)return;
+     if(!rows?.length){clear();note.textContent='Keine eindeutigen Teilräume bestätigt · HA-Dashboard „'+rooms.path+'“';return;}
+     note.textContent='Zuordnung beim Abruf. Präsenz und Übersichtswerte gelten für die Gesamtzone.';
+     load.textContent='Teilräume ausblenden';
+     for(const option of rows){
+      const button=element('button','Teilraum: '+option.name);button.type='button';options.set(button,option);tools.append(button);
+      checkEdges.push([button,tools]);
+      button.onclick=e=>{
+       if(options.get(button)===option&&clicked(button,e)){
+        room=room===option?null:option;filter();
+       }
+      };
+     }
+     refreshRooms();
+    };
+   }
+   return {attached,filter,edges,stopRooms};
+  };
+  // Same local store and anchor IDs as workspaceFavorites in zone-v27.
+  // Only the current overview supplies buttons. Never turn a saved ID into
+  // a zone, or prune another currently unreadable zone on a local toggle.
+  const mountFavorites=()=>{
+   const user=facade.user,actor=user?.id,lease=layoutLease,Observer=doc.defaultView?.MutationObserver;
+   if(facade.panelContract.mode!=='stock'||!Object.isFrozen(facade)||!Object.isFrozen(user)||user?.is_admin!==true||typeof actor!=='string'||
+      !/^[a-f0-9]{32}$/.test(actor)||typeof Observer!=='function'||!mounted.length||!finder?.attached())return;
+   const key='pilotsuite.zone-favorites.v1:'+actor;
+   let store,get,set,storeBound=false,pinsAttached=false,painted=false;
+   let lost=false,observer=null,record=null,saved=new Set();
+   // The existing zone detail and finder/host edges are the initial owner,
+   // before *any* storage getter, method lookup or read can run. New pins
+   // extend that witness only after our first deliberate local paint.
+   const rows=mounted.map(item=>({item,details:item.details,pin:null})),textNodes=new Set(),baseEdges=finder.edges.slice();
+   const storeCurrent=()=>{
+    try{return doc.defaultView.localStorage===store&&store.getItem===get&&store.setItem===set;}catch{return false;}
+   };
+   const baseCurrent=()=>{
+    try{return !lost&&finder.attached()&&facade.user===user&&layoutLease===lease&&lease()===true&&
+     !lost&&doc.defaultView.MutationObserver===Observer&&(!storeBound||storeCurrent());}catch{return false;}
+   };
+   const read=()=>{
+    try{
+     if(!storeBound||!intact())return null;
+     const raw=Reflect.apply(get,store,[key]);
+     if(!intact())return null;
+     if(raw===null)return new Set();
+     if(typeof raw!=='string'||raw.length>20000)return null;
+     const ids=JSON.parse(raw);
+     return Array.isArray(ids)&&ids.every(id=>entityId(id)&&id.startsWith('binary_sensor.'))?new Set(ids):null;
+    }catch{return null;}
+   };
+   const clearText=()=>{for(const node of textNodes){node.textContent='';node.remove();}textNodes.clear();};
+   const disconnect=()=>{try{observer?.disconnect();}catch{}observer=null;};
+   const stop=()=>{
+    if(lost)return;lost=true;disconnect();saved.clear();clearText();
+    // Retire the captured owned controls, wherever they moved. Never
+    // reclaim a displaced device/zone or clear unrelated foreign nodes.
+    for(const {item,pin} of rows)if(pin){
+     pin.disabled=pin.hidden=true;pin.textContent='';pin.removeAttribute('aria-label');pin.removeAttribute('aria-pressed');pin.remove();
+     if(item.pin===pin)item.pin=null;
+    }
+    content.removeAttribute('data-ps-stock-favorites');
+    // Remove preference-derived ordering from the remaining owned rows.
+    // Only the original exact zone-detail nodes still in this content move.
+    if(painted){
+     const order=rows.map(({details})=>details).filter(node=>node.parentNode===content),present=[...content.children].filter(node=>order.includes(node));
+     for(let i=0;i<order.length;i++)if(order[i]!==present[i]){
+      content.insertBefore(order[i],present[i]);present.splice(present.indexOf(order[i]),1);present.splice(i,0,order[i]);
+     }
+    }
+    if(favoriteMount===record)favoriteMount=null;
+   };
+   const edges=()=>[...baseEdges,...rows.map(({details})=>[details,content]),...(pinsAttached?rows.flatMap(({pin})=>
+    [[pin,content],...[...(pin.childNodes??[])].filter(node=>textNodes.has(node)).map(node=>[node,pin])]):[])];
+   const physical=()=>(!pinsAttached||rows.every(({item,pin})=>item.pin===pin&&[...(pin.childNodes??[])].every(node=>textNodes.has(node)))&&
+    [...textNodes].every(node=>rows.some(({pin})=>node.parentNode===pin)))&&edges().every(([node,parent])=>
+     node.parentNode===parent&&node.isConnected===true&&node.ownerDocument===doc&&node.getRootNode()===doc);
+   const moved=(changes,witness)=>Array.from(changes).some(change=>change.type==='childList'&&
+    witness.some(([node,parent])=>change.target===parent&&Array.from(change.removedNodes??[]).includes(node)));
+   let watched=[];
+   const intact=()=>{
+    if(lost)return false;
+    try{if(observer&&baseCurrent()&&!moved(observer.takeRecords(),watched)&&physical()&&!lost)return true;}catch{}
+    stop();return false;
+   };
+   const arm=()=>{
+    // Re-arm the physical edges *before* any owner/store getter in
+    // intact(); deliberate local sorting does not create an observation gap.
+    if(lost||!physical()){stop();return false;}
+    try{
+     watched=edges();const witness=watched;
+     const next=new Observer(changes=>{if(observer===next&&(moved(changes,witness)||!intact()))stop();});observer=next;
+     for(const parent of new Set(witness.map(([,parent])=>parent)))next.observe(parent,{childList:true});
+     return intact();
+    }catch{stop();return false;}
+   };
+   const paint=()=>{
+    if(!intact()){stop();return false;}
+    // These are our synchronous moves, not an external ABA. Drain the
+    // preceding witness first; reattach a fresh observer before returning.
+    disconnect();clearText();painted=true;
+    for(const {item,pin,details} of [...rows].sort((a,b)=>Number(saved.has(b.item.id))-Number(saved.has(a.item.id)))){
+     const on=saved.has(item.id);pin.setAttribute('aria-pressed',String(on));pin.textContent=on?'★':'☆';
+     for(const node of pin.childNodes??[])if(node.nodeType===3)textNodes.add(node);
+     content.append(details,pin);
+    }
+    pinsAttached=true;return arm();
+   };
+   record={current:intact,stop};favoriteMount=record;
+   if(!arm())return;
+   try{
+    if(!intact())return;store=doc.defaultView.localStorage;
+    if(!intact())return;get=store?.getItem;
+    if(!intact())return;set=store?.setItem;
+    if(!intact())return;
+    if(typeof get!=='function'||typeof set!=='function'){stop();return;}
+    storeBound=true;if(!intact())return;
+   }catch{stop();return;}
+   const initial=read();if(!initial){stop();return;}saved=initial;
+   content.setAttribute('data-ps-stock-favorites','true');
+   for(const row of rows){
+    const {item}=row,pin=row.pin=item.pin=element('button');pin.type='button';pin.className='ps-zone-favorite-toggle';
+    const current=()=>intact()&&!doc.hidden&&!item.details.hidden&&!pin.hidden&&!pin.disabled;
+    pin.onclick=event=>{
+     if(event?.isTrusted!==true||event.currentTarget!==pin||!current())return;
+     try{
+      const next=read();if(!next){stop();return;}
+      if(saved.has(item.id))next.delete(item.id);else next.add(item.id);
+      const value=JSON.stringify([...next]);if(value.length>20000)throw Error();
+      if(!current())return;
+      Reflect.apply(set,store,[key,value]);if(!current())return;
+      saved=next;if(paint())pin.focus({preventScroll:true});
+     }catch{if(current())status.textContent='Favorit konnte auf diesem Gerät nicht gespeichert werden.';}
+    };
+   }
+   paint();
+  };
   const CameraObserver=doc.defaultView?.IntersectionObserver;
   const cameraVisibility=entry=>!cameraObservationFailed&&doc.defaultView?.IntersectionObserver===CameraObserver&&
    (typeof CameraObserver!=='function'||cameraObserver!==null&&entry.cameraIntersecting===true);
@@ -1430,7 +1802,7 @@ export function readDirectStockStyxMeasurement(publication,anchor,kind,active,re
    }
    return summary?new Map(summary.zones.map(row=>[row.anchor,row])):null;
   };
-  const neutral=()=>{retired=true;if(selectedAnchor===null)stopHouse();stopMini();stopCameraObserver();stopActions();discardGroups();mounted=[];byZone.clear();layoutKey='';layoutLease=null;content.replaceChildren();status.textContent='Aktueller Home-Assistant-Bestand nicht mehr bestätigt.';};
+  const neutral=()=>{retired=true;finder?.stopRooms?.();stopFavorites();directOverviewSearch.delete(layoutLease);if(selectedAnchor===null)stopHouse();stopMini();stopCameraObserver();stopActions();discardGroups();mounted=[];byZone.clear();layoutKey='';layoutLease=null;content.replaceChildren();status.textContent='Aktueller Home-Assistant-Bestand nicht mehr bestätigt.';};
   const groupCurrent=(item,group)=>group.node.parentNode===item.list&&group.heading.parentNode===group.node&&group.heading.textContent===group.name&&group.list.parentNode===group.node;
   const cardMountCurrent=(item,card)=>item.details.parentNode===content&&item.list.parentNode===item.details&&
     (card.group?groupCurrent(item,card.group)&&card.list===card.group.list:card.list===item.list)&&card.li.parentNode===card.list&&card.card.parentNode===card.li;
@@ -1515,8 +1887,48 @@ export function readDirectStockStyxMeasurement(publication,anchor,kind,active,re
     }catch{}
     record.used=false;return false;
    };
+   // The Mini camera offer owns only the exact existing card title. A
+   // temporary physical witness spans the synchronous lease/input checks;
+   // observed title displacement (even reattachment) is not recoverable.
+   const retiredCameraTitles=new WeakSet();
+   const focusCamera=(entity,controlCurrent)=>{
+    const entry=item.byMember.get(entity),title=entry?.name,publication=record.publication;
+    if(!entry?.camera||!title||retiredCameraTitles.has(title)||publication.completeRoster!==true||
+       publication.zones.filter(zone=>zone.members.some(member=>member.id===entity)).length!==1||
+       typeof controlCurrent!=='function')return false;
+    const physical=()=>entry.name===title&&title.parentNode===entry.card&&title.isConnected&&
+     title.ownerDocument===doc&&title.getRootNode()===doc&&item.byMember.get(entity)===entry&&cardMountCurrent(item,entry);
+    if(!physical()){retiredCameraTitles.add(title);return false;}
+    let probe=null;
+    const remains=()=>{
+     try{
+      if(doc.defaultView?.MutationObserver===Observer&&physical()&&
+         !Array.from(probe.takeRecords()).some(change=>change.type==='childList'&&change.target===entry.card&&
+          Array.from(change.removedNodes??[]).includes(title)))return true;
+     }catch{}
+     retiredCameraTitles.add(title);return false;
+    };
+    try{
+     if(doc.defaultView?.MutationObserver!==Observer)return false;
+     probe=new Observer(()=>{});probe.observe(entry.card,{childList:true});
+     const first=usable();
+     if(!remains()||!first)return false;
+     const clicked=controlCurrent()===true;
+     if(!remains()||!clicked)return false;
+     const last=usable();
+     if(!remains()||!last||record.publication!==publication||
+        title.closest('[hidden],[inert],[aria-hidden="true"]'))return false;
+     // This is local navigation only. The existing camera owner chooses
+     // a visible still and requires an explicit Livebild action.
+     entry.card.open=true;title.focus();
+     return doc.activeElement===title;
+    }catch{if(probe)remains();return false;}
+    finally{try{probe?.disconnect();}catch{}}
+   };
    const onFocusDevices=(anchor,entity,controlCurrent)=>{
-    if(anchor!==selectedAnchor||!usable())return false;
+    if(anchor!==selectedAnchor)return false;
+    if(typeof entity==='string'&&/^camera\.[a-z0-9_]{1,192}$/.test(entity))return focusCamera(entity,controlCurrent);
+    if(!usable())return false;
     if(entity!==undefined){
      const entry=item.byMember.get(entity);
      if(!entry||entry.name.parentNode!==entry.card)return false;
@@ -1572,7 +1984,9 @@ export function readDirectStockStyxMeasurement(publication,anchor,kind,active,re
    card.roleRetired=true;return false;
   };
   const draw=publication=>{
-   if(disposed||retired||!active()||!host.contains(status)||publication?.status!=='current'||typeof publication.current!=='function'||publication.current()!==true){if(!disposed&&host.contains(status))neutral();else{if(selectedAnchor===null)stopHouse();stopMini();stopActions();}return;}
+   if(disposed||retired||!active()||!host.contains(status)||publication?.status!=='current'||typeof publication.current!=='function'||publication.current()!==true){if(!disposed&&host.contains(status))neutral();else{finder?.stopRooms?.();stopFavorites();if(selectedAnchor===null)stopHouse();stopMini();stopActions();}return;}
+   favoriteMount?.current();
+   if(disposed||retired)return;
    const zones=selectedAnchor===null?publication.zones:publication.zones.filter(zone=>zone.id===selectedAnchor);
    if(selectedAnchor!==null&&zones.length!==1){neutral();return;}
    const complete=directPlanOwn(publication,'completeRoster')===true;
@@ -1585,6 +1999,7 @@ export function readDirectStockStyxMeasurement(publication,anchor,kind,active,re
    if(!layoutKey){
     layoutKey=key;layoutLease=publication.current;content.replaceChildren();
     if(selectedAnchor===null)makeHouse();
+    finder=mountFinder(zones);
     for(const [index,zone] of zones.entries()){
      const details=element('details'),title=element('summary'),label=element('span'),coverage=element('span'),list=element('ul');
      label.setAttribute('data-ps-stock-zone-title','true');coverage.className='ps-habitus-coverage';coverage.setAttribute('data-ps-stock-zone-summary','true');
@@ -1604,7 +2019,9 @@ export function readDirectStockStyxMeasurement(publication,anchor,kind,active,re
        if(event?.isTrusted!==true||event.currentTarget!==open||disposed||retired||doc.hidden||!active()||
           open.disabled||open.hidden||!open.isConnected||open.ownerDocument!==doc||details.hidden||!details.open||open.parentNode!==details||
           details.parentNode!==content||content.parentNode!==host||layoutLease()!==true)return;
-       onSelect(zone.id);
+       const search=finder?.attached()?directOverviewSearch.get(layoutLease):null;
+       if(search?.query)search.next=zone.id;
+       try{onSelect(zone.id);}finally{if(search&&!disposed)search.next=null;}
       };
      }
      details.append(list);
@@ -1637,6 +2054,7 @@ export function readDirectStockStyxMeasurement(publication,anchor,kind,active,re
      if(!zone.members.length)details.append(element('p','Keine direkt zugeordneten, lesbaren Entitäten.'));
      content.append(details);const item={id:zone.id,title,label,coverage,open,summaryKey:null,cards,byMember,details,list,groups,groupKey:directZoneLayoutKey(zone,plan),...(houseLine?{houseLine}:{})};mounted.push(item);byZone.set(zone.id,item);
     }
+    if(selectedAnchor===null&&complete)mountFavorites();
    }
    let houseRows=null;
    if(selectedAnchor===null&&houseCurrent()){
@@ -1652,10 +2070,19 @@ export function readDirectStockStyxMeasurement(publication,anchor,kind,active,re
    for(const zone of zones){
     const item=byZone.get(zone.id);if(!item||item.groups.length&&!groupedMountCurrent(item)){neutral();return;}
     const title=labels?.get(zone.id)||zoneNavigationName(zone.name)||zone.id;
+    item.displayTitle=title;item.present=zone.presence==='on';
     item.open?.setAttribute('aria-label','Zone öffnen: '+title);
+    item.pin?.setAttribute('aria-label','Favorit: '+title);
     item.label.textContent=title+' · '+({on:'Anwesend',off:'Nicht anwesend',unknown:'Unbekannt'})[zone.presence];
     item.title.style.color=zone.presence==='on'?'var(--ps-accent,currentColor)':'var(--ps-text,currentColor)';
-    const summary=directStockZoneSummary(zone,complete),summaryKey=JSON.stringify(summary);
+    const summary=directStockZoneSummary(zone,complete);
+    if(selectedAnchor===null){
+     const contacts=complete?zone.members.filter(m=>m.id.startsWith('binary_sensor.')&&directPlanOwn(m,'windowContact')===true):[];
+     item.windowOpen=contacts.some(m=>m.state==='on');
+     item.windowUnknown=!contacts.length||contacts.some(m=>m.state!=='on'&&m.state!=='off');
+     if(item.windowOpen)summary.push('Fenster offen gemeldet');
+    }
+    const summaryKey=JSON.stringify(summary);
     if(item.summaryKey!==summaryKey){item.summaryKey=summaryKey;item.coverage.replaceChildren();for(const line of summary)item.coverage.append(element('span',line));
      item.coverage.hidden=!summary.length;item.coverage.style.display=summary.length?'':'none';}
     if(item.houseLine&&!houseRetired){
@@ -1698,13 +2125,14 @@ export function readDirectStockStyxMeasurement(publication,anchor,kind,active,re
     }
     updateMini(publication,item,zone);
    }
+   finder?.filter();
    if(housePanel?.review&&!houseRetired)housePanel.review.list.hidden=![...housePanel.review.entries.values()].some(entry=>entry.eligible);
   };
   if(facade?.panelContract?.appDirect!==true||typeof facade.readDirectStockPublication!=='function'||typeof facade.watchDirectStockPublication!=='function'){neutral();return ()=>{disposed=true;if(host.contains(status))host.replaceChildren();};}
   draw(facade.readDirectStockPublication());
-  if(!retired)delivery=facade.watchDirectStockPublication(draw,()=>{if(!disposed&&host.contains(status))neutral();else{if(selectedAnchor===null)stopHouse();stopMini();stopActions();}});
+  if(!retired)delivery=facade.watchDirectStockPublication(draw,()=>{if(!disposed&&host.contains(status))neutral();else{finder?.stopRooms?.();stopFavorites();if(selectedAnchor===null)stopHouse();stopMini();stopActions();}});
   if(!delivery&&!retired)neutral();
-  return ()=>{disposed=true;if(selectedAnchor===null)stopHouse();stopMini();stopCameraObserver();stopActions();discardGroups();delivery?.stop();if(host.contains(status))host.replaceChildren();};
+  return ()=>{disposed=true;finder?.stopRooms?.();stopFavorites();if(selectedAnchor===null)stopHouse();stopMini();stopCameraObserver();stopActions();discardGroups();delivery?.stop();if(host.contains(status))host.replaceChildren();};
  }
 
 export function mountStockHabitusInventory(host,{facade,active=()=>true,selectedAnchor=null}={}){

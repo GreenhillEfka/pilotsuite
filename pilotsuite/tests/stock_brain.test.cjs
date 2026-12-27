@@ -225,7 +225,7 @@ const directCameraBinder=(()=>{
     '\nreturn bindDirectStockMemberActions;')();
 })();
 function directMountFixture({sensorHistory=false,readStockText=null,cameraMode=null,cameraObserver=true,count=13,complete=true,hold=false,initial=null,ambiguous=false,deferGeometry=false,ruleMode=false,factsEnabled=false,traceEnabled=false,
-  running=false,holdFacts=false,holdTrace=false,foreignFacts=false,foreignTrace=false,enforceCustody=false,eligibility='allow',configureRoster=null,focusLights=0,currentEffect=false,motionRead=null,overviewRules=false,overviewMode='cross',miniMode=false,miniFocus=true,acceptOpen=true,holdMiniMetadata=false,takeInitialCameraPose=null,takeReturnPose=null,terminalViewRemoval=false,onRendererDispose=null,memberLabelLayout=null}={}){
+  running=false,holdFacts=false,holdTrace=false,foreignFacts=false,foreignTrace=false,enforceCustody=false,eligibility='allow',configureRoster=null,focusLights=0,currentEffect=false,motionRead=null,overviewRules=false,overviewMode='cross',miniMode=false,miniFocus=true,acceptOpen=true,holdMiniMetadata=false,takeInitialCameraPose=null,takeReturnPose=null,terminalViewRemoval=false,onRendererDispose=null,memberLabelLayout=null,textStatusNodes=false}={}){
   const A=ruleMode?'binary_sensor.room_a':'binary_sensor.direct_zone_0',B=ruleMode?'binary_sensor.room_b':'binary_sensor.direct_zone_1',
     light=ruleMode?'light.room_a':'light.direct_light',sensor='sensor.direct_sensor',rule='automation.room_rule';
   const data=Array.from({length:count},(_,i)=>({id:'binary_sensor.direct_zone_'+i,tag:'tag'+i,name:'Zone '+i,
@@ -271,8 +271,22 @@ function directMountFixture({sensorHistory=false,readStockText=null,cameraMode=n
   const freeze=rows=>Object.freeze({status:'current',completeRoster:complete,current:leaseForeign?()=>true:lease,
     zones:Object.freeze(rows.map(zone=>Object.freeze({...zone,members:Object.freeze(zone.members.map(row=>Object.freeze({...row})))})))});
   let mutation=null,records=[];
+  // Only the explicit status-custody tests need actual-style Text child
+  // identity and characterData records. Keep all existing inert fixtures.
+  class T{
+    constructor(doc,text){this.ownerDocument=doc;this.nodeType=3;this.parentNode=null;this.value=text;}
+    get textContent(){return this.value;}
+    set textContent(value){if(this.value!==value){this.value=value;if(mutation&&this.parentNode)records.push({type:'characterData',target:this,removedNodes:[]});}}
+    getRootNode(){return this.parentNode?this.parentNode.getRootNode():this;}
+    get isConnected(){return this.getRootNode()===this.ownerDocument;}
+    contains(node){return node===this;}
+    remove(){if(!this.parentNode)return;const p=this.parentNode;p.textChildren.splice(p.textChildren.indexOf(this),1);this.parentNode=null;if(mutation)records.push({type:'childList',target:p,removedNodes:[this]});}
+  }
   class E extends EventTarget{
-    constructor(doc,tag='div'){super();this.ownerDocument=doc;this.tagName=tag;this.localName=tag;this.nodeType=1;this.parentNode=null;this.children=[];this.hidden=false;this.textContent='';this.listeners=new Map();this.attributes=new Map();this.dataset={};}
+    constructor(doc,tag='div'){super();this.ownerDocument=doc;this.tagName=tag;this.localName=tag;this.nodeType=1;this.parentNode=null;this.children=[];this.textChildren=textStatusNodes&&tag==='p'?[]:null;this.hidden=false;this.textContent='';this.listeners=new Map();this.attributes=new Map();this.dataset={};}
+    get childNodes(){return this.textChildren?[...this.textChildren,...this.children]:undefined;}
+    get textContent(){return this.textChildren?this.childNodes.map(child=>child.textContent).join(''):this.textValue;}
+    set textContent(value){if(!this.textChildren){this.textValue=value;return;}for(const child of this.childNodes)child.remove();if(value)this.append(new T(this.ownerDocument,value));}
     addEventListener(type,fn,options){super.addEventListener(type,fn,options);this.listeners.set(type,fn);}
     removeEventListener(type,fn,options){super.removeEventListener(type,fn,options);if(this.listeners.get(type)===fn)this.listeners.delete(type);}
     get isConnected(){return this.getRootNode()===this.ownerDocument;}
@@ -282,16 +296,16 @@ function directMountFixture({sensorHistory=false,readStockText=null,cameraMode=n
     closest(selector){for(let n=this;n&&n!==this.ownerDocument;n=n.parentNode)if(n.hidden||n.getAttribute('aria-hidden')==='true')return n;return null;}
     getRootNode(){return this.parentNode?this.parentNode.getRootNode():this;}
     remove(){if(!this.parentNode)return;const p=this.parentNode;p.children.splice(p.children.indexOf(this),1);this.parentNode=null;if(mutation)records.push({type:'childList',target:p,removedNodes:[this]});}
-    append(...items){for(const node of items){node.remove();this.children.push(node);node.parentNode=this;}}
-    replaceChildren(...items){for(const node of [...this.children])node.remove();this.append(...items);}
+    append(...items){for(const node of items){node.remove();if(node.nodeType===3){(this.textChildren??=[]).push(node);}else this.children.push(node);node.parentNode=this;}}
+    replaceChildren(...items){for(const node of this.childNodes??[...this.children])node.remove();this.append(...items);}
     insertBefore(node,ref){node.remove();this.children.splice(this.children.indexOf(ref),0,node);node.parentNode=this;}
-    contains(node){return node===this||this.children.some(child=>child.contains(node));}
+    contains(node){return node===this||(this.childNodes??this.children).some(child=>child.contains(node));}
     querySelectorAll(selector){const result=[];for(const child of this.children){if(child.tagName===selector)result.push(child);result.push(...child.querySelectorAll(selector));}return result;}
     setAttribute(key,value){this.attributes.set(key,String(value));}
     getAttribute(key){return this.attributes.get(key)??null;}
     focus(){this.ownerDocument.activeElement=this;}
   }
-  const doc=new E(null,'#document');doc.ownerDocument=doc;doc.hidden=false;doc.visibilityState='visible';doc.createElement=tag=>new E(doc,tag);
+  const doc=new E(null,'#document');doc.ownerDocument=doc;doc.hidden=false;doc.visibilityState='visible';doc.createElement=tag=>new E(doc,tag);doc.createTextNode=value=>new T(doc,value);
   doc.defaultView=new EventTarget();doc.defaultView.HTMLElement=E;
   if(motionRead)doc.defaultView.PilotSuiteWorkspaceModel=require('../pilotsuite/web/workspace-model.js');
   if(memberLabelLayout)doc.defaultView.PilotSuiteNativeHabitusLayout=memberLabelLayout;
@@ -831,6 +845,43 @@ directMountTest('exact listed stock trace uses actual qualified at-read projecti
   }
 });
 
+// The existing exact trace projector proves group outcomes. They should be
+// visible in the selected rule, without claiming their State is still true.
+directMountTest('direct stock historical trace names verified condition group outcomes and clears the exact receipt',async()=>{
+ const source=require('node:fs').readFileSync(require('node:path').join(__dirname,'stock_brain_trace_projection.test.cjs'),'utf8'),
+  a=source.indexOf("const anchor='binary_sensor.room_a'"),b=source.indexOf("test('actual reached finished",a),
+  c=source.indexOf('function choiceFixture(){',b),d=source.indexOf("test('only the chosen condition links",c);
+ assert(a>=0&&b>a&&c>b&&d>c);
+ const fixtureSource=source.slice(a,b).replace("const now=Date.parse('2026-12-27T00:00:10Z')","const now=Date.now()")+source.slice(c,d);
+ const cases=[
+  ['finished',"return fixture();",'Gesamtregel: erfüllt',true],
+  ['blocked',"return fixture(configBase(),initial(false),{terminal:'failed_conditions'});",'Gesamtregel: nicht erfüllt',false],
+  ['timeout',"return fixture(waitConfig(),{...initial(),'action/0':traceStep('action/0',-1500,{wait:{remaining:0,completed:false},timeout:true},{error:'TimeoutError'})},{terminal:'aborted'});",'Gesamtregel: erfüllt',false],
+  ['choose',"const c=choiceFixture();c.config.actions[0].choose.push({conditions:configBase().conditions,sequence:configBase().actions});return fixture(c.config,c.entries);",'Gesamtregel: erfüllt; action/0/choose/0: nicht erfüllt; action/0/choose/1: erfüllt',true],
+  ['none',"const c=configBase();c.conditions=[];return fixture(c,{'trigger/0':triggerEntry(),'action/0':service('action/0',-1500)});",'',true],
+ ];
+ for(const [name,body,expected,historical] of cases){
+  const f=directMountFixture({ruleMode:true,factsEnabled:true,traceEnabled:true});try{
+   const actual=new Function(fixtureSource+'\n'+body)();
+   f.rawFacts.automationConfig=actual.facts.automationConfig;f.rawFacts.traceList=actual.facts.traceList;f.rawFacts.state=actual.facts.state;
+   f.rawReceipt.trace=actual.trace;f.rawReceipt.ruleState=actual.read.ruleState;
+   await directOpenRule(f);await directWaitFor(f,()=>f.calls.configure.length===1);
+   const panel=directRuleReadout(f).children[0],status=panel.children[2],button=directTraceButton(f);
+   assert.doesNotMatch(status.textContent,/Bedingungsgruppen im gelesenen Lauf/,name);
+   directTrusted(button,button.onclick);await directWaitFor(f,()=>f.localTimers.size===1);
+   const prefix='Bedingungsgruppen im gelesenen Lauf: ';
+   if(expected)assert(status.textContent.endsWith(prefix+expected+'. Nicht aufgeführte Gruppen sind nicht belegt.'),name+': '+status.textContent);
+   else assert.doesNotMatch(status.textContent,/Bedingungsgruppen im gelesenen Lauf/,name);
+   assert.doesNotMatch(status.textContent,/action\/0\/choose\/2|Never disclose|01AXYZ|ha_rule_42/,name);
+   assert.deepEqual([f.calls.facts.length,f.calls.trace.length,f.calls.watch,f.calls.runs.length,f.calls.effects.length,f.calls.waiting.length],[1,1,1,Number(historical),0,0],name);
+   if(historical)assert.equal(f.calls.runs[0][1],false,name);
+   assert.equal([...f.localTimers.values()][0].delay,15000,name);
+   if(name==='choose'){f.setEligibility('deny');f.delivery.onChange();await f.flush();}
+   else f.expire();
+   assert.equal(status.textContent,'Regelspur nicht mehr aktuell.',name);assert.equal(f.localTimers.size,0,name);
+  }finally{f.dispose();}
+ }
+});
 directMountTest('direct stock waiting actual pure receipt, one explicit read and one existing expiry, no run or effect',async()=>{
  const f=directMountFixture({ruleMode:true,factsEnabled:true,traceEnabled:true,running:true});
  await directOpenRule(f);await directWaitFor(f,()=>f.calls.configure.length===1);
@@ -1252,6 +1303,42 @@ directMountTest('direct Brain projects the exact inventory physical grouping per
   directMountAssert.equal(f.calls.original.length,0);directMountAssert.equal(f.calls.facts.length,0);directMountAssert.equal(f.calls.trace.length,0);
   opt.onOverview();directMountAssert.equal(b.inventoryCoverage.denseScopeCurrent(),false);f.dispose();
 });
+for(const mode of ['delivery','control','Original'])directMountTest('direct grouped Brain retires the old named action and Original on a reported rename via '+mode,async()=>{
+  const f=directMountFixture({count:2,configureRoster:groupRoster});await f.flush();
+  const opt=f.known.options;opt.onDrill(f.A);
+  f.known.view.dataset.brainLevel='device';opt.onLevelChange('device');
+  const opener=f.opener(f.light),detail=directDetail(f);
+  opt.onEntityDetails(f.light,opener);
+  const body=detail.children[0],[close,original]=body.querySelectorAll('button'),control=f.calls.control[0];
+  directMountAssert.equal(control.name,'Lampe');directMountAssert.equal(control.isCurrent(),true);
+  directMountAssert.equal(body.children[0].textContent,control.name);
+  // A peer rename and a new reported value do not retire this light.
+  original.focus();f.data[0].members[1].name='Messpunkt';
+  const report=name=>{for(const zone of f.data)Object.assign(zone.members[0],{state:'off',name});};
+  report('Lampe');f.delivery.onChange();
+  directMountAssert.equal(control.isCurrent(),true);directMountAssert.equal(f.doc.activeElement===original,true);
+  if(mode==='control')f.foreign.focus();
+  report('Flur neu');
+  if(mode==='delivery')f.delivery.onChange();
+  if(mode==='Original')directTrusted(original,original.onclick);
+  if(mode==='control')directMountAssert.equal(control.isCurrent(),false);
+  await f.flush();
+  directMountAssert.equal(f.calls.original.length,0);directMountAssert.equal(detail.hidden,true);
+  directMountAssert.equal(f.doc.activeElement===(mode==='control'?f.foreign:opener),true);
+  report('Lampe');f.delivery.onChange();directTrusted(original,original.onclick);
+  directMountAssert.equal(control.isCurrent(),false);directMountAssert.equal(f.calls.original.length,0);
+  directMountAssert.equal(f.calls.control.length,1);directMountAssert.equal(close.isConnected,false);
+  // A new deliberate selection is still allowed in this same device.
+  report('Flur neu');f.delivery.onChange();opt.onEntityDetails(f.light,opener);
+  const fresh=detail.children[0],next=f.calls.control[1],[back,open]=fresh.querySelectorAll('button');
+  directMountAssert.equal(fresh.children[0].textContent,'Flur neu');directMountAssert.equal(next.name,'Flur neu');
+  directMountAssert.equal(next.isCurrent(),true);directTrusted(open,open.onclick);
+  directMountAssert.equal(f.calls.original.length,1);
+  const request=f.calls.original[0];directMountAssert.equal(request.anchor,f.A);directMountAssert.equal(request.entity,f.light);
+  request.onSettled();directTrusted(back,back.onclick);
+  directMountAssert.equal(f.doc.activeElement===opener,true);directMountAssert.equal(f.known.view.dataset.brainLevel,'device');
+  directMountAssert.deepEqual([f.calls.drill.length,f.calls.watch,f.calls.facts.length,f.calls.trace.length],[1,1,0,0]);f.dispose();
+});
 directMountTest('direct Brain admits observed media and camera member identities only for presentation, no camera or service adapter',async()=>{
   const f=directMountFixture({configureRoster:(data,ids)=>groupRoster(data,ids,'valid-media-camera')});await f.flush();
   f.known.options.onDrill(f.A);const scope=f.calls.drill[0][6];
@@ -1505,12 +1592,20 @@ directMountTest('direct rule view presents only a finished owner-bound current e
  directMountAssert.equal(f.calls.runs.length,1);directMountAssert.equal(f.calls.runs[0][1],false);
  directMountAssert.deepEqual(f.known.effect,[['binary_sensor.motion_a',f.rule],[f.rule,'branch:action/1'],['branch:action/1','timer.room_a'],[f.rule,'branch:action/2'],['branch:action/2',f.light]]);
  directMountAssert.match(effectNote().textContent,/Regel beendet.*Keine bestätigte physische Gerätewirkung/);
- directMountAssert.match(directRuleReadout(f).children[0].children[2].textContent,/Historische Regelspur/);
+ const status=directRuleReadout(f).children[0].children[2];
+ directMountAssert.match(status.textContent,/Historische Regelspur.*Bedingungsgruppen im gelesenen Lauf: Gesamtregel: erfüllt/);
+ // A later reported guard state is not a new trace result and does not
+ // create an active condition pair. Keep the historical result at read.
+ const guard=f.data[0].members.find(row=>row.id==='binary_sensor.guard_a');assert(guard);guard.state='off';f.delivery.onChange();
+ directMountAssert.equal(f.known.options.readCurrentStockEffect(f.A,f.rule)?.length,5);
+ directMountAssert.match(status.textContent,/Gesamtregel: erfüllt/);
  const first=[...f.localTimers.values()][0].delay;directMountAssert(first>0&&first<15000);
  f.expire();directMountAssert.equal(f.known.effect,null);directMountAssert.equal(effectNote(),undefined);
  directMountAssert.ok(f.known.historical);directMountAssert.equal(f.localTimers.size,1);
+ directMountAssert.match(status.textContent,/Bedingungsgruppen im gelesenen Lauf: Gesamtregel: erfüllt/);
  directMountAssert.equal([...f.localTimers.values()][0].delay,15000-first);
  f.expire();directMountAssert.equal(f.known.historical,null);directMountAssert.equal(f.localTimers.size,0);
+ directMountAssert.equal(status.textContent,'Regelspur nicht mehr aktuell.');
  directMountAssert.equal(f.calls.trace.length,1);directMountAssert.equal(f.calls.facts.length,1);directMountAssert.equal(f.calls.watch,1);f.dispose();
 });
 directMountTest('direct rule current effect same-state context loss or actual selected withdrawal clears, no new read or restored receipt',async()=>{
@@ -1664,7 +1759,7 @@ directMountTest('direct Brain camera no partial, foreign, hidden or offscreen re
   }
 });
 
-const passiveFireTV='media_player.fire_tv',passiveMove='media_player.sonos_move',passiveClimate='climate.direct_thermostat';
+const passiveFireTV='media_player.fire_tv',passiveMove='media_player.sonos_move',passiveClimate='climate.direct_thermostat',passiveVacuum='vacuum.direct_cleaner';
 async function directPassiveStatusFixture(options={}){
   const module=await import(uri(inventory)),a='binary_sensor.direct_zone_0',b='binary_sensor.direct_zone_1';
   const labels=[{label_id:'habitus_zone'},{label_id:'tag0'},{label_id:'tag1'}],
@@ -1674,12 +1769,14 @@ async function directPassiveStatusFixture(options={}){
     {entity_id:passiveFireTV,name:'Fire TV',platform:'androidtv',labels:['tag0']},
     {entity_id:passiveMove,name:'Sonos Move',platform:'sonos',labels:['tag0','tag1']},
     {entity_id:passiveClimate,name:'Thermostat',platform:'z_wave_js',labels:['tag0']}];
+  if(options.includeVacuum===true)entities.push({entity_id:passiveVacuum,name:'Saugroboter',platform:'fixture',labels:['tag0']});
   const states={};
   const set=(entity,state,attributes)=>{states[entity]={entity_id:entity,state,attributes};};
   set(a,'on',{device_class:'occupancy'});set(b,'off',{device_class:'occupancy'});
   set(passiveFireTV,'playing',{media_title:'Simpsons',source:'TV',volume_level:.4});
   set(passiveMove,'playing',{media_title:'FM4',source:'Radio',volume_level:.2,group_members:[passiveMove]});
   set(passiveClimate,'heat',{hvac_action:'idle',current_temperature:21.5,temperature:22});
+  if(options.includeVacuum===true)set(passiveVacuum,'docked',{battery_level:73});
   const wire=[],collections={'config/label_registry/list':labels,'config/area_registry/list':areas,'config/entity_registry/list':entities};
   const source=await module.readDirectStockRegistrySnapshot({callWS:async request=>{wire.push(request.type);return collections[request.type];}});
   directMountAssert(source);const project=()=>module.projectDirectStockHabitus(source,states,'°C');
@@ -1689,7 +1786,7 @@ async function directPassiveStatusFixture(options={}){
   },...options});
   await f.flush();const opt=f.known.options;opt.onDrill(f.A);
   const update=()=>{
-    for(const zone of f.data)zone.members=[...zone.members.filter(row=>![passiveFireTV,passiveMove,passiveClimate].includes(row.id)),...members(zone.id)];
+    for(const zone of f.data)zone.members=[...zone.members.filter(row=>![passiveFireTV,passiveMove,passiveClimate,passiveVacuum].includes(row.id)),...members(zone.id)];
     return f.delivery.onChange();
   };
   const open=id=>{const opener=f.opener(id);opt.onEntityDetails(id,opener);const detail=f.host.children[0].children.at(-1),body=detail.children[0],
@@ -1713,6 +1810,45 @@ directMountTest('direct Brain media passive status uses exactly current stock ti
   }
   f.set(passiveFireTV,'unavailable',{media_title:'STALE',source:'STALE'});f.update();directMountAssert(v.list.hidden);
   directMountAssert.equal(f.wire.length,3);directMountAssert.equal(f.calls.watch,1);directMountAssert.equal(f.calls.original.length,0);f.dispose();
+});
+directMountTest('direct Brain vacuum detail displays exactly the same live battery and state as the selected Zone, without recreating Original or controls',async()=>{
+  const f=await directPassiveStatusFixture({includeVacuum:true}),v=f.open(passiveVacuum);
+  const exactZone=()=>f.project().zones.find(zone=>zone.id===f.A).members.find(row=>row.id===passiveVacuum);
+  const parity=(text,expected)=>{
+    const member=exactZone();directMountAssert.equal(f.module.stockSnapshotText(member),text);
+    directMountAssert.deepEqual(member.passiveDevice.details.flatMap(row=>[row.label,row.value]),expected);
+    directMountAssert(v.list,'the existing Full Brain needs a passive vacuum detail list');
+    directMountAssert.equal(v.value.textContent,text);directMountAssert.deepEqual(f.rows(v.list),expected);
+    directMountAssert.equal(v.list.hidden,expected.length===0);
+  };
+  parity('An der Station',['Akku','73 %']);
+  directMountAssert.equal(f.calls.control.length,1);const control=f.calls.control[0],original=v.original;directMountAssert(original);original.focus();
+  for(const [state,attrs,text,expected] of [
+    ['cleaning',{battery_level:42},'Reinigt',['Akku','42 %']],
+    ['paused',{battery_level:0},'Pausiert',['Akku','0 %']],
+    ['returning',{battery_level:100},'Kehrt zurück',['Akku','100 %']],
+    ['idle',{battery_level:37.5},'Bereit',['Akku','37.5 %']],
+    ['error',{battery_level:101},'Fehler',[]],
+    ['idle',{battery_level:-1},'Bereit',[]],
+    ['docked',{battery_level:'73'},'An der Station',[]],
+    ['docked',{battery_level:73,restored:true},'Unbekannt',[]],
+    ['cleaning',{battery_level:73,assumed_state:true},'Unbekannt',[]],
+    ['unavailable',{battery_level:73},'Unbekannt',[]],
+  ]){
+    f.set(passiveVacuum,state,attrs);directMountAssert(f.update());parity(text,expected);
+    directMountAssert.equal(f.doc.activeElement,original);directMountAssert.equal(f.calls.control.length,1);directMountAssert.equal(f.calls.control[0],control);directMountAssert(control.isCurrent());
+    directMountAssert.equal(v.body.querySelectorAll('button').find(n=>n.textContent==='Original in Home Assistant öffnen'),original);
+  }
+  f.set(passiveVacuum,'docked',{battery_level:73});f.update();parity('An der Station',['Akku','73 %']);
+  f.retireOwner();await f.flush();directMountAssert(v.list.hidden);directMountAssert.deepEqual(f.rows(v.list),[]);directMountAssert.equal(control.isCurrent(),false);
+  directMountAssert.equal(f.wire.length,3);directMountAssert.equal(f.calls.watch,1);directMountAssert.equal(f.calls.original.length,0);f.dispose();
+});
+directMountTest('direct Brain vacuum passive battery is readable in partial roster but never enables actions, and clears on observed departure',async()=>{
+  const f=await directPassiveStatusFixture({includeVacuum:true,complete:false}),v=f.open(passiveVacuum);
+  directMountAssert.deepEqual(f.rows(v.list),['Akku','73 %']);directMountAssert.equal(v.original,undefined);directMountAssert.equal(f.calls.control.length,0);
+  f.set(passiveVacuum,'cleaning',{battery_level:12});directMountAssert(f.update());directMountAssert.deepEqual(f.rows(v.list),['Akku','12 %']);
+  f.opt.onDrill(f.B);directMountAssert(v.list.hidden);directMountAssert.deepEqual(f.rows(v.list),[]);
+  directMountAssert.equal(f.calls.original.length,0);directMountAssert.equal(f.calls.control.length,0);directMountAssert.equal(f.wire.length,3);f.dispose();
 });
 directMountTest('direct Brain climate passive mode activity actual setpoint and range follow identical typed stock projection, unknown clears',async()=>{
   const f=await directPassiveStatusFixture(),v=f.open(passiveClimate);
@@ -2669,7 +2805,7 @@ for(const count of [1,2,13]) directMountTest('direct Mini selected-only same pro
 function miniCardRenderer(){
  const raw=moduleSource('brain-v7.js'),part=(a,b)=>{const i=raw.indexOf(a),j=raw.indexOf(b,i);assert(i>=0&&j>i,a);return raw.slice(i,j);};
  return new Function('view','sensors','zone','opts','member',[
-  'const {embedded,inlineEntityDetailsMode,onSensorDetail,onOriginalEntity,onSelect,selectionScopeCurrent,prepareSensorHistory}=opts;',
+  'const {embedded,inlineEntityDetailsMode,onSensorDetail,onOriginalEntity,onSelect,selectionScopeCurrent,canFocusMiniCamera,prepareSensorHistory}=opts;',
   'const nativeQuickPeek=false,manual=null,selected=null,selectedDevice=null,d=view.ownerDocument,stage=d.createElement("div"),regions=d.createElement("div"),index=d.createElement("details"),list=d.createElement("ul");let chosenHitMarker=null;',
   'const elem=(tag,css,label)=>{const el=view.ownerDocument.createElement(tag);el.style={};el.classList={add(){}};el.textContent=label;return el;};',
   'const showSensor=()=>{throw Error("Mini has no history handler");};stage.append(regions);index.append(list);view.append(stage,index);',
@@ -2677,7 +2813,7 @@ function miniCardRenderer(){
   part('  const button=(container,label,action)=>','  const zoneColors='),
   part('  const marker=(node,index)=>','  // A local chooser'),
   'const row=member??sensors[0],built={nodes:[{key:row.entity,label:row.name,kind:member?"output":"input"}]};',
-  'const scopedConcrete=new Set([row.entity]),whole=false,denseBuilt=null,scopedCameras=[],scopedPlayers=[],rawEntityLabels=null,lightRows=new Map();',
+  'const scopedConcrete=new Set([row.entity]),whole=false,denseBuilt=null,scopedCameras=[],scopedPlayers=[],fans=[],rawEntityLabels=null,lightRows=new Map();',
   part('    links=built.links;configurationLinks=built.configurationLinks;','    const deviceOriginal='),
   // Preserve the actual list loop scope, in particular the details parent.
   part('    if(currentNodes.length){','    if(selectedDevice)mountLargeDeviceInventory'),
@@ -2741,6 +2877,29 @@ for(const id of ['light.b','switch.b'])directMountTest('direct Mini control pin 
   }else{assert.equal(x.entry,null);assert.equal(x.pin.getAttribute('aria-hidden'),'true');}
   assert.deepEqual([f.calls.openFull.length,f.calls.original.length,f.calls.control.length,f.calls.watch,f.publicationReads],[0,0,0,0,0]);f.dispose();
  }
+});
+directMountTest('direct Mini camera pin and list focus only one uniquely assigned current Zone card',async()=>{
+ const id='camera.local',shared='camera.shared',foreign='camera.foreign';
+ const row=id=>({id,name:'Kamera',state:'idle',unit:''});
+ const configureRoster=data=>{data[0].members.push(row(id),row(shared));data[1].members.push(row(shared),row(foreign));};
+ const f=directMountFixture({miniMode:true,configureRoster});await f.flush();
+ const o=f.known.options,member=f.calls.drill[0][5].find(m=>m.entity===id),peer=f.calls.drill[0][5].find(m=>m.entity===shared);
+ assert(member&&peer);
+ const render=m=>miniCardRenderer()(f.known.view,[],{key:f.A},o,m),x=render(member),y=render(peer);
+ assert(x.entry,'current Mini camera lacks its existing Zone card action');assert.match(x.entry.textContent,/Kamerakarte öffnen/);assert.match(x.pin.getAttribute('aria-label'),/Kamerakarte öffnen/);
+ assert.equal(o.canFocusMiniCamera(id),true);assert.equal(o.canFocusMiniCamera(shared),false);assert.equal(o.canFocusMiniCamera(foreign),false);assert.equal(o.canFocusMiniCamera({toString(){assert.fail('never coerce a foreign camera key');}}),false);
+ assert.equal(y.entry,null);assert.equal(y.pin.getAttribute('aria-hidden'),'true');
+ o.onSelect(f.B,id,()=>true);o.onSelect(f.A,shared,()=>true);o.onSelect(f.A,foreign,()=>true);
+ o.onSelect(f.A,id,()=>false);o.onSelect(f.A,id);
+ miniClick(x.entry,false);miniClick(x.pin,false);assert.deepEqual(f.calls.focusDevices,[]);
+ miniClick(x.entry);miniClick(x.pin);x.choosePin();assert.deepEqual(f.calls.focusDevices,Array(3).fill([f.A,id]));
+ const z=render(member),outside=f.doc.createElement('section');f.known.view.append(outside);outside.append(z.pin,z.entry);
+ miniClick(z.pin);miniClick(z.entry);z.regions.append(z.pin);z.li.append(z.entry);miniClick(z.pin);miniClick(z.entry);
+ x.redraw();miniClick(x.pin);miniClick(x.entry);f.inactive();o.onSelect(f.A,id,()=>true);
+ assert.equal(f.calls.focusDevices.length,3);assert.deepEqual([f.calls.openFull.length,f.calls.control.length,f.calls.original.length,f.calls.watch,f.publicationReads],[0,0,0,0,0]);f.dispose();
+ const partial=directMountFixture({miniMode:true,complete:false,configureRoster});await partial.flush();
+ assert.equal(partial.known.options.canFocusMiniCamera(id),false);partial.known.options.onSelect(partial.A,id,()=>true);
+ assert.deepEqual(partial.calls.focusDevices,[]);partial.dispose();
 });
 directMountTest('direct Mini control loses its selection on duplicate ID or lease replacement',async()=>{
  for(const kind of ['duplicate','lease']){
@@ -3200,4 +3359,49 @@ directMountTest('Full direct shared badge move retires only that exact passive n
  directMountAssert(!body.children.some(n=>n.getAttribute('data-ps-stock-shared-membership')==='true'));
  directMountAssert(body.children.includes(original));directMountAssert.equal(f.doc.activeElement,original);directMountAssert(control.isCurrent());
  directMountAssert.equal(f.calls.control.length,1);directMountAssert.equal(f.calls.original.length,0);f.dispose();
+});
+
+directMountTest('independent selected historical condition status physical displacement or ABA must retire before expiry',async()=>{
+ for(const mode of ['foreign','aba']){
+  const f=directMountFixture({ruleMode:true,factsEnabled:true,traceEnabled:true,enforceCustody:true});
+  try{
+   await directOpenRule(f);await directWaitFor(f,()=>f.calls.configure.length===1);
+   const panel=directRuleReadout(f).children[0],status=panel.children[2],button=directTraceButton(f);
+   directTrusted(button,button.onclick);await directWaitFor(f,()=>f.localTimers.size===1);
+   assert.match(status.textContent,/Bedingungsgruppen im gelesenen Lauf: Gesamtregel: erfüllt/);
+   f.foreign.append(status);if(mode==='aba')panel.append(status);
+   f.delivery.onChange();await f.flush();
+   assert.doesNotMatch(status.textContent,/Bedingungsgruppen im gelesenen Lauf/,mode+' escaped exact selected status must be neutral immediately');
+   assert.equal(f.localTimers.size,0,mode);assert.equal(f.known.historical,null,mode);assert.equal(f.calls.trace.length,1);
+  }finally{f.dispose();}
+ }
+});
+
+// The observer in a real DOM sees Text identities, not just status element
+// movement. Retire on the exact owned Text, including move/restore and
+// characterData ABA, without erasing any external siblings/replacements.
+directMountTest('selected historical condition status exact Text custody and foreign sibling protection',async()=>{
+ for(const mode of ['status-foreign','status-aba','text-foreign','text-aba','character-aba','replacement']){
+  const f=directMountFixture({ruleMode:true,factsEnabled:true,traceEnabled:true,enforceCustody:true,textStatusNodes:true});
+  try{
+   await directOpenRule(f);await directWaitFor(f,()=>f.calls.configure.length===1);
+   const panel=directRuleReadout(f).children[0],status=panel.children[2],button=directTraceButton(f);
+   const initial=status.childNodes[0];assert.equal(initial.nodeType,3);
+   directTrusted(button,button.onclick);await directWaitFor(f,()=>f.localTimers.size===1);
+   assert.equal(initial.textContent,'','deliberate internal replacement scrubs previous owned Text');
+   assert.match(status.textContent,/Bedingungsgruppen im gelesenen Lauf: Gesamtregel: erfüllt/);
+   const text=status.childNodes[0],sentinel=f.doc.createElement('span');sentinel.textContent='Unrelated foreign content';f.foreign.append(sentinel);
+   assert.equal(text.nodeType,3);let replacement=null;
+   if(mode.startsWith('status-')){f.foreign.append(status);if(mode==='status-aba')panel.append(status);}
+   if(mode==='text-foreign'||mode==='text-aba'||mode==='replacement'){f.foreign.append(text);if(mode==='text-aba')status.append(text);}
+   if(mode==='character-aba'){const before=text.textContent;text.textContent='changed';text.textContent=before;}
+   if(mode==='replacement'){replacement=f.doc.createTextNode('Unrelated replacement');status.append(replacement);}
+   f.delivery.onChange();await f.flush();
+   assert.equal(text.textContent,'',mode+' captured Text must be scrubbed');assert.equal(text.parentNode,null,mode);
+   assert.doesNotMatch(status.textContent,/Bedingungsgruppen im gelesenen Lauf/,mode);
+   assert.equal(sentinel.parentNode,f.foreign,mode);assert.equal(sentinel.textContent,'Unrelated foreign content',mode);
+   if(replacement)assert.equal(replacement.textContent,'Unrelated replacement',mode+' unowned replacement is never cleared');
+   assert.equal(f.localTimers.size,0,mode);assert.equal(f.known.historical,null,mode);assert.equal(f.calls.trace.length,1,mode);
+  }finally{f.dispose();}
+ }
 });

@@ -290,6 +290,18 @@ body[data-ps-foundation] .ps-sidebar-foot select{max-width:100%;}
 @media(max-width:600px){.ps-app-utility{width:100vw;height:100dvh;border:0;border-radius:0}}
 
 .ps-stock-inventory details[open]+[data-ps-stock-light-state]{display:none}
+.ps-stock-inventory [data-ps-stock-favorites]{display:grid;grid-template-columns:minmax(0,1fr) 44px;column-gap:.4rem;align-items:start}
+.ps-stock-inventory [data-ps-stock-favorites]>:not(details,button){grid-column:1/-1}
+.ps-stock-inventory [data-ps-stock-favorites]>.ps-zone-favorite-toggle{width:44px;height:44px;padding:0;font-size:1.25rem}
+.ps-stock-inventory [data-ps-stock-favorites]>.ps-zone-favorite-toggle[hidden]{display:none}
+.ps-stock-inventory [data-ps-stock-search]{align-items:end}
+.ps-stock-inventory [data-ps-stock-search] [hidden]{display:none}
+.ps-stock-inventory [data-ps-stock-search] :is(input,label,button){min-width:0;max-width:100%;overflow-wrap:anywhere;white-space:normal}
+.ps-stock-inventory [data-ps-stock-search] input{box-sizing:border-box;min-height:44px;width:100%}
+.ps-stock-inventory [data-ps-stock-search] [aria-pressed=true]{background:var(--ps-accent);color:var(--ps-accent-ink)}
+.ps-stock-inventory [data-ps-stock-search] [aria-live]{flex-basis:100%}
+/* Keep the selected open card, its Original opener and Mini focus target in place. */
+.ps-stock-inventory li[data-ps-stock-miss=true]:not(:has(details[open]),:focus-within){display:none}
 
 /* Direct Stock inventory with populated zone navigation only. */
 body.ps-sidebar-navigation:has(#ps-main-navigation .ps-sidebar-zones button[data-zone-anchor]){

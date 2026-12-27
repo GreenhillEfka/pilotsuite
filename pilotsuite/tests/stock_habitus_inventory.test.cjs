@@ -425,6 +425,17 @@ function fixture({closed=false,callbacks=true,controlResult=null,pending=false}=
   const {readDirectStockRegistrySnapshot:capture,projectDirectStockHabitus:project,mountDirectStockHabitusInventory:mount,directStockDeviceLayout:validate}=await lib;
   const f=directFixture();const add=(entity,labels,state,attributes={})=>{f.input.entities.push({entity_id:entity,labels});f.input.states.push({entity_id:entity,state,attributes});};
   add('light.fixture',['office'],'off');add('switch.fixture',['office'],'on');add('sensor.aux',['office'],'12',{unit_of_measurement:'°C'});add('sensor.aux2',['office'],'37',{unit_of_measurement:'%'});add('sensor.free',['office'],'19',{unit_of_measurement:'°C',friendly_name:'Z sensor'});add('switch.kitchen',['kitchen'],'off');
+  if(options.windows){
+   const contact={device_class:'window'};
+   add('binary_sensor.nord',['office'],'on',contact);
+   add('binary_sensor.sued',['kitchen'],'off',{...contact});
+   add('binary_sensor.shared_window',['office','kitchen'],'on',{...contact});
+   add('binary_sensor.door',['kitchen'],'on',{friendly_name:'Fenster',device_class:'door'});
+   add('binary_sensor.wrapper',['kitchen'],'on',{...contact,entity_id:['binary_sensor.nord']});
+   add('sensor.window',['kitchen'],'on',{...contact});
+   add('binary_sensor.foreign',[],'on',{...contact});
+   add('binary_sensor.hidden',['kitchen'],'on',{...contact});f.input.entities.at(-1).hidden_by='user';
+  }
   if(options.house)add('switch.house_shared',['office','kitchen'],'unknown',{device_class:'outlet'});
   if(options.sharedMedia){add('media_player.sonos_move',['office','kitchen'],'playing',{friendly_name:'Sonos Move',volume_level:.2});
    add('switch.soundcloud',['office','kitchen'],'on',{friendly_name:'SoundCloud',device_class:'switch'});
@@ -434,11 +445,13 @@ function fixture({closed=false,callbacks=true,controlResult=null,pending=false}=
    add('light.east',['office'],'on',{friendly_name:options.peerName??'Decke'});
    if(options.reserve)add('light.natural',['office'],'off',{friendly_name:options.reserve});
   }
-  if(options.cameras){add('camera.one',['office'],'idle',{supported_features:2});add('camera.two',['office'],'idle',{supported_features:2});add('camera.kitchen',['kitchen'],'idle',{supported_features:2});}
+  if(options.cameras){add('camera.one',['office'],'idle',{supported_features:2});add('camera.two',['office'],'idle',{supported_features:2});add('camera.kitchen',['kitchen'],'idle',{supported_features:2});
+   if(options.cameraShared)add('camera.shared',['office','kitchen'],'idle',{supported_features:2});}
   f.input.states.find(s=>s.entity_id==='sensor.shared').state='0';
   if(options.summary){f.input.states.find(s=>s.entity_id==='sensor.shared').attributes.device_class='illuminance';
    const temperature=f.input.states.find(s=>s.entity_id==='sensor.free');temperature.state='18.75';temperature.attributes.device_class='temperature';f.input.states.find(s=>s.entity_id==='light.fixture').state='on';}
   const source=await capture(f.facade,()=>true),d=doc(),outer=new Node(d,'section'),host=new Node(d,'main');
+  if(options.width)d.defaultView.innerWidth=options.width;
   d.defaultView.PilotSuiteWorkspaceModel=require('../pilotsuite/web/workspace-model.js');
   if(options.displayLabels!==false)d.defaultView.PilotSuiteNativeHabitusLayout=displayLayout;
   outer.parentNode=d;d.children.push(outer);outer.append(host);
@@ -532,7 +545,138 @@ function fixture({closed=false,callbacks=true,controlResult=null,pending=false}=
    draw:()=>{const publication=pub();draw(publication);return publication;},setMode:x=>{mode=x;},complete:x=>{complete=x;},revoke:()=>{live=false;retire();},deactivate:()=>{active=false;},
    counts:()=>({reads,checks,watched,stopped,wire:f.calls.length})};
  };
- const miniFixture=async(selection='binary_sensor.office',{complete=true,miniPair=false,takeReturnPose=null}={})=>{
+ const findStockTools=f=>{
+  const tools=f.content.children.find(n=>n.attrs['data-ps-stock-search']==='true');
+  assert(tools,'current direct inventory search is mounted');
+  const [label,...controls]=tools.children,input=label.children[0],count=controls.pop(),reset=controls.pop();
+  assert.equal(input.type,'search');assert.equal(count.attrs['aria-live'],'polite');
+  const type=value=>{input.value=value;input.oninput();};
+  return {input,type,count,reset,presence:controls[0],windows:controls[1]};
+ };
+ const searchClick=button=>button.onclick({isTrusted:true,currentTarget:button});
+ for(const width of [320,1280])await t.test('Stock window filter uses only current on reports from uniquely assigned contacts at '+width,async()=>{
+  const f=await groupedFixture(null,{windows:true,width,onSelect(){assert.fail('filter must not navigate');}});
+  const {input,type,count,reset,presence,windows}=findStockTools(f),office=f.zone('office'),kitchen=f.zone('kitchen');
+  const contact=f.f.input.states.find(row=>row.entity_id==='binary_sensor.nord'),coverage=office.children[0].children[1];
+  assert.equal(windows?.textContent,'Nur offene Fenster');assert.equal(windows.attrs['aria-pressed'],'false');
+  const before=f.counts();searchClick(windows);assert.equal(windows.attrs['aria-pressed'],'true');
+  assert(!office.hidden&&kitchen.hidden);assert.equal(count.textContent,'1 von 2 Zonen · 8 von 15 Karten');
+  assert(coverage.children.some(n=>n.textContent==='Fenster offen gemeldet'));
+  type('tisch');assert(!office.hidden&&kitchen.hidden);searchClick(presence);assert(office.hidden&&kitchen.hidden);
+  searchClick(presence);type('');assert.deepEqual(f.counts(),before);
+  office.open=true;f.button(office).focus();contact.state='off';f.draw();
+  assert(office.hidden&&kitchen.hidden);assert.equal(f.d.activeElement,input);
+  assert.equal(count.textContent,'0 von 2 Zonen · 0 von 15 Karten');
+  for(const [state,attributes] of [['unknown',{}],['unavailable',{}],['open',{}],['on',{restored:true}],
+    ['on',{assumed_state:true}],['on',{device_class:'opening'}],['on',{device_class:undefined}]]){
+   contact.state=state;contact.attributes={device_class:'window',...attributes};f.draw();
+   assert(office.hidden&&kitchen.hidden);assert.match(count.textContent,/In 1 von 2 Zonen fehlen eindeutige Fenstermeldungen/);
+   assert(!coverage.children.some(n=>n.textContent==='Fenster offen gemeldet'));
+  }
+  contact.attributes={device_class:'window',restored:false,assumed_state:false};f.draw();
+  assert(!office.hidden&&kitchen.hidden);assert.equal(f.d.activeElement,input);
+  searchClick(reset);assert.equal(windows.attrs['aria-pressed'],'false');assert(!office.hidden&&!kitchen.hidden);
+  assert.equal(count.textContent,'2 von 2 Zonen · 15 von 15 Karten');
+  assert.equal(f.counts().wire,3);assert.equal(f.counts().watched,1);assert.equal(f.counts().reads,before.reads);
+  assert.equal(f.controls.length+f.originals.length,0);
+  f.revoke();searchClick(windows);assert(!windows.isConnected);assert.equal(f.content.children.length,0);f.dispose();
+ });
+ await t.test('Stock window filter explains missing sources or incomplete membership without claiming closure',async()=>{
+  for(const options of [{},{windows:true,complete:false}]){
+   const f=await groupedFixture(null,options),{windows,count,reset}=findStockTools(f);assert(windows);
+   const before=f.counts();searchClick(windows);
+   assert(f.zone('office').hidden&&f.zone('kitchen').hidden);
+   assert.match(count.textContent,/In 2 von 2 Zonen fehlen eindeutige Fenstermeldungen/);
+   assert.doesNotMatch(count.textContent,/geschlossen/i);searchClick(reset);
+   assert(!f.zone('office').hidden&&!f.zone('kitchen').hidden);assert.deepEqual(f.counts(),before);f.dispose();
+  }
+ });
+ for(const width of [320,1280])await t.test('Stock finder current grouped names, exact roster, presence and zero-hit focus at '+width,async()=>{
+  const selected=[],f=await groupedFixture(null,{onSelect:id=>selected.push(id),width});
+  const {input,type,count,reset,presence}=findStockTools(f),office=f.zone('office'),kitchen=f.zone('kitchen');
+  const light=f.card('office','light.fixture'),aux=f.card('office','sensor.aux'),before=f.counts();
+  type('  OfFícE   TÍSCH light.fixture  ');
+  assert.equal(count.textContent,'1 von 2 Zonen · 1 von 8 Karten');assert(!office.hidden&&kitchen.hidden);
+  assert(!light.parentNode.hidden&&aux.parentNode.hidden&&aux.parentNode.parentNode.parentNode.hidden);
+  assert.equal(f.card('office','light.fixture'),light);
+  type('sensor.hidden');assert.equal(count.textContent,'0 von 2 Zonen · 0 von 8 Karten');assert(office.hidden&&kitchen.hidden);
+  type('sensor.shared');assert.equal(count.textContent,'2 von 2 Zonen · 2 von 8 Karten');
+  searchClick(presence);assert(!kitchen.hidden&&office.hidden);assert.equal(presence.attrs['aria-pressed'],'true');
+  assert.deepEqual(f.counts(),before);kitchen.open=true;f.button(kitchen).focus();
+  f.f.input.states.find(s=>s.entity_id==='binary_sensor.kitchen').state='unknown';f.draw();
+  assert.equal(count.textContent,'0 von 2 Zonen · 0 von 8 Karten');assert.equal(f.d.activeElement,input);
+  searchClick(reset);assert.equal(input.value,'');assert.equal(presence.attrs['aria-pressed'],'false');
+  assert.equal(count.textContent,'2 von 2 Zonen · 8 von 8 Karten');assert(!office.hidden&&!kitchen.hidden&&!aux.parentNode.hidden);
+  assert.equal(f.d.activeElement,input);assert.deepEqual(selected,[]);assert.equal(f.controls.length+f.originals.length,0);
+  assert.equal(f.counts().wire,3);assert.equal(f.counts().watched,1);
+  f.revoke();const other=new Node(f.d,'button');f.outer.append(other);other.focus();searchClick(reset);
+  assert.equal(f.d.activeElement,other);assert(!input.isConnected);f.dispose();
+ });
+ await t.test('Stock finder exact zone transfer, same grouped Original opener and context, no read on search',async()=>{
+  const {mountDirectStockHabitusInventory:mount}=await lib,anchor='binary_sensor.office';
+  let choice=null;
+  const f=await groupedFixture(null,{homonyms:true,onSelect:id=>{choice=id;f.dispose();}});
+  const overview=findStockTools(f),query='office Tisch decke',zone=f.zone('office');
+  overview.type(query);zone.open=true;searchClick(f.button(zone));assert.equal(choice,anchor);
+  const again=selectedAnchor=>mount(f.host,{facade:f.facade,selectedAnchor,onSelect(){}});
+  const dispose=again(choice),content=f.host.children[1],finder=findStockTools({content});
+  assert.equal(finder.input.value,query);assert.equal(finder.count.textContent,'1 von 7 Karten · Geöffnete Karten bleiben sichtbar.');
+  const rows=f.members(content),card=rows.find(n=>f.memberId(n)==='light.fixture'),peer=rows.find(n=>f.memberId(n)==='light.east');
+  assert.equal(peer.parentNode.attrs['data-ps-stock-miss'],'true');assert.equal(f.controls.length+f.originals.length,0);
+  const before=f.counts();finder.type('decke');assert.equal(finder.count.textContent,'2 von 7 Karten · Geöffnete Karten bleiben sichtbar.');
+  finder.type(query);assert.deepEqual(f.counts(),before);
+  card.open=true;card.events.get('toggle')();const original=f.button(card);original.focus();await searchClick(original);
+  assert.equal(f.originals.length,1);assert.equal(f.originals[0].entity,'light.fixture');assert(f.originals[0].isCurrent());
+  f.draw();f.originals[0].onSettled();assert.equal(f.button(card),original);assert.equal(f.d.activeElement,original);
+  assert.equal(finder.input.value,query);assert.equal(f.counts().wire,3);
+  searchClick(finder.reset);assert.equal(f.d.activeElement,finder.input);assert.equal(finder.input.value,'');
+  assert.equal(finder.count.textContent,'7 von 7 Karten');assert.equal(f.controls.length,1);dispose();
+  const back=again(null);assert.equal(findStockTools({content:f.host.children[1]}).input.value,query);back();
+  const other=await groupedFixture(null,{onSelect(){}});assert.equal(findStockTools(other).input.value,'');other.dispose();
+ });
+ for(const mode of ['detached','reparented'])await t.test('Stock finder stale '+mode+' host cannot overwrite the same lease while the outer section stays active',async()=>{
+  const {mountDirectStockHabitusInventory:mount}=await lib,f=await groupedFixture(null);
+  const {input,type,reset,count}=findStockTools(f),prior=input.oninput,foreign=new Node(f.d,'section');
+  type('office');const before=f.counts(),caption=count.textContent;
+  f.outer.append(foreign);foreign.focus();f.host.remove();if(mode==='reparented')foreign.append(f.host);
+  assert(f.outer.isConnected);assert.equal(input.isConnected,mode==='reparented');
+  input.value='kitchen';prior();
+  f.outer.append(f.host);assert(input.isConnected);
+  searchClick(reset);input.value='kitchen';prior();assert.deepEqual(f.counts(),before);
+  const active=f.d.activeElement,previous=count.textContent;f.dispose();
+  const stop=mount(f.host,{facade:f.facade}),restored=findStockTools({content:f.host.children[1]});
+  assert.equal(restored.input.value,'office');assert.equal(previous,caption);assert.equal(active,foreign);
+  assert.equal(f.counts().wire,3);assert.equal(f.controls.length+f.originals.length,0);stop();
+ });
+ await t.test('Stock finder filters only zone entries, preserving House totals and scoped filter reset',async()=>{
+  const f=await groupedFixture(null,{house:true}),panel=f.content.children[0],before=panel.textContent;
+  assert.equal(panel.attrs['data-ps-stock-house-overview'],'true');
+  const tools=findStockTools(f),counts=f.counts();tools.type('office');searchClick(tools.presence);
+  assert(f.zone('office').hidden&&f.zone('kitchen').hidden);
+  assert.equal(panel.textContent,before);assert(!panel.hidden);assert.deepEqual(f.counts(),counts);
+  searchClick(tools.reset);assert(!f.zone('office').hidden&&!f.zone('kitchen').hidden);
+  assert.equal(f.d.activeElement,tools.input);assert.deepEqual(f.counts(),counts);f.dispose();
+ });
+ await t.test('Stock finder reflow never auto-opens a camera, explicit selection keeps its existing lifecycle',async()=>{
+  const f=await groupedFixture('binary_sensor.office',{cameras:true}),{type,reset}=findStockTools(f);
+  const card=f.card('office','camera.one');type('camera.one');f.cameraVisible(card);
+  assert.equal(f.cameraCalls.length,0);assert(!card.open);
+  searchClick(reset);f.cameraVisible(card);assert.equal(f.cameraCalls.length,0);
+  f.open('office','camera.one');assert.equal(f.cameraCalls.length,1);assert(f.cameraCalls[0].args.isCurrent());
+  assert.equal(f.counts().wire,3);f.dispose();assert.equal(f.cameraCalls[0].disposals,1);
+ });
+ await t.test('Stock finder follows current display names, never searches live values or transfers to another zone',async()=>{
+  const f=await groupedFixture(null,{onSelect:()=>f.dispose(),homonyms:true,peerName:'Straße'});
+  const {type,count}=findStockTools(f),zone=f.zone('office');
+  type('strasse');assert.equal(count.textContent,'1 von 2 Zonen · 1 von 9 Karten');
+  f.f.input.states.find(s=>s.entity_id==='light.east').attributes.friendly_name='Flur';f.draw();
+  assert(zone.hidden);type('37');assert(zone.hidden);type('flur');assert(!zone.hidden);
+  zone.open=true;searchClick(f.button(zone));
+  const {mountDirectStockHabitusInventory:mount}=await lib;
+  const stop=mount(f.host,{facade:f.facade,selectedAnchor:'binary_sensor.kitchen'});
+  assert(!f.host.children[1].children.some(n=>n.hidden));assert.equal(f.originals.length+f.controls.length,0);stop();
+ });
+ const miniFixture=async(selection='binary_sensor.office',{complete=true,miniPair=false,takeReturnPose=null,cameras=false,cameraShared=false,houseLeaseHook=null}={})=>{
   const mounts=[],opens=[],updates=[],disposals=[];let loads=0,resolveLoad;
   const module={mountDirectStockMini(node,options){
    const record={node,options};mounts.push(record);
@@ -543,7 +687,7 @@ function fixture({closed=false,callbacks=true,controlResult=null,pending=false}=
   }};
   const mini=Object.freeze({takeReturnPose,load(){loads++;return new Promise(resolve=>{resolveLoad=resolve;});},
    openFull(request,publication,isCurrent){assert.equal(isCurrent(),true);opens.push({request,publication});return true;}});
-  const f=await groupedFixture(selection,{mini,complete,miniPair});return {...f,mounts,opens,updates,disposals,loads:()=>loads,
+  const f=await groupedFixture(selection,{mini,complete,miniPair,cameras,cameraShared,houseLeaseHook});return {...f,mounts,opens,updates,disposals,loads:()=>loads,
    resolve:async()=>{resolveLoad?.(module);await new Promise(ok=>setImmediate(ok));}};
  };
  await t.test('Full return uses only the live Mini publication and is inert after retirement',async()=>{
@@ -599,6 +743,39 @@ function fixture({closed=false,callbacks=true,controlResult=null,pending=false}=
   assert.equal(f.button(card),original);assert(!original.disabled);assert.equal(f.originals.length,0);assert.equal(f.opens.length,0);
   assert.equal(f.counts().wire,before.wire);assert.equal(f.counts().watched,1);
   f.revoke();assert(!focus(a,id,live));f.dispose();
+ });
+ for(const width of [320,1280])await t.test('Mini camera opens only its existing Zone card; existing visible still lifecycle at '+width,async()=>{
+  const a='binary_sensor.office',f=await miniFixture(a,{miniPair:true,cameras:true,cameraShared:true});f.d.defaultView.innerWidth=width;await f.resolve();
+  const focus=f.mounts[0].options.onFocusDevices,card=f.card('office','camera.one'),shared=f.card('office','camera.shared'),peer=f.card('office','camera.two'),before=f.counts(),current=()=>true;
+  assert(card&&shared&&peer);assert(!focus('binary_sensor.kitchen','camera.one',current));assert(!focus(a,'camera.kitchen',current));
+  assert(!focus(a,'camera.shared',current));assert(!focus(a,'camera.one'));assert(!focus(a,'camera.one',()=>false));
+  card.hidden=true;assert(!focus(a,'camera.one',current));card.hidden=false;
+  assert(!card.open&&!peer.open&&!shared.open);assert.equal(focus(a,'camera.one',current),true);
+  assert(card.open&&!peer.open&&!shared.open);assert.equal(f.d.activeElement,card.children[0]);
+  assert.equal(f.cameraCalls.length+f.controls.length+f.originals.length,0);
+  card.events.get('toggle')?.();assert.equal(f.cameraCalls.length,0);f.cameraVisible(card);
+  assert.equal(f.cameraCalls.length,1);const c=f.cameraCalls[0];assert.equal(c.args.entity,'camera.one');assert(c.args.isCurrent());
+  const original=f.button(card);assert(original);await original.onclick({isTrusted:true,currentTarget:original});
+  assert.equal(f.originals.length,1);assert.equal(f.originals[0].entity,'camera.one');f.originals[0].onSettled();
+  card.open=false;card.events.get('toggle')?.();assert.equal(c.disposals,1);assert.equal(c.args.isCurrent(),false);
+  assert.equal(f.controls.length,0);assert.equal(f.counts().wire,before.wire);assert.equal(f.counts().watched,before.watched);
+  const old=peer.parentNode,foreign=new Node(f.d,'section');f.outer.append(foreign);foreign.append(peer);
+  assert.equal(focus(a,'camera.two',current),false);old.append(peer);assert.equal(focus(a,'camera.two',current),false);assert.equal(f.cameraCalls.length,1);f.dispose();
+ });
+ for(const width of [320,1280])for(const mode of ['callback-move','callback-aba','lease-move','lease-aba'])
+ await t.test('Mini camera title displacement retires the exact navigation at '+width+' '+mode,async()=>{
+  let leaseHook=null;
+  const a='binary_sensor.office',f=await miniFixture(a,{miniPair:true,cameras:true,houseLeaseHook:()=>leaseHook?.()});
+  f.d.defaultView.innerWidth=width;await f.resolve();
+  const focus=f.mounts[0].options.onFocusDevices,card=f.card('office','camera.one'),title=card.children[0],foreign=new Node(f.d,'section');
+  f.outer.append(foreign);foreign.focus();
+  const move=()=>{leaseHook=null;foreign.append(title);if(mode.endsWith('aba'))card.append(title);return true;};
+  if(mode.startsWith('lease'))leaseHook=move;
+  assert.equal(focus(a,'camera.one',mode.startsWith('callback')?move:()=>true),false);
+  assert(!card.open&&f.d.activeElement===foreign);assert.equal(f.cameraCalls.length+f.controls.length+f.originals.length,0);
+  if(title.parentNode!==card)card.append(title);
+  assert.equal(focus(a,'camera.one',()=>true),false);assert(!card.open&&f.d.activeElement===foreign);
+  assert.equal(f.counts().wire,3);assert.equal(f.counts().watched,1);f.dispose();
  });
  await t.test('Passive overview and incomplete roster never load or mount a hidden Mini',async()=>{
   for(const [selection,complete] of [[null,true],['binary_sensor.office',false],['binary_sensor.foreign',true]]){

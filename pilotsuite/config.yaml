@@ -9,7 +9,7 @@ startup: application
 boot: manual
 init: false
 stage: experimental
-homeassistant: 2026.4.0
+homeassistant: 2026.12.3
 homeassistant_api: true
 hassio_api: false
 auth_api: false

@@ -268,11 +268,12 @@ function learningPoint(row,source,fullOnly=false){
  const changedValue=Object.hasOwn(row,change)?learningOwn(row,change):short?updatedValue:null;
  const changed=learningMicros(changedValue,short),changedWire=learningWire(changedValue,short);
  const value=learningOwn(row,short?'s':'state'),attrs=learningOwn(row,short?'a':'attributes');
- const valid=changed!==null&&changed<=at&&(changed!==at||learningSameWire(wire,changedWire,at))&&['on','off'].includes(value)&&learningRecord(attrs,128)&&
+ const clockValid=changed!==null&&changed<=at&&(changed!==at||learningSameWire(wire,changedWire,at));
+ const valid=clockValid&&['on','off'].includes(value)&&learningRecord(attrs,128)&&
   learningOwn(attrs,'device_class')===source.deviceClass&&
   ['restored','assumed_state'].every(key=>!(key in attrs)||learningOwn(attrs,key)===false)&&
   ['entity_id','entity_ids','group','is_group','group_members'].every(key=>!(key in attrs));
- return {at,wire,changedWire,point:valid?{state:value,changed}:null};
+ return {at,wire,changedWire,clockValid,point:valid?{state:value,changed}:null};
 }
 function learningScopeMap(raw,selected){
  return learningRecord(raw,SELECTED_LEARNING_MAX_SOURCES)&&Reflect.ownKeys(raw).every(id=>selected.ids.has(id));
@@ -571,5 +572,71 @@ export function projectSelectedStockZoneTimeline(raw,scope,start,end){
   if(!result||result.actions.length)return null;
   return Object.freeze({...result,timeline:Object.freeze(result.timeline.map(Object.freeze)),actions:Object.freeze([]),
    gaps:result.gaps+missingStart,historicalIdentity:'not-established',fullCoverage:false});
+ }catch{return null;}
+}
+
+// Pure direct App afterrun comparison prerequisite. The future caller must
+// separately bind a deliberate read to one exact owning actor, chosen rule,
+// current helper/grid and selected anchor before/after the Recorder call.
+// This function admits only that anchor's supplied two-hour response, not a
+// timer trace, loaded-rule proof, current access grant or household action.
+export function projectSelectedStockAfterrunGaps(raw,scope,start,end,basis,candidate){
+ try{
+  if(!Object.isFrozen(scope)||!learningRecord(scope,2,['anchor','anchorClass'])||Reflect.ownKeys(scope).length!==2||
+     !Object.isFrozen(basis)||!learningRecord(basis,4,['helper','minutes','grid','reported'])||Reflect.ownKeys(basis).length!==4)return null;
+  const anchor=learningOwn(scope,'anchor'),anchorClass=learningOwn(scope,'anchorClass'),
+   helper=learningOwn(basis,'helper'),minutes=learningOwn(basis,'minutes'),rawGrid=learningOwn(basis,'grid'),
+   reported=learningOwn(basis,'reported'),from=learningCapture(start),to=learningCapture(end);
+  if(typeof anchor!=='string'||!ANCHOR.test(anchor)||!['occupancy','presence'].includes(anchorClass)||
+     typeof helper!=='string'||!/^input_number\.[a-z0-9_]{1,128}$/.test(helper)||
+     from===null||to===null||end-start!==WINDOW_MS||typeof reported!=='string'||
+     !Object.isFrozen(rawGrid)||!learningArray(rawGrid,3)||rawGrid.length!==3||!learningRecord(raw,1,[anchor]))return null;
+  const grid=Array.from({length:3},(_,i)=>learningOwn(rawGrid,String(i)));
+  if(!grid.every(n=>Number.isSafeInteger(n)&&n>=0&&n<=999999))return null;
+  const reportTime=learningMicros(reported),[low,high,step]=grid;
+  if(reportTime===null||reportTime>to||high<=low||step<=0||step>high-low)return null;
+  const eligible=n=>Number.isSafeInteger(n)&&n>=Math.max(5,low)&&n<=Math.min(30,high)&&(n-low)%step===0;
+  if(!eligible(minutes)||!eligible(candidate))return null;
+  // Reuse the stock Recorder's strict timestamp and row parser. Only the
+  // selected Series may be supplied. Full rows must identify that entity;
+  // stock compressed rows can omit the ID because of the closed Series.
+  const series=Object.hasOwn(raw,anchor)?learningOwn(raw,anchor):[];
+  if(!learningArray(series,MAX_ROWS))return null;
+  const points=[];let last=null;
+  for(let i=0;i<series.length;i++){
+   const row=learningOwn(series,String(i)),sample=learningPoint(row,{id:anchor,deviceClass:anchorClass},Object.hasOwn(row??{},'state'));
+   if(!sample.clockValid||!learningOrdered(sample,last,from,to))return null;
+   last=sample;
+   const edge=points.at(-1);
+   if(edge?.at===sample.at){if(!learningEqual(edge,sample))edge.point=null;}
+   else points.push(sample);
+  }
+  // Match the native observed-only fold, not timer replay. A prior on→off
+  // change inside the window and a later off→on change are both required.
+  // Same-state updates with a changed clock and conflicting/unknown samples
+  // break continuity, and no open or cross-boundary interval is counted.
+  let prior=null,left=null,gaps=0,seeded=false;const durations=[];
+  for(const row of points){
+   if(row.at<=from){prior=row.point?row:null;left=null;seeded=!!prior;continue;}
+   if(row.at>=to)break;
+   if(!row.point){gaps++;prior=null;left=null;continue;}
+   if(prior&&!learningContinuous(prior,row)){gaps++;prior=row;left=null;continue;}
+   if(prior?.point.state===row.point.state){prior=row;continue;}
+   if(row.point.state==='off')left=prior?.point.state==='on'?row.point.changed:null;
+   else if(prior?.point.state==='off'&&left!==null){
+    const duration=row.point.changed-left;
+    if(duration>0)durations.push(duration);else gaps++;
+    left=null;
+   }
+   prior=row;
+  }
+  const variant=n=>({minutes:n,eligible:eligible(n),covered:eligible(n)&&durations.length?
+    durations.reduce((count,micros)=>count+Number(micros<=n*60000000),0):null});
+  // Existing observed-gap UI schema; explicitly no historical or loaded
+  // identity/complete coverage. No raw history, entity ID or effect score.
+  return Object.freeze({schema:'pilotsuite/afterrun-observed-gaps/1',source:'ha_recorder',
+   start:new Date(start).toISOString(),end:new Date(end).toISOString(),observed:durations.length,gaps,initial_sample:seeded,
+   baseline:minutes,grid:Object.freeze([...grid]),variants:Object.freeze([-2,-1,0,1,2].map(offset=>Object.freeze({offset,...variant(minutes+offset)}))),
+   selected:Object.freeze(variant(candidate)),historicalIdentity:'not-established',fullCoverage:false,loadedRule:'not-established'});
  }catch{return null;}
 }

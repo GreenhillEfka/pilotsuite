@@ -20,7 +20,7 @@ const observationMode=observationModes.find(mode=>process.argv.includes(mode))??
 if(process.argv.slice(2).some(arg=>arg.startsWith('--zone-observation'))&&!observationMode)throw Error('Invalid selected observation fixture mode');
 const observationAssetPath='assets/legacy-zone-history.js',observationAssetPin={bytes:26373,sha256:'7d5b9256c1670fbd72c36b007a4a1c6b69c10fa4c8e64632e976884cda95b6b2'};
 // Explicit opt-in current pin; preserve the historical selection above.
-const currentObservationAssetPin=Object.freeze({bytes:34255,sha256:'76bac599d20f1cd4ee4ca424facd6aaf510900a7a99d5de1e5ed897e3fd983e9'});
+const currentObservationAssetPin=Object.freeze({bytes:38793,sha256:'a8cbb924e765d53f21e6bc9efdfabe152f138db387c4b1f83212140f80aacb8e'});
 const observationExpectedPin=currentMiniStock?currentObservationAssetPin:observationAssetPin;
 const observationHash=raw=>require('node:crypto').createHash('sha256').update(raw).digest('hex');
 const observationRelevant='binary_sensor.direct_fixture_observation_motion',observationIgnored='binary_sensor.direct_fixture_observation_ignored';
@@ -290,7 +290,7 @@ const zoneBCrosslinks=process.argv.includes('--zone-b-crosslinks');
 const zoneBOriginalRepeat=process.argv.includes('--zone-b-original-repeat');
 const zoneBJourney=process.argv.includes('--zone-b-journey')||zoneBCrosslinks||zoneBOriginalRepeat;
 const journeyModalCount=zoneBOriginalRepeat?2:1,journeyProofs=1+journeyModalCount;
-const journeyAssetPins=new Map(Object.entries({"assets/stock-brain.js":{"bytes":164664,"sha256":"bb3660b9e548671edfd9ea530235f3584c1fb13d6a0a59b4c0c7826f1af50419"},"assets/app-panel/brain-scene-v5.js":{"bytes":99479,"sha256":"54eaec470296ebfd1946ec142cb3f6ef8e70c46d2db3c903a361d4ad983e8043"},"assets/stock-brain-motion.js":{"bytes":17677,"sha256":"8e0c81a3958ee30a42c5e10139625a71a32f990dfb51eb2d5ddd07ebac696a3d"},"assets/stock-scene-preview.js":{"bytes":59805,"sha256":"be452026236a6fab42425fe65a0705cd08b63870edaca411794177b071a1ccd5"},"assets/app-panel/brain-v7.js":{"bytes":507988,"sha256":"753a4579f3800188a719b85d73a31bde641b4717a68ff442c2b57889b1663ded"},"assets/app-panel/zone-v27.js":{"bytes":1329791,"sha256":"307aa183d2d02a449aa90294cc990c487741c342ec42a91d2c655405a72f8d8c"},"assets/app-panel/brain-anatomy-preferences-v1.js":{"bytes":6189,"sha256":"46cc5e2ec36006baa809d0e3ccb822d56d26468cde6f6e19dced8422012bf17a"},"assets/app-panel/brain-anatomy-slots-v1.js":{"bytes":3663,"sha256":"69ee0db199a50588bb38fbb0202d6939a5336ee4df85035a669159f78554f4e7"},"assets/app-panel/brain-anatomy-renderer-v1.js":{"bytes":55795,"sha256":"434a068b9c88786e21648399bf1cc85d82bc7522c1c997ebedd9fbeb905538fc"},"assets/app-panel/brain-anatomy-paint-v1.js":{"bytes":2521,"sha256":"ea0ae9238a98b01c0ff1b98c65a7bb6cdca453d021344731d30e457afbee791e"}}));
+const journeyAssetPins=new Map(Object.entries({"assets/stock-brain.js":{"bytes":169696,"sha256":"6671d7b471c6209958cb33aa9e4e09be1db901d8c306dd2388e049665bc072ee"},"assets/app-panel/brain-scene-v5.js":{"bytes":99479,"sha256":"54eaec470296ebfd1946ec142cb3f6ef8e70c46d2db3c903a361d4ad983e8043"},"assets/stock-brain-motion.js":{"bytes":17677,"sha256":"8e0c81a3958ee30a42c5e10139625a71a32f990dfb51eb2d5ddd07ebac696a3d"},"assets/stock-scene-preview.js":{"bytes":66084,"sha256":"4a285b5c592cae10eec730eb84799d2755a107da059e57afd0398bd6f0ec776a"},"assets/app-panel/brain-v7.js":{"bytes":508816,"sha256":"87c2cc23f71003878101fcb17d945517e35faf5b2ecbbdb7929d3c1c12647704"},"assets/app-panel/zone-v27.js":{"bytes":1329791,"sha256":"a0a41860b704a4d4c0023cbd447686b1a3fafdd89f738d7060b8609a9e01f493"},"assets/app-panel/brain-anatomy-preferences-v1.js":{"bytes":6189,"sha256":"46cc5e2ec36006baa809d0e3ccb822d56d26468cde6f6e19dced8422012bf17a"},"assets/app-panel/brain-anatomy-slots-v1.js":{"bytes":3663,"sha256":"69ee0db199a50588bb38fbb0202d6939a5336ee4df85035a669159f78554f4e7"},"assets/app-panel/brain-anatomy-renderer-v1.js":{"bytes":55795,"sha256":"434a068b9c88786e21648399bf1cc85d82bc7522c1c997ebedd9fbeb905538fc"},"assets/app-panel/brain-anatomy-paint-v1.js":{"bytes":2521,"sha256":"ea0ae9238a98b01c0ff1b98c65a7bb6cdca453d021344731d30e457afbee791e"}}));
 const journeyMetadataPin=Object.freeze({"bytes":2692,"sha256":"ceedc98fc666f9a9ea5bb1aa06cb33e4d25ab83fdf8e68f3e071806c0a07cd96"});
 // Exact two-root Core fixture. Bind geometry only to the same already ACKed
 // stock Registry, not a zone name, generated ordering, or a second read.
@@ -363,7 +363,7 @@ function journeyR48Audit(plan,counts,miniPhases=[]){
 // Exact public-equivalent base 11ed89b1293d1e90eec151e3898f4d009a8ad3f4
 // with reviewed Brain startup correction; package generation must independently
 // match these fixed bytes, never a dynamic source repin.
-const currentMiniPinSource=Object.freeze({"workspace.js":{"bytes":822097,"sha256":"09aa009cbdc4cc9e892f9011039198c6702b2db3fc7295eb8b56094b132bbbcf"},"stock-habitus-inventory.js":{"bytes":115063,"sha256":"89541615eddaba39e08c18195463a05e813ef6e6268a1c92e05d5aa45cc7e05f"},"stock-brain.js":{"bytes":164664,"sha256":"bb3660b9e548671edfd9ea530235f3584c1fb13d6a0a59b4c0c7826f1af50419"},"app-panel/brain-scene-v5.js":{"bytes":99479,"sha256":"54eaec470296ebfd1946ec142cb3f6ef8e70c46d2db3c903a361d4ad983e8043"},"stock-brain-motion.js":{"bytes":17677,"sha256":"8e0c81a3958ee30a42c5e10139625a71a32f990dfb51eb2d5ddd07ebac696a3d"},"stock-scene-preview.js":{"bytes":59805,"sha256":"be452026236a6fab42425fe65a0705cd08b63870edaca411794177b071a1ccd5"},"app-panel/brain-v7.js":{"bytes":507988,"sha256":"753a4579f3800188a719b85d73a31bde641b4717a68ff442c2b57889b1663ded"},"app-panel/brain-anatomy-preferences-v1.js":{"bytes":6189,"sha256":"46cc5e2ec36006baa809d0e3ccb822d56d26468cde6f6e19dced8422012bf17a"},"app-panel/brain-anatomy-slots-v1.js":{"bytes":3663,"sha256":"69ee0db199a50588bb38fbb0202d6939a5336ee4df85035a669159f78554f4e7"},"app-panel/brain-anatomy-renderer-v1.js":{"bytes":55795,"sha256":"434a068b9c88786e21648399bf1cc85d82bc7522c1c997ebedd9fbeb905538fc"},"app-panel/brain-anatomy-paint-v1.js":{"bytes":2521,"sha256":"ea0ae9238a98b01c0ff1b98c65a7bb6cdca453d021344731d30e457afbee791e"},"app-panel/brain-anatomy-segments-v1.json":{"bytes":2692,"sha256":"ceedc98fc666f9a9ea5bb1aa06cb33e4d25ab83fdf8e68f3e071806c0a07cd96"},"app-panel/brain-volume-r48-v1-manifest.json":{"bytes":9737,"sha256":"e0e3b8991b80c711c8542e8c59aac8bdb49e0fbce0cbcd9fb29487fea0092a20"},"app-panel/zone-v27.js":{"bytes":1329791,"sha256":"307aa183d2d02a449aa90294cc990c487741c342ec42a91d2c655405a72f8d8c"},"stock-brain-rule-projection.js":{"bytes":25676,"sha256":"7cfecf6cb9b288870ef6f3bcc724c7db631a2b15e34a867bb84f8839ebece73b"},"stock-brain-trace-projection.js":{"bytes":46114,"sha256":"ad0935e9894b44b997cdaa6a26b4fe903a11105c7da9cad0e81199341d4c8c5b"}});
+const currentMiniPinSource=Object.freeze({"workspace.js":{"bytes":854771,"sha256":"f312d635b7ab5f7036f3571589b9f76abee14aedf2d60129632ef1d8ec3cfab4"},"stock-habitus-inventory.js":{"bytes":140025,"sha256":"f60ba7a3715b8f8bcb0dc06e850f3f53be8b74c27a8e30c71b1d1627ad66cfbe"},"stock-brain.js":{"bytes":169696,"sha256":"6671d7b471c6209958cb33aa9e4e09be1db901d8c306dd2388e049665bc072ee"},"app-panel/brain-scene-v5.js":{"bytes":99479,"sha256":"54eaec470296ebfd1946ec142cb3f6ef8e70c46d2db3c903a361d4ad983e8043"},"stock-brain-motion.js":{"bytes":17677,"sha256":"8e0c81a3958ee30a42c5e10139625a71a32f990dfb51eb2d5ddd07ebac696a3d"},"stock-scene-preview.js":{"bytes":66084,"sha256":"4a285b5c592cae10eec730eb84799d2755a107da059e57afd0398bd6f0ec776a"},"app-panel/brain-v7.js":{"bytes":508816,"sha256":"87c2cc23f71003878101fcb17d945517e35faf5b2ecbbdb7929d3c1c12647704"},"app-panel/brain-anatomy-preferences-v1.js":{"bytes":6189,"sha256":"46cc5e2ec36006baa809d0e3ccb822d56d26468cde6f6e19dced8422012bf17a"},"app-panel/brain-anatomy-slots-v1.js":{"bytes":3663,"sha256":"69ee0db199a50588bb38fbb0202d6939a5336ee4df85035a669159f78554f4e7"},"app-panel/brain-anatomy-renderer-v1.js":{"bytes":55795,"sha256":"434a068b9c88786e21648399bf1cc85d82bc7522c1c997ebedd9fbeb905538fc"},"app-panel/brain-anatomy-paint-v1.js":{"bytes":2521,"sha256":"ea0ae9238a98b01c0ff1b98c65a7bb6cdca453d021344731d30e457afbee791e"},"app-panel/brain-anatomy-segments-v1.json":{"bytes":2692,"sha256":"ceedc98fc666f9a9ea5bb1aa06cb33e4d25ab83fdf8e68f3e071806c0a07cd96"},"app-panel/brain-volume-r48-v1-manifest.json":{"bytes":9737,"sha256":"e0e3b8991b80c711c8542e8c59aac8bdb49e0fbce0cbcd9fb29487fea0092a20"},"app-panel/zone-v27.js":{"bytes":1329791,"sha256":"a0a41860b704a4d4c0023cbd447686b1a3fafdd89f738d7060b8609a9e01f493"},"stock-brain-rule-projection.js":{"bytes":27329,"sha256":"6315a958047db3676a41e9907f0a51f457a1cde58cd6e586265da54473a2dbb1"},"stock-brain-trace-projection.js":{"bytes":46114,"sha256":"ad0935e9894b44b997cdaa6a26b4fe903a11105c7da9cad0e81199341d4c8c5b"}});
 const currentMiniModules=new Map(["stock-brain.js","app-panel/brain-scene-v5.js","stock-brain-motion.js","stock-scene-preview.js","app-panel/brain-v7.js","app-panel/brain-anatomy-preferences-v1.js","app-panel/brain-anatomy-slots-v1.js","app-panel/brain-anatomy-renderer-v1.js","app-panel/brain-anatomy-paint-v1.js"].map(name=>['assets/'+name,currentMiniPinSource[name]]));
 const currentMiniMeta='assets/app-panel/brain-anatomy-segments-v1.json';
 const currentMiniGeometry=new Map(Object.entries({"brain-volume-r48-v1-overview.vertices.bin":{"sha256":"96972d4fd20bcdc8d17267868c5c3e34b00ba9d588d42e866087de454a20b374","bytes":819624},"brain-volume-r48-v1-overview.indices.bin":{"sha256":"b8f93075fa47644f3845294d6872e364280c1279b139d504b7d481c1c431dfff","bytes":409860},"brain-volume-r48-v1-overview.ranges.json":{"sha256":"6c1b6574e9f0c171de78bbf4a1766c0330b97d26cdc094dbb5b66697e662e3eb","bytes":914}}).map(([name,pin])=>['assets/app-panel/'+name,pin]));
@@ -553,8 +553,8 @@ function houseSharedMode(args){
  return Array.isArray(args)&&args.length===2&&args[0]==='--main-app'&&args[1]==='--house-shared-switches';
 }
 const houseSharedPinSource=Object.freeze({
- 'workspace.js':{bytes:822097,sha256:'09aa009cbdc4cc9e892f9011039198c6702b2db3fc7295eb8b56094b132bbbcf'},
- 'stock-habitus-inventory.js':{bytes:115063,sha256:'89541615eddaba39e08c18195463a05e813ef6e6268a1c92e05d5aa45cc7e05f'},
+ 'workspace.js':{bytes:854771,sha256:'f312d635b7ab5f7036f3571589b9f76abee14aedf2d60129632ef1d8ec3cfab4'},
+ 'stock-habitus-inventory.js':{bytes:140025,sha256:'f60ba7a3715b8f8bcb0dc06e850f3f53be8b74c27a8e30c71b1d1627ad66cfbe'},
  'native-habitus-layout.js':{bytes:4922,sha256:'31b0bcead743d82d3524bc936fd175fce4c6835324cc94bb335e8e26c0e559a9'}
 });
 function houseSharedReceipt(data){
@@ -745,6 +745,19 @@ async function probeOwnerlessDirectApp(browser,{origin,appURL,ingress,actor,curr
   }finally{await negative.close();}
  }
  return receipts;
+}
+// Only the already acknowledged target's own reported description row
+// may settle after the existing one-second inventory delivery. No sleep,
+// no new read and no stale value borrowed from another description term.
+async function waitCurrentClimateReportedTarget(readings,expected){
+ assert(Number.isFinite(expected));
+ const term=readings.locator(':scope > dt').filter({hasText:/^Solltemperatur$/});
+ assert.equal(await term.count(),1);assert(await term.isVisible());
+ const pair=term.locator('xpath=following-sibling::*[1][self::dd]'),text=String(expected)+' °C';
+ const reported=pair.filter({hasText:new RegExp('^'+String(expected).replace('.','\\.')+' °C$')});
+ await reported.waitFor({state:'visible',timeout:2500});
+ assert.equal(await term.count(),1);assert(await term.isVisible());assert.equal(await pair.count(),1);
+ assert.equal(await pair.innerText(),text);assert(await reported.isVisible());
 }
 async function bounded(work,ms=10000){
  let timer;try{return await Promise.race([work,new Promise((_,fail)=>{timer=setTimeout(()=>fail(Error('Close deadline')),ms);})]);}
@@ -3489,13 +3502,20 @@ function emitFailure(stage,error,phase){
     const original=row.getByRole('button',{name:'Original in Home Assistant öffnen: '+climateProof.name,exact:true});
     const target=expected=>row.locator('.ps-direct-media-controls').getByText('Soll '+String(expected).replace('.',',')+' °C',{exact:true});
     const labels=async expected=>{
-     await target(expected).waitFor();assert.equal(await target(expected).count(),1);
-     assert.equal(await plus.count(),1);assert.equal(await minus.count(),1);assert.equal(await original.count(),1);
-     const readings=row.locator(':scope > dl');assert(await readings.getByText('Isttemperatur',{exact:true}).isVisible());
-     assert(await readings.getByText('19.5 °C',{exact:true}).isVisible());
-     assert(await readings.getByText('Solltemperatur',{exact:true}).isVisible());
-     assert(await readings.getByText(String(expected)+' °C',{exact:true}).isVisible());
-     assert(await row.getByText('Aktuell gemeldet: Modus: Heizen',{exact:true}).isVisible());
+     const heldCard=await row.elementHandle();assert(heldCard);
+     try{
+      await target(expected).waitFor();assert.equal(await target(expected).count(),1);
+      assert.equal(await plus.count(),1);assert.equal(await minus.count(),1);assert.equal(await original.count(),1);
+      const readings=row.locator(':scope > dl');assert(await readings.getByText('Isttemperatur',{exact:true}).isVisible());
+      assert(await readings.getByText('19.5 °C',{exact:true}).isVisible());
+      assert(await readings.getByText('Solltemperatur',{exact:true}).isVisible());
+      await waitCurrentClimateReportedTarget(readings,expected);
+      assert(await row.evaluate((el,{prior,id,anchor})=>el===prior&&el.isConnected&&el.ownerDocument===document&&el.open===true&&
+       el.querySelector(':scope > code')?.textContent===id&&location.hash==='#ps-native-zones'&&history.state?.psNativeZone?.anchor===anchor,
+       {prior:heldCard,id:climateProof.entity,anchor:data.anchor}));
+      assert(await physical(appFrame)&&proofReady()&&await target(expected).isVisible());
+      assert(await row.getByText('Aktuell gemeldet: Modus: Heizen',{exact:true}).isVisible());
+     }finally{await heldCard.dispose();}
     };
     await plus.waitFor();await labels(21);assert(await plus.isEnabled()&&await minus.isEnabled());await check();await checkSummary();
     const release=async()=>{

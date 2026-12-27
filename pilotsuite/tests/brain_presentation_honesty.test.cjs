@@ -297,6 +297,21 @@ test('direct Main Brain primary stage clips overflow without becoming an interna
  assert.match(panel,/\.brain-quick-history\[data-pinned\]\{[^}]*overflow:auto/);
 });
 
+// The selected owner now retains the exact trace-status element/Text proof.
+// This inert painter fixture supplies its physical edges; the actual current
+// capture/scrub/write helpers are extracted below, never replaced by a stub.
+function painterTraceStatus(doc){
+ const root={},pane={},ruleReadout={parentNode:pane,hidden:false,replaceChildren(){}},panel={parentNode:ruleReadout};
+ const children=[];
+ const status={ownerDocument:doc,parentNode:panel,isConnected:true,getRootNode:()=>root,get childNodes(){return children;},
+  get textContent(){return children.map(row=>row.textContent).join('');},set textContent(text){
+   for(const child of children.slice())child.remove();
+   if(text)children.push({nodeType:3,textContent:text,remove(){const i=children.indexOf(this);if(i>=0)children.splice(i,1);}});
+  }};
+ status.textContent='Aktuelle ausgewählte Regelspur';
+ return {root,pane,ruleReadout,panel,status,prior:children[0]};
+}
+
 const currentEffectPairs=Object.freeze([
  ['binary_sensor.motion_a','automation.room_rule'],['automation.room_rule','branch:action/1'],['branch:action/1','timer.room_a'],
  ['automation.room_rule','branch:action/2'],['branch:action/2','light.room_a']
@@ -371,24 +386,24 @@ for(const [surface,sceneFile] of [
   const Scene=new Function('svgObject',cut(scene,'const BRAIN_CAMERA_HOME','const svgObject')+
    cut(scene,'function brainTraceDirection(','// Spread profile anchors')+cut(scene,'function brainEdgePairs(','class BrainScene')+
    'return class {'+cut(scene,'  currentStockEffectPairs(){','  setManualEdges(')+cut(scene,'  draw() {','  frameScope(manual=false)')+'};')(el);
-  const lifecycle=cut(stock,'  function clearEffect(ticket){','  function ruleLevelChanged(');
-  const owner=new Function('env','let {ruleTicket,selected,rendererView,brain,doc,owns,ruleReadout,queueMicrotask,clearTimeout,fresh,zoneIn,selectedSensors,renderStates,current}=env;'+lifecycle+
-   'return {read:currentStockEffect,clear:clearEffect,retire:retireRule,active:()=>ruleTicket};');
+  const lifecycle=cut(stock,'  const traceStatusChildren=','  function ruleBasis(ticket){')+cut(stock,'  function clearEffect(ticket){','  function ruleLevelChanged(');
+  const owner=new Function('env','let {ruleTicket,selected,rendererView,brain,doc,owns,ruleReadout,queueMicrotask,clearTimeout,fresh,zoneIn,selectedSensors,renderStates,current,pane,root}=env;'+lifecycle+
+   'captureTraceStatus(ruleTicket);return {read:currentStockEffect,clear:clearEffect,retire:retireRule,active:()=>ruleTicket};');
   for(const [w,h] of [[320,480],[1280,612]])for(const [mode,trigger] of [['owner',1],['owner',2],['effect',1],['effect',2],['external',0]]){
    const keys=[...new Set(links.flat())],points=[[-1,0,0],[0,0,0],[.45,.75,0],[1.2,.75,0],[.45,-.75,0],[1.2,-.75,0],[-.65,.85,0],[-.65,-.85,0]];
    const nodes=keys.map((key,i)=>{const button=el();button.dataset={brainKey:key};return {button,world:points[i],radius:.05,element:el(),circle:el(),edge:el()};});
    const view=el(),stage=el();view.dataset={brainLevel:'rule'};view.isConnected=stage.isConnected=true;stage.parentNode=view;
    stage.getBoundingClientRect=()=>({width:w,height:h});stage.getRootNode=()=>({activeElement:null});
-   const s=new Scene(),selection={anchor:'binary_sensor.room_a'},ticket={selection,entity:'automation.room_rule',phase:'shown',retired:false,
-    trace:{rendererHistorical:{}},traceStatus:{},traceTimer:1};
+   const doc={hidden:false},physical=painterTraceStatus(doc),s=new Scene(),selection={anchor:'binary_sensor.room_a'},ticket={selection,entity:'automation.room_rule',phase:'shown',retired:false,
+    panel:physical.panel,trace:{rendererHistorical:{}},traceStatus:physical.status,traceTimer:1};
    let reads=0,nested=0,removed=0,cleared=0,restored=0,eligible=true;
-   const pending=[],ruleReadout={hidden:false,replaceChildren(){}};
+   const pending=[],ruleReadout=physical.ruleReadout;
    ticket.effectStatus={remove(){removed++;}};
    ticket.effect={currentPairs(){reads++;if(reads===trigger){
     eligible=false;if(mode==='owner')api.retire(true);
    }return eligible?currentEffectPairs:null;}};
    const brain={refreshCurrentStockEffect(){nested++;s.setSemanticGraph(links,proof);},showZone(){restored++;},clearRun(){restored++;},updateSensors(){restored++;}};
-   const api=owner({ruleTicket:ticket,selected:selection,rendererView:view,brain,doc:{hidden:false},owns:()=>true,ruleReadout,
+   const api=owner({ruleTicket:ticket,selected:selection,rendererView:view,brain,doc,owns:()=>true,ruleReadout,pane:physical.pane,root:physical.root,
     queueMicrotask:fn=>pending.push(fn),clearTimeout:()=>{cleared++;},current:()=>true,
     fresh:()=>({}),zoneIn:()=>({id:selection.anchor}),selectedSensors:()=>[],renderStates:()=>({})});
    const proof={pairs:historical,configuration:association,currentStockEffect:()=>api.read(selection.anchor,ticket.entity)};
@@ -411,21 +426,25 @@ for(const [surface,sceneFile] of [
    eligible=true;s.draw();assert.equal(edges().filter(p=>p.attrs.class==='brain-current-effect-path').length,0,'same effect remains spent');
    if(mode==='owner'){
     assert.equal(api.active(),null);assert.equal(ticket.retired,true);assert.equal(cleared,1);assert.equal(pending.length,1);assert.equal(ruleReadout.hidden,true);
+    assert.equal(physical.prior.textContent,'');assert.equal(physical.status.textContent,'Regelspur nicht mehr aktuell.');
     pending.shift()();assert.equal(restored,3,'existing exact same zone neutral restoration after synchronous painter');
    }else{
     assert.equal(api.active(),ticket);assert.equal(ticket.retired,false);assert.equal(cleared,0);assert.equal(pending.length,0);
     assert(ticket.trace.rendererHistorical,'historical trace remains independent');
+    assert.equal(physical.status.textContent,'Aktuelle ausgewählte Regelspur');assert.equal(physical.status.childNodes[0],physical.prior);
    }
   }
  });
 }
 
 for(const [surface,panelFile] of [['Native',native+'native_brain.js'],['App',app+'brain-v7.js']]){
- test(surface+' overview observed activity cue is finite CSS only, physical/current, no causal or occupancy animation',()=>{
+ test(surface+' overview observed activity cue is finite even without a CSS event, physical/current, no causal or occupancy animation',()=>{
   const panel=read(panelFile),cut=(a,b)=>{const i=panel.indexOf(a),j=panel.indexOf(b,i);assert(i>=0&&j>i,a);return panel.slice(i,j);};
   const source=cut('function brainPresenceArrivalPulse(','// The configured relationship roster');
   const doc={hidden:false,visibilityState:'visible'},motion={matches:true,addEventListener(){},removeEventListener(){}};
-  let timers=0;doc.defaultView={matchMedia:()=>motion,setTimeout(){timers++;throw Error('observed activity must not start a timer');},clearTimeout(){throw Error('observed activity has no timer');}};
+  let now=0,timerId=0;const timers=new Map();
+  doc.defaultView={matchMedia:()=>motion,setTimeout(fn,delay){assert.equal(delay,1000);const id=++timerId;timers.set(id,{fn,due:now+delay});return id;},clearTimeout(id){timers.delete(id);}};
+  const tick=delta=>{now+=delta;for(const [id,entry] of timers)if(entry.due<=now){timers.delete(id);entry.fn();}};
   const node=parent=>({ownerDocument:doc,parentNode:parent,get parentElement(){return this.parentNode;},isConnected:true,hidden:false,listeners:new Map(),
     closest(){return null;},getClientRects(){return [{width:44,height:22}];},toggleAttribute(){},setAttribute(){},
     addEventListener(type,fn){this.listeners.set(type,fn);},removeEventListener(type,fn){if(this.listeners.get(type)===fn)this.listeners.delete(type);}});
@@ -433,22 +452,33 @@ for(const [surface,panelFile] of [['Native',native+'native_brain.js'],['App',app
   let live=true,physical=true;
   const cue=new Function('doc','current',source+'return brainPresenceArrivalPulse(doc,current);')(doc,()=>physical);
   const show=()=>cue.observed(pin,marker,notice,row,()=>live);
-  show();assert(!marker.hidden&&!notice.hidden);assert.equal(timers,0);
-  const end=marker.listeners.get('animationend');show();assert.equal(marker.listeners.get('animationend'),end,'coalesce while exact cue lives');
+  // A missing CSS end/cancel event must not leave the at-read cue live.
+  show();assert(!marker.hidden&&!notice.hidden);
+  const old=timers.values().next().value,oldEnd=marker.listeners.get('animationend');
+  tick(999);assert(!marker.hidden&&!notice.hidden);show();
+  tick(1);assert(marker.hidden&&notice.hidden,'hard expiry without CSS event, no coalesced renewal');
+  assert.equal(marker.listeners.size,0);assert.equal(timers.size,0);assert(old);
+  show();assert(!marker.hidden&&!notice.hidden);assert.equal(timers.size,1);
+  old.fn();oldEnd({target:marker,currentTarget:marker,animationName:'ps-zone-observed-activity'});
+  assert(!marker.hidden&&!notice.hidden,'a queued old timeout or listener cannot retire the newer cue');
+  const end=marker.listeners.get('animationend');show();assert.equal(marker.listeners.get('animationend'),end,'coalesce while exact cue lives');assert.equal(timers.size,1);
   end({target:pin,currentTarget:marker,animationName:'ps-zone-observed-activity'});assert(!marker.hidden);
   end({target:marker,currentTarget:marker,animationName:'unrelated'});assert(!marker.hidden);
-  end({target:marker,currentTarget:marker,animationName:'ps-zone-observed-activity'});assert(marker.hidden&&notice.hidden);assert.equal(marker.listeners.size,0);
+  end({target:marker,currentTarget:marker,animationName:'ps-zone-observed-activity'});assert(marker.hidden&&notice.hidden);assert.equal(marker.listeners.size,0);assert.equal(timers.size,0);
   for(const kind of ['owner','physical','outer','hidden','collapsed']){
     show();assert(!marker.hidden);
     if(kind==='owner')live=false;else if(kind==='physical')physical=false;else if(kind==='outer')marker.parentNode={};
     else if(kind==='hidden')doc.hidden=true;else pin.getClientRects=()=>[{width:0,height:22}];
-    cue.prune();assert(marker.hidden&&notice.hidden,kind);assert.equal(marker.listeners.size,0);
+    cue.prune();assert(marker.hidden&&notice.hidden,kind);assert.equal(marker.listeners.size,0);assert.equal(timers.size,0);
     live=physical=true;marker.parentNode=pin;doc.hidden=false;pin.getClientRects=()=>[{width:44,height:22}];
     cue.prune();assert(marker.hidden&&notice.hidden,kind+' no rearm');
   }
   motion.matches=false;show();assert(!marker.hidden,'reduced motion is finite static cue, not animated movement');
   marker.listeners.get('animationcancel')({target:marker,currentTarget:marker,animationName:'ps-zone-observed-activity-static'});
-  assert(marker.hidden&&notice.hidden);show();cue.clear();assert(marker.hidden&&notice.hidden);show();cue.dispose();assert(marker.hidden&&notice.hidden);show();assert(marker.hidden&&notice.hidden);assert.equal(timers,0);
+  assert(marker.hidden&&notice.hidden);assert.equal(timers.size,0);
+  show();tick(1000);assert(marker.hidden&&notice.hidden,'static reduced-motion cue has the same hard bound');
+  show();cue.clear();assert(marker.hidden&&notice.hidden);assert.equal(timers.size,0);
+  show();cue.dispose();assert(marker.hidden&&notice.hidden);assert.equal(timers.size,0);show();assert(marker.hidden&&notice.hidden);assert.equal(timers.size,0);
   assert.match(panel,/Neu beobachtete Zustandsänderung · keine Regelverbindung bestätigt/);
   assert.match(panel,/\.brain-zone-observed-activity:not\(\[hidden\]\)[^}]*animation:ps-zone-observed-activity-static 1s steps\(1,end\) 1/);
   assert.match(panel,/@media\(prefers-reduced-motion:no-preference\)\{\.brain-zone-observed-activity:not\(\[hidden\]\)\{animation:ps-zone-observed-activity 1s ease-out 1/);
@@ -593,11 +623,11 @@ for(const [surface,panelFile,sceneFile] of [
    // The actual B waiting-reader and trace retirement body, not a
    // substitute renderer ownership model. Both synchronous paint reads
    // may lose the owner or the exact snapshot; no nested draw or duplicate.
-   const stock=read('../pilotsuite/web/stock-brain.js'),ownerBody=cut(stock,'  function clearEffect(ticket){','  function ruleLevelChanged(');
-   const build=new Function('env','let {ruleTicket,selected,rendererView,brain,doc,owns,ruleReadout,queueMicrotask,clearTimeout,fresh,zoneIn,selectedSensors,renderStates,current}=env;'+ownerBody+
-    'return {read:currentStockWaiting,retire:retireRule,clear:clearTrace,active:()=>ruleTicket};');
+   const stock=read('../pilotsuite/web/stock-brain.js'),ownerBody=cut(stock,'  const traceStatusChildren=','  function ruleBasis(ticket){')+cut(stock,'  function clearEffect(ticket){','  function ruleLevelChanged(');
+   const build=new Function('env','let {ruleTicket,selected,rendererView,brain,doc,owns,ruleReadout,queueMicrotask,clearTimeout,fresh,zoneIn,selectedSensors,renderStates,current,pane,root}=env;'+ownerBody+
+    'captureTraceStatus(ruleTicket);return {read:currentStockWaiting,retire:retireRule,clear:clearTrace,active:()=>ruleTicket};');
    for(const [mode,trigger] of [['owner',1],['owner',2],['trace',1],['trace',2],['external',0]]){
-    view.dataset.brainLevel='rule';const selection={anchor:zone.key},ticket={selection,entity,phase:'shown',retired:false,traceStatus:{},traceTimer:1};
+    view.dataset.brainLevel='rule';const physical=painterTraceStatus(doc),selection={anchor:zone.key},ticket={selection,entity,phase:'shown',retired:false,panel:physical.panel,traceStatus:physical.status,traceTimer:1};
     let called=0,nested=0,cleared=0,liveReceipt=true;const pending=[];
     const snapshot={rendererHistorical:null,waitingPathAtRead(){called++;
       if(called===trigger){liveReceipt=false;if(mode==='owner')api.retire(true);}
@@ -606,13 +636,14 @@ for(const [surface,panelFile,sceneFile] of [
     ticket.trace=snapshot;ticket.waiting={snapshot,path:proof,rows:proof};
     const ownerBrain={refreshCurrentStockWaiting(){nested++;s.setSemanticGraph(links,ownedProof);},showZone(){},clearRun(){},updateSensors(){}};
     const api=build({ruleTicket:ticket,selected:selection,rendererView:view,brain:ownerBrain,doc,owns:()=>true,
-      ruleReadout:{hidden:false,replaceChildren(){}},queueMicrotask:fn=>pending.push(fn),clearTimeout:()=>{cleared++;},
+      ruleReadout:physical.ruleReadout,pane:physical.pane,root:physical.root,queueMicrotask:fn=>pending.push(fn),clearTimeout:()=>{cleared++;},
       fresh:()=>({}),zoneIn:()=>({id:zone.key}),selectedSensors:()=>[],renderStates:()=>({}),current:()=>true});
     const ownedProof={configuration:associations,currentStockWaiting:()=>qualify(api.read(zone.key,entity),model,edges,associations,nodes)};
     s.semanticGraph={links,proof:ownedProof};s.draw();
     if(mode==='external'){assert.equal(painted().length,4);api.clear(ticket,'retired',true);assert.equal(nested,1);}
     else assert.equal(nested,0,mode+' no reentrant draw at read '+trigger);
     assert.equal(painted().length,0);assert.equal(ticket.waiting,null);assert.equal(ticket.trace,null);assert.equal(cleared,1);
+    assert.equal(physical.prior.textContent,'');assert.equal(physical.status.textContent,mode==='external'?'retired':'Regelspur nicht mehr aktuell.');
     assert.equal(new Set(ids()).size,links.length);liveReceipt=true;s.draw();assert.equal(painted().length,0);
     if(mode==='owner'){assert.equal(api.active(),null);assert.equal(ticket.retired,true);assert.equal(pending.length,1);}
     else assert.equal(api.active(),ticket);

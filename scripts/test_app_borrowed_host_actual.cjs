@@ -10,7 +10,7 @@ const plain=v=>JSON.parse(JSON.stringify(v));
 function fixture(flags={}){
  const events=[],ticks=new Map();let timerSerial=0,timerStarts=0,timerStops=0;const socket={readyState:1},connection=new EventTarget(),document=new EventTarget(),parentDoc=new EventTarget(),parent=new EventTarget(),window=new EventTarget();
  connection.connected=true;connection.socket=socket;let close=0,token=0;connection.close=()=>close++;Object.defineProperty(connection,'auth',{get(){token++;throw Error('no token');}});
- const user={id:actor,is_admin:true},config={version:'2026.12.3'},desc={url_path:slug,component_name:'app',config:{addon:slug},require_admin:true};
+ const user={id:actor,is_admin:true},config={version:flags.coreVersion??'2026.12.3'},desc={url_path:slug,component_name:'app',config:{addon:slug},require_admin:true};
  const diag={core_version:config.version,integration_version:model.nativeBuild.version,native_entry:flags.nativeEntry===true,...(flags.retirementGuard===true?{native_retirement_guard:true}:{}),runtime_attested:true,native_protocol:model.nativeBuild.protocol,native_backend_build:model.nativeBuild.backend};
  const zones={zones:[{anchor,name:'Fixture',state:'on'}]},selected=flags.selected??{zone:'Fixture',presence:'on',members:[{entity,name:'Lamp'},{entity:'climate.fixture',name:'Climate'}],sensors:{items:[],truncated:false}};
  const states={[anchor]:{entity_id:anchor,state:'on'},[entity]:{entity_id:entity,state:'on'},'climate.fixture':{entity_id:'climate.fixture',state:'heat'},'light.foreign':{entity_id:'light.foreign',state:'on'}};
@@ -1071,7 +1071,7 @@ async function normalSettingsJourney({adopt=true,...flags}={}){
    el.append=(...rows)=>{for(const child of rows){if(flags.directSceneCapture&&typeof child==='string'){el.textContent+=child;continue;}if(child.parent)child.remove();child.parent=el;el.children.push(child);}};
    el.replaceChildren=(...rows)=>{for(const child of [...el.children])child.remove();el.children=[];el.append(...rows);};
    el.insertBefore=(child,relative)=>{if(child.parent)child.remove();const index=el.children.indexOf(relative);assert(index>=0);child.parent=el;el.children.splice(index,0,child);};
-   el.remove=()=>{if(el.parent){const old=el.parent;old.children=old.children.filter(row=>row!==el);el.parent=null;if(flags.directSceneCapture)for(const watch of sceneCaptureObservers)if(watch.active&&watch.targets.has(old))watch.records.push({type:'childList',target:old,removedNodes:[el]});}};
+   el.remove=()=>{if(el.parent){const old=el.parent;old.children=old.children.filter(row=>row!==el);el.parent=null;if(flags.directSceneCapture||flags.directFavoritesObserver)for(const watch of sceneCaptureObservers)if(watch.active&&watch.targets.has(old))watch.records.push({type:'childList',target:old,removedNodes:[el]});}};
    const descendants=node=>node.children.flatMap(child=>[child,...descendants(child)]);
    el.querySelectorAll=selector=>descendants(el).filter(child=>selector==='button'?child.tagName==='BUTTON':selector==='a'?child.tagName==='A':false);
    el.closest=selector=>{
@@ -1100,9 +1100,11 @@ async function normalSettingsJourney({adopt=true,...flags}={}){
   const doc=f.document;doc.body=makeNode('body');doc.defaultView=new EventTarget();
   Object.assign(doc.defaultView,{PilotSuiteWorkspaceModel:model,HTMLElement:doc.body.constructor,MutationObserver:class{observe(){}disconnect(){}takeRecords(){return [];}}});
    if(flags.directHabitusEngine||flags.directSetup)doc.defaultView.getComputedStyle=node=>({display:node.hidden?'none':'block',visibility:'visible'});
-  if(flags.directSceneCapture){
+  if(flags.directSceneCapture||flags.directFavoritesObserver){
    doc.defaultView.getComputedStyle=node=>({display:node.hidden?'none':'block',visibility:'visible'});
    doc.defaultView.MutationObserver=class{constructor(callback){this.callback=callback;this.targets=new Set();this.records=[];this.active=true;sceneCaptureObservers.push(this);}observe(node){this.targets.add(node);}disconnect(){this.active=false;this.records=[];}takeRecords(){return this.records.splice(0);}};
+  }
+  if(flags.directSceneCapture){
    const source=fs.readFileSync(path.join(__dirname,'../pilotsuite/pilotsuite/web/app-panel/zone_scene_capture_view.js'),'utf8');
    f.sandbox.directSceneCaptureLoad=()=>{
     sceneCaptureLoads.push(true);
@@ -1244,6 +1246,16 @@ async function normalSettingsJourney({adopt=true,...flags}={}){
 }
 const directJourneyWire=['attest','auth/current_user','config/label_registry/list','config/area_registry/list','config/entity_registry/list'];
 const directJourneyExpected=(actual)=>{assert.deepEqual(actual.slice(0,2),directJourneyWire.slice(0,2));assert.deepEqual(actual.slice(2).sort(),directJourneyWire.slice(2).sort());};
+test('direct App admitted Core version rejects unsupported patches before wire and states pending HAOS/Ingress acceptance, not login',async()=>{
+ for(const version of ['2026.12.2','2026.12.4','2027.1.0','2026.12.3b1']){
+  const j=await normalSettingsJourney({adopt:false,coreVersion:version}),{f}=j;
+  assert.deepEqual(f.events,[],version+' no attestation or registry read for unqualified host');assert(j.neutral());
+  assert(j.nativeHost.children.some(node=>node.textContent.includes('Derzeit zugelassene direkte Kombination: Home Assistant Core 2026.12.3')&&node.textContent.includes('Supervisor 2026.12.4')&&node.textContent.includes('Vollständige HAOS-/Ingress-Abnahme noch offen')),version+' explicit admitted combination, not actual acceptance');
+  assert(!j.nativeHost.children.some(node=>/Mit Home Assistant verbinden|Nativen Einstieg öffnen/.test(node.textContent)));f.assertPassive();
+ }
+ const j=await normalSettingsJourney({adopt:false,coreVersion:'2026.12.3'});
+ assert.deepEqual(j.f.events,['attest'],'qualified version alone never confirms session');assert(j.neutral());j.f.assertPassive();
+});
 test('P0 normal settings menu return reattests same confirmed owning session, never resumes its old selected scope or falls back',async()=>{
  const j=await normalSettingsJourney(),{f,scope}=j,old=scope.readDirectStockPublication();
  const before=f.events.length;assert.equal(j.nav('config'),true);await j.clear();
@@ -1592,6 +1604,8 @@ async function directOwnerFixture(flags={}){
    ...(flags.directZoneEnd&&spec.id.startsWith('script.')?{area_id:spec.areaId??null,device_id:null,entity_category:null,hidden_by:spec.hiddenBy??null,disabled_by:spec.disabledBy??null}:{}),
    ...(flags.directEffectFixture||flags.directZoneEditor?{hidden_by:spec.hiddenBy??null,disabled_by:spec.disabledBy??null}:{}),...(flags.directSceneActivation&&spec.sceneLeaf?{translation_key:spec.translationKey??'hue_light',modified_at:1700000000,area_id:'x',hidden_by:spec.hiddenBy??null,disabled_by:spec.disabledBy??null}:{}),
    ...(flags.directSceneCapture&&spec.captureLeaf?{translation_key:spec.translationKey??'hue_light',modified_at:1700000000,hidden_by:spec.hiddenBy??null,disabled_by:spec.disabledBy??null}:{}),
+   ...(flags.directSceneCapture&&spec.captureZWaveLeaf?{translation_key:spec.translationKey??null,modified_at:1700000000,hidden_by:spec.hiddenBy??null,disabled_by:spec.disabledBy??null,
+    ...(spec.omitEntityCategory?{}:{entity_category:spec.entityCategory??null})}:{}),
    ...(flags.directSceneActivation&&spec.departureBinarySwitch?{translation_key:spec.translationKey??null,modified_at:1700000000,area_id:'x',hidden_by:spec.hiddenBy??null,disabled_by:spec.disabledBy??null}:{})};rows.entities.push(row);
   f.root.hass.entities[spec.id]={...row,hidden:!!((flags.directHabitusEngine||flags.directEffectFixture)&&spec.hiddenBy),disabled:!!((flags.directHabitusEngine||flags.directEffectFixture)&&spec.disabledBy)};
   if(flags.directZoneEditor&&Object.hasOwn(spec,'editorUid')){
@@ -1731,6 +1745,28 @@ async function directOwnerFixture(flags={}){
   const baseE=f.sandbox.E;
   const make=(...args)=>{
    const node=baseE(...args);node.ownerDocument=f.document;node.tagName=args[0].toUpperCase();
+   if(flags.directAfterrun){
+    node.nodeType=1;
+    if(flags.afterrunTextNodes){
+     // Optional inert DOM text-node witness. Keep the existing fake element
+     // layout, but model actual Text identity, parent, characterData records
+     // and removal so the production text-node branch is exercised.
+     let textNode=null;
+     const makeText=value=>{
+      let data=String(value);const leaf={nodeType:3,ownerDocument:f.document,parent:node,childNodes:[],children:[],
+       get parentNode(){return this.parent??null;},get isConnected(){return this.parent?.isConnected===true;},
+       get textContent(){return data;},set textContent(value){this.data=value;},
+       get data(){return data;},set data(value){data=String(value);for(const observer of timelineObservers)if(observer.active&&observer.targets.has(this))observer.records.push({type:'characterData',target:this});},
+       remove(){const parent=this.parent;if(parent?._removeText?.(this)!==true&&parent?.children)parent.children=parent.children.filter(row=>row!==this);this.parent=null;
+        for(const observer of timelineObservers)if(observer.active&&observer.targets.has(parent))observer.records.push({type:'childList',target:parent,removedNodes:[this]});}};
+      return leaf;
+     };
+     node._removeText=leaf=>{if(textNode!==leaf)return false;textNode=null;return true;};
+     const initial=node.textContent;if(initial)textNode=makeText(initial);
+     Object.defineProperty(node,'textContent',{get:()=>textNode?.data??'',set:value=>{textNode?.remove();if(value!=='')textNode=makeText(value);},configurable:true});
+     Object.defineProperty(node,'childNodes',{get:()=>[...(textNode?[textNode]:[]),...node.children]});
+    }else Object.defineProperty(node,'childNodes',{get:()=>node.children});
+   }
    Object.defineProperty(node,'parentNode',{get:()=>node.parent??null,configurable:true});
    Object.defineProperty(node,'isConnected',{get:()=>node.parent?.isConnected===true,configurable:true});
    node.remove=()=>{const parent=node.parent;if(parent?.children)parent.children=parent.children.filter(row=>row!==node);node.parent=null;
@@ -1749,6 +1785,10 @@ async function directOwnerFixture(flags={}){
  if(flags.metadataReply||flags.sceneMetadataReply)f.parent.location=new URL(origin+'/'+slug);
  if(flags.sceneMetadataReply)f.root.hass.callApi=async function(method,path){assert.equal(this,f.root.hass);f.events.push(['api',method,path]);return flags.sceneMetadataReply(method,path);};
  f.connection.sendMessagePromise=async function(request){assert.equal(this,f.connection);
+  if(flags.subroomReply&&request.type==='lovelace/config'){
+   assert.deepEqual(plain(request),{type:'lovelace/config',url_path:'habitus-zonen'});
+   f.events.push(plain(request));return flags.subroomReply();
+  }
   if(flags.directMotion&&request.type==='history/history_during_period'){f.events.push(plain(request));return flags.motionReply(request);}
   if(flags.directNumericHistory&&request.type==='history/history_during_period'){f.events.push(plain(request));return flags.sensorHistoryReply(request);}
   if(flags.metadataReply&&['automation/config','trace/list','trace/get'].includes(request.type)){f.events.push(plain(request));return flags.metadataReply(request);}
@@ -1762,6 +1802,16 @@ async function directOwnerFixture(flags={}){
  f.sandbox.directActive=true;
  f.sandbox.registeredRetire=null;
   const run=()=>{
+   if(flags.directAfterrun){
+    // Real selected source modules in the same realm as the App owner.
+    const source=(leaf,exports)=>'(()=>{'+fs.readFileSync(path.join(__dirname,'../pilotsuite/pilotsuite/web',leaf),'utf8')
+     .replace(/^(\s*)export (?=(?:async )?(?:function|const) )/gm,'$1')+';return {'+exports+'};})()';
+    const inv=source('stock-habitus-inventory.js','readDirectStockRegistrySnapshot,projectDirectStockHabitus,classifyDirectStockZoneSetup');
+    const rule=source('stock-brain-rule-projection.js','projectDirectStockAfterrunReference:typeof projectDirectStockAfterrunReference===\'function\'?projectDirectStockAfterrunReference:null');
+    const renderer=source('app-panel/afterrun-review-v1.js','drawObservedGaps');
+    return vm.runInNewContext(borrowedSource+';const afterrunStock='+inv+';const afterrunRule='+rule+';const afterrunRenderer='+renderer+
+     ';ownDirectStockHost(()=>directActive,fn=>registeredRetire=fn,()=>Promise.resolve(afterrunStock),undefined,undefined,()=>Promise.resolve(directSensorHistoryModule),undefined,()=>Promise.resolve(afterrunRule),()=>Promise.resolve(afterrunRenderer))',f.sandbox);
+   }
    if(flags.directNumericHistory)return vm.runInNewContext(borrowedSource+';ownDirectStockHost(()=>directActive,fn=>registeredRetire=fn,()=>Promise.resolve(directStockModule),undefined,undefined,()=>Promise.resolve(directSensorHistoryModule),()=>Promise.resolve(directSensorGraphModule))',f.sandbox);
    if(!flags.directMotion)return vm.runInNewContext(borrowedSource+';ownDirectStockHost(()=>directActive,fn=>registeredRetire=fn,()=>Promise.resolve(directStockModule)'+(flags.directCamera?',()=>Promise.resolve(directCameraModule)':'')+')',f.sandbox);
    // The genuine modules and owning workspace share the App realm in
@@ -2030,8 +2080,8 @@ function directSourcePackageIdentity(source,forceZero=false){
  const receipt=Object.freeze({...appReceipt,generation});
  return {receipt,model:Object.freeze({...model,appPanelBuild:receipt})};
 }
-async function directOriginalSourceFixture(options={},original=entity){
- const x=await directOwnerFixture(options),{f,watch,run}=x;const base=origin+'/'+slug;f.parent.location=new URL(base);f.parent.history={state:null};
+async function directOriginalSourceFixture(options={},original=entity,journey=null){
+ const x=journey??await directOwnerFixture(options),{f,watch,run}=x;const base=origin+'/'+slug;f.parent.location=new URL(base);f.parent.history={state:null};
  let now=1000,serial=0,opened=false,modal=null;const timers=new Map(),focus=[],dialogs=[];
  const setTimeoutLocal=(fn,ms)=>{const id=++serial;timers.set(id,{fn,at:now+ms});return id;};
  const clearTimeoutLocal=id=>timers.delete(id);
@@ -2041,7 +2091,7 @@ async function directOriginalSourceFixture(options={},original=entity){
  const bound={_entityId:undefined,shadowRoot:{querySelector:q=>{assert.equal(q,'ha-adaptive-dialog[open]');return opened?{}:null;}}};
  f.root.shadowRoot.querySelector=selector=>{assert.equal(selector,'ha-more-info-dialog');return modal;};
  f.frame.dispatchEvent=event=>{assert.equal(event.type,'hass-more-info');assert.equal(event.detail.entityId,original);dialogs.push(original);f.parent.dispatchEvent(event);modal=bound;opened=true;bound._entityId=original;f.parent.location=new URL(base+'?more-info-entity-id='+original);f.parent.history.state={dialog:true};return true;};
- const scope=await finishDirectOwner(run(),watch);assert(scope);
+ const scope=journey?.scope??await finishDirectOwner(run(),watch);assert(scope);
  // Exact existing packaged modal helper + actual package check. Only the
  // module loader and stock modal DOM are inert, not the modal lifecycle.
  const source=fs.readFileSync(path.join(__dirname,'../pilotsuite/pilotsuite/web/app-panel/zone-v27.js'),'utf8'),a=source.indexOf('async function openAppOwnedOriginalHost('),b=source.indexOf('// New volume geometry',a);assert(a>=0&&b>a);
@@ -2299,7 +2349,17 @@ test('direct Zone öffnen keeps the selected B in scenes and settings, no contro
   await j.menu('native-settings');await j.menu('native-zones');
   const label='Fixture B ('+BAnchor+')',buttons=j.nativeHost.querySelectorAll('button');
   const b=buttons.find(row=>row.attrs['aria-label']==='Zone öffnen: '+label);
-  assert(b);assert.equal(buttons.length,2);assert.equal(j.directSelection(),null);
+  assert(b);assert.deepEqual(buttons.map(row=>row.textContent).sort(),['Filter zurücksetzen','Nur anwesende Zonen','Nur offene Fenster','Zone öffnen','Zone öffnen']);
+  assert(buttons.some(row=>row.attrs['aria-label']==='Zone öffnen: Fixture B ('+anchor+')'));
+  assert.equal(j.directSelection(),null);
+  const search=()=>directFind(j.nativeHost,node=>node.tag==='input'&&node.type==='search');
+  const windows=routeButton(j.nativeHost,'Nur offene Fenster');
+  windows.onclick({isTrusted:true,currentTarget:windows});assert(b.parentNode.hidden);
+  assert.match(routeText(j.nativeHost),/In 2 von 2 Zonen fehlen eindeutige Fenstermeldungen/);
+  windows.onclick({isTrusted:true,currentTarget:windows});assert(!b.parentNode.hidden);
+  const query='  SCÉNE   fixture_scene_b  ';search().value=query;search().oninput();
+  assert(!b.parentNode.hidden);assert(buttons.find(row=>row!==b&&row.textContent==='Zone öffnen').parentNode.hidden);
+  assert.equal(f.events.length,before);
   assert.deepEqual(j.zoneNavList.querySelectorAll('button').map(row=>row.textContent).sort(),
    ['Fixture B ('+anchor+')',label].sort());
   const go=()=>b.onclick({isTrusted:true,currentTarget:b}),n=j.historyRows.length;
@@ -2307,11 +2367,183 @@ test('direct Zone öffnen keeps the selected B in scenes and settings, no contro
   j.setDirty(false);go();await j.pending();
   assert.equal(j.directSelection(),BAnchor);assert.equal(j.historyRows.length,n+1);
   assert.equal(routeButton(j.nativeHost,'Zone öffnen'),undefined);
+  assert.equal(search().value,query);assert(!JSON.stringify(j.historyRows).includes('SCÉNE'));
   await j.menu('native-scenes');assert.equal(j.directSelection(),BAnchor);assert.match(routeText(j.nativeHost),/Scene B/);assert(routeText(j.nativeHost).includes(label));
   await j.menu('native-settings');assert.equal(j.directSelection(),BAnchor);assert(routeText(j.nativeHost).includes(label));
   go();assert.equal(j.historyRows.length,n+3);assert.equal(f.events.length,before);assert.equal(j.watch.pending.length,4);
   await j.stop(scope);
  }
+});
+test('direct window filter follows the same owner publication with no navigation or wire',async()=>{
+ const id='binary_sensor.north',j=await normalSettingsJourney({...directManagementFlags,directHabitusEngine:true,directMembers:[
+  {id,platform:'fixture',state:'on',attrs:{device_class:'window'},labels:['fixture_b']},
+ ]}),{f,scope}=j;
+ await j.menu('native-settings');await j.menu('native-zones');
+ const before=f.events.length,history=j.historyRows.length,windows=routeButton(j.nativeHost,'Nur offene Fenster');
+ const buttons=j.nativeHost.querySelectorAll('button').filter(node=>node.textContent==='Zone öffnen');
+ const b=buttons.find(node=>node.attrs['aria-label']==='Zone öffnen: Fixture B'),a=buttons.find(node=>node!==b);
+ assert(a&&b&&windows);windows.onclick({isTrusted:true,currentTarget:windows});
+ assert(a.parentNode.hidden&&!b.parentNode.hidden);assert.match(routeText(b.parentNode),/Fenster offen gemeldet/);
+ f.root.hass.states[id].state='unavailable';f.tick();await j.pending();
+ assert(a.parentNode.hidden&&b.parentNode.hidden);assert.doesNotMatch(routeText(b.parentNode),/Fenster offen gemeldet/);
+ assert.equal(j.directSelection(),null);assert.equal(j.historyRows.length,history);assert.equal(f.events.length,before);
+ await j.stop(scope);
+});
+async function directFavoriteJourney(mode,mobile=true){
+ const j=await normalSettingsJourney({...directManagementFlags,mobile,directHabitusEngine:true,directFavoritesObserver:true}),{f,scope}=j;
+ const key='pilotsuite.zone-favorites.v1:'+f.root.hass.user.id,foreign='binary_sensor.unlisted',writes=[];
+ let raw=mode==='malformed'?'{}':JSON.stringify([BAnchor,foreign]),blocked=mode==='blocked',reads=0;
+ const store=f.document.defaultView.localStorage={
+  getItem(k){reads++;assert.equal(k,key);if(blocked)throw Error();return raw;},
+  setItem(k,v){assert.equal(k,key);if(mode==='quota')throw Error();writes.push(JSON.parse(v));raw=v;}
+ };
+ if(mode==='observer-missing')f.document.defaultView.MutationObserver=undefined;
+ f.root.hass.states[anchor].attributes.friendly_name='A';
+ await j.menu('native-settings');await j.menu('native-zones');
+ const pins=()=>j.nativeHost.querySelectorAll('button').filter(n=>n.className==='ps-zone-favorite-toggle');
+ const click=(pin,trusted=true)=>pin.onclick({isTrusted:trusted,currentTarget:pin});
+ return {j,f,scope,writes,pins,click,foreign,store,reads:()=>reads,block:()=>{blocked=true;}};
+}
+for(const mobile of [true,false])test('direct favorites reuse the HA actor store, filter, focus and unchanged zone route '+mobile,async()=>{
+ const {j,f,scope,writes,pins,click,foreign}=await directFavoriteJourney('current',mobile);
+ const before=f.events.length,history=j.historyRows.length;
+ const [b,a]=pins();assert.equal(pins().length,2);assert.equal(writes.length,0);
+ assert.equal(b.attrs['aria-label'],'Favorit: Fixture B');assert.equal(b.attrs['aria-pressed'],'true');
+ const ordered=()=>j.nativeHost.querySelectorAll('button').filter(n=>n.textContent==='Zone öffnen');
+ const [zoneB,zoneA]=ordered();assert.equal(zoneB.attrs['aria-label'],'Zone öffnen: Fixture B');
+ const search=directFind(j.nativeHost,n=>n.tag==='input'&&n.type==='search');
+ search.value='fixture_scene_a';search.oninput();assert(b.hidden&&!a.hidden);click(b);assert.equal(writes.length,0);
+ search.value='';search.oninput();assert(!b.hidden);
+ click(b,false);assert.equal(writes.length,0);
+ b.focus();click(b);assert.equal(f.document.activeElement,b);assert.equal(b.attrs['aria-pressed'],'false');
+ assert.equal(ordered()[0],zoneA);assert.equal(ordered()[1],zoneB);assert.deepEqual(writes,[[foreign]]);
+ click(b);assert.equal(ordered()[0],zoneB);assert.equal(f.document.activeElement,b);
+ assert.deepEqual(writes,[[foreign],[foreign,BAnchor]]);assert.equal(j.directSelection(),null);
+ assert.equal(j.historyRows.length,history);assert.equal(f.events.length,before);
+ zoneB.parentNode.open=true;click(zoneB);await j.pending();assert.equal(j.directSelection(),BAnchor);assert.equal(pins().length,0);
+ click(b);assert.equal(writes.length,2);await j.pop(-1);
+ assert.equal(pins()[0].attrs['aria-pressed'],'true');assert.equal(pins()[0].attrs['aria-label'],'Favorit: Fixture B');
+ assert.equal(f.events.length,before);await j.stop(scope);
+});
+test('direct favorites deny blocked storage, failed save, moved host and observed actor loss',async()=>{
+ for(const mode of ['blocked','malformed','quota','moved','pin','peer','actor']){
+  const {j,f,scope,writes,pins,click}=await directFavoriteJourney(mode);
+  const [pin]=pins(),before=f.events.length;
+  if(mode==='blocked'||mode==='malformed')assert.equal(pins().length,0);
+  else{
+   assert(pin);
+   if(mode==='actor'){
+    const old=f.root.hass.user;f.root.hass.user={...old,id:'d'.repeat(32)};click(pin);f.root.hass.user=old;click(pin);
+   }else if(mode==='moved'){
+    const host=pin.parentNode.parentNode,parent=host.parentNode,other=f.document.createElement('div');
+    parent.append(other);other.append(host);assert(pin.isConnected);click(pin);parent.append(host);click(pin);
+   }else if(mode==='pin'||mode==='peer'){
+    const parent=pin.parentNode,other=f.document.createElement('div'),moved=mode==='pin'?pin:pins()[1];
+    parent.append(other);other.append(moved);click(pin);assertFavoriteRetired(moved);
+    parent.append(moved);click(pin);assert.equal(moved.textContent,'');
+   }else{click(pin);assert.equal(pin.attrs['aria-pressed'],'true');assert.match(routeText(j.nativeHost),/nicht gespeichert/);}
+  }
+  assert.equal(writes.length,0,mode);assert.equal(f.events.length,before);await j.stop(scope);
+ }
+});
+function assertFavoriteRetired(pin){
+ assert.equal(pin.textContent,'');assert.equal(pin.attrs['aria-label'],undefined);assert.equal(pin.attrs['aria-pressed'],undefined);
+ assert.equal(pin.disabled,true);assert.equal(pin.hidden,true);assert.equal(pin.isConnected,false);
+}
+test('direct favorites retire displaced evidence on actor withdrawal and route navigation',async()=>{
+ for(const mode of ['actor','route']){
+  const {j,f,scope,writes,pins,click}=await directFavoriteJourney('current');
+  const oldPins=pins(),[pin]=oldPins,before=f.events.length;
+  const foreign=f.document.createElement('div'),untouched=f.document.createElement('p');untouched.textContent='foreign unaffected';
+  f.document.body.append(foreign);foreign.append(untouched,pin);assert.equal(pin.textContent,'★');assert(pin.isConnected);
+  if(mode==='actor'){f.root.hass.user={...f.root.hass.user,id:'d'.repeat(32)};f.tick();click(pin);}
+  else{click(pin);await j.menu('native-settings');await j.pending();}
+  assert.equal(writes.length,0);assert.equal(f.events.length,before);assert.equal(untouched.parentNode,foreign);assert.equal(untouched.textContent,'foreign unaffected');
+  for(const old of oldPins)assertFavoriteRetired(old);
+  await j.stop(scope);
+ }
+});
+test('direct favorites detect observed pin or host ABA before storage access; preserve unrelated nodes and zone order',async()=>{
+ for(const mode of ['pin','host','callback']){
+  const {j,f,scope,writes,pins,click,reads}=await directFavoriteJourney('current');
+  const oldPins=pins(),[b,a]=oldPins,content=b.parentNode,before=f.events.length,mark=reads();
+  const zoneOrder=()=>content.children.filter(n=>n.tag==='details').map(n=>n.children[0].children[0].textContent);
+  assert.match(zoneOrder()[0],/Fixture B/);
+  const foreign=f.document.createElement('div'),untouched=f.document.createElement('p');untouched.textContent='untouched';f.document.body.append(foreign);foreign.append(untouched);
+  const moved=mode==='host'?content.parentNode:a,parent=moved.parentNode;
+  const observer=j.sceneCaptureObservers.find(x=>x.active&&x.targets.has(content));
+  foreign.append(moved);parent.append(moved); // physical A→B→A before any user click
+  if(mode==='callback'){assert(observer);observer.callback(observer.takeRecords());}else click(b);
+  for(const old of oldPins)assertFavoriteRetired(old);
+  assert.equal(writes.length,0);assert.equal(reads(),mark);assert.equal(f.events.length,before);
+  assert.equal(untouched.parentNode,foreign);assert.equal(untouched.textContent,'untouched');
+  assert.match(zoneOrder()[0],/^A ·/);assert.match(zoneOrder()[1],/Fixture B/);click(a);assert.equal(writes.length,0);
+  await j.stop(scope);
+ }
+});
+test('direct favorites do not expose stored preferences without observer or after store identity/read loss',async()=>{
+ for(const mode of ['observer-missing','replaced','read-lost','method-replaced']){
+  const {j,f,scope,writes,pins,click,reads,block,store}=await directFavoriteJourney(mode==='observer-missing'?mode:'current');
+  const before=f.events.length,mark=reads(),oldPins=pins(),[pin]=oldPins;
+  if(mode==='observer-missing'){assert.equal(mark,0);assert.equal(oldPins.length,0);}
+  else{
+   if(mode==='replaced')f.document.defaultView.localStorage={getItem(){assert.fail('never read replacement store');},setItem(){assert.fail('never write replacement store');}};
+   else if(mode==='method-replaced')store.getItem=()=>assert.fail('never call replacement method');
+   else block();
+   click(pin);for(const old of oldPins)assertFavoriteRetired(old);
+   assert.equal(reads(),mark+(mode==='read-lost'?1:0));click(pin);assert.equal(writes.length,0);
+  }
+  assert.equal(f.events.length,before);await j.stop(scope);
+ }
+});
+for(const mode of ['store-property','get-method','set-method','getItem','getItem-aba','getItem-host'])test('direct favorites initial storage never reclaims displaced exact zone rows or observed ABA: '+mode,async()=>{
+  const j=await normalSettingsJourney({...directManagementFlags,directHabitusEngine:true,directFavoritesObserver:true}),{f,scope}=j;
+  try{
+   await j.menu('native-settings');const before=f.events.length,key='pilotsuite.zone-favorites.v1:'+f.root.hass.user.id;
+   const foreign=f.document.createElement('div'),untouched=f.document.createElement('p');untouched.textContent='foreign unaffected';
+   f.document.body.append(foreign);foreign.append(untouched);
+   let moved=null,previous=null,reads=0,writes=0,baseOrder=null;
+   const move=()=>{
+    if(moved)return;
+    const zone=j.nativeHost.querySelectorAll('button').find(n=>n.textContent==='Zone öffnen'&&n.parentNode?.tag==='details'&&n.parentNode.children[0]?.children[0]);
+    assert(zone,mode);const details=zone.parentNode,content=details.parentNode;
+    baseOrder=content.children.filter(n=>n.tag==='details').map(n=>n);
+    moved=mode==='getItem-host'?content.parentNode:details;previous=moved.parentNode;
+    const next=previous.children[previous.children.indexOf(moved)+1];foreign.append(moved);if(mode==='getItem-aba'){if(next)previous.insertBefore(moved,next);else previous.append(moved);}
+   };
+   const get=k=>{reads++;assert.equal(k,key);if(mode.startsWith('getItem'))move();return JSON.stringify([BAnchor]);};
+   const set=()=>{writes++;};const store={};
+   Object.defineProperty(store,'getItem',{get(){if(mode==='get-method')move();return get;}});
+   Object.defineProperty(store,'setItem',{get(){if(mode==='set-method')move();return set;}});
+   Object.defineProperty(f.document.defaultView,'localStorage',{configurable:true,get(){if(mode==='store-property')move();return store;}});
+   await j.menu('native-zones');assert(moved,mode);
+   const pins=f.document.body.querySelectorAll('button').filter(n=>n.className==='ps-zone-favorite-toggle');
+   assert.equal(pins.length,0,mode);assert.equal(moved.parentNode,mode==='getItem-aba'?previous:foreign,mode+' no reclaim');
+   if(mode==='getItem-aba')assert.deepEqual(previous.children.filter(n=>n.tag==='details'),baseOrder,mode+' unchanged original order');
+   assert.equal(untouched.parentNode,foreign);assert.equal(untouched.textContent,'foreign unaffected');
+   assert.equal(reads,mode.startsWith('getItem')?1:0,mode);assert.equal(writes,0);assert.equal(f.events.length,before);
+  }finally{await j.stop(scope);}
+});
+test('direct favorites every storage lookup/read/write has a live zone-edge witness, also after normal sorting',async()=>{
+ const j=await normalSettingsJourney({...directManagementFlags,directHabitusEngine:true,directFavoritesObserver:true}),{f,scope}=j;
+ try{
+  await j.menu('native-settings');const key='pilotsuite.zone-favorites.v1:'+f.root.hass.user.id,before=f.events.length;
+  let raw=JSON.stringify([BAnchor]),reads=0,writes=0,unwatched=0;
+  const witnessed=()=>{
+   const zone=j.nativeHost.querySelectorAll('button').find(n=>n.textContent==='Zone öffnen');assert(zone);
+   const content=zone.parentNode.parentNode;
+   if(!j.sceneCaptureObservers.some(w=>w.active&&w.targets.has(content)))unwatched++;
+  };
+  const get=k=>{witnessed();assert.equal(k,key);reads++;return raw;};
+  const set=(k,v)=>{witnessed();assert.equal(k,key);writes++;raw=v;};const store={};
+  Object.defineProperty(store,'getItem',{get(){witnessed();return get;}});Object.defineProperty(store,'setItem',{get(){witnessed();return set;}});
+  Object.defineProperty(f.document.defaultView,'localStorage',{configurable:true,get(){witnessed();return store;}});
+  await j.menu('native-zones');const pins=()=>j.nativeHost.querySelectorAll('button').filter(n=>n.className==='ps-zone-favorite-toggle');
+  const [b]=pins();assert.equal(b.attrs['aria-pressed'],'true');assert.equal(reads,1);assert.equal(writes,0);
+  b.onclick({isTrusted:true,currentTarget:b});assert.equal(b.attrs['aria-pressed'],'false');assert.equal(reads,2);assert.equal(writes,1);
+  b.onclick({isTrusted:true,currentTarget:b});assert.equal(b.attrs['aria-pressed'],'true');assert.equal(reads,3);assert.equal(writes,2);
+  assert.equal(unwatched,0,'no storage property or method lookup, read or write while zone witness is disconnected');assert.equal(f.events.length,before);
+ }finally{await j.stop(scope);}
 });
 test('direct main overview history has explicit null, same-hash Back/Forward retires old DOM and restores exact current selected zone',async()=>{
  const j=await normalSettingsJourney({...directManagementFlags,mobile:true}),{f,scope}=j;const before=f.events.length;
@@ -3293,17 +3525,19 @@ test('direct W exact selected stock Scene/Rule module custody and local eligibil
   assert.match(routeText(j.nativeHost),/Konfigurationsidentität beim Lesen bestätigt/);assert.equal(j.watch.pending.length,4);
  }finally{await j.stop(scope);}
 });
-for(const state of ['on','off'])test('direct W selected automation shows configured '+state+' only until return or withdrawal',async()=>{
- const config={...metaConfig(),triggers:[{trigger:'state',entity_id:anchor,to:state}],conditions:[{condition:'state',entity_id:anchor,state}],
+for(const subject of [anchor,entity])for(const state of ['on','off'])test('direct W selected automation shows configured '+state+(subject===entity?' device condition':'')+' only until return or withdrawal',async()=>{
+ const config={...metaConfig(),triggers:[{trigger:'state',entity_id:anchor,to:state}],conditions:[{condition:'state',entity_id:subject,state}],
   actions:[{action:'light.turn_'+state,target:{entity_id:entity}}]};
- const j=await normalSettingsJourney({...directMetadataFlags,metadataReply:req=>req.type==='automation/config'?{config}:directMetadataFlags.metadataReply(req)}),{f,scope}=j;
+ const j=await normalSettingsJourney({...directMetadataFlags,metadataReply:req=>req.type==='automation/config'?{config}:
+  subject===entity&&req.type==='trace/list'?[]:directMetadataFlags.metadataReply(req)}),{f,scope}=j;
  try{
   await j.selectZone(anchor);await j.menu('native-rules');const before=f.events.length;
   const rule=routeButton(j.nativeHost,'Konfiguration prüfen'),text=()=>routeText(j.nativeHost);
   assert(!text().includes('Auslöser:'));stockMetadataSubmit(rule);await waitForCount(f.events,before+4);await turn();
   const label=state==='on'?'Ein':'Aus';
-  assert(text().includes('Auslöser: Zustand von '+anchor+' · Bedingungen: '+anchor+' = '+label+' · Aktionen: '+entity+(state==='on'?' einschalten':' ausschalten')));
+  assert(text().includes('Auslöser: Zustand von '+anchor+' · Bedingungen: '+subject+' = '+label+' · Aktionen: '+entity+(state==='on'?' einschalten':' ausschalten')));
   assert.match(text(),/Kein aktuell laufender Pfad abgeleitet/);
+  if(subject===entity)assert.match(text(),/0 Spuren beim Lesen\. Kein aktuell laufender Pfad abgeleitet/);
   assert.deepEqual(plain(f.events.slice(before)),['attest','auth/current_user',{type:'automation/config',entity_id:metadataRule},{type:'trace/list',domain:'automation',item_id:metadataKey}]);
   const raw=f.root.hass.states[metadataRule];
   if(state==='off'){
@@ -3725,13 +3959,20 @@ test('direct selected scene departure exact CC37 switch entity comparison with m
   assert(!x.start());
   for(const id of [sceneLeafB,departureSwitchB])assert.equal(departureRow(x,id).result.textContent,omittedOn);
   for(const id of [sceneLeafA,departureC,departureD,departureSwitchA,departureSwitchC,departureSwitchD])assert.equal(departureRow(x,id).result.textContent,'');
-  assert.match(departureChoice(x,departureSwitchA,'required').result.textContent,/Gespeichert: Aus · beim Lesen gemeldet: Aus/);
+  const storedSwitch=departureChoice(x,departureSwitchA,'required');assert.match(storedSwitch.result.textContent,/Gespeichert: Aus · beim Lesen gemeldet: Aus/);
   assert.match(departureChoice(x,departureSwitchB,'required').result.textContent,/Nicht als Ziel in dieser Szene gespeichert · beim Lesen gemeldet: An/);
   assert.match(departureChoice(x,departureSwitchC,'required').result.textContent,/beim Lesen gemeldet: Aus/);
   const unknown=departureChoice(x,departureSwitchD,'required');assert.match(unknown.result.textContent,/beim Lesen gemeldet: Unbekannt/);
   unknown.select.value='exempt';unknown.select.onchange({isTrusted:true,currentTarget:unknown.select});
   assert.match(unknown.result.textContent,/Bewusst ausgenommen \(nur Vergleich\)/);
-  assert.match(departureChoice(x,sceneLeafA,'required').result.textContent,/Gespeichert: Aus/);
+  const storedLight=departureChoice(x,sceneLeafA,'required');assert.match(storedLight.result.textContent,/Gespeichert: Aus/);
+  const summary=box.children.find(node=>node.getAttribute('data-ps-stock-departure-summary')==='true'),conflict=box.children.find(node=>node.getAttribute('data-ps-stock-departure-conflict')==='true');
+  assert.match(summary.textContent,/4 Soll aus · 1 bewusst ausgenommen · 3 nicht gewählt/);assert.match(summary.textContent,/Gespeicherte Aus-Ziele: 2 · nicht als Ziel dieser Szene gespeichert: 2/);
+  assert.match(summary.textContent,/außerhalb der Szene beim Lesen: 1 Ein · 1 Aus · 0 Unbekannt/);assert.match(summary.textContent,/HA meldete für Soll aus beim Lesen: 1 Ein · 3 Aus · 0 Unbekannt/);
+  assert.match(summary.textContent,/3 weitere direkt deklarierte, nicht geprüfte Licht- oder Schaltentitäten/);assert(conflict.hidden);
+  for(const stored of [storedSwitch,storedLight]){stored.select.value='exempt';stored.select.onchange({isTrusted:true,currentTarget:stored.select});}
+  assert.match(summary.textContent,/2 Soll aus · 3 bewusst ausgenommen · 3 nicht gewählt/);assert(!conflict.hidden);
+  assert.match(conflict.textContent,/2 bewusst ausgenommene Entitäten sind dennoch als Aus-Ziele gespeichert/);assert(!x.start());
   assert.deepEqual(plain(f.events.slice(before)),['attest','auth/current_user',['api','GET','config/scene/config/fixture_scene_id']]);
   assert.equal(j.watch.pending.length,4);assert(routeButton(j.nativeHost,'Original in Home Assistant'));assert(scope.connection.connected);
  }finally{await j.stop(scope);}
@@ -4525,6 +4766,72 @@ test('direct selected local scene capture exact owner snapshots current Hue indi
   assert.deepEqual(messages,[[{type:'home-assistant/navigate',path:'/config/scene/edit/new'},origin]]);assert.equal(f.events.length,before);
  }finally{await j.stop(scope);}
 });
+// The separate genuine Core/stock-editor Save remains a future runtime
+// test. This owner-source fixture uses actual Core's canonical Z-Wave
+// primary UID and device identifier shape; never labels a generic light Hue.
+const captureZWaveSpec=(node,cc,mode,state='on',attrs={})=>({id:'light.fixture_zwave_capture_'+node,
+ registryId:(4000+node).toString(16).padStart(32,'0'),deviceId:(5000+node).toString(16).padStart(32,'0'),
+ metadataId:'1234567890.'+node+'-'+cc+'-0-currentValue',platform:'zwave_js',captureZWaveLeaf:true,state,
+ attrs:{friendly_name:'Z-Wave '+node,supported_features:mode==='onoff'?0:32,supported_color_modes:[mode],
+  ...(state==='on'?{color_mode:mode,...(mode==='onoff'?{}:{brightness:155}),...(mode==='color_temp'?{min_color_temp_kelvin:2700,max_color_temp_kelvin:6500,color_temp_kelvin:4100}:{})}:{}),
+  ...(state==='off'&&mode==='color_temp'?{min_color_temp_kelvin:2700,max_color_temp_kelvin:6500}:{}),...attrs}});
+const captureZWaveDevice=(spec,node)=>({...physicalDevice(spec.deviceId),identifiers:[['zwave_js','1234567890-'+node]]});
+test('direct selected local scene capture exact standard Z-Wave root primary light reports and existing Hue coexist in one no-write draft',async()=>{
+ const zw=[captureZWaveSpec(41,37,'onoff','off'),captureZWaveSpec(42,38,'brightness'),captureZWaveSpec(43,38,'color_temp'),captureZWaveSpec(44,37,'onoff')],hue=captureSpecs()[0],
+  unrelatedCover={...captureZWaveSpec(90,38,'brightness'),id:'cover.fixture_capture_unrelated_zwave',labels:['foreign']};
+ const x=await localCaptureFixture({directMembers:[hue,...zw,unrelatedCover],directDevices:[physicalDevice(hue.deviceId),...zw.map((spec,i)=>captureZWaveDevice(spec,41+i)),captureZWaveDevice(unrelatedCover,90)]}),{j,f,scope}=x;
+ try{
+  const before=f.events.length,timers=plain(f.timers());x.open();const m=await x.mounted(),receipt=m.receipt,ui=captureDraftControls(m);
+  assert.deepEqual(capturedValues(receipt),{[captureOff]:{state:'off'},[zw[0].id]:{state:'off'},[zw[1].id]:{state:'on',color_mode:'brightness',brightness:155},
+   [zw[2].id]:{state:'on',color_mode:'color_temp',brightness:155,color_temp_kelvin:4100},[zw[3].id]:{state:'on',color_mode:'onoff'}});
+  assert(!JSON.stringify(receipt).includes('1234567890.')&&!JSON.stringify(receipt).includes('unique_id'));
+  assert(!JSON.stringify(scope.readDirectStockPublication()).includes('1234567890.')&&!JSON.stringify(scope.readDirectStockPublication()).includes('unique_id'));
+  ui.open();for(let i=0;i<ui.checks.length;i++)ui.choose(i);assert.deepEqual(JSON.parse(ui.output.value).entities,capturedValues(receipt));
+  assert(receipt.scopeCurrent());assert.deepEqual(plain(f.timers()),timers);assert.equal(f.events.length,before);
+  assert(x.create());assert(scope.connection.connected);f.assertPassive();
+  const dim=zw[1],row=f.root.hass.states[dim.id],device=f.root.hass.devices[dim.deviceId],oldIds=device.identifiers;
+  const original=ui.output.value;f.root.hass.states[dim.id]={...row,attributes:{...row.attributes,brightness:30}};f.tick();
+  assert(receipt.scopeCurrent());assert.equal(ui.output.value,original,'deliberate snapshot never rewrites after later report');
+  device.identifiers=[['zwave_js','1234567890-99']];f.tick();assert.equal(receipt.scopeCurrent(),false);assert.equal(ui.output.value,'');
+  device.identifiers=oldIds;f.tick();assert.equal(receipt.scopeCurrent(),false,'restored prior physical identity cannot revive receipt');assert.equal(f.events.length,before);
+ }finally{await j.stop(scope);}
+});
+test('direct selected local scene capture denies ambiguous or unsupported Z-Wave and generic light without expanding Hue proof',async()=>{
+ const good=captureZWaveSpec(41,38,'brightness'),hue=captureSpecs()[0];
+ const wrong=[
+  [42,{metadataId:'1234567890.42-38-0-targetValue'}],
+  [43,{metadataId:'1234567890.43-38-1-currentValue'}],
+  [44,{attrs:{...captureZWaveSpec(44,38,'brightness').attrs,supported_color_modes:['brightness','color_temp']}}],
+  [45,{attrs:{...captureZWaveSpec(45,38,'brightness').attrs,supported_features:36,effect:'off'}}],
+  [46,{attrs:{...captureZWaveSpec(46,38,'brightness').attrs,entity_id:[captureOff]}}],
+  [47,{labels:['fixture','fixture_b']}],
+  [48,{attrs:{...captureZWaveSpec(48,38,'brightness').attrs,assumed_state:true}}],
+  [49,{platform:'mqtt'}],
+  [50,{}],
+  [51,{}],
+  [52,{}],
+  [53,{attrs:{...captureZWaveSpec(53,38,'brightness').attrs,brightness:null}}],
+  [54,{attrs:{...captureZWaveSpec(54,38,'brightness').attrs,supported_color_modes:['hs'],color_mode:'hs'}}],
+  [55,{}],[56,{entityCategory:'diagnostic'}],[57,{omitEntityCategory:true}],
+  [58,{attrs:{...captureZWaveSpec(58,38,'color_temp').attrs,color_temp_kelvin:null}}],
+  [59,{metadataId:'1234567890.59-37-0-currentValue'}],[60,{}],
+ ].map(([node,extra])=>({...captureZWaveSpec(node,38,'brightness'),...extra}));
+ const sameNode={...captureZWaveSpec(80,37,'onoff'),id:'switch.fixture_zwave_capture_peer',metadataId:'1234567890.50-37-1-currentValue'},
+  sameDevice={...captureZWaveSpec(81,37,'onoff'),id:'switch.fixture_capture_device_peer',platform:'fixture',deviceId:wrong.find(row=>row.id.endsWith('_51')).deviceId},
+  sameCover={...captureZWaveSpec(82,38,'brightness'),id:'cover.fixture_capture_node_peer',metadataId:'1234567890.55-38-1-currentValue',labels:['foreign']};
+ const devices=[captureZWaveDevice(good,41),physicalDevice(hue.deviceId),...wrong.map((row,i)=>captureZWaveDevice(row,42+i)),captureZWaveDevice(sameNode,80),captureZWaveDevice(sameCover,82)];
+ devices.find(row=>row.id===wrong.find(row=>row.id.endsWith('_52')).deviceId).identifiers=[['zwave_js','1234567890-52-g1']];
+ delete devices.find(row=>row.id===wrong.find(row=>row.id.endsWith('_60')).deviceId).identifiers;
+ const x=await localCaptureFixture({directMembers:[hue,good,...wrong,sameNode,sameDevice,sameCover],directDevices:devices}),{j,f,scope}=x;
+ try{const before=f.events.length;delete f.root.hass.entities[wrong.find(row=>row.id.endsWith('_56')).id].entity_category;
+  x.open();const m=await x.mounted();assert.deepEqual(Object.keys(capturedValues(m.receipt)).sort(),[captureOff,good.id].sort());
+  assert(m.receipt.scopeCurrent());assert.equal(f.events.length,before);f.assertPassive();
+  const live=f.root.hass.entities[good.id];live.unique_id='1234567890.61-38-0-currentValue';f.tick();assert.equal(m.receipt.scopeCurrent(),false);delete live.unique_id;f.tick();assert.equal(m.receipt.scopeCurrent(),false);
+  x.open();const next=await x.mounted(2);assert(next.receipt.scopeCurrent());
+  const newPeer='cover.'+'x'.repeat(193);f.root.hass.entities[newPeer]={entity_id:newPeer,platform:'fixture',labels:['foreign'],device_id:good.deviceId};
+  f.tick();assert.equal(next.receipt.scopeCurrent(),false,'new non-admissible compact foreign actuator peer invalidates before registry delivery');delete f.root.hass.entities[newPeer];f.tick();assert.equal(next.receipt.scopeCurrent(),false);assert.equal(f.events.length,before);
+ }finally{await j.stop(scope);}
+});
 test('direct selected local scene capture excludes unsupported peers, shared or malformed and unavailable State, never broadens or silently truncates',async()=>{
  const specs=captureSpecs(),off=specs[0],kelvin=specs[1],xy=specs[2];
  const peer={...kelvin,id:'light.fixture_gradient_peer',registryId:'14'.repeat(16),metadataId:'gradient_peer',translationKey:'gradient_segment',labels:['fixture_b']};
@@ -5102,8 +5409,8 @@ test('direct selected historical only original trace does not disclose current e
 
  // One actual selected stock zone -> existing Chat utility -> same-owner
  // return/typed local route. Only transport, history and DOM are modeled.
-async function zoneUtilitySetup({select=anchor,adopt=true,legacyMarker=false,mobile=false}){
- const j=await normalSettingsJourney({...directStyxFlags,adopt,mobile}),{f,scope}=j,doc=f.document;
+async function zoneUtilitySetup({select=anchor,adopt=true,legacyMarker=false,mobile=false,brain=false,help=false}){
+ const j=await normalSettingsJourney({...directStyxFlags,adopt,mobile,directBrainMount:brain,directSceneCapture:help}),{f,scope}=j,doc=f.document;
  if(select!==null&&scope)await j.selectZone(select);
  if(legacyMarker)f.root.hass.panels['pilotsuite-zone']=retiredNativeDescriptor();
  const oldMake=f.sandbox.E,make=(tag,text='',cls='')=>{
@@ -5126,6 +5433,69 @@ async function zoneUtilitySetup({select=anchor,adopt=true,legacyMarker=false,mob
   part(' function openAppUtility(',' const toggle='),f.sandbox);
  return {j,f,scope,doc,trace};
 }
+// Actual stock sidebar, utility, popstate and owning callbacks. Only
+// the iframe document, physical events and transport are synthetic.
+async function stockHelpJourney(brain,href,mobile,loss=''){
+ const {j,f,scope,doc}=await zoneUtilitySetup({select:BAnchor,mobile,brain,help:true});
+ // In the real collapsed menu setMenu keeps this same toggle mounted in the top bar.
+ if(mobile){const top=f.sandbox.E('header');doc.body.append(top);top.append(f.sandbox.toggle);}
+ f.sandbox.main.classList={add(){},remove(){}};f.sandbox.window.MutationObserver=doc.defaultView.MutationObserver;
+ if(brain){await j.menu('native-brain');await turn();j.brainMounts[0].opts.onDrill(BAnchor);}
+ const before=j.historyRows.length,originalHash=f.sandbox.location.hash,old=scope.readDirectStockPublication(),mark=f.events.length;
+ assert.equal(j.directSelection(),BAnchor);assert(old.current());
+ const first=j.utilityMenu(href,{trusted:loss!=='untrusted'});assert(first&&first.route===href.split('#')[0]);
+ assert.equal(doc.activeElement,first.back);if(mobile)assert.equal(first.opener,f.sandbox.toggle);
+ await j.clear();assert.equal(old.current(),false);assert.equal(j.historyRows.length,before+1);
+ const load=u=>{
+  const click=new Map(),child=Object.assign(new EventTarget(),{URL:u.frame.src,location:new URL(u.frame.src),visibilityState:'visible',
+   defaultView:new EventTarget(),getElementById:()=>null});
+  child.defaultView.frameElement=u.frame;u.frame.contentWindow=child.defaultView;u.frame.contentDocument=child;
+  const listen=child.addEventListener.bind(child);child.addEventListener=(type,fn,...args)=>{if(type==='click')click.set(type,fn);return listen(type,fn,...args);};
+  if(loss!=='pending')u.frame.dispatchEvent(new Event('load'));
+  return path=>{
+   const a={href:new URL(path,child.URL).href,closest:()=>a};let prevented=false;
+   click.get('click')({isTrusted:true,target:a,currentTarget:child,preventDefault(){prevented=true;}});
+   assert(prevented);
+  };
+ };
+ let u=first,follow=load(first);
+ if(href==='dokumentation#aenderungsverlauf'&&!loss){
+  follow('swagger');u=f.sandbox.appUtility;assert.equal(u.route,'swagger');assert.equal(u.opener,first.opener);follow=load(u);
+  assert.equal(j.historyRows.length,before+1);
+ }
+ if(loss==='actor')f.root.hass.user={id:'c'.repeat(32),is_admin:true};
+ if(loss==='socket')f.connection.socket={readyState:1};
+ if(loss==='disconnect'){f.connection.dispatchEvent(new Event('disconnected'));f.connection.dispatchEvent(new Event('ready'));}
+ if(loss==='anchor')j.historyRows.at(-2).state=brain?{psNativeSensor:{anchor}}:{psNativeZone:{anchor,room:null}};
+ if(loss==='pagehide')u.frame.contentWindow.dispatchEvent(new Event('pagehide'));
+ if(loss==='hidden'){f.frame.hidden=true;doc.dispatchEvent(new Event('visibilitychange'));f.frame.hidden=false;}
+ if(loss==='child')u.frame.contentDocument={URL:u.frame.src};
+ if(loss==='moved'){u.frame.remove();u.dialog.append(u.frame);}
+ if(loss==='pending')u.frame.contentDocument.URL='about:blank';
+ assert.equal(f.events.length,mark);
+ let pop;f.sandbox.history.back=()=>{assert(!pop);pop=j.pop(-1);};
+ if(!loss&&u.route==='swagger')follow('./#ps-native-zones');
+ else if(!loss&&u.route==='dokumentation')follow('./');
+ else u.back.click();
+ assert(pop);await turn();assert.equal(f.sandbox.appUtility,null);
+ assert.equal(f.sandbox.location.hash,originalHash);assert.equal(j.historyRows.length,before+1);
+ if(loss&&loss!=='pending'){
+  await pop;assert(j.denied()&&j.neutral(),loss);assert.equal(f.events.length,mark);assert.equal(j.watch.pending.length,4);f.assertPassive();return;
+ }
+ assert(!j.denied(),'Back left the direct workspace empty for '+href);
+ const fresh=await j.finish(true,4);await pop;await turn();
+ assert(fresh&&fresh!==scope&&!old.current()&&!j.neutral());assert.equal(j.directSelection(),BAnchor);
+ assert.equal(doc.activeElement,first.opener);assert.equal(j.watch.pending.length,8);directJourneyExpected(f.events.slice(mark));
+ if(brain){assert.equal(j.brainMounts.length,2);assert(j.brainMounts[1].opts.selectionScopeCurrent(BAnchor));}
+ await j.stop(fresh,4);
+}
+for(const brain of [false,true])for(const mobile of [false,true])test('direct utility Back restores '+(brain?'Brain':'Zone')+' B, mobile='+mobile,async()=>{
+ for(const href of ['dokumentation','swagger','dokumentation#aenderungsverlauf','maintenance',...(brain?['maintenance#maintenance-updates']:[])])
+  await stockHelpJourney(brain,href,mobile);
+});
+for(const brain of [false,true])test('direct utility Back rejects lost or unproven '+(brain?'Brain':'Zone')+' B',async()=>{
+ for(const loss of ['untrusted','actor','socket','disconnect','anchor','child','moved','hidden','pagehide','pending'])await stockHelpJourney(brain,'dokumentation',false,loss);
+});
 async function directChatZoneJourney(options={}){
  const {j,f,scope,doc,trace}=await zoneUtilitySetup(options);
  const mark=f.events.length,old=scope?.readDirectStockPublication(),utility=j.utilityMenu('chat',{trusted:options.trusted});
@@ -6146,7 +6516,8 @@ async function selectedZoneObservationHarness(options={}){
   directMembers:[...directEngineFlags.directMembers,
    {id:motionA,registryId:'8'.repeat(32),platform:'zwave_js',metadataId:'motion/private/'+motionA,state:'on',attrs:{device_class:'motion'},labels:['fixture']},
    {id:zoneObservationUnreviewed,registryId:'9'.repeat(32),platform:'zwave_js',metadataId:'motion/private/'+zoneObservationUnreviewed,state:'off',attrs:{device_class:'motion'},labels:['fixture']},
-   {id:motionB,registryId:'c'.repeat(32),platform:'zwave_js',metadataId:'motion/private/'+motionB,state:'off',attrs:{device_class:'motion'},labels:['fixture_b']}],
+   {id:motionB,registryId:'c'.repeat(32),platform:'zwave_js',metadataId:'motion/private/'+motionB,state:'off',attrs:{device_class:'motion'},labels:['fixture_b']},
+   ...(options.excludedMembers??[])],
   relevanceLocalReply:reply,motionReply:options.motionReply??selectedZoneHistoryRows,...options.flags}),{f,scope}=j;
  const mark=f.events.length;await j.selectZone(anchor);await j.menu('native-settings');
  const find=()=>routeButton(j.nativeHost,'Bewegungsbeobachtung lesen (6 Std.)');
@@ -6156,7 +6527,15 @@ async function selectedZoneObservationHarness(options={}){
   click:(event=eventFor())=>button?.click(event),text:()=>routeText(j.nativeHost),stop:()=>j.stop(scope)};
 }
 test('direct selected zone Recorder observation uses existing anchor-bound relevance and one exact at-read stock history',async()=>{
- const x=await selectedZoneObservationHarness();try{
+ // These assigned entities are not eligible for this read. Hidden/disabled,
+ // unconfirmed States or multiply assigned sources never inflate the cohort.
+ const excluded=[['hidden',{hiddenBy:'user'}],['disabled',{disabledBy:'user'}],
+  ['restored',{attrs:{device_class:'motion',restored:true}}],['unknown',{state:'unknown'}],
+  ['shared',{labels:['fixture','fixture_b']}]].map(([kind,extra],i)=>({
+   id:'binary_sensor.motion_excluded_'+kind,registryId:(410+i).toString(16).padStart(32,'0'),
+   platform:'zwave_js',metadataId:'motion/private/excluded/'+kind,state:'off',attrs:{device_class:'motion'},labels:['fixture'],...extra
+  }));
+ const x=await selectedZoneObservationHarness({excludedMembers:excluded});try{
   assert(x.button&&!x.button.disabled);assert.equal(x.events().length,0);
   const event=x.eventFor();event.isTrusted=false;await x.click(event);assert.equal(x.events().length,0);
   const trusted=x.eventFor();assert.equal(await x.click(trusted),true);assert.equal(x.reads(),2);
@@ -6166,10 +6545,13 @@ test('direct selected zone Recorder observation uses existing anchor-bound relev
   assert.match(x.text(),/Gemeldete Aktivierungen: 1 · Zusammengefasste Folgen mit mindestens 5 Minuten Abstand: 1/);assert.match(x.text(),/Lücken oder fehlende Ausgangslage/);
   assert.equal(routeButton(x.j.nativeHost,'Bestehende Automationen dieser Zone öffnen'),undefined);
   assert.match(x.text(),/Frühere Gerätezuordnung und durchgängige Abdeckung nicht belegt; beim Lesen geprüft, nichts gespeichert/);
-  assert(!x.text().includes(zoneObservationUnreviewed)&&!x.text().includes(motionB));
+  assert.match(x.text(),/Quellenauswahl beim Lesen: 1 von 2 aktuell zulässigen, eindeutig zugeordneten Bewegungseingängen für diese Abfrage bestätigt; 1 ohne bestätigte Relevanz nicht einbezogen\./);
+  assert.match(x.text(),/Noch kein Prüfvorschlag: weniger als zwei getrennte beobachtete Bewegungsfolgen\./);
+  assert(!x.text().includes(zoneObservationUnreviewed)&&!x.text().includes(motionB)&&!excluded.some(row=>x.text().includes(row.id)));
+  assert(!excluded.some(row=>JSON.stringify(events).includes(row.id)));
   assert.equal(x.scope.callWS,undefined);await x.click(trusted);assert.equal(x.events().length,5);
   const root=x.f.root.hass.entities[anchor];root.unique_id='observed-other-root';x.f.tick();delete root.unique_id;x.f.tick();
-  assert.doesNotMatch(x.text(),/Gemeldete Aktivierungen:/);assert.equal(x.events().length,5);
+  assert.doesNotMatch(x.text(),/Gemeldete Aktivierungen:|Quellenauswahl beim Lesen:|Noch kein Prüfvorschlag:/);assert.equal(x.events().length,5);
   await x.j.pop(-1);await x.click();assert.equal(x.events().length,5);
   x.f.assertPassive();
  }finally{await x.stop();}
@@ -6187,6 +6569,8 @@ test('direct selected zone Recorder observation never reads unbound/ignored/miss
    const inspected=mode==='revision'||mode==='choice'?2:1;
    assert.equal(x.reads(),inspected,mode);assert.equal(x.events().length,inspected===2?5:3,mode);
    assert.doesNotMatch(x.text(),/Gemeldete Aktivierungen:/);assert.match(x.text(),/nicht verfügbar|Keine mit dieser Zonen-Zuordnung/);
+   if(['unconfirmed','ignored'].includes(mode))assert.match(x.text(),/Quellenauswahl beim Lesen: 0 von 2 aktuell zulässigen, eindeutig zugeordneten Bewegungseingängen für diese Abfrage bestätigt\. Keine Recorder-Abfrage\./);
+   else assert.doesNotMatch(x.text(),/Quellenauswahl beim Lesen:/);
    x.f.assertPassive();
   }finally{await x.stop();}
  }
@@ -6244,7 +6628,7 @@ test('direct selected zone Recorder observation held post-local revalidation can
   assert(x.button);const pending=x.click();await Promise.race([waiting,pending.then(value=>{throw Error('observation settled before post-local receipt: '+String(value));})]);
   assert.equal(x.events().length,5);const prior=x.f.root.hass.user;x.f.root.hass.user={...prior,is_admin:false};x.f.tick();x.f.root.hass.user=prior;
   assert(x.button.disabled);await x.click();assert.equal(x.events().length,5);release();await pending;
-  assert.doesNotMatch(x.text(),/Gemeldete Aktivierungen:/);assert.equal(x.events().length,5);assert.equal(x.scope.connection.connected,false);x.f.assertPassive();
+  assert.doesNotMatch(x.text(),/Gemeldete Aktivierungen:|Quellenauswahl beim Lesen:|Noch kein Prüfvorschlag:/);assert.equal(x.events().length,5);assert.equal(x.scope.connection.connected,false);x.f.assertPassive();
  }finally{release();await x.stop();}
 });
 
@@ -6312,6 +6696,185 @@ async function zoneSceneCrosslinkJourney(extra={}){
  const toScenes=()=>routeButton(j.nativeHost,zoneToScenesCaption),toZone=()=>routeButton(j.nativeHost,scenesToZoneCaption);
  return {j,f,scope,toScenes,toZone};
 }
+const roomPanel=()=>({component_name:'lovelace',url_path:'habitus-zonen',require_admin:true,config:{mode:'storage'}});
+const roomLight='light.east',roomSensor='sensor.west';
+function roomDashboard(){
+ const back='/habitus-zonen/fixture_b',link=path=>({type:'button',tap_action:{action:'navigate',navigation_path:back+'-'+path}});
+ return {title:'NEVER dashboard',views:[
+  {path:'fixture_b',cards:[link('east'),link('west'),link('config'),link('foreign'),{type:'conditional',card:link('hidden')}]},
+  {path:'fixture_b-east',title:'Ost',subview:true,back_path:back,sections:[{type:'grid',cards:[
+   {type:'tile',entity:roomLight},{type:'tile',entity:'sensor.foreign'},{type:'tile',entity},
+   {type:'button',tap_action:{action:'perform-action',target:{entity_id:roomSensor}}}]}]},
+  {path:'fixture_b-west',title:'West',cards:[{type:'entities',entities:[{entity:roomSensor}]}]},
+  ...['config','hidden','unlinked','foreign'].map(k=>({path:'fixture_b-'+k,title:'NEVER '+k,cards:[
+   {type:'tile',entity:k==='foreign'?entity:roomSensor}]}))]};
+}
+async function roomJourney(reply=roomDashboard,extra={}){
+ const x=await zoneSceneCrosslinkJourney({directHabitusEngine:true,subroomReply:reply,directMembers:[
+  {id:roomLight,platform:'fixture',state:'on',attrs:{friendly_name:'Lampe Ost'},labels:['fixture_b']},
+  {id:roomSensor,platform:'fixture',state:'0',attrs:{friendly_name:'Messung West'},labels:['fixture_b']}],...extra});
+ const {j,f}=x,start=f.events.length,find=name=>routeButton(j.nativeHost,name);
+ assert.equal(find('Teilräume anzeigen'),undefined);
+ f.root.hass.panels['habitus-zonen']=roomPanel();
+ const select=async()=>{await j.selectZone(BAnchor);return find('Teilräume anzeigen');};
+ return {...x,select,find,wire:()=>f.events.slice(start)};
+}
+const roomRead={type:'lovelace/config',url_path:'habitus-zonen'};
+for(const mobile of [true,false])test('direct subrooms one explicit panel read filters the same B cards, Original and focus '+mobile,async()=>{
+ const {j,f,scope,select,find,wire}=await roomJourney(roomDashboard,{mobile});
+ try{
+  const go=await select();assert(go,'selected confirmed dashboard must have a deliberate read');
+  const east=engineCard(j.nativeHost,roomLight),west=engineCard(j.nativeHost,roomSensor),open=routeButton(east,'Original in Home Assistant öffnen'),
+   miss=node=>node.parentNode.attrs['data-ps-stock-miss']==='true',history=j.historyRows.length;
+  assert(open);assert.match(routeText(j.nativeHost),/habitus-zonen/);
+  for(const bad of [{trusted:false},{currentTarget:{}},{type:'keydown'},{route:[go]},{phase:0}])await go.onclick(directCreationEvent(go,bad));
+  assert.deepEqual(wire(),[]);assert(!find('Teilraum: Ost'));
+  go.focus();await go.onclick(directCreationEvent(go));assert.deepEqual(wire(),[roomRead]);
+  assert(!routeText(j.nativeHost).includes('NEVER'));assert(find('Teilraum: Ost')&&find('Teilraum: West'));assert(!miss(east)&&!miss(west));
+  const pick=find('Teilraum: Ost');pick.focus();pick.onclick(directCreationEvent(pick));
+  assert.equal(f.document.activeElement,pick);assert.equal(pick.attrs['aria-pressed'],'true');
+  assert(!miss(east)&&miss(west));assert.match(routeText(j.nativeHost),/1 von 2 Karten/);
+  assert.equal(engineCard(j.nativeHost,roomLight),east);assert(!east.open);assert.equal(routeButton(east,open.textContent),open);
+  const input=directFind(j.nativeHost,n=>n.tag==='input'&&n.type==='search');
+  input.value='West';input.oninput();assert(miss(east)&&miss(west));input.value='';input.oninput();
+  east.open=true;east.dispatchEvent(new Event('toggle'));open.focus();
+  f.root.hass.states[roomLight]={entity_id:roomLight,state:'off',attributes:{friendly_name:'Lampe Ost'}};f.tick();await turn();
+  assert.equal(f.document.activeElement,open);assert.equal(routeButton(east,open.textContent),open);assert(!open.disabled);
+  assert(miss(west));assert.equal(pick.attrs['aria-pressed'],'true');
+  const modal=await directOriginalSourceFixture({},roomLight,j);
+  await open.onclick(directCreationEvent(open));assert.deepEqual(modal.dialogs,[roomLight]);f.tick();await turn();
+  f.document.activeElement=null;modal.close();assert.equal(f.document.activeElement,open);
+  assert.equal(pick.attrs['aria-pressed'],'true');assert(miss(west));
+  const reset=find('Filter zurücksetzen');reset.onclick();assert.equal(f.document.activeElement,input);
+  assert(!miss(west));assert.equal(pick.attrs['aria-pressed'],'false');assert.equal(j.directSelection(),BAnchor);
+  assert.equal(j.historyRows.length,history);assert.deepEqual(wire(),[roomRead,'attest','auth/current_user']);assert.equal(j.watch.pending.length,4);
+ }finally{await j.stop(scope);}
+});
+test('direct subrooms no guessed dashboard or panel fallback, incomplete and foreign views stay neutral',async()=>{
+ const {j,f,scope,select,find,wire}=await roomJourney();try{
+  for(const fake of [undefined,{...roomPanel(),component_name:'custom'},{...roomPanel(),url_path:'other'},{...roomPanel(),config:{}}]){
+   f.root.hass.panels['habitus-zonen']=fake;assert(!await select());await j.selectZone(anchor);
+  }
+  assert.deepEqual(wire(),[]);
+ }finally{await j.stop(scope);}
+ for(const mode of ['denied','duplicate','no-parent','hidden','foreign','wrong-back','unlinked','wrong-path']){
+  const x=await roomJourney(()=>{const data=roomDashboard(),[parent,child]=data.views;
+   parent.cards=parent.cards.slice(0,1);
+   if(mode==='denied')throw Error('NEVER raw');
+   if(mode==='duplicate')data.views.push({...child});
+   if(mode==='no-parent')parent.path='fixture';
+   if(mode==='hidden')child.visible=[{user:'b'.repeat(32)}];
+   if(mode==='foreign')child.sections[0].cards.shift();
+   if(mode==='wrong-back')child.back_path='/habitus-zonen/fixture';
+   if(mode==='unlinked')parent.cards=[];
+   if(mode==='wrong-path')parent.cards[0].tap_action.navigation_path='/other/fixture_b-east';
+   return data;});
+  try{
+   const go=await x.select();assert(go,mode);await go.onclick(directCreationEvent(go));
+   assert(!x.find('Teilraum: Ost')&&!x.find('Teilraum: West'),mode);assert.match(routeText(x.j.nativeHost),/Keine eindeutigen Teilräume bestätigt/);
+   assert(!routeText(x.j.nativeHost).includes('NEVER'));assert.deepEqual(x.wire(),[roomRead]);
+  }finally{await x.j.stop(x.scope);}
+ }
+});
+test('direct subrooms retire an observed panel withdrawal without another publication change, no stale filters or retries',async()=>{
+ const {j,f,scope,select,find,wire}=await roomJourney();
+ try{
+  const go=await select(),panels=f.root.hass.panels,before=panels['habitus-zonen'];
+  await go.onclick(directCreationEvent(go));const old=find('Teilraum: Ost');assert(old);
+  old.onclick(directCreationEvent(old));f.tick();await turn();
+  const west=engineCard(j.nativeHost,roomSensor);
+  assert.equal(west.parentNode.attrs['data-ps-stock-miss'],'true');
+  delete panels['habitus-zonen'];f.tick();await turn();
+  assert(!find('Teilraum: Ost'));assert.equal(west.parentNode.attrs['data-ps-stock-miss'],'false');assert(go.disabled);
+  panels['habitus-zonen']=before;f.tick();await turn();
+  old.onclick(directCreationEvent(old));await go.onclick(directCreationEvent(go));
+  assert.deepEqual(wire(),[roomRead]);assert(!find('Teilraum: Ost'));
+ }finally{await j.stop(scope);}
+});
+test('direct subrooms require supported stock view containers at both ends',async()=>{
+ for(const mode of ['stock','custom-parent','custom-child','unknown','strategy','mixed','cards-as-sections','sections-as-cards','grid-strategy']){
+  const x=await roomJourney(()=>{
+   const d=roomDashboard(),[parent,child]=d.views;parent.cards=parent.cards.slice(0,1);
+   if(mode==='stock'){parent.type='masonry';child.type='sections';child.cards=[];}
+   if(mode==='custom-parent')parent.type='custom:unknown-view-strategy';
+   if(mode==='custom-child')child.type='custom:unknown-view-strategy';
+   if(mode==='unknown')parent.type='unknown';
+   if(mode==='strategy')child.strategy={type:'custom:test'};
+   if(mode==='mixed'){child.type='sections';child.cards=[{type:'tile',entity:roomSensor}];}
+   if(mode==='cards-as-sections')parent.type='sections';
+   if(mode==='sections-as-cards')child.type='masonry';
+   if(mode==='grid-strategy')child.sections[0].strategy={type:'custom:test'};
+   return d;
+  });
+  try{
+   const go=await x.select();await go.onclick(directCreationEvent(go));
+   assert.equal(!!x.find('Teilraum: Ost'),mode==='stock',mode);assert.deepEqual(x.wire(),[roomRead]);
+  }finally{await x.j.stop(x.scope);}
+ }
+});
+test('direct subrooms require stock membership fields, never action targets or custom cards',async()=>{
+ for(const card of [{type:'custom:action-only',entity_id:roomLight},{type:'button',entity_id:roomLight},
+  {type:'custom:unknown',entity:roomLight,entities:[roomLight],cards:[{type:'tile',entity:roomLight}]},
+  {type:'entities',entities:[{type:'custom:row',entity:roomLight}]},{type:'button',entities:[roomLight]}]){
+  const x=await roomJourney(()=>{const data=roomDashboard();data.views[0].cards=data.views[0].cards.slice(0,1);
+   data.views[1].sections[0].cards=[{...card,tap_action:{action:'perform-action',perform_action:'light.toggle',target:{entity_id:roomLight}}}];return data;});
+  try{const go=await x.select();await go.onclick(directCreationEvent(go));
+   assert(!x.find('Teilraum: Ost'),card.type);assert.deepEqual(x.wire(),[roomRead]);}finally{await x.j.stop(x.scope);}
+ }
+});
+test('direct subrooms accepted option, tools and selected zone title retain their exact physical edges',async()=>{
+ for(const mode of ['option','tools','zone','title','label','host']){
+  const x=await roomJourney(),{j,f,scope,find,wire}=x;
+  try{
+   const go=await x.select();await go.onclick(directCreationEvent(go));
+   const pick=find('Teilraum: Ost'),tools=pick.parentNode,label=directFind(j.nativeHost,n=>n.attrs?.['data-ps-stock-zone-title']==='true');
+   const moved=({option:pick,tools,zone:label.parentNode.parentNode,title:label.parentNode,label,host:tools.parentNode.parentNode})[mode];
+   const parent=moved.parentNode,foreign=f.document.createElement('div');f.document.body.append(foreign);
+   foreign.append(moved);parent.append(moved);pick.onclick(directCreationEvent(pick));
+   assert.equal(engineCard(j.nativeHost,roomSensor).parentNode.attrs['data-ps-stock-miss'],'false',mode);
+   assert.equal(pick.isConnected,false,mode);assert.equal(pick.attrs['aria-pressed'],undefined);assert(go.disabled);
+   pick.onclick(directCreationEvent(pick));assert(!find('Teilraum: Ost'));assert.deepEqual(wire(),[roomRead]);
+  }finally{await j.stop(scope);}
+ }
+});
+test('direct subrooms displaced option cleared on actor loss even with displaced status, preserving foreign UI',async()=>{
+ const x=await roomJourney(),{j,f,scope,find,wire}=x;
+ try{
+  const go=await x.select();await go.onclick(directCreationEvent(go));
+  const pick=find('Teilraum: Ost'),host=go.parentNode.parentNode.parentNode,status=host.children[0],foreign=f.document.createElement('div');
+  const other=f.document.createElement('button');other.textContent='Fremd';f.document.body.append(foreign);foreign.append(other,status,pick);
+  f.root.hass.user={...f.root.hass.user,id:'f'.repeat(32)};f.tick();await turn();
+  assert.equal(pick.textContent,'');assert.equal(pick.attrs['aria-pressed'],undefined);assert.equal(pick.isConnected,false);
+  assert.equal(other.textContent,'Fremd');assert.equal(other.parentNode,foreign);assert.deepEqual(wire(),[roomRead]);
+ }finally{await j.stop(scope);}
+});
+test('direct subrooms held response rejects lost owner, panel, registry, route, physical mount and repeated click',async()=>{
+ for(const mode of ['actor','socket','panel','registry','route','moved','outer','ABA','panel-back','route-late']){
+  let resolve;const {j,f,scope,select,find,wire}=await roomJourney(()=>new Promise(done=>{resolve=done;}));
+  try{
+   const go=await select();assert(go,mode);const read=go.onclick(directCreationEvent(go));
+   await go.onclick(directCreationEvent(go));assert.deepEqual(wire(),[roomRead]);
+   if(mode==='actor')f.root.hass.user={...f.root.hass.user,id:'f'.repeat(32)};
+   if(mode==='socket')f.connection.socket={readyState:1};
+   if(mode==='panel')f.root.hass.panels['habitus-zonen']=roomPanel();
+   if(mode==='registry')f.root.hass.entities[roomLight].labels=['fixture'];
+   if(mode==='route')f.sandbox.history.state={psNativeZone:{anchor,room:null}};
+   if(mode==='moved'){const prev=go.parentNode;f.document.body.append(go);prev.append(go);}
+   if(mode==='outer')f.frame.getClientRects=()=>[];
+   if(mode==='ABA'){await j.selectZone(anchor);await j.selectZone(BAnchor);}
+   if(mode==='panel-back'){
+    const panels=f.root.hass.panels,old=panels['habitus-zonen'];
+    delete panels['habitus-zonen'];f.tick();await turn();panels['habitus-zonen']=old;
+   }
+   const data=roomDashboard();
+   if(mode==='route-late')Object.defineProperty(data.views[1],'title',{get(){throw Error('no getter');}});
+   resolve(data);
+   if(mode==='route-late'){await Promise.resolve();await Promise.resolve();f.sandbox.history.state={psNativeZone:{anchor,room:null}};}
+   await read;
+   assert(!find('Teilraum: Ost')&&!find('Teilraum: West'),mode);assert.deepEqual(wire(),[roomRead]);
+  }finally{await j.stop(scope);}
+ }
+});
 test('direct selected Zone Scenes crosslinks preserve B and current owner without capture, action, read or extra history',async()=>{
  for(const mobile of [true,false]){
   const {j,f,scope,toScenes,toZone}=await zoneSceneCrosslinkJourney({mobile});
@@ -6478,6 +7041,95 @@ test('direct selected Zone Automation crosslink no overview or partial invitatio
  }finally{await c.j.stop(c.scope);}
 });
 
+const sceneToAfterrunCaption='Automationen dieser Zone · Nachlauf prüfen',ruleToDepartureCaption='Szenen dieser Zone · Ausschalt-Abdeckung prüfen';
+const sceneAfterrunLink=j=>routeButton(j.nativeHost,sceneToAfterrunCaption);
+const ruleDepartureLink=j=>routeButton(j.nativeHost,ruleToDepartureCaption);
+test('direct selected Scene Afterrun crosslinks retain exact same-zone context, explicit navigation and zero wire',async()=>{
+ for(const mobile of [true,false]){
+  const {j,f,scope,toScenes}=await zoneAutomationCrosslinkJourney({mobile});
+  try{
+   assert(!sceneAfterrunLink(j)&&!ruleDepartureLink(j));
+   await j.menu('native-scenes');assert(!sceneAfterrunLink(j));
+   await j.menu('native-rules');assert(!ruleDepartureLink(j));
+   await j.menu('native-zones');await j.selectZone(BAnchor);
+   toScenes().click(directCreationEvent(toScenes()));await j.pending();
+   const go=sceneAfterrunLink(j),n=j.historyRows.length,before=f.events.length,lease=scope.readDirectStockPublication().current;
+   assert(go&&!go.disabled&&!go.hidden,'selected scenes needs direct same-zone Nachlauf link');
+   assert(!ruleDepartureLink(j));assert.match(routeText(j.nativeHost),/Scene B/);
+   for(const event of [directCreationEvent(go,{trusted:false}),directCreationEvent(go,{currentTarget:{}}),directCreationEvent(go,{phase:0}),directCreationEvent(go,{route:[go]})])go.click(event);
+   j.setDirty(true);go.click(directCreationEvent(go));j.setDirty(false);
+   f.parent.history.state={dialog:true};go.click(directCreationEvent(go));f.parent.history.state=null;
+   assert.equal(j.historyRows.length,n);assert.equal(f.events.length,before);assert(!go.disabled);
+   go.click(directCreationEvent(go));await j.pending();
+   assert.equal(f.sandbox.view,'native-rules');assert.equal(j.directSelection(),BAnchor);
+   assert.deepEqual(plain(j.historyRows.at(-1).state),{psNativeRules:{anchor:BAnchor,section:'rules'}});
+   assert.equal(j.historyRows.length,n+1);assert(!go.isConnected);assert.match(routeText(j.nativeHost),/Rule B/);
+   assert.doesNotMatch(routeText(j.nativeHost),/Rule A|Scene B/);
+   assert(!sceneAfterrunLink(j));const back=ruleDepartureLink(j);assert(back&&!back.disabled);
+   go.click(directCreationEvent(go));assert.equal(j.historyRows.length,n+1);
+   back.click(directCreationEvent(back));await j.pending();assert.equal(f.sandbox.view,'native-scenes');assert.equal(j.directSelection(),BAnchor);
+   assert.deepEqual(plain(j.historyRows.at(-1).state),{psNativeRules:{anchor:BAnchor,section:'scenes'}});
+   assert.equal(j.historyRows.length,n+2);assert(!back.isConnected);assert(sceneAfterrunLink(j)!==go);
+   back.click(directCreationEvent(back));assert.equal(j.historyRows.length,n+2);
+   await j.pop(-1);assert.equal(f.sandbox.view,'native-rules');assert.equal(j.directSelection(),BAnchor);assert(ruleDepartureLink(j)!==back);
+   await j.pop(-1);assert.equal(f.sandbox.view,'native-scenes');assert.equal(j.directSelection(),BAnchor);
+   assert.equal(j.historyRows.length,n+2);assert.equal(scope.readDirectStockPublication().current,lease);
+   assert.equal(f.events.length,before);assert.equal(j.sceneCaptureLoads.length,0);assert.equal(j.watch.pending.length,4);f.assertPassive();
+  }finally{await j.stop(scope);}
+ }
+ const p=await zoneAutomationCrosslinkJourney({directPartial:true});
+ try{
+  await p.j.selectZone(anchor);await p.j.menu('native-scenes');assert(!sceneAfterrunLink(p.j));
+  await p.j.menu('native-rules');assert(!ruleDepartureLink(p.j));assert.equal(p.j.sceneCaptureLoads.length,0);
+ }finally{await p.j.stop(p.scope);}
+});
+test('direct selected Scene Afterrun crosslink preserves an actual unsaved scene capture until explicit reset, and does not replay a displaced opener',async()=>{
+ const specs=captureSpecs(),devices=[...new Set(specs.map(row=>row.deviceId).filter(Boolean))].map(id=>physicalDevice(id));
+ const {j,f,scope,toScenes}=await zoneSceneCrosslinkJourney({directMembers:specs,directDevices:devices});
+ try{
+  const before=f.events.length;await j.selectZone(anchor);toScenes().click(directCreationEvent(toScenes()));await j.pending();
+  const capture=routeButton(j.nativeHost,'So gefällt’s mir · Lichtzustände erfassen');capture.click(directCreationEvent(capture));await waitForCount(j.sceneCaptureMounts,1);
+  const m=j.sceneCaptureMounts[0],ui=captureDraftControls(m),go=sceneAfterrunLink(j),n=j.historyRows.length;
+  assert(go&&!go.disabled,'same-zone Nachlauf link is present next to actual scene capture');ui.open();ui.choose(0);const draft=ui.output.value;assert(draft&&m.mounted.hasUnsavedChanges());
+  go.click(directCreationEvent(go));await j.pending();assert.equal(j.historyRows.length,n);assert.equal(f.sandbox.view,'native-scenes');
+  assert.match(routeText(go.parentNode),/Ungespeicherter Szenenentwurf/);assert.equal(f.document.activeElement,go);
+  assert.equal(ui.output.value,draft);assert(m.receipt.scopeCurrent());
+  const reset=routeButton(m.host,'Entwurf zurücksetzen');reset.onclick(directCreationEvent(reset,{trusted:false}));assert(m.mounted.hasUnsavedChanges());
+  reset.onclick(directCreationEvent(reset));assert.equal(m.mounted.hasUnsavedChanges(),false);assert.equal(ui.output.value,'');
+  go.click(directCreationEvent(go));await j.pending();assert.equal(f.sandbox.view,'native-rules');assert.equal(j.directSelection(),anchor);
+  assert.equal(j.historyRows.length,n+1);assert(!m.receipt.scopeCurrent());
+  const back=ruleDepartureLink(j),home=back.parentNode,foreign=f.document.createElement('div');assert(back&&!back.disabled);f.document.body.append(foreign);
+  foreign.append(back);home.append(back);back.click(directCreationEvent(back));assert(back.disabled);assert.equal(j.historyRows.length,n+1);
+  assert.equal(f.sandbox.view,'native-rules');assert.equal(f.events.length,before);assert.equal(j.sceneCaptureLoads.length,1);f.assertPassive();
+ }finally{await j.stop(scope);}
+});
+
+test('direct selected Scene Afterrun crosslink retires actual local departure comparison and reopens only fresh deliberate detail',async()=>{
+ const scene={...metaSceneSpec(),attrs:{id:'fixture_scene_id',entity_id:[sceneLeafA]}};
+ const {j,f,scope,toScenes}=await zoneSceneCrosslinkJourney({directMetadataMount:true,directSceneActivation:true,directSceneDevices:departureDevices(),
+  directDevices:departureDevices(),directMembers:[scene,...departureMembers(),metaRuleSpec()],
+  sceneMetadataReply:(method,path)=>{assert.equal(method,'GET');assert.equal(path,'config/scene/config/fixture_scene_id');
+   return {id:'fixture_scene_id',name:'Fixture scene',entities:{[sceneLeafA]:{state:'off'}}};},metadataReply:metadataCall});
+ try{
+  await j.selectZone(anchor);toScenes().click(directCreationEvent(toScenes()));await j.pending();const before=f.events.length;
+  const detail=routeButton(j.nativeHost,'Konfiguration prüfen');assert(detail&&!detail.disabled);
+  stockMetadataSubmit(detail);await waitForCount(f.events,before+3);await turn();
+  const box=departureSection({j}),local=departureChoice({j},sceneLeafA,'exempt');assert(box&&local.select.value==='exempt');
+  const summary=box.children.find(node=>node.getAttribute('data-ps-stock-departure-summary')==='true');assert.match(summary.textContent,/1 bewusst ausgenommen/);
+  const toRule=sceneAfterrunLink(j);assert(toRule&&!toRule.disabled);toRule.click(directCreationEvent(toRule));await j.pending();
+  assert.equal(f.sandbox.view,'native-rules');assert.equal(j.directSelection(),anchor);assert(!summary.isConnected);assert.equal(summary.textContent,'');
+  assert(!detail.isConnected&&!local.select.isConnected);assert(!departureSection({j}));assert.equal(f.events.length,before+3);
+  const rule=routeButton(j.nativeHost,'Konfiguration prüfen');assert(rule&&!rule.disabled&&!rule.hidden);const toScene=ruleDepartureLink(j);
+  toScene.click(directCreationEvent(toScene));await j.pending();assert.equal(f.sandbox.view,'native-scenes');assert.equal(j.directSelection(),anchor);
+  assert(!rule.isConnected);assert(!departureSection({j}));assert.equal(f.events.length,before+3);
+  const fresh=routeButton(j.nativeHost,'Konfiguration prüfen');assert(fresh!==detail&&!fresh.disabled);
+  stockMetadataSubmit(fresh);await waitForCount(f.events,before+6);await turn();
+  assert.equal(departureRow({j},sceneLeafA).select.value,'');assert.match(routeText(departureSection({j})),/0 bewusst ausgenommen/);
+  assert.deepEqual(plain(f.events.slice(before)),Array.from({length:2},()=>['attest','auth/current_user',['api','GET','config/scene/config/fixture_scene_id']]).flat());
+  f.assertPassive();
+ }finally{await j.stop(scope);}
+});
+
 // Exact current at-read review invitation. No rule is selected or altered
 // by this test; the destination is only the existing same-zone Automation list.
 const zoneReviewCaption='Bestehende Automationen dieser Zone öffnen';
@@ -6550,6 +7202,9 @@ test('direct selected at-read rule review is not offered before the same post-in
  const y=await selectedZoneReviewHarness();try{
   y.f.document.defaultView.MutationObserver=undefined;
   assert.equal(await y.click(),true);assert.match(y.text(),/Gemeldete Aktivierungen: 2/);assert.equal(y.review(),undefined);
+  assert.match(y.text(),/Quellenauswahl beim Lesen: 1 von 2 aktuell zulässigen, eindeutig zugeordneten Bewegungseingängen/);
+  assert.match(y.text(),/Noch kein Prüfvorschlag: sicherer Prüfwechsel zur Automationsübersicht nicht bestätigt\./);
+  assert.doesNotMatch(y.text(),/weniger als zwei|Vorschlag zur Prüfung; keine gelernte Dauer/);
   assert.equal(y.events().length,5);y.f.assertPassive();
  }finally{await y.stop();}
 });
@@ -6698,6 +7353,8 @@ test('direct selected at-read review card keeps the exact admitted source name, 
    assert.match(text,/Gemeldete Aktivierungen: 2 · Zusammengefasste Folgen mit mindestens 5 Minuten Abstand: 2/);
    assert(text.includes(new Date(req.start_time).toLocaleString('de-DE'))&&text.includes(new Date(req.end_time).toLocaleString('de-DE')));
    assert.match(text,/Frühere Gerätezuordnung und durchgängige Abdeckung nicht belegt; beim Lesen geprüft, nichts gespeichert/);
+   assert.match(text,/Quellenauswahl beim Lesen: 1 von 2 aktuell zulässigen, eindeutig zugeordneten Bewegungseingängen für diese Abfrage bestätigt; 1 ohne bestätigte Relevanz nicht einbezogen\./);
+   assert.doesNotMatch(text,/Noch kein Prüfvorschlag:/);
    assert.match(text,/keine Regelzuordnung\. Beim Öffnen der Automationen endet diese Beobachtung/);
    const go=routeButton(j.nativeHost,'Bestehende Automationen dieser Zone öffnen');assert(go&&!go.disabled);
    const box=go.parentNode.parentNode,results=box.children.find(node=>node.tag==='ul');
@@ -6988,4 +7645,255 @@ test('direct selected observed zone timeline exact microseconds preserve distinc
  const legacy=j.normalizeLegacyZoneHistory(raw,options);
  assert.deepEqual(legacy.timeline.map(row=>[row.label,row.at]),[['A Zone · Anwesend','2023-11-14T22:13:21.000Z'],['Z Light · Ein','2023-11-14T22:13:21.000Z']]);
  assert.equal(j.normalizeLegacyZoneHistory(edge,options).timeline[0].at,'2023-11-15T00:13:20.000Z');
+});
+
+
+// Synthetic stock owner source fixture: no actual HA/provider or browser.
+const afterrunHelper='input_number.fixture_afterrun',afterrunTimer='timer.fixture_afterrun',afterrunMotion='binary_sensor.fixture_motion';
+const afterrunConfig=()=>({id:metadataKey,alias:'Fixture Nachlauf',mode:'restart',variables:{base:"{{ states('"+afterrunHelper+"') | int }}",seconds:"{{ base * 60 + (30 if is_state('"+afterrunMotion+"', 'on') else 0) }}"},
+ triggers:[{trigger:'state',entity_id:anchor,to:'off',id:'away'},{trigger:'state',entity_id:afterrunMotion,to:'on',id:'pulse'},
+ {trigger:'event',event_type:'timer.finished',event_data:{entity_id:afterrunTimer},id:'done'}],
+ actions:[{choose:[{conditions:[{condition:'trigger',id:'away'}],sequence:[{action:'timer.start',target:{entity_id:afterrunTimer},data:{duration:{seconds:'{{ seconds }}'}}}]},
+ {conditions:[{condition:'trigger',id:'done'}],sequence:[{stop:'done'}]}]},
+ {if:[{condition:'trigger',id:'pulse'}],then:[{action:'timer.start',target:{entity_id:afterrunTimer},data:{duration:{seconds:'{{ seconds }}'}}}]}]});
+const afterrunMembers=()=>[metaRuleSpec(),{id:afterrunHelper,platform:'input_number',state:'10.0',attrs:{min:5,max:30,step:5,unit_of_measurement:'min'}},
+ {id:afterrunTimer,platform:'timer',state:'idle',attrs:{}},{id:afterrunMotion,platform:'fixture',state:'off',attrs:{device_class:'motion'}}];
+function afterrunReply(req){
+ assert.deepEqual(plain(req),{type:'history/history_during_period',entity_ids:[anchor],start_time:req.start_time,end_time:req.end_time,
+  include_start_time_state:true,minimal_response:false,no_attributes:false,significant_changes_only:false});
+ assert.equal(Date.parse(req.end_time)-Date.parse(req.start_time),7200000);
+ const start=Date.parse(req.start_time)/1000,row=(s,offset)=>({s,lu:start+offset,a:{device_class:'occupancy'}});
+ return {[anchor]:[row('on',0),row('off',60),row('on',660),row('off',900),row('on',2100)]};
+}
+async function afterrunOwnerHarness(options={}){
+ const x=await directOwnerFixture({directNumericHistory:true,directTimeline:true,directAfterrun:true,directMembers:afterrunMembers(),
+  metadataReply:req=>req.type==='automation/config'?{config:afterrunConfig()}:[],sensorHistoryReply:afterrunReply,...options});
+ const {f,watch,run}=x;f.root.hass.states[afterrunHelper].last_updated='2026-01-01T10:00:00.000000+00:00';
+ f.root.hass.states[metadataRule].last_updated='2026-01-01T10:00:00.000000+00:00';
+ const scope=await finishDirectOwner(run(),watch);assert(scope);
+ const s=f.sandbox,doc=f.document,native=s.nativeHost,section=s.E('section'),host=s.E('div'),detailOpener=s.E('button','Konfiguration prüfen');
+ native.append(section);section.append(host);host.append(detailOpener);
+ s.stockView={route:'native-rules',appDirect:true,anchor,section};s.view='native-rules';s.nativeFacade=scope;
+ s.location.hash='#ps-native-rules';s.nativeLocation=()=>({anchor:s.stockView.anchor,section:'rules'});
+ let selected=true;const scopeNow=()=>selected,detailEvent={type:'click',isTrusted:true,currentTarget:detailOpener,eventPhase:2,composedPath:()=>[detailOpener,host,section,native,doc]};
+ const facts=await scope.readDirectStockSelectedFacts(summaryRequest(),Object.freeze({opener:detailOpener,event:detailEvent,isCurrent:scopeNow,receiptCurrent:scopeNow}));
+ assert(facts,'exact deliberately accepted rule facts');
+ const mark=f.events.length;
+ const mount=()=>scope.mountDirectStockAfterrunComparison(Object.freeze({anchor,entity:metadataRule,facts,host,detailOpener,isCurrent:scopeNow}));
+ return {f,scope,facts,section,host,detailOpener,mount,mark,events:()=>f.events.slice(mark),setSelected:value=>selected=value,
+  async setup(){const control=await mount();if(!control)return {control};const box=control.node,label=box.children.find(n=>n.tag==='label'),select=label.children[0],button=box.children.find(n=>n.tag==='button'),status=box.children.find(n=>n.attrs.role==='status'),result=box.children.find(n=>n.tag==='div');
+   const event=()=>({isTrusted:true,type:'click',currentTarget:button,eventPhase:2,composedPath:()=>[button,box,host,section,native,doc]});
+   return {control,box,select,button,status,result,event,click:(e=event())=>button.onclick?.(e)};},
+  stop:async()=>{scope.retireDirectStock();await finishDirectOff(watch,4);f.assertPassive();}};
+}
+test('direct selected configured afterrun explicit anchor-only observed comparison, exact grid and no effect, no automatic read',async()=>{
+ const x=await afterrunOwnerHarness();try{
+  const c=await x.setup();assert(c.control&&c.button&&!c.button.disabled,'owner admits actual closed selected rule');
+  assert.deepEqual(c.select.children.map(n=>n.value),['5','10','15','20','25','30']);assert.deepEqual(x.events(),[]);
+  assert.equal(await x.mount(),null,'cannot mount duplicate comparison');
+  const wrong=c.event();wrong.isTrusted=false;await c.click(wrong);c.select.value='11';await c.click();assert.deepEqual(x.events(),[]);
+  c.select.value='15';c.select.onchange();const event=c.event();assert.equal(await c.click(event),true);await settle();
+  const events=x.events();assert.equal(events.length,3);assert.deepEqual(events.slice(0,2),['attest','auth/current_user']);afterrunReply(events[2]);
+  assert.equal(c.result.children.length,1);const texts=(node)=>node.textContent+' '+node.children.map(texts).join(' ');
+  assert.match(texts(c.box),/Geladene Regel, damalige Identität und lückenlose Erfassung nicht bestätigt/);
+  assert.match(texts(c.result),/Geschlossene aufgezeichnete Intervalle: 2/);assert.match(texts(c.result),/1 von 2 innerhalb der Schwelle/);assert.match(texts(c.result),/Keine Qualitätsbewertung/);
+  assert.match(c.status.textContent,/Kein Nachweis einer geladenen Regel oder Auswirkung/);assert(!c.button.disabled);
+  await c.click(event);assert.equal(x.events().length,3,'same trusted event is not a second read');
+  c.select.value='25';c.select.onchange();assert.equal(c.result.children.length,0);assert.equal(x.events().length,3,'changing a choice alone is not a read');
+ }finally{await x.stop();}
+});
+test('direct selected configured afterrun denies foreign facts, host and non-closed saved configuration without read',async()=>{
+ const x=await afterrunOwnerHarness();try{
+  const make=extra=>Object.freeze({anchor,entity:metadataRule,facts:x.facts,host:x.host,detailOpener:x.detailOpener,isCurrent:()=>true,...extra});
+  for(const extra of [{entity:'automation.foreign'},{anchor:'binary_sensor.foreign'},{facts:Object.freeze({...x.facts})},{host:x.section},{detailOpener:x.host}])assert.equal(await x.scope.mountDirectStockAfterrunComparison(make(extra)),null);
+  assert.deepEqual(x.events(),[]);
+ }finally{await x.stop();}
+ const unrelated=await afterrunOwnerHarness({metadataReply:req=>req.type==='automation/config'?{config:metaConfig()}:[]});
+ try{assert.equal((await unrelated.setup()).control,null);assert.deepEqual(unrelated.events(),[]);}finally{await unrelated.stop();}
+});
+test('direct selected configured afterrun held response loses grid, selected owner, route, actor or physical custody without stale result',async t=>{
+ for(const loss of ['grid','timestamp','rule-revision','selected','route','actor','physical'])await t.test(loss,async()=>{
+  let entered,release;const waiting=new Promise(ok=>entered=ok),gate=new Promise(ok=>release=ok);
+  const x=await afterrunOwnerHarness({sensorHistoryReply:async req=>{const value=afterrunReply(req);entered();await gate;return value;}});
+  try{const c=await x.setup();assert(c.control);const pending=c.click();await waiting;
+   if(loss==='grid')x.f.root.hass.states[afterrunHelper].attributes.step=1;
+   if(loss==='timestamp')x.f.root.hass.states[afterrunHelper].last_updated='2026-01-01T10:00:01.000000+00:00';
+   if(loss==='rule-revision')x.f.root.hass.states[metadataRule].last_updated='2026-01-01T10:00:01.000000+00:00';
+   if(loss==='selected')x.setSelected(false);
+   if(loss==='route')x.f.sandbox.stockView.anchor='binary_sensor.other';
+   if(loss==='actor')x.f.root.hass.user.is_admin=false;
+   if(loss==='physical'){c.button.remove();c.box.append(c.button);}
+   x.f.tick();release();assert.equal(await pending,null);await settle();assert.equal(c.result.children.length,0);assert(c.button.disabled);assert.equal(x.events().length,3);
+  }finally{release();await x.stop();}
+ });
+});
+
+test('direct selected configured afterrun rejects uncertain basis, observed revocation before Recorder, and foreign response',async t=>{
+ for(const loss of ['bad-grid','unit','shared','before-send','foreign'])await t.test(loss,async()=>{
+  let x,held=false,release,entered;const gate=new Promise(ok=>release=ok),waiting=new Promise(ok=>entered=ok);
+  const options=loss==='shared'?{directSecondZone:true,directMembers:afterrunMembers().map(row=>row.id===afterrunHelper?{...row,labels:['fixture','fixture_b']}:row)}:
+   loss==='before-send'?{actorReply:async user=>{if(held){entered();await gate;}return user;}}:
+   loss==='foreign'?{sensorHistoryReply:()=>({'binary_sensor.foreign':[]})}:{};
+  x=await afterrunOwnerHarness(options);try{
+   if(loss==='bad-grid')x.f.root.hass.states[afterrunHelper].attributes.step=0;
+   if(loss==='unit')x.f.root.hass.states[afterrunHelper].attributes.unit_of_measurement='s';
+   const c=await x.setup();
+   if(['bad-grid','unit','shared'].includes(loss)){assert.equal(c.control,null);assert.deepEqual(x.events(),[]);return;}
+   assert(c.control);held=true;const pending=c.click();
+   if(loss==='before-send'){await waiting;x.setSelected(false);x.f.tick();release();assert.equal(await pending,null);assert.deepEqual(x.events(),['attest','auth/current_user']);}
+   else{assert.equal(await pending,null);assert.equal(x.events().length,3);}
+   assert.equal(c.result.children.length,0);assert(c.button.disabled);
+  }finally{release();await x.stop();}
+ });
+});
+
+test('direct selected configured afterrun accepted evidence displacement or ABA scrubs exactly owned root and inner result rows, never foreign siblings',async t=>{
+ for(const loss of ['report-foreign','report-detached','report-aba','row-foreign','row-detached','row-aba','row-actor'])await t.test(loss,async()=>{
+  const x=await afterrunOwnerHarness();try{
+   const c=await x.setup();assert(c.control);assert.equal(await c.click(),true);assert.equal(x.events().length,3);
+   const report=c.result.children[0],list=report.children.find(n=>n.tag==='ul'),row=list.children.find(n=>n.textContent.includes('Aktueller Basiswert'));
+   assert(report&&row);assert.match(row.textContent,/10 Min.*1 von 2 innerhalb der Schwelle/);
+   const original=loss.startsWith('report')?report:row,home=original.parentNode;
+   const foreign=x.f.sandbox.E('section'),sentinel=x.f.sandbox.E('p','Unrelated foreign content');x.f.sandbox.nativeHost.append(foreign);foreign.append(sentinel);
+   const owned=(node)=>[node,...node.children.flatMap(owned)],captured=owned(report);
+   original.remove();if(!loss.endsWith('detached'))foreign.append(original);
+   if(loss.endsWith('aba')){original.remove();home.append(original);}
+   if(loss==='row-actor')x.f.root.hass.user.is_admin=false;
+   x.f.tick();await settle();
+   assert(c.button.disabled,'lost result custody must retire this comparison');
+   assert.equal(c.result.children.length,0);assert(captured.every(node=>!node.isConnected&&node.textContent===''),'all previously owned evidence must be scrubbed and detached even if displaced');
+   assert.equal(foreign.children.length,1);assert.equal(foreign.children[0],sentinel);assert(sentinel.isConnected);assert.equal(sentinel.textContent,'Unrelated foreign content');
+   await c.click();assert.equal(x.events().length,3,'no stale output, read or command after observed displacement');
+  }finally{await x.stop();}
+ });
+});
+
+
+test('direct selected configured afterrun exact owned Text displacement/characterData ABA and foreign result child scrub no unrelated evidence',async t=>{
+ for(const loss of ['text-move','text-aba','foreign-child'])await t.test(loss,async()=>{
+  const x=await afterrunOwnerHarness({afterrunTextNodes:true});try{
+   const c=await x.setup();assert(c.control);assert.equal(await c.click(),true);
+   const report=c.result.children[0],list=report.children.find(n=>n.tag==='ul'),row=list.children.find(n=>n.textContent.includes('Aktueller Basiswert')),
+    leaf=row.childNodes.find(n=>n.nodeType===3),foreign=x.f.sandbox.E('p','Unrelated foreign content');
+   assert(leaf);assert.match(leaf.data,/10 Min.*1 von 2 innerhalb der Schwelle/);
+   if(loss==='text-move'){x.f.sandbox.nativeHost.append(foreign);leaf.remove();foreign.append(leaf);}
+   if(loss==='text-aba'){const prior=leaf.data;leaf.data='adulterated';leaf.data=prior;x.f.sandbox.nativeHost.append(foreign);}
+   if(loss==='foreign-child')c.result.append(foreign);
+   x.f.tick();await settle();assert(c.button.disabled);assert(!report.isConnected&&!row.isConnected&&!leaf.isConnected);
+   assert.equal(leaf.data,'');assert.equal(row.textContent,'');assert.equal(foreign.textContent,'Unrelated foreign content');assert(foreign.isConnected);
+   assert.deepEqual(c.result.children,loss==='foreign-child'?[foreign]:[]);assert.equal(foreign.children.length,0);assert.equal(x.events().length,3);
+  }finally{await x.stop();}
+ });
+});
+
+test('direct selected configured afterrun initial private minute note and choice grid retire on observed displacement/ABA before any Recorder read',async t=>{
+ for(const loss of ['note-foreign','note-actor','option-foreign','option-aba','option-value'])await t.test(loss,async()=>{
+  const x=await afterrunOwnerHarness({afterrunTextNodes:true});try{
+   const c=await x.setup();assert(c.control);assert.deepEqual(x.events(),[]);
+   const note=c.box.children.find(n=>n.tag==='p'&&n.textContent.includes('gemeldeter Basiswert')),
+    option=c.select.children.find(n=>n.value==='10'),original=loss.startsWith('note')?note:option,home=original.parentNode;
+   assert(note&&option);assert.match(note.textContent,/10 Min\./);assert.equal(option.textContent,'10');
+   const foreign=x.f.sandbox.E('div'),sentinel=x.f.sandbox.E('p','Unrelated foreign content');x.f.sandbox.nativeHost.append(foreign);foreign.append(sentinel);
+   if(loss==='option-value')option.value='999';
+   else{original.remove();foreign.append(original);if(loss==='option-aba'){original.remove();home.append(original);}}
+   if(loss==='note-actor')x.f.root.hass.user.is_admin=false;
+   x.f.tick();await settle();assert(c.button.disabled);assert(!note.isConnected&&!option.isConnected);assert.equal(note.textContent,'');assert.equal(option.textContent,'');assert.equal(option.value,'');assert.equal(c.select.value,'');
+   assert.equal(foreign.children.length,1);assert.equal(foreign.children[0],sentinel);assert(sentinel.isConnected);assert.equal(sentinel.textContent,'Unrelated foreign content');
+   await c.click();assert.deepEqual(x.events(),[]);
+  }finally{await x.stop();}
+ });
+});
+
+test('direct selected scene departure summary distinguishes explicit required, local exemptions, outside targets, unproven and unavailable at read',async()=>{
+ const x=await departureFixture(),{j,f,scope}=x;
+ try{
+  const mark=f.events.length;await x.detail();const box=departureSection(x);assert(box);
+  const summary=box.children.find(node=>node.getAttribute('data-ps-stock-departure-summary')==='true');
+  const conflict=box.children.find(node=>node.getAttribute('data-ps-stock-departure-conflict')==='true');
+  assert(summary&&conflict,'current selected comparison needs a single summary and separate saved-target exception warning');
+  assert.match(summary.textContent,/0 Soll aus · 0 bewusst ausgenommen · 4 nicht gewählt/);
+  assert.match(summary.textContent,/2 weitere direkt deklarierte, nicht geprüfte Licht- oder Schaltentitäten/);
+  assert(conflict.hidden);assert.equal(conflict.textContent,'');
+  const start=x.start();assert(start&&!start.disabled);
+  const a=departureChoice(x,sceneLeafA,'exempt'),b=departureChoice(x,sceneLeafB,'required'),c=departureChoice(x,departureC,'required');
+  const unknown=departureChoice(x,departureD,'required');
+  assert.match(summary.textContent,/3 Soll aus · 1 bewusst ausgenommen · 0 nicht gewählt/);
+  assert.match(summary.textContent,/Gespeicherte Aus-Ziele: 0 · nicht als Ziel dieser Szene gespeichert: 3/);
+  assert.match(summary.textContent,/außerhalb der Szene beim Lesen: 1 Ein · 1 Aus · 1 Unbekannt/);
+  assert.match(summary.textContent,/HA meldete für Soll aus beim Lesen: 1 Ein · 1 Aus · 1 Unbekannt/);
+  assert(!conflict.hidden);assert.match(conflict.textContent,/1 bewusst ausgenommene Entität ist dennoch als Aus-Ziel gespeichert/);
+  assert.match(conflict.textContent,/Diese Auswahl ändert oder blockiert eine Ausführung der vorhandenen Szene nicht/);
+  assert.match(conflict.textContent,/Original in Home Assistant/);
+  assert.equal(x.start(),start);assert(!start.disabled,'a local comparison is not a changed scene authorization');
+  unknown.select.value='exempt';unknown.select.onchange({isTrusted:false,currentTarget:unknown.select});
+  assert.equal(unknown.select.value,'required','untrusted DOM change cannot disagree with the actual comparison choice');
+  assert.match(summary.textContent,/3 Soll aus · 1 bewusst ausgenommen · 0 nicht gewählt/);
+  for(const [row,value] of [[a,'required'],[b,'exempt'],[c,'']]){row.select.value=value;row.select.onchange({isTrusted:true,currentTarget:row.select});}
+  assert.match(summary.textContent,/2 Soll aus · 1 bewusst ausgenommen · 1 nicht gewählt/);
+  assert.match(summary.textContent,/Gespeicherte Aus-Ziele: 1 · nicht als Ziel dieser Szene gespeichert: 1/);
+  assert.match(summary.textContent,/außerhalb der Szene beim Lesen: 0 Ein · 0 Aus · 1 Unbekannt/);
+  assert(conflict.hidden);assert.equal(conflict.textContent,'');
+  assert(!routeText(box).includes(departureE));assert(!routeText(box).includes('light.foreign'));
+  assert.match(routeText(box),/Aktuelle Geräte dieser Zone ansehen/);assert.match(routeText(box),/kein Nachweis der geladenen Werte oder einer Ausführung/);
+  assert.deepEqual(plain(f.events.slice(mark)),['attest','auth/current_user',['api','GET','config/scene/config/fixture_scene_id']]);
+  // Retire both summary and exception on a genuine observed state change.
+  const previous=f.root.hass.states[sceneLeafB];f.root.hass.states[sceneLeafB]={...previous,state:'off'};f.tick();
+  assert(!summary.isConnected&&!conflict.isConnected);assert.doesNotMatch(routeText(departureSection(x)),/Soll aus ·|bewusst ausgenommen ·/);
+  assert.match(routeText(departureSection(x)),/Abdeckungsprüfung nicht mehr aktuell/);assert.equal(f.events.length,mark+3);
+  f.root.hass.states[sceneLeafB]=previous;f.tick();unknown.select.onchange({isTrusted:true,currentTarget:unknown.select});
+  assert(!summary.isConnected);assert.equal(f.events.length,mark+3);assert(scope.connection.connected);f.assertPassive();
+ }finally{await j.stop(scope);}
+});
+
+
+test('direct selected scene departure summary and saved-target warning clear even after moved physical nodes, never foreign siblings',async t=>{
+ for(const field of ['summary','conflict'])await t.test(field,async()=>{
+  const x=await departureFixture(),{j,f,scope}=x;try{
+   await x.detail();const box=departureSection(x);
+   const summary=box.children.find(node=>node.getAttribute('data-ps-stock-departure-summary')==='true'),conflict=box.children.find(node=>node.getAttribute('data-ps-stock-departure-conflict')==='true');
+   departureChoice(x,sceneLeafA,'exempt');assert(summary.textContent&&conflict.textContent&&!conflict.hidden);
+   const remote=f.document.createElement('div'),sentinel=f.document.createElement('p');sentinel.textContent='Unrelated foreign content';f.document.body.append(remote);remote.append(sentinel,field==='summary'?summary:conflict);
+   const mark=f.events.length;f.tick();await turn();assert.equal(summary.textContent,'');assert.equal(conflict.textContent,'');assert(!summary.isConnected&&!conflict.isConnected);
+   assert.deepEqual(remote.children,[sentinel]);assert(sentinel.isConnected);assert.equal(sentinel.textContent,'Unrelated foreign content');assert.equal(f.events.length,mark);f.assertPassive();
+  }finally{await j.stop(scope);}
+ });
+});
+
+test('independent selected standard root capture same device other actuator siren should remain ambiguous',async()=>{
+ const good=captureZWaveSpec(41,38,'brightness'),hue=captureSpecs()[0];
+ const peer={...captureZWaveSpec(81,37,'onoff'),id:'siren.fixture_capture_other_actuator',metadataId:'1234567890.41-121-1-currentValue',deviceId:good.deviceId,labels:['foreign']};
+ const x=await localCaptureFixture({directMembers:[hue,good,peer],directDevices:[physicalDevice(hue.deviceId),captureZWaveDevice(good,41)]}),{f,scope,j}=x;
+ try{const before=f.events.length;x.open();const m=await x.mounted();const values=Object.keys(capturedValues(m.receipt)).sort();console.log('ZWave other actuator peer',JSON.stringify({values,wireDelta:f.events.length-before}));assert.deepEqual(values,[captureOff]);assert.equal(f.events.length,before);}finally{await j.stop(scope);}
+});
+
+// The dedicated peer census includes other genuine stock stateful actuator
+// domains, both a distinct endpoint/device on the same Z-Wave node and a
+// conflicting other-platform actuator on the exact candidate device. A valid
+// unrelated peer must not poison an otherwise individually admitted light.
+test('direct selected root capture excludes stateful actuator peers on same node or device without discarding unrelated lights',async()=>{
+ const good=captureZWaveSpec(41,38,'brightness'),hue=captureSpecs()[0],nodePeers=[['siren',121],['lock',98],['climate',64],['humidifier',109]],
+  devicePeers=['valve','water_heater','vacuum','media_player','alarm_control_panel','lawn_mower','remote'];
+ const specs=[hue,good],devices=[physicalDevice(hue.deviceId),captureZWaveDevice(good,41)];
+ let node=50;
+ for(const [domain,cc] of nodePeers){
+  const light=captureZWaveSpec(node,38,'brightness'),peer={...captureZWaveSpec(node+200,37,'onoff'),id:domain+'.fixture_capture_node_peer',
+   metadataId:'1234567890.'+node+'-'+cc+'-1-currentValue',labels:['foreign']};
+  const unrelated={...captureZWaveSpec(node+400,37,'onoff'),id:domain+'.fixture_capture_unrelated',
+   metadataId:'1234567890.'+(node+400)+'-'+cc+'-0-currentValue',labels:['foreign']};
+  specs.push(light,peer,unrelated);devices.push(captureZWaveDevice(light,node),captureZWaveDevice(peer,node+200),captureZWaveDevice(unrelated,node+400));node++;
+ }
+ for(const domain of devicePeers){
+  const light=captureZWaveSpec(node,38,'brightness'),peer={...captureZWaveSpec(node+200,37,'onoff'),id:domain+'.fixture_capture_device_peer',
+   platform:'fixture',deviceId:light.deviceId,labels:['foreign']};
+  specs.push(light,peer);devices.push(captureZWaveDevice(light,node));node++;
+ }
+ const x=await localCaptureFixture({directMembers:specs,directDevices:devices}),{f,scope,j}=x;
+ try{
+  const before=f.events.length;x.open();const m=await x.mounted();assert.deepEqual(Object.keys(capturedValues(m.receipt)).sort(),[captureOff,good.id].sort());
+  assert(m.receipt.scopeCurrent());assert(!JSON.stringify(scope.readDirectStockPublication()).includes('1234567890.'));assert.equal(f.events.length,before);
+  // New foreign same-device declaration need not wait for the full registry
+  // event, and removal cannot re-arm this old exact receipt.
+  const id='siren.fixture_capture_new_peer';f.root.hass.entities[id]={entity_id:id,platform:'fixture',labels:['foreign'],device_id:good.deviceId};
+  f.tick();assert.equal(m.receipt.scopeCurrent(),false);delete f.root.hass.entities[id];f.tick();assert.equal(m.receipt.scopeCurrent(),false);assert.equal(f.events.length,before);
+ }finally{await j.stop(scope);}
 });

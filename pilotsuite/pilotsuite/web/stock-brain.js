@@ -657,8 +657,11 @@ export function mountDirectStockBrain(host,{facade,active=()=>true,selectedAncho
     const owned=new Set([host,pane,surface,detail,ruleReadout,rendererView,...ancestry.map(([node])=>node)]);
     if(motionReadout){owned.add(motionSlot);owned.add(motionReadout);}
     if(overviewRuleBox)owned.add(overviewRuleBox);
-    for(const record of records)for(const node of record.removedNodes){
+    for(const record of records)if(record.type==='characterData'&&ruleTicket?.traceStatusProof?.children.includes(record.target))retireRule(true);
+    for(const record of records)for(const node of record.removedNodes??[]){
       if(owned.has(node)){deny();continue;}
+      const statusProof=ruleTicket?.traceStatusProof;
+      if(statusProof&&[statusProof.node,...statusProof.children].some(child=>inside(node,child))){retireRule(true);continue;}
       if(node?.nodeType!==1)continue;
       if(overviewActivityBaseline&&rendererView?.dataset.brainLevel==='overview'&&
          [node,...node.querySelectorAll('button')].some(marker=>marker.tagName?.toLowerCase()==='button'&&
@@ -718,9 +721,17 @@ export function mountDirectStockBrain(host,{facade,active=()=>true,selectedAncho
       !detail.hidden&&!ticket.body.hidden&&ticket.body.parentNode===detail&&ticket.body.isConnected;
   }
   function detailCurrent(ticket){
-    const valid=detailBasis(ticket)&&selectedCurrent(ticket.selection.anchor)&&!!memberIn(fresh(),ticket.selection.anchor,ticket.entity)&&detailBasis(ticket);
-    if(!valid)retireInspection(ticket);
-    return valid;
+    const member=detailBasis(ticket)&&selectedCurrent(ticket.selection.anchor)&&memberIn(fresh(),ticket.selection.anchor,ticket.entity);
+    if(!member||!detailBasis(ticket)){retireInspection(ticket);return false;}
+    // The owner mounted its action labels with this member's name. As in
+    // the Zone, never present an old action under a renamed heading.
+    const binding=ticket.binding;
+    if(!binding||binding.retired||member.name===binding.name)return true;
+    const restore=!ticket.original&&inside(ticket.body,doc.activeElement);
+    retireInspection(ticket);
+    if(restore&&inspection===ticket&&inside(ticket.body,doc.activeElement)&&openerCurrent(ticket.opener,ticket.selection,ticket.entity))
+      ticket.opener.focus({preventScroll:true});
+    return false;
   }
   // Existing local camera receipt only: no new HA read, action or authority.
   // Initial adoption and explicit close use the full fresh inspection check.
@@ -884,7 +895,8 @@ export function mountDirectStockBrain(host,{facade,active=()=>true,selectedAncho
     const body=element('div'),title=element('h3',memberName(entity)),value=element('p',stockSnapshotText(member));
     const identity=element('p',member.id),close=element('button','Details schließen');close.type='button';
     title.tabIndex=-1;
-    const readings=/^(media_player|climate)[.]/.test(entity)?element('dl'):null;
+    // The existing Zone projector includes vacuum battery details as well.
+    const readings=/^(media_player|climate|vacuum)[.]/.test(entity)?element('dl'):null;
     body.append(title,identity,value,close);
     if(readings){readings.hidden=true;body.insertBefore(readings,close);}
     detail.append(body);detail.hidden=false;
@@ -917,7 +929,7 @@ export function mountDirectStockBrain(host,{facade,active=()=>true,selectedAncho
     }
     if(actionRoster&&!cameraEntity&&!sameSensor&&!entity.startsWith('cover.')&&typeof facade.mountDirectStockControl==='function'){
       const slot=element('div');body.append(slot);
-      const binding={slot,node:null,phase:'pre',retired:false};ticket.binding=binding;
+      const binding={slot,name:member.name,node:null,phase:'pre',retired:false};ticket.binding=binding;
       const isCurrent=()=>{
         if(binding.retired)return false;
         const valid=detailCurrent(ticket)&&!binding.retired&&ticket.binding===binding&&slot.parentNode===body&&slot.isConnected&&
@@ -948,6 +960,36 @@ export function mountDirectStockBrain(host,{facade,active=()=>true,selectedAncho
     return zone.members.filter(row=>/^(sensor|binary_sensor)\./.test(row.id)).
       map(row=>({entity:row.id,name:names?.get(row.id)??row.name,unit:row.unit}));
   };
+  // Selected trace status owns its exact element and captured Text nodes.
+  // Retire/scrub only those nodes, even after a foreign transplant or ABA;
+  // never clear unrelated replacement text or siblings in the other mount.
+  const traceStatusChildren=node=>Array.from(node?.childNodes??node?.children??[]);
+  function captureTraceStatus(ticket){
+    const node=ticket.traceStatus,children=traceStatusChildren(node);
+    ticket.traceStatusProof={node,children,text:node.textContent};
+  }
+  function traceStatusCurrent(ticket){
+    const node=ticket.traceStatus,proof=ticket.traceStatusProof;
+    if(!node)return !proof;
+    const children=traceStatusChildren(node);
+    return !!proof&&proof.node===node&&node.parentNode===ticket.panel&&ticket.panel?.parentNode===ruleReadout&&
+      ruleReadout.parentNode===pane&&node.ownerDocument===doc&&node.isConnected&&node.getRootNode()===root&&node.textContent===proof.text&&
+      children.length===proof.children.length&&children.every((child,i)=>child===proof.children[i]&&child.nodeType===3);
+  }
+  function scrubTraceStatus(ticket){
+    const proof=ticket.traceStatusProof;ticket.traceStatusProof=null;
+    if(!proof)return;
+    // Release our recorded identities before the deliberate internal text
+    // rewrite; the observer must still retire any external removal/ABA.
+    for(const child of proof.children)if(child.nodeType===3){try{child.textContent='';child.remove();}catch{}}
+    if(!traceStatusChildren(proof.node).length)proof.node.textContent='';
+  }
+  function writeTraceStatus(ticket,text){
+    if(!ticket.traceStatus)return true;
+    if(!traceStatusCurrent(ticket)){scrubTraceStatus(ticket);return false;}
+    if(ticket.traceStatusProof.text===text)return true;
+    scrubTraceStatus(ticket);ticket.traceStatus.textContent=text;captureTraceStatus(ticket);return true;
+  }
   function ruleBasis(ticket){
     if(!ticket||ticket.retired||selected!==ticket.selection||!current())return false;
     if(ticket.phase==='reading')return ticket.pending();
@@ -958,7 +1000,7 @@ export function mountDirectStockBrain(host,{facade,active=()=>true,selectedAncho
       ticket.ruleRequest===request&&ticket.phase===phase&&ticket.panel===panel&&
       ruleReadout.parentNode===pane&&ruleReadout.isConnected&&ruleReadout.ownerDocument===doc&&ruleReadout.getRootNode()===root&&
       (phase==='opening'||phase==='shown'&&panel?.parentNode===ruleReadout&&
-       panel.isConnected&&panel.ownerDocument===doc&&panel.getRootNode()===root);
+       panel.isConnected&&panel.ownerDocument===doc&&panel.getRootNode()===root&&traceStatusCurrent(ticket));
     const isCurrent=()=>{
       if(!physical()||!current())return false;
       const publication=fresh();
@@ -1055,6 +1097,22 @@ export function mountDirectStockBrain(host,{facade,active=()=>true,selectedAncho
     if(!ticket.retired&&!ticket.effectReading&&ruleTicket===ticket&&selected===ticket.selection&&
        rendererView?.dataset.brainLevel==='rule')brain?.refreshCurrentStockEffect?.();
   }
+  // These are group outcomes already proved by the selected trace, not
+  // fresh condition evaluation. Use the same exact scope names as the
+  // configured graph nodes; an omitted group is never inferred false/true.
+  function historicalConditionStatus(snapshot,rule){
+    if(!['historical-finished','historical-blocked','historical-timeout'].includes(snapshot.status)||
+       !dense(snapshot.conditions)||!snapshot.conditions.length||snapshot.conditions.length>16||!dense(rule.conditions))return '';
+    const labels=[],seen=new Set();
+    for(const result of snapshot.conditions){
+      const scope=own(result,'scope'),passed=own(result,'passed');
+      if(!Object.isFrozen(result)||typeof scope!=='string'||typeof passed!=='boolean'||seen.has(scope)||
+         rule.conditions.filter(group=>group.scope===scope).length!==1)return '';
+      seen.add(scope);
+      labels.push((scope==='global'?'Gesamtregel':scope)+': '+(passed?'erfüllt':'nicht erfüllt'));
+    }
+    return ' Bedingungsgruppen im gelesenen Lauf: '+labels.join('; ')+'. Nicht aufgeführte Gruppen sind nicht belegt.';
+  }
   // One short read-time waiting observation, not an executing script
   // monitor, completed-run receipt, device effect or another query.
   function waitingPresentation(snapshot,anchor,rule){
@@ -1144,7 +1202,7 @@ export function mountDirectStockBrain(host,{facade,active=()=>true,selectedAncho
     const pending=ticket.traceAttempt;ticket.traceAttempt=null;
     if(pending?.button&&pending.button.parentNode===ticket.traceControls)pending.button.disabled=false;
     const historical=!!ticket.trace?.rendererHistorical;ticket.trace=null;clearEffect(ticket);clearWaiting(ticket,redraw);
-    if(ticket.traceStatus)ticket.traceStatus.textContent=message;
+    if(!writeTraceStatus(ticket,message)&&ruleTicket===ticket&&!ticket.retired)retireRule(true);
     if(historical&&redraw&&ruleTicket===ticket&&selected===ticket.selection&&current())brain?.clearRun();
     return historical;
   }
@@ -1564,14 +1622,14 @@ export function mountDirectStockBrain(host,{facade,active=()=>true,selectedAncho
     if(typeof readSelectedTrace!=='function'||!ruleCurrent(ticket))return;
     const list=traceChoices(ticket.facts);if(!list)return;
     const status=element('p','Regelspur beim Lesen auswählen. Keine laufende Ausführung daraus abgeleitet.');
-    status.setAttribute('role','status');ticket.traceStatus=status;ticket.list=list;ticket.panel.append(status);
+    status.setAttribute('role','status');ticket.traceStatus=status;ticket.list=list;ticket.panel.append(status);captureTraceStatus(ticket);
     if(list.diagnostic)ticket.panel.append(element('p','Weitere Diagnoseeinträge ohne bestätigten Regelpfad.'));
     const controls=element('div');ticket.panel.append(controls);ticket.traceControls=controls;
     for(const choice of list.choices){
       const button=element('button','Regelspur vom '+new Date(choice.start).toLocaleString('de-DE'));button.type='button';
       controls.append(button);button.onclick=event=>void openTrace(ticket,choice,button,event);
     }
-    if(!list.choices.length)status.textContent='Keine auswählbare belegte Regelspur in der gelesenen Liste.';
+    if(!list.choices.length&&!writeTraceStatus(ticket,'Keine auswählbare belegte Regelspur in der gelesenen Liste.'))retireRule(true);
   }
   async function openTrace(ticket,choice,button,event){
     const eligible=()=>ruleCurrent(ticket)&&rendererView.dataset.brainLevel==='rule'&&!ruleReadout.hidden&&
@@ -1605,7 +1663,7 @@ export function mountDirectStockBrain(host,{facade,active=()=>true,selectedAncho
       const selectedTraceCurrent=()=>ruleBasis(ticket)&&rendererView.dataset.brainLevel==='rule'&&exactList()&&
           (ticket.traceAttempt===attempt||!!snapshot&&ticket.trace===snapshot);
       snapshot=module.projectDirectStockBrainTrace(publication,anchor,entity,bound,choice.id,selectedTraceCurrent,fresh);
-      if(!snapshot||!check(snapshot.current)||!pending()){ticket.traceStatus.textContent='Regelspur nicht bestätigt.';return;}
+      if(!snapshot||!check(snapshot.current)||!pending()){if(!writeTraceStatus(ticket,'Regelspur nicht bestätigt.')&&ruleTicket===ticket)retireRule(true);return;}
       ticket.trace=snapshot;custody.finish();
       if(snapshot.rendererHistorical){
         brain.showRun(anchor,false,snapshot.rendererHistorical);
@@ -1620,7 +1678,8 @@ export function mountDirectStockBrain(host,{facade,active=()=>true,selectedAncho
         snapshot.waitingAtRead?'Regelspur beim Lesen: Wartepfad erreicht, nicht abgeschlossen.':
           'Regelspur beim Lesen: erreichte Schritte, keine laufend bestätigte Ausführung.';
       const step=snapshot.waitingAtRead&&ticket.graph.rule.steps.findIndex(row=>row.path===snapshot.waitingAtRead.path);
-      ticket.traceStatus.textContent=text+(Number.isInteger(step)&&step>=0?' Konfigurierter Regelschritt '+(step+1)+'.':'');
+      if(!writeTraceStatus(ticket,text+(Number.isInteger(step)&&step>=0?' Konfigurierter Regelschritt '+(step+1)+'.':'')+
+        historicalConditionStatus(snapshot,ticket.graph.rule))){retireRule(true);return;}
       // A verified, actually reached unfinished wait may supply just the
       // already configured input/rule/condition/wait associations. It is
       // an at-read observation with the same four-second trace deadline.
@@ -1628,9 +1687,9 @@ export function mountDirectStockBrain(host,{facade,active=()=>true,selectedAncho
         const waiting=waitingPresentation(snapshot,anchor,entity);
         if(waiting&&snapshot.current()&&eligible()){
           ticket.waiting=waiting;
-          ticket.traceStatus.textContent='Regelspur beim Lesen: Wartepfad erreicht, nicht abgeschlossen. Belegte kurze Momentaufnahme · Zielschritt noch nicht bestätigt.'+
+          if(!writeTraceStatus(ticket,'Regelspur beim Lesen: Wartepfad erreicht, nicht abgeschlossen. Belegte kurze Momentaufnahme · Zielschritt noch nicht bestätigt.'+
             (waiting.rows.conditions.some(row=>row[2]===false)?' Bedingung nicht erfüllt · Sonst-Zweig erreicht.':'')+
-            (Number.isInteger(step)&&step>=0?' Konfigurierter Regelschritt '+(step+1)+'.':'');
+            (Number.isInteger(step)&&step>=0?' Konfigurierter Regelschritt '+(step+1)+'.':''))){retireRule(true);return;}
           brain.refreshCurrentStockWaiting();
           if(ticket.waiting===waiting&&(!snapshot.current()||!eligible()))clearTrace(ticket,'Regelspur nicht mehr aktuell.',true);
         }
@@ -1972,7 +2031,7 @@ export function mountDirectStockBrain(host,{facade,active=()=>true,selectedAncho
     // regain authority by reattachment before observer delivery.
     observer=new doc.defaultView.MutationObserver(physicalChanges);
     for(const owner of new Set([...ancestry.map(([,owner])=>owner),host,pane]))observer.observe(owner,{childList:true});
-    observer.observe(surface,{childList:true,subtree:true});observer.observe(detail,{childList:true,subtree:true});observer.observe(ruleReadout,{childList:true,subtree:true});
+    observer.observe(surface,{childList:true,subtree:true});observer.observe(detail,{childList:true,subtree:true});observer.observe(ruleReadout,{childList:true,subtree:true,characterData:true});
     if(motionSlot)observer.observe(motionSlot,{childList:true,subtree:true});
     if(overviewRuleBox)observer.observe(overviewRuleBox,{childList:true,subtree:true});
     const delivery=facade.watchDirectStockPublication(()=>{
@@ -2215,6 +2274,13 @@ function mountDirectStockMini(host,{facade,active=()=>true,selectedAnchor,onOpen
   let admitted=null,latest=null,signature=null,brain=null,rendererView=null,anatomy=null,observer=null,geometry=null;
   let disposed=false,withdrawn=false,opened=false,epoch=0,level=null,labels=null;
   const selected=()=>latest?.zones.find(row=>row.id===selectedAnchor)??null;
+  // This is a local navigation offer, not admission to a camera stream.
+  const hasLocalCamera=entity=>{
+    const publication=latest,zone=selected();
+    return publication?.completeRoster===true&&typeof entity==='string'&&/^camera\.[a-z0-9_]{1,192}$/.test(entity)&&
+      zone?.members.filter(row=>row.id===entity).length===1&&
+      publication.zones.filter(row=>row.members.some(member=>member.id===entity)).length===1;
+  };
   const check=fn=>{try{return fn()===true;}catch{return false;}};
   const own=directBrainOwn;
   const connection=facade?.connection,user=facade?.user,contract=facade?.panelContract,actor=user?.id,admin=user?.is_admin;
@@ -2354,11 +2420,16 @@ function mountDirectStockMini(host,{facade,active=()=>true,selectedAnchor,onOpen
         embedded:true,stockOriginalOnly:true,inlineEntityDetailsMode:'stock-direct-mini',observePaths:false,defaultAnatomy:false,
         memberName,selectionScopeCurrent:anchor=>anchor===selectedAnchor&&current(),
         canEntityDetails:()=>false,canOpenOriginalEntity:()=>false,
+        canFocusMiniCamera:entity=>typeof onFocusDevices==='function'&&hasLocalCamera(entity),
         onSelect:typeof onFocusDevices==='function'?(anchor,entity,controlCurrent)=>{
           if(anchor!==selectedAnchor||typeof entity!=='string')return;
           if(typeof controlCurrent==='function'&&/^(?:light|switch)\.[a-z0-9_]+$/.test(entity)){
             if(current()&&latest.completeRoster===true&&selected().members.some(row=>row.id===entity)&&controlCurrent()===true)
               onFocusDevices(anchor,entity,controlCurrent);
+          }else if(typeof controlCurrent==='function'&&hasLocalCamera(entity)){
+            const publication=latest;
+            if(current()&&latest===publication&&controlCurrent()===true&&current()&&
+               latest===publication&&hasLocalCamera(entity))onFocusDevices(anchor,entity,controlCurrent);
           }else if(sensors.some(row=>row.entity===entity)&&current())onFocusDevices(anchor,entity);
         }:undefined,onDrill:()=>{},onOverview:()=>{if(brain)deny();},
         onLevelChange:value=>{if(level==='zone'&&value!=='zone')takeReturnPose=null;level=value;if(geometry)retireGeometry();}

@@ -112,7 +112,7 @@ function configuredAfterrunReference(config,roster,anchor,entity){
  const stop=config.actions[0]?.choose?.[1]?.sequence?.[0]?.stop;
  if(typeof stop!=='string'||!exact(config.actions,[{choose:[{conditions:when(awayId),sequence:[start]},
     {conditions:when(doneId),sequence:[{stop}]}]},{if:when(pulseId),then:[start]}]))return null;
- return {helper,timer,paths:['action/0/choose/0/sequence/0','action/1/then/0']};
+ return {helper,timer,motion,paths:['action/0/choose/0/sequence/0','action/1/then/0']};
 }
 function topology(config,roster,anchor,entity,configuredPresentation){
  const readable=id=>roster.anchors.has(id)||roster.members.has(id);
@@ -128,7 +128,17 @@ function topology(config,roster,anchor,entity,configuredPresentation){
   return true;
  };
  const comparison=(row,kind)=>{
-  const leaves=ids(row.entity_id,sensor);
+  let leaves=ids(row.entity_id,sensor);
+  // Only an explicitly opened configured presentation may name one
+  // admitted literal device state condition. No numeric device predicate,
+  // attribute/duration/match/template evaluation or active trace authority.
+  if(!leaves&&configuredPresentation===true&&kind==='state'&&
+     keysOnly(row,['condition','entity_id','state','enabled','alias'])&&
+     ['on','off','home','not_home','active','idle','paused'].includes(row.state)&&
+     (typeof row.entity_id==='string'||list(row.entity_id,1)&&row.entity_id.length===1)){
+   const device=ids(row.entity_id,target);
+   if(device?.length===1&&roster.members.has(device[0]))leaves=device;
+  }
   if(!leaves||!leaves.every(readable)){conditionIncomplete=true;return {kind};}
   const out={kind,entities:leaves};
   if('attribute' in row||'value_template' in row){conditionIncomplete=true;return out;}
@@ -392,5 +402,19 @@ export function projectDirectStockBrainRule(publication,anchor,entity,facts,sele
   // active evidence. The owner must use existing configured edges only.
   return Object.freeze({status:'configured-at-read',anchor,
    rule:immutable({entity,name:roster.rule.name,...model}),current});
+ }catch{return null;}
+}
+
+// The same closed configured relation, only for the already selected
+// facts owner. No loaded-rule uniqueness or historical/effect proof.
+export function projectDirectStockAfterrunReference(publication,anchor,entity,facts,selectedCurrent,readCurrentPublication){
+ try{
+  const model=projectDirectStockBrainRule(publication,anchor,entity,facts,selectedCurrent,readCurrentPublication,true);
+  if(!model?.current())return null;
+  const roster=admittedRoster(publication,anchor,entity),config=roster&&scopedConfig(facts,roster,anchor,entity);
+  const relation=config&&configuredAfterrunReference(config,roster,anchor,entity);
+  if(!relation||!relation.paths.every(path=>model.rule.steps.some(step=>step.path===path&&
+    step.configured_afterrun_helper===relation.helper&&step.targets.length===1&&step.targets[0]===relation.timer))||!model.current())return null;
+  return Object.freeze({helper:relation.helper,timer:relation.timer,motion:relation.motion,current:model.current});
  }catch{return null;}
 }

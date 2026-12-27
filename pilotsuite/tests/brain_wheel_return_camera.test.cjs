@@ -33,4 +33,77 @@ for(const [surface,dir,sceneFile,brainFile] of [['Native','../../custom_componen
   const pinch=build();pinch.gesture.trackpadZoom(.64,pinch.marker,false);assert.equal(pinch.clicks(),1);pinch.back();assert.equal(pinch.scene.camera.distance,3.2);
   for(const stale of [false,true]){const f=build({delayed:true});f.wheel();f.wheel();assert.equal(f.clicks(),1);if(stale){f.changeScope();f.finish();}else f.api.setCameraScope('zone:'+f.other);f.back();assert.equal(f.scene.camera.distance,3.2);}
  });
+
+ // Shared renderer source proof only: the Full device view and the selected
+ // Mini *zone* when its existing owner offers onSensorDetail. The stock-direct
+ // Mini instead lands on the Zone card; its callback-free renderer does not
+ // launch a chart. No deep Mini focus, real browser or Recorder claim here.
+ // Use the real viewport gate rather than granting embedded devices a flag.
+ const viewportSetup=cut(brain,"if(!embedded)stage.dataset.brainPrimaryViewport='';","stage.setAttribute('aria-label'")+
+  cut(brain,"    stage.toggleAttribute('data-brain-mini-viewport'","    configurationLinks=[];");
+ const miniOwner=read(surface==='Native'?'zone.js':'zone-v27.js');
+ const existingMini=miniOwner.slice(miniOwner.indexOf('view=ui.mountNativeBrain(body,[{anchor,name:this.workspaceZoneMenuName(scope.zone)}],{'));
+ assert(existingMini.startsWith('view=ui.mountNativeBrain')&&existingMini.indexOf('embedded:true,observePaths:canReadPaths')>=0&&existingMini.indexOf('embedded:true,observePaths:canReadPaths')<existingMini.indexOf('const exactMediaView'));
+ assert(existingMini.indexOf('onSensorDetail:(id,row,host,options)=>current()&&id===anchor?')>=0&&
+  existingMini.indexOf('onSensorDetail:(id,row,host,options)=>current()&&id===anchor?')<existingMini.indexOf('const exactMediaView'));
+ // The direct stock Mini has no chart owner; the separately existing direct
+ // Zone-card control/journey is intentionally not replaced by this fixture.
+ const stock=fs.readFileSync(path.resolve(__dirname,'../pilotsuite/web/stock-brain.js'),'utf8'),
+  directMini=cut(stock,"const mounted=module.mountNativeBrain(surface,[{anchor:selectedAnchor,name:memberName(selectedAnchor)}],{","      rendererView=surface.firstElementChild;");
+ assert(directMini.includes("embedded:true,stockOriginalOnly:true,inlineEntityDetailsMode:'stock-direct-mini'")&&!directMini.includes('onSensorDetail:')&&directMini.includes('else if(sensors.some(row=>row.entity===entity)&&current())onFocusDevices(anchor,entity);'));
+ const perspective=new Function(cut(shared,'function brainPerspective(','// The named overview renderer')+';return brainPerspective;')();
+ const fly=new Function('brainClamp','brainPerspective','return ({'+cut(shared,'  flyTo(key=null,','  rotate(yaw, pitch)')+'}).flyTo;')(clamp,perspective);
+ const sensorJourney=new Function('fly','embedded','binary','level','callback',
+  'const start={yaw:27,pitch:14,distance:5.5,panX:.07,panY:-.04},item={entity:binary?"binary_sensor.fixture":"sensor.fixture",unit:binary?null:"°C"},node={key:item.entity,quick:item};'+
+  'let quickOwner=null,quickPinned=false,dismissedQuickOwner=null,previews=0,focuses=0,admitted=true,metadata=true;'+
+  'const flags=new Set(),view={hidden:false,dataset:{brainLevel:level}};'+
+  'const stage={dataset:{},toggleAttribute(key,enabled){if(enabled)flags.add(key);else flags.delete(key);},hasAttribute:key=>flags.has(key)||key==="data-brain-primary-viewport"&&Object.hasOwn(stage.dataset,"brainPrimaryViewport"),isConnected:true,hidden:false,ownerDocument:{hidden:false,defaultView:{matchMedia:()=>({matches:true})}}};'+viewportSetup+
+  'const m={dataset:{brainKey:item.entity},isConnected:true,hidden:false,focus(){focuses++;}},regions={contains:owner=>owner===m};'+
+  'const scene={stage,view,regions,scope:{spatialOverview:false},camera:{...start},manualCameraRevision:0,cancelFlight(){},draw(){},flyTo:fly};'+
+  'scene.lastProjection={scope:scene.scope,width:400,height:300,focal:280,nodes:[{button:m,world:[.4,.15,.1]}]};'+
+  'const anchor="binary_sensor.fixture",cameraScope=level==="zone"?"zone:"+anchor:"device:"+anchor+"|fixture",cameraBookmarks=new Map(),latestStates={state:"fixture"},scope={activeElement:null},quickHistory={contains:()=>false};'+
+  'const hitAuthorized=()=>admitted,hitVisible=owner=>owner===m&&m.isConnected&&!m.hidden,quickMetadataCurrent=()=>metadata;'+
+  'const previewSensor=(selected,owner,pin)=>{if(selected!==item||owner!==m||pin!==true)throw Error("wrong preview");previews++;quickOwner=owner;quickPinned=pin;};'+
+  'const closeQuick=()=>{quickOwner=null;quickPinned=false;},focusMapOrList=()=>{},closePinned={};'+
+  'const onSensorDetail=callback?()=>{}:undefined,psBinaryHistoryKind=()=>metadata,binaryHistoryPins=new Map();'+
+  cut(brain,'  let clickFocus=null;','  function refreshQuickMode(item)')+
+  cut(brain,"      if(typeof onSensorDetail==='function'&&/^binary_sensor\\.",'      // Preserve the existing climate preview.')+
+  'return {start,scene,m,cameraScope,bookmarks:cameraBookmarks,open:binary?binaryHistoryPins.get(m)?.open:m.brainZoom,close:closePinned.onclick,lose(){admitted=false;},invalidateMetadata(){metadata=false;},counts:()=>({previews,focuses})};');
+ test(surface+' numeric and binary semantic chart focus in Full and callback-supported selected Mini zone returns all five fields',()=>{
+  for(const [embedded,level] of [[false,'device'],[true,'zone']])for(const binary of [false,true]){
+   const f=sensorJourney(fly,embedded,binary,level,true);f.open();
+   assert.equal(f.scene.stage.hasAttribute('data-brain-mini-viewport'),embedded);
+   assert.equal(f.scene.stage.hasAttribute('data-brain-primary-viewport'),!embedded);
+   assert.notDeepEqual(f.scene.camera,f.start,'deliberate exact sensor zoom must focus '+level+'/'+binary);
+   assert.deepEqual([f.scene.camera.yaw,f.scene.camera.pitch],[f.start.yaw,f.start.pitch]);
+   assert.deepEqual(f.bookmarks.get(f.cameraScope),f.start,'actual guarded bookmark '+level+'/'+binary);
+   f.open();assert.equal(f.counts().previews,1,'same pinned chart does not read or open twice');
+   f.close();assert.deepEqual(f.scene.camera,f.start,'exact explicit X return '+embedded+'/'+binary);
+   assert.equal(f.bookmarks.size,0);assert.equal(f.counts().focuses,1);
+  }
+ });
+ test(surface+' semantic chart focus cannot move a denied owner or overwrite later deliberate camera movement',()=>{
+  for(const binary of [false,true]){
+   const denied=sensorJourney(fly,false,binary,'device',true);denied.lose();denied.open();assert.deepEqual(denied.scene.camera,denied.start);assert.equal(denied.bookmarks.size,0);
+   const unavailable=sensorJourney(fly,false,binary,'device',true);unavailable.invalidateMetadata();unavailable.open();assert.deepEqual(unavailable.scene.camera,unavailable.start);assert.equal(unavailable.bookmarks.size,0);
+   const moved=sensorJourney(fly,false,binary,'device',true);moved.open();assert(moved.bookmarks.has(moved.cameraScope));
+   moved.scene.manualCameraRevision++;const manual={...moved.scene.camera,yaw:93,panY:.11};
+   moved.scene.camera=manual;moved.close();assert.deepEqual(moved.scene.camera,manual);assert.equal(moved.bookmarks.size,0);
+   const stale=sensorJourney(fly,false,binary,'device',true);stale.open();stale.scene.scope={spatialOverview:false};
+   const next={...stale.scene.camera,pitch:22};stale.scene.camera=next;stale.close();assert.deepEqual(stale.scene.camera,next);assert.equal(stale.bookmarks.size,0);
+  }
+ });
+
+ test(surface+' deep Mini and callback-free current stock Mini cannot manufacture a chart camera grant',()=>{
+  for(const binary of [false,true]){
+   const deep=sensorJourney(fly,true,binary,'device',true);
+   assert(!deep.scene.stage.hasAttribute('data-brain-mini-viewport')&&!deep.scene.stage.hasAttribute('data-brain-primary-viewport'));
+   deep.open();assert.deepEqual(deep.scene.camera,deep.start);assert.equal(deep.bookmarks.size,0);
+   deep.close();assert.deepEqual(deep.scene.camera,deep.start);
+   const stock=sensorJourney(fly,true,binary,'zone',false);
+   assert(stock.scene.stage.hasAttribute('data-brain-mini-viewport'));
+   assert.equal(stock.open,undefined);assert.deepEqual(stock.scene.camera,stock.start);assert.equal(stock.counts().previews,0);
+  }
+ });
+
 }

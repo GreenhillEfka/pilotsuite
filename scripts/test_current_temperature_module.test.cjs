@@ -12,7 +12,7 @@ test('current selected actual Temperature card local history-module import has o
  const value=gate?.currentTemperatureHistoryOffer(good)??null;
  assert(value,'SOURCE RED: exact local module after genuine temperature card mount fell through proxy denial');
  const raw=fs.readFileSync(path.join(__dirname,'../pilotsuite/pilotsuite/web/legacy-zone-history.js'));
- assert.deepEqual(JSON.parse(JSON.stringify(value)),{bytes:34255,sha256:'76bac599d20f1cd4ee4ca424facd6aaf510900a7a99d5de1e5ed897e3fd983e9'});
+ assert.deepEqual(JSON.parse(JSON.stringify(value)),{bytes:38793,sha256:'a8cbb924e765d53f21e6bc9efdfabe152f138db387c4b1f83212140f80aacb8e'});
  assert.equal(raw.length,value.bytes);assert.equal(crypto.createHash('sha256').update(raw).digest('hex'),value.sha256);
  assert(gate.currentTemperatureHistoryBody(value,raw,200));
  assert(!gate.currentTemperatureHistoryBody(value,raw.subarray(1),200));assert(!gate.currentTemperatureHistoryBody(value,raw,503));

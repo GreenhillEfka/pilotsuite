@@ -261,6 +261,7 @@ export function mountDirectStockSceneRules(host,{facade,active,selectedAnchor,ki
   openMethod=typeof facade?.openDirectStockOriginal==='function'?facade.openDirectStockOriginal:null,
   activationMethod=kind==='scene'&&typeof facade?.mountDirectStockSelectedSceneActivation==='function'?facade.mountDirectStockSelectedSceneActivation:null,
   departureMethod=kind==='scene'&&typeof facade?.readDirectStockSelectedSceneDeparture==='function'?facade.readDirectStockSelectedSceneDeparture:null,
+  afterrunMethod=kind==='automation'&&typeof facade?.mountDirectStockAfterrunComparison==='function'?facade.mountDirectStockAfterrunComparison:null,
   owner=facade?.user,connection=facade?.connection,actor=owner?.id,contract=facade?.panelContract;
  let delivery=null,observer=null,disposed=false,retired=false,initial=null,lease=null,rendered=null,originalFlight=null,latestOriginal=null,detailFlight=null,latestDetail=null;
  // Physical root-to-document witness captured once, including a shadow
@@ -310,7 +311,7 @@ export function mountDirectStockSceneRules(host,{facade,active,selectedAnchor,ki
  const ownsRoot=()=>root.ownerDocument===doc&&root.parentElement===host&&root.isConnected===true;
  const stopDelivery=()=>{const handle=delivery;delivery=null;try{handle?.stop();}catch{}};
  const neutral=message=>{
-  retired=true;originalFlight=null;latestOriginal=null;detailFlight=null;latestDetail=null;rendered=null;for(const card of cards.values())clearDeparture(card);cards.clear();stopDelivery();stopObserver();
+  retired=true;originalFlight=null;latestOriginal=null;detailFlight=null;latestDetail=null;rendered=null;for(const card of cards.values()){clearDeparture(card);clearAfterrun(card);}cards.clear();stopDelivery();stopObserver();
   if(root.ownerDocument===doc&&status.parentElement===root&&list.parentElement===root){
    status.textContent=message||'Die aktuelle Home-Assistant-Zuordnung ist nicht mehr bestätigt.';list.replaceChildren();
   }
@@ -324,7 +325,8 @@ export function mountDirectStockSceneRules(host,{facade,active,selectedAnchor,ki
       facade.connection===connection&&connection?.connected===true&&facade.readDirectStockPublication===readMethod&&
       facade.watchDirectStockPublication===watchMethod&&(openMethod===null||facade.openDirectStockOriginal===openMethod)&&
       (activationMethod===null||facade.mountDirectStockSelectedSceneActivation===activationMethod)&&
-      (departureMethod===null||facade.readDirectStockSelectedSceneDeparture===departureMethod))return true;
+      (departureMethod===null||facade.readDirectStockSelectedSceneDeparture===departureMethod)&&
+      (afterrunMethod===null||facade.mountDirectStockAfterrunComparison===afterrunMethod))return true;
   }catch{}
   neutral();return false;
  };
@@ -376,23 +378,45 @@ export function mountDirectStockSceneRules(host,{facade,active,selectedAnchor,ki
   const slot=card.departure;card.departure=null;
   if(!slot)return;
   for(const [parent,child] of slot.edges)watchedParents.get(parent)?.delete(child);
-  try{slot.receipt?.dispose();}catch{}
+  try{slot.clearSummary?.();}catch{}try{slot.receipt?.dispose();}catch{}
   try{slot.node.remove();}catch{}
  };
  const mountDeparture=(card,flight,detail,facts)=>{
   if(!departureMethod||kind!=='scene'||detail.configuration!=='identity-matched-at-read'||!facts)return;
-  const node=make('section'),title=make('h3','Beim Verlassen · Ausschalt-Abdeckung'),status=make('p');
+  const node=make('section'),title=make('h3','Beim Verlassen · Ausschalt-Abdeckung'),status=make('p'),summary=make('p'),conflict=make('p');
   node.append(title,status);status.setAttribute('role','status');
-  const slot={node,receipt:null,edges:[]};card.departure=slot;
+  summary.setAttribute('data-ps-stock-departure-summary','true');summary.setAttribute('role','status');
+  conflict.setAttribute('data-ps-stock-departure-conflict','true');conflict.setAttribute('role','status');conflict.hidden=true;
+  // These new at-read summary nodes and their text remain owned even if
+  // moved elsewhere. Clear only their captured content on withdrawal.
+  const evidence=new Map();let summaryMounted=false;
+  const childrenOf=panel=>Array.from(panel.childNodes??panel.children??[]);
+  const summaryCurrent=()=>!summaryMounted||[summary,conflict].every(panel=>{
+   const prior=evidence.get(panel)??{children:[],text:''},children=childrenOf(panel);
+   return panel.parentNode===node&&panel.textContent===prior.text&&children.length===prior.children.length&&children.every((child,i)=>child===prior.children[i]);
+  });
+  const clearOwnedText=panel=>{
+   for(const child of evidence.get(panel)?.children??[]){watchedParents.get(panel)?.delete(child);try{child.textContent='';child.remove();}catch{}}
+   evidence.delete(panel);if(childrenOf(panel).length===0)setText(panel,'');
+  };
+  const clearSummary=()=>{summaryMounted=false;for(const panel of [summary,conflict]){clearOwnedText(panel);watchedParents.get(node)?.delete(panel);panel.remove();}};
+  const writeSummary=(panel,text)=>{
+   if(panel.textContent===text)return true;
+   clearOwnedText(panel);if(childrenOf(panel).length)return false;
+   setText(panel,text);const children=childrenOf(panel);evidence.set(panel,{children,text});
+   for(const child of children)rememberEdge(panel,child);
+   return true;
+  };
+  const slot={node,receipt:null,edges:[],clearSummary};card.departure=slot;
   const edge=(parent,child)=>{rememberEdge(parent,child);slot.edges.push([parent,child]);};
   card.actions.append(node);edge(card.actions,node);
   const scope=()=>card.departure===slot&&card.detailToken===flight&&card.detail===detail&&!!observer&&
-   rendered?.completeRoster===true&&rowCurrent(card,card.details)&&connected(card,node);
+   rendered?.completeRoster===true&&rowCurrent(card,card.details)&&connected(card,node)&&summaryCurrent();
   const withdrawn=()=>{
    if(card.departure!==slot)return;
    for(const [parent,child] of slot.edges.slice(1))watchedParents.get(parent)?.delete(child);
    slot.edges=slot.edges.slice(0,1);
-   node.replaceChildren(title,status);setText(status,'Abdeckungsprüfung nicht mehr aktuell. Konfiguration erneut prüfen.');
+   clearSummary();conflict.hidden=true;node.replaceChildren(title,status);setText(status,'Abdeckungsprüfung nicht mehr aktuell. Konfiguration erneut prüfen.');
   };
   const neutralCoverage=()=>{
    if(card.departure===slot)setText(status,'Eine Ausschalt-Abdeckung ist hier nicht belegbar. Original verwenden.');
@@ -415,7 +439,25 @@ export function mountDirectStockSceneRules(host,{facade,active,selectedAnchor,ki
    const switchText=switchDeclared?switchCount+' Z-Wave-Binärschaltentitäten von '+switchDeclared+' direkt registrierten Schaltentitäten geprüft. Vergleich auf HA-Entitätsebene, keine elektrische oder physische Unabhängigkeit belegt. ':'';
    setText(status,lightText+switchText+'Andere, nicht gelesene oder unklare Geräte sind nicht erfasst. '+
     'Gespeicherte Aus-Ziele und gemeldete Zustände beim Lesen, kein Nachweis der geladenen Werte oder einer Ausführung. Auswahl nur für diesen Vergleich, keine Änderung in Home Assistant.');
-   const list=make('ul');node.append(list);edge(node,list);
+   const list=make('ul');node.append(summary,conflict,list);edge(node,summary);edge(node,conflict);edge(node,list);summaryMounted=true;
+   // Only the user's deliberately chosen comparison values are summarized.
+   // The existing HA scene and its separately admitted Start stay unchanged.
+   const choices=new Map(),reports=selected=>{
+    const count=value=>selected.filter(row=>row.reported===value).length;
+    return count('on')+' Ein · '+count('off')+' Aus · '+count('unknown')+' Unbekannt';
+   };
+   const paintSummary=()=>{
+    const required=rows.filter(row=>choices.get(row.id)==='required'),exempt=rows.filter(row=>choices.get(row.id)==='exempt'),
+     outside=required.filter(row=>!row.inScene),exemptInside=exempt.filter(row=>row.inScene).length,unreviewed=declared+switchDeclared-rows.length;
+    if(!writeSummary(summary,'Auswahl (nur Vergleich): '+required.length+' Soll aus · '+exempt.length+' bewusst ausgenommen · '+(rows.length-required.length-exempt.length)+' nicht gewählt. '+
+     (required.length?'Gespeicherte Aus-Ziele: '+(required.length-outside.length)+' · nicht als Ziel dieser Szene gespeichert: '+outside.length+'. '+
+      (outside.length?'Geräte außerhalb der Szene beim Lesen: '+reports(outside)+'. ':'')+'HA meldete für Soll aus beim Lesen: '+reports(required)+'. ':'Noch keine Soll-aus-Auswahl. ')+
+     unreviewed+' weitere direkt deklarierte, nicht geprüfte Licht- oder Schaltentitäten. Keine Aussage über Geräte außerhalb der geprüften Zuordnung. '+
+     'Änderungen gegebenenfalls im Original in Home Assistant prüfen. Über „Aktuelle Geräte dieser Zone ansehen“ zu den gemeldeten Zuständen zurückkehren; danach Konfiguration erneut prüfen.')){slot.receipt.dispose();return;}
+    conflict.hidden=exemptInside===0;
+    if(!writeSummary(conflict,!exemptInside?'':(exemptInside===1?'1 bewusst ausgenommene Entität ist dennoch als Aus-Ziel gespeichert. ':exemptInside+' bewusst ausgenommene Entitäten sind dennoch als Aus-Ziele gespeichert. ')+
+     'Diese Auswahl ändert oder blockiert eine Ausführung der vorhandenen Szene nicht. Vor einem Start die gespeicherten Ziele im Original in Home Assistant prüfen. Keine Ausführung oder Wirkung bestätigt.'))slot.receipt.dispose();
+   };
    const report={on:'An',off:'Aus',unknown:'Unbekannt'};
    for(const row of rows){
     const item=make('li'),label=make('label',row.name+' ('+row.id+') '),select=make('select'),result=make('p');
@@ -429,18 +471,51 @@ export function mountDirectStockSceneRules(host,{facade,active,selectedAnchor,ki
     const initial=!row.inScene&&row.reported==='on'?fact:'';
     setText(result,initial);
     select.onchange=event=>{
-     if(event?.isTrusted!==true||event.currentTarget!==select||!scope()||current()!==true||
+     if(!scope()||current()!==true||summary.parentElement!==node||conflict.parentElement!==node||
         list.parentElement!==node||item.parentElement!==list||label.parentElement!==item||select.parentElement!==label||result.parentElement!==item)return;
-     const prefix=select.value==='required'?'Soll aus · ':select.value==='exempt'?'Bewusst ausgenommen (nur Vergleich) · ':'';
-     setText(result,prefix?prefix+fact:initial);
+     const choice=select.value;
+     if(event?.isTrusted!==true||event.currentTarget!==select||!['','required','exempt'].includes(choice)){
+      select.value=choices.get(row.id)??'';return;
+     }
+     choices.set(row.id,choice);
+     const prefix=choice==='required'?'Soll aus · ':choice==='exempt'?'Bewusst ausgenommen (nur Vergleich) · ':'';
+     setText(result,prefix?prefix+fact:initial);paintSummary();
     };
    }
-   if(!scope()||current()!==true)withdrawn();
+   if(!scope()||current()!==true)withdrawn();else paintSummary();
   }catch{try{slot.receipt?.dispose();}catch{}neutralCoverage();}
  };
 
+ const clearAfterrun=card=>{
+  const slot=card.afterrun;card.afterrun=null;
+  if(!slot)return;
+  if(slot.node)watchedParents.get(card.actions)?.delete(slot.node);
+  try{slot.receipt?.stop();}catch{}try{slot.node?.remove();}catch{}
+ };
+ // A compare is possible only from this exact accepted deliberate rule
+ // detail. Its owner owns the physical compare button and its scope.
+ const mountAfterrun=(card,flight,detail,facts)=>{
+  if(!afterrunMethod||kind!=='automation'||!facts)return;
+  const slot={node:null,receipt:null};card.afterrun=slot;
+  const scope=()=>card.afterrun===slot&&latestDetail===flight&&card.detailToken===flight&&card.detail===detail&&
+   !!observer&&rendered?.completeRoster===true&&rowCurrent(card,card.details)&&detail.current()===true&&
+   (!slot.node||connected(card,slot.node));
+  void (async()=>{
+   let receipt;
+   try{
+    if(!scope()){clearAfterrun(card);return;}
+    receipt=await Reflect.apply(afterrunMethod,facade,[Object.freeze({anchor:selectedAnchor,entity:card.entity,facts,host:card.actions,detailOpener:card.details,isCurrent:scope})]);
+    const node=ownField(receipt,'node'),stop=ownField(receipt,'stop'),current=ownField(receipt,'current');
+    if(!Object.isFrozen(receipt)||typeof stop!=='function'||typeof current!=='function'||!node||!connected(card,node)||!scope()||current()!==true){
+     stop?.();if(node?.parentNode===card.actions)node.remove();if(card.afterrun===slot)clearAfterrun(card);return;
+    }
+    slot.receipt=receipt;slot.node=node;rememberEdge(card.actions,node);
+    if(!scope())clearAfterrun(card);
+   }catch{try{receipt?.stop();}catch{}if(card.afterrun===slot)clearAfterrun(card);}
+  })();
+ };
  const withdrawDetail=card=>{
-  clearDeparture(card);clearActivation(card);
+  clearDeparture(card);clearActivation(card);clearAfterrun(card);
   if(card.detailToken!==null||card.detail!==null){
    card.detailToken=null;card.detail=null;
    setText(card.detailStatus,'Konfigurationslesung nicht mehr bestätigt.');
@@ -791,7 +866,7 @@ export function mountDirectStockSceneRules(host,{facade,active,selectedAnchor,ki
   if(!detailRead||!detailAdmit||!observer||!button||rendered?.completeRoster!==true||originalFlight||detailFlight||button.hidden||button.disabled||event?.isTrusted!==true||event.currentTarget!==button||!rowCurrent(card,button))return;
   if(!detailEligible(card)){withdrawDetail(card);return;}
   if(latestDetail?.saved&&latestDetail.card.detail)setText(latestDetail.card.detailStatus,detailText(latestDetail.card.detail,''));
-  clearDeparture(card);clearActivation(card);const flight={card};detailFlight=flight;latestDetail=flight;card.detailToken=flight;card.detail=null;setText(card.detailStatus,'Ausgewählte Konfiguration wird gelesen …');sync();
+  for(const existing of cards.values())clearAfterrun(existing);clearDeparture(card);clearActivation(card);const flight={card};detailFlight=flight;latestDetail=flight;card.detailToken=flight;card.detail=null;setText(card.detailStatus,'Ausgewählte Konfiguration wird gelesen …');sync();
   const current=()=>card.detailToken===flight&&!!observer&&rendered?.completeRoster===true&&rowCurrent(card,button);
   const isCurrent=()=>detailFlight===flight&&current();
   // Only the optional owner receives the trusted physical click custody.
@@ -842,7 +917,7 @@ export function mountDirectStockSceneRules(host,{facade,active,selectedAnchor,ki
       // Do not bind the persistent model to the transient mutable display
       // slot (card.detail); its underlying receipt remains the same token.
       card.detail={current:()=>detail.current()&&model.current()};
-      setText(card.detailStatus,detailText(detail,summary));sync();
+      setText(card.detailStatus,detailText(detail,summary));mountAfterrun(card,flight,card.detail,facts);sync();
      }catch{} // Identity and trace count remain independently available.
     })();
    }
@@ -863,7 +938,7 @@ export function mountDirectStockSceneRules(host,{facade,active,selectedAnchor,ki
    actions.append(original);if(details){details.type='button';details.hidden=details.disabled=true;details.setAttribute('aria-label','Konfiguration prüfen · '+row.name+' ('+row.entity+')');actions.append(details);}
    item.append(title,reported,membership,actions,actionStatus);if(details)item.append(detailStatus);
    list.append(item);rememberEdge(list,item);rememberEdge(item,actions);rememberEdge(actions,original);if(details)rememberEdge(actions,details);
-   const card={entity:row.entity,item,title,reported,membership,actions,original,actionStatus,details,detailStatus,detail:null,detailToken:null,activation:null,departure:null};cards.set(row.entity,card);
+   const card={entity:row.entity,item,title,reported,membership,actions,original,actionStatus,details,detailStatus,detail:null,detailToken:null,activation:null,departure:null,afterrun:null};cards.set(row.entity,card);
    original.onclick=event=>openOriginal(card,event);
    if(details)details.onclick=event=>openDetails(card,event);
    if(!openMethod)setText(actionStatus,'Original-Zugriff derzeit nicht bestätigt.');
@@ -888,12 +963,12 @@ export function mountDirectStockSceneRules(host,{facade,active,selectedAnchor,ki
    const card=cards.get(row.entity);
    if(card.item.parentElement!==list||list.parentElement!==root){neutral();return false;}
    setText(card.reported,reportedText(row));setText(card.membership,membershipText(row));
-   if(card.detail&&card.detail.current()!==true){clearDeparture(card);clearActivation(card);card.detail=null;setText(card.detailStatus,'Konfigurationslesung nicht mehr bestätigt.');}
+   if(card.detail&&card.detail.current()!==true){clearDeparture(card);clearActivation(card);clearAfterrun(card);card.detail=null;setText(card.detailStatus,'Konfigurationslesung nicht mehr bestätigt.');}
   }
   sync();return !retired;
  };
  const dispose=()=>{
-  if(disposed)return;disposed=true;retired=true;originalFlight=null;latestOriginal=null;detailFlight=null;latestDetail=null;rendered=null;for(const card of cards.values())clearDeparture(card);cards.clear();stopDelivery();stopObserver();
+  if(disposed)return;disposed=true;retired=true;originalFlight=null;latestOriginal=null;detailFlight=null;latestDetail=null;rendered=null;for(const card of cards.values()){clearDeparture(card);clearAfterrun(card);}cards.clear();stopDelivery();stopObserver();
   if(ownsRoot())host.replaceChildren();
  };
  if(!category){neutral('Ansicht nicht bestätigt.');return dispose;}

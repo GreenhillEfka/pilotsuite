@@ -36,13 +36,26 @@ test('existing distinct HTTPS, authorization, catalog-only outcomes remain exact
  assert.equal(await h.reply({status:'connected',model_count:0}),'Modellliste erreichbar, aber kein Modell verfügbar. Kein Chat getestet.');
  assert.equal(h.calls.length,4);assert(h.calls.every(x=>x.url==='api/v1/chat/hermes-models'&&Object.hasOwn(x.options,'body')===false));
 });
+test('count-only setup can independently confirm exact configured alias, never send a prompt or surface raw IDs',async()=>{
+ const h=harness();
+ for(const [model,pattern] of [['matched',/Konfigurierte Modell-ID gemeldet\./],['missing',/Konfigurierte Modell-ID nicht gemeldet\./],['invalid',/Konfigurierte Modell-ID ungültig\./]]){
+  const out=await h.reply({status:'connected',model_count:2,configured_model:model});
+  assert.match(out,/Modellliste bestätigt: 2 Modelle\. Kein Chat getestet\./);assert.match(out,pattern);
+ }
+ assert.match(await h.reply({status:'connected',model_count:0,configured_model:'missing'}),/Konfigurierte Modell-ID nicht gemeldet\./);
+ assert.doesNotMatch(await h.reply({status:'connected',model_count:2,configured_model:'matched'},403),/Modellliste bestätigt|Konfigurierte Modell-ID gemeldet/);
+ for(const invalid of [{status:'connected',model_count:0,configured_model:'matched'}, {status:'connected',model_count:2,configured_model:'raw-alias'}, {status:'connected',model_count:2,configured_model:'matched',models:['raw-alias']}]){
+  const text=await h.reply(invalid);assert.doesNotMatch(text,/Modellliste bestätigt|raw-alias/);
+ }
+ assert(h.calls.every(x=>x.url==='api/v1/chat/hermes-models'&&Object.hasOwn(x.options,'body')===false));
+});
 test('legacy Hermes model count is not a model selection or chat activation; use the exact installed App option',()=>{
  const html=fs.readFileSync(path.resolve(__dirname,'../pilotsuite/web/chat.html'),'utf8');
  const translations=fs.readFileSync(path.resolve(__dirname,'../translations/de.yaml'),'utf8');
  const legacy=html.slice(html.indexOf('id="styx-hermes-legacy"'),html.indexOf('id="styx-hermes-native"'));
  const modelLabel=translations.match(/^  styx_hermes_manual_profile:\n    name: "([^"]+)"$/m)?.[1];
  assert.equal(modelLabel,'Hermes (lokal) · Exakte Modell-ID');
- assert.match(legacy,/Der Modelllistentest zeigt nur die Anzahl gemeldeter Modelle, keine Modell-IDs\. Er ist kein Chat-Test\./);
+ assert.match(legacy,/Der Modelllistentest zeigt die Anzahl gemeldeter Modelle und prüft eine vorhandene exakte Modell-ID aus der App-Konfiguration, ohne Modell-IDs aus der Antwort anzuzeigen\. Er ist kein Chat-Test\./);
  assert(legacy.includes('Für eine künftige manuelle Nachricht die vom lokalen Hermes gemeldete Modell-ID in der PilotSuite-Konfiguration unter „'+modelLabel+'“ eintragen.'));
  assert.match(legacy,/Manuelle Hermes-Nachrichten sind noch nicht freigegeben/);
  assert.match(legacy,/<button type="button" disabled aria-describedby="styx-hermes-manual-status">Manuelle Hermes-Nachricht senden<\/button>/);

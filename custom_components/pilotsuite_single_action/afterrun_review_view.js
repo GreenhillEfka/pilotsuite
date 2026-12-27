@@ -102,7 +102,7 @@ function observedGaps(report,baseline,candidate){
   if(rows.some((row,i)=>i>0&&(row.covered<rows[i-1].covered||row.minutes===rows[i-1].minutes&&row.covered!==rows[i-1].covered)))return null;
   return report;
 }
-function drawObservedGaps(host,report,baseline,candidate){
+export function drawObservedGaps(host,report,baseline,candidate){
   const data=observedGaps(report,baseline,candidate);if(!data)return;
   const doc=host.ownerDocument,section=doc.createElement('section'),create=(tag,text)=>{const node=doc.createElement(tag);node.textContent=text;return node;};
   section.setAttribute('aria-label','Aufgezeichnete Präsenz-Rückkehrabstände');

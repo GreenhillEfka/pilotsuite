@@ -545,12 +545,17 @@ if (productChat) {
         if(!currentBeforeDeadline())return;
         const data=await reply.json();
         if(!currentBeforeDeadline())return;
-        if(!reply.redirected&&reply.ok===true&&data&&typeof data==='object'&&!Array.isArray(data)&&
-           Object.keys(data).sort().join(',')==='model_count,status'&&data.status==='connected'&&
-           Number.isInteger(data.model_count)&&data.model_count>=0&&data.model_count<=64)
-          hermesStatus.textContent=data.model_count===0
-            ?'Modellliste erreichbar, aber kein Modell verfügbar. Kein Chat getestet.'
-            :'Modellliste bestätigt: '+data.model_count+' Modelle. Kein Chat getestet.';
+        const configuredNotes={matched:'Konfigurierte Modell-ID gemeldet.',missing:'Konfigurierte Modell-ID nicht gemeldet.',invalid:'Konfigurierte Modell-ID ungültig.'};
+        const connected=!!data&&typeof data==='object'&&!Array.isArray(data)&&data.status==='connected'&&
+          Number.isInteger(data.model_count)&&data.model_count>=0&&data.model_count<=64;
+        const fields=connected?Object.keys(data).sort().join(','):'';
+        const configured=fields==='configured_model,model_count,status'&&typeof data.configured_model==='string'&&
+          Object.hasOwn(configuredNotes,data.configured_model)&&(data.configured_model!=='matched'||data.model_count>0);
+        if(!reply.redirected&&reply.ok===true&&connected&&(fields==='model_count,status'||configured)){
+          const countNote=data.model_count===0?'Modellliste erreichbar, aber kein Modell verfügbar. Kein Chat getestet.':
+            'Modellliste bestätigt: '+data.model_count+' Modelle. Kein Chat getestet.';
+          hermesStatus.textContent=countNote+(configured?' '+configuredNotes[data.configured_model]:'');
+        }
         else{
           const messages={not_configured:'Separater Hermes-Anschluss nicht bestätigt. In der PilotSuite-App-Konfiguration https://homeassistant.local:8443 und das eigene Hermes Access Password (16–512 druckbare ASCII-Zeichen, ohne Leerzeichen) prüfen. Nicht den Assist-Schlüssel verwenden; ein unverändertes Passwort nicht ersetzen.',
             authority_unavailable:'Aktuelle Administratorberechtigung oder geprüfte Home-Assistant-Version nicht bestätigt.',

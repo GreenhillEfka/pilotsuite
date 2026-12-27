@@ -1159,6 +1159,7 @@ function brainPresenceArrivalPulse(doc,current){
   const retire=pin=>{const timer=pulses.get(pin);if(timer!==undefined)win.clearTimeout(timer);pulses.delete(pin);pin.toggleAttribute('data-presence-arrival',false);};
   const retireObserved=pin=>{
     const cue=observations.get(pin);if(!cue)return;observations.delete(pin);
+    if(cue.timer!==null)win.clearTimeout(cue.timer);
     cue.marker.removeEventListener('animationend',cue.done);
     cue.marker.removeEventListener('animationcancel',cue.done);
     cue.marker.hidden=true;cue.notice.hidden=true;
@@ -1185,7 +1186,7 @@ function brainPresenceArrivalPulse(doc,current){
     observed(pin,marker,notice,row,isCurrent){
       const old=observations.get(pin);
       if(old){if(observedVisible(pin,old))return;retireObserved(pin);}
-      const cue={marker,notice,row,current:isCurrent,done:null};
+      const cue={marker,notice,row,current:isCurrent,done:null,timer:null};
       if(!observedVisible(pin,cue))return;
       cue.done=event=>{
         if(event.currentTarget===marker&&event.target===marker&&
@@ -1193,6 +1194,9 @@ function brainPresenceArrivalPulse(doc,current){
       };
       observations.set(pin,cue);marker.addEventListener('animationend',cue.done);marker.addEventListener('animationcancel',cue.done);
       marker.hidden=false;notice.hidden=false;
+      // Match the existing one-second CSS cue, even if the animation was
+      // suppressed or no end/cancel event is delivered. Never renew a cue.
+      cue.timer=win.setTimeout(()=>{if(observations.get(pin)===cue)retireObserved(pin);},1000);
     },
     clearObserved,
     update(pin,was,state){
@@ -1374,7 +1378,7 @@ function brainQuickPeekPosition(region,width,height){
   return {x,y};
 }
 
-export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,prepareSensorHistory=null,onOverview,memberName,embeddedZoneControlTarget=null,onOriginalEntity,onEntityDetails,canEntityDetails,canOpenOriginalEntity,canOpenOffMapOriginal,onOffMapOriginal,preparePassiveOriginal=null,createDeviceControl,onRuleParameter,onRuleHelper,onManualMode,mountRuleComparison,onMediaAction,canMediaAction,mediaSiblingScope,cameraAdapter,closeDirectCamera=null,prepareAnatomy,onOverviewAnatomySettled=null,stockOriginalOnly=false,observePaths=true,embedded=false,passiveConfiguredAssociations=false,cameraOriginalNotice=false,loadRegistrySearch=null,watchRegistrySearch=null,mountAssistant=null,inlineEntityDetailsMode=null,onInlineDetailClosed=null,mountSceneCard=null,defaultAnatomy=false,onLevelChange=null,onOpenMotionRoutes=null,passiveTimerScopeCurrent=null,selectionScopeCurrent=null,ruleOperationText=null,configuredTimeSnapshotText=null,configuredTimeScopeCurrent=null,readCurrentStockEffect=null,readCurrentStockWaiting=null,readOverviewRulePair=null,renewSelectedDeviceAnatomy=null,reportedAutomationScopeCurrent=null}) {
+export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,prepareSensorHistory=null,onOverview,memberName,embeddedZoneControlTarget=null,onOriginalEntity,onEntityDetails,canEntityDetails,canOpenOriginalEntity,canOpenOffMapOriginal,onOffMapOriginal,preparePassiveOriginal=null,createDeviceControl,onRuleParameter,onRuleHelper,onManualMode,mountRuleComparison,onMediaAction,canMediaAction,mediaSiblingScope,cameraAdapter,closeDirectCamera=null,prepareAnatomy,onOverviewAnatomySettled=null,stockOriginalOnly=false,observePaths=true,embedded=false,passiveConfiguredAssociations=false,cameraOriginalNotice=false,loadRegistrySearch=null,watchRegistrySearch=null,mountAssistant=null,inlineEntityDetailsMode=null,onInlineDetailClosed=null,mountSceneCard=null,defaultAnatomy=false,onLevelChange=null,onOpenMotionRoutes=null,passiveTimerScopeCurrent=null,selectionScopeCurrent=null,canFocusMiniCamera=null,ruleOperationText=null,configuredTimeSnapshotText=null,configuredTimeScopeCurrent=null,readCurrentStockEffect=null,readCurrentStockWaiting=null,readOverviewRulePair=null,renewSelectedDeviceAnatomy=null,reportedAutomationScopeCurrent=null}) {
   const svgNS='http://www.w3.org/2000/svg', doc=host.ownerDocument;
   // Only private static source rules enter this sheet. Constructible sheets
   // work under Home Assistant's stock style-src 'self' without a policy change.
@@ -2840,7 +2844,7 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
         const open=()=>{
           if(quickOwner===m&&quickPinned)return;
           if(!psBinaryHistoryKind(node.quick.entity,latestStates?.[node.quick.entity],node.quick.unit)){closeQuick();return;}
-          previewSensor(node.quick,m,true,false);scene?.flyTo(node.key);
+          previewSensor(node.quick,m,true,false);focusClickedSensor(m,node.quick);
         };
         binaryHistoryPins.set(m,{item:node.quick,open});
       }
@@ -2852,7 +2856,9 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
           if(quickOwner===m&&quickPinned)return;
           if(latestStates&&!quickMetadataCurrent(node.quick,latestStates)){closeQuick();return;}
           previewSensor(node.quick,m,true,false);
-          scene?.flyTo(node.key);
+          // The same deliberate chart focus receipt as a direct marker click:
+          // return to its original pose, and never move a retired selection.
+          focusClickedSensor(m,node.quick);
         };
       }
       // Preserve the existing climate preview. Newly supported numeric
@@ -5534,13 +5540,16 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
       }
       const owned=node.kind==='input'&&sensors.find(item=>item.entity===node.key);
       const mini=embedded&&inlineEntityDetailsMode==='stock-direct-mini';
+      // Mini cameras navigate to the already mounted Zone card only.
+      const camera=mini&&node.kind==='output'&&/^camera\.[a-z0-9_]{1,192}$/.test(node.key)&&
+        scopedConcrete.has(node.key)&&typeof canFocusMiniCamera==='function'&&canFocusMiniCamera(node.key)===true;
       const control=mini&&node.kind==='output'&&
-        /^(?:light|switch)\.[a-z0-9_]+$/.test(node.key)&&scopedConcrete.has(node.key);
+        (/^(?:light|switch)\.[a-z0-9_]+$/.test(node.key)||camera)&&scopedConcrete.has(node.key);
       if(mini&&(control||owned&&typeof onSensorDetail!=='function')){
         // Mini only navigates. The mounted zone card owns all actions and history.
         if(typeof onSelect!=='function'||typeof selectionScopeCurrent!=='function')return {...node,original:false,open:null};
         const anchor=zone.key,misplaced=new WeakSet(),card={...node,original:false,
-          cardAction:control?'Gerätekarte öffnen':'Sensorkarte öffnen',open:(origin,event,inSlot)=>{
+          cardAction:camera?'Kamerakarte öffnen':control?'Gerätekarte öffnen':'Sensorkarte öffnen',open:(origin,event,inSlot)=>{
           if(event?.type!=='click'||event.currentTarget!==origin||!(event.isTrusted===true||chosenHitMarker===origin))return;
           const mounted=()=>{
             if(event.currentTarget!==origin||misplaced.has(origin))return false;

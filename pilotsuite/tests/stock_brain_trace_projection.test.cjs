@@ -65,6 +65,14 @@ test('actual reached finished literal action projects only historical renderer r
  assert.doesNotMatch(JSON.stringify(proof),/Never disclose|ha_rule_42|01AXYZ|aaaaaa|service_data|last_triggered|current_path|timer_identity|dispatch|effect|live/);
  assert.equal(Object.hasOwn(proof,'waitingAtRead'),false);
 });
+test('configured-only device condition cannot qualify even a matching historical trace as current or historical proof',async()=>{
+ const {projectDirectStockBrainTrace:project}=await lib;
+ for(const state of ['on','off']){
+  const cfg={...configBase(),conditions:[{condition:'state',entity_id:light,state}]},
+   f=fixture(cfg,{'trigger/0':triggerEntry(),...condition('condition/0',-1800,true,state),'action/0':service('action/0',-1500)});
+  assert.equal(project(...f.args()),null,'configured device condition is not trace authorization');
+ }
+});
 test('running conditional wait or delay is only an at-read reached fact, with no downstream actuator or countdown',async()=>{
  const {projectDirectStockBrainTrace:project}=await lib;
  const cfg=waitConfig(),f=fixture(cfg,{...initial(),'action/0':waiting()},{running:true});

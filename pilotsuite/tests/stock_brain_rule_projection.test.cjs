@@ -99,12 +99,65 @@ test('configured presentation admits existing exact device state trigger identit
  assert.deepEqual(mixed.sources,[{kind:'state',entity:light}]);assert.equal(mixed.incomplete,true);assert.doesNotMatch(JSON.stringify(mixed),/private_room/);
  const neutral=project(...fixture({...simple(),triggers:[{trigger:'state',entity_id:light,enabled:false},{trigger:'template',entity_id:light,value_template:'{{ private }}'}]}).getArgs(),true).rule;
  assert.deepEqual(neutral.sources,[{kind:'template'}]);assert.doesNotMatch(JSON.stringify(neutral),/private/);
- const numeric=project(...fixture({...simple(),triggers:[{trigger:'numeric_state',entity_id:light,above:3}],
-  conditions:[{condition:'state',entity_id:light,state:'on'},{condition:'numeric_state',entity_id:lux,below:light}]}).getArgs(),true).rule;
+ const numericFixture=fixture({...simple(),triggers:[{trigger:'numeric_state',entity_id:light,above:3}],
+  conditions:[{condition:'state',entity_id:light,state:'on'},{condition:'numeric_state',entity_id:lux,below:light}]});
+ const numericDefault=project(...numericFixture.getArgs()).rule,numeric=project(...numericFixture.getArgs(),true).rule;
  assert.deepEqual(numeric.sources,[]);assert.deepEqual(numeric.trigger_comparisons,[]);assert.equal(numeric.conditions_incomplete,true);
- assert.deepEqual(numeric.conditions[0].items,[{kind:'state'},{kind:'numeric_state',entities:[lux]}]);
+ assert.deepEqual(numericDefault.conditions[0].items,[{kind:'state'},{kind:'numeric_state',entities:[lux]}]);
+ assert.deepEqual(numeric.conditions[0].items,[{kind:'state',entities:[light],state:'on'},{kind:'numeric_state',entities:[lux]}]);
  // The old sensor/helper topology stays byte-exact in both policies.
  const old=fixture(simple());assert.deepEqual(project(...old.getArgs(),true).rule,project(...old.getArgs()).rule);
+});
+test('configured device condition admits exact known literal member, preserves old trace/overview vocabulary and existing Brain association',async()=>{
+ const {projectDirectStockBrainRule:project}=await lib;
+ const devices=[light,'switch.socket_a','media_player.sonos_a','climate.thermostat_a','fan.room_a','vacuum.room_a','scene.evening','cover.blinds','humidifier.room_a','lock.front','script.room'];
+ for(const device of devices)for(const state of ['on','off'])for(const array of [false,true]){
+  const z=rows();if(device!==light)z[0].members.push(member(device));
+  const cfg={...simple(),triggers:[{trigger:'state',entity_id:A,from:'on',to:'off'}],
+   conditions:[{condition:'state',entity_id:array?[device]:device,state}]};
+  const f=fixture(cfg,{zones:z}),defaultModel=project(...f.getArgs()),shown=project(...f.getArgs(),true);
+  assert.deepEqual(defaultModel.rule.conditions,[{scope:'global',items:[{kind:'state'}]}],device);
+  assert.equal(defaultModel.rule.conditions_incomplete,true);
+  assert.deepEqual(shown.rule.conditions,[{scope:'global',items:[{kind:'state',entities:[device],state}]}],device);
+  assert.equal(shown.rule.conditions_incomplete,false);assert.equal(shown.rule.incomplete,false);
+  assert.deepEqual(shown.rule.sources,[{kind:'state',entity:A}]);assert.deepEqual(shown.rule.targets,[light]);
+  assert.deepEqual(shown.rule.trigger_comparisons,[]);
+  assert.deepEqual(render.brainDeviceRuleRelations([shown.rule],[device])[0].conditions,[device]);
+  const association=render.brainRuleAssociations(shown.rule,[],['action/0'],id=>id);
+  assert.deepEqual(association.nodes,[{key:'condition:global',kind:'condition',label:'Bedingung · Gesamtregel · '+device}]);
+  assert.deepEqual(association.links,[['condition:global',R]]);
+  assert(shown.current()&&Object.isFrozen(shown.rule.conditions[0].items[0].entities));
+  assert.doesNotMatch(JSON.stringify(shown.rule),/last_triggered|ha_rule_42|run_id|receipt|current_path|resolved_targets|configured_next_time|timer_targets/);
+ }
+});
+test('configured device condition opacity, malformed shape, missing admission and observed member loss fail closed',async()=>{
+ const {projectDirectStockBrainRule:project}=await lib;
+ const base={condition:'state',entity_id:light,state:'off'};
+ for(const patch of [
+  {entity_id:PRIVATE},{entity_id:'light.INVALID'},{entity_id:'weather.room'},
+  {entity_id:'automation.room_rule'},{entity_id:'{{ private.hidden }}'},
+  {entity_id:[light,PRIVATE]},{entity_id:[light,motion]},{entity_id:[light,light]},
+  {state:'{{ private.hidden }}'},{state:['off','on']},{state:'unknown'},{state:1},
+  {attribute:'brightness'},{for:{seconds:4}},{match:'any'},{value_template:'{{ private.hidden }}'},
+  {unknown:'private.hidden'},{enabled:'true'}
+ ]){
+  const z=rows();z[0].members.push(member('weather.room'));
+  const cfg={...simple(),conditions:[{...base,...patch}]},shown=project(...fixture(cfg,{zones:z}).getArgs(),true).rule;
+  assert.equal(shown.conditions_incomplete,true,JSON.stringify(patch));
+  assert.deepEqual(shown.conditions.flatMap(g=>g.items.flatMap(c=>c.entities??[])),[],JSON.stringify(patch));
+  assert.doesNotMatch(JSON.stringify(shown),/private\.hidden|private_room|weather\.room|INVALID/);
+ }
+ const disabled=project(...fixture({...simple(),conditions:[{...base,enabled:false}]}).getArgs(),true).rule;
+ assert.deepEqual(disabled.conditions[0].items,[{kind:'disabled'}]);
+ const cfg={...simple(),conditions:[{...base,entity_id:'switch.guard'}]},roster=()=>{const z=rows();z[0].members.push(member('switch.guard'));return z;};
+ for(const mode of ['remove','share','move']){
+  const f=fixture(cfg,{zones:roster()}),shown=project(...f.getArgs(),true),z=roster();
+  assert(shown.current());const row=z[0].members.at(-1);
+  if(mode==='remove'||mode==='move')z[0].members.pop();
+  if(mode==='share'||mode==='move')z[1].members.push(row);
+  f.replaceRows(z);assert.equal(shown.current(),false);f.replaceRows(roster());assert.equal(shown.current(),false);
+ }
+ const sensorOnly=fixture(simple());assert.deepEqual(project(...sensorOnly.getArgs(),true).rule,project(...sensorOnly.getArgs()).rule);
 });
 const afterrunHelper='input_number.afterrun_minutes',afterrunPaths=['action/0/choose/0/sequence/0','action/1/then/0'];
 function afterrunConfig(helper=afterrunHelper){

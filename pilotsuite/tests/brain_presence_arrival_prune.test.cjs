@@ -63,6 +63,10 @@ for(const file of ['../../custom_components/pilotsuite_single_action/native_brai
   assert.throws(()=>verify('renderer.onHitGeometryChanged=()=>{checkHitChoice();presenceArrival.prune();refreshLegend();syncQuickPeek();};'),/exact renderer callback order and optional quick peek/);
   const helper=block(raw,'function brainPresenceArrivalPulse(','function brainCoverageLinkSummary(');
   assert.match(helper,/prune\(\)\{for\(const pin of pulses\.keys\(\)\)if\(!visible\(pin\)\)retire\(pin\);for\(const \[pin,cue\] of observations\)if\(!observedVisible\(pin,cue\)\)retireObserved\(pin\);\}/);
-  assert.equal((helper.match(/setTimeout\(/g)||[]).length,1);assert(!helper.includes('querySelector'));assert(!helper.includes('MutationObserver'));
+  // Existing real arrival expiry and one observed-State CSS-event fallback;
+  // no periodic timer, new query, or observer.
+  assert.equal((helper.match(/setTimeout\(/g)||[]).length,2);
+  assert.match(helper,/cue\.timer=win\.setTimeout\(\(\)=>\{if\(observations\.get\(pin\)===cue\)retireObserved\(pin\);\},1000\)/);
+  assert(!helper.includes('querySelector'));assert(!helper.includes('MutationObserver'));
  });
 }

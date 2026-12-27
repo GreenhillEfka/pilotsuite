@@ -957,3 +957,28 @@ test('direct selected configured fragments are explicitly bounded and retain the
  assert.match(complex,/Verzögerung 1 s/);assert(complex.length<3000);
  assert.equal(reads,2);assert.equal(v.calls.length,0);v.dispose();
 });
+
+test('direct configured afterrun owner receives only the accepted selected detail, retires on a new disclosure; no automatic Recorder or command',async()=>{
+ const helper='input_number.afterrun_minutes',timer='timer.afterrun',motion='binary_sensor.motion',facts=factSet('automation',automation).facts;
+ const mounts=[];let reads=0;
+ const v=await ruleMountFixture({readSelectedFacts:req=>{reads++;return req.entity===automation?facts:null;},publicationOverride:p=>refreshedPublication(p,z=>z.id===anchor?
+  [...z.members,Object.freeze({id:helper,name:'Nachlauf',state:'15',unit:'min'}),Object.freeze({id:timer,name:'Timer',state:'idle'}),Object.freeze({id:motion,name:'Bewegung',state:'off'})]:z.members),
+  facadeOverride:facade=>{facade.mountDirectStockAfterrunComparison=async request=>{
+   assert(Object.isFrozen(request));assert.equal(request.anchor,anchor);assert.equal(request.entity,automation);assert.equal(request.facts,facts);
+   assert.equal(request.detailOpener.parentNode,request.host);assert(request.isCurrent());
+   const node=request.host.ownerDocument.createElement('section');node.textContent='Beobachteter Nachlauf';request.host.append(node);
+   node.remove=()=>{const parent=node.parentElement;if(parent){parent.children=parent.children.filter(row=>row!==node);node.parentElement=null;}};
+   let stopped=false;const receipt=Object.freeze({node,current:()=>!stopped&&request.isCurrent(),stop(){stopped=true;}});mounts.push({request,receipt});return receipt;
+  };}});
+ facts.publicationCurrent=v.current().current;
+ const when=id=>[{condition:'trigger',id}],start=()=>({action:'timer.start',target:{entity_id:timer},data:{duration:{seconds:'{{ secs }}'}}});
+ facts.automationConfig={config:{id:ruleKey,mode:'single',variables:{base:"{{ states('"+helper+"') | int }}",secs:"{{ base * 60 + (30 if is_state('"+motion+"', 'on') else 0) }}"},
+  triggers:[{trigger:'state',entity_id:anchor,to:'off',id:'away'},{trigger:'state',entity_id:motion,to:'on',id:'pulse'},{trigger:'event',event_type:'timer.finished',event_data:{entity_id:timer},id:'done'}],
+  actions:[{choose:[{conditions:when('away'),sequence:[start()]},{conditions:when('done'),sequence:[{stop:'done'}]}]},{if:when('pulse'),then:[start()]}]}};
+ try{
+  assert.equal(mounts.length,0);const [one,two]=v.detailButtons();sourceClick(one,false);await settleView();assert.equal(mounts.length,0);assert.equal(reads,0);
+  sourceClick(one);await settleView();await settleView();assert.equal(reads,1);assert.equal(mounts.length,1);assert(mounts[0].receipt.current());
+  assert.match(v.host.textContent,/Beobachteter Nachlauf/);assert.equal(v.calls.length,0);
+  sourceClick(two);await settleView();assert.equal(reads,2);assert.equal(mounts.length,1);assert(!mounts[0].receipt.current());assert.doesNotMatch(v.host.textContent,/Beobachteter Nachlauf/);
+ }finally{v.dispose();}
+});
