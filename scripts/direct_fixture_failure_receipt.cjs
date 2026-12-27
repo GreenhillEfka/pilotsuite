@@ -9,12 +9,16 @@ const PHASES=new Set(['body','cleanup','outer']);
 const FRAME_REASONS=new Set(['frame-record','draw-count','canvas-lifetime','stage-roster','paintability','dimensions','frame-size','frame-retired','pose-or-final-frame','exception']);
 const POSE_REASONS=new Set(['probe-fault','pose-record','pose-basis','pose-stage','pose-scope','pose-level','pose-revision','pose-value','would-read','exception','unavailable']);
 const HTTP_REASONS=new Set(['status','maintenance','attestation','asset','ingress','stock-api','other']);
-const MINI_SUBSTEPS=new Set(['zone-click','selected-details','owner-check','mini-host-visible','mini-host-owner','mini-panel-visible','mini-open-button','mini-focus-button','mini-canvas-visible','mini-scroll','mini-frame','mini-fit/tint','mini-asset-audit']);
-const MINI_KINDS=new Set(['slots-module','module','metadata','overview-vertices','overview-indices','overview-ranges','other']);
+const MINI_SUBSTEPS=new Set(['zone-click','selected-details','owner-check','mini-host-visible','mini-host-owner','mini-panel-visible','mini-open-button','mini-focus-button','mini-canvas-visible','mini-scroll','mini-frame','mini-fit/tint','mini-asset-audit','selection-light-open','selection-temperature-open','selection-temperature-invite','selection-temperature-audit']);
+const MINI_KINDS=new Set(['slots-module','module','metadata','overview-vertices','overview-indices','overview-ranges','sensor-history-module','other']);
 const MINI_REASONS=new Set(['request','frame','retired','scope','count','body-pin','body-custody']);
-const MINI_PHASES=new Set(['mini','full-overview','full-zone','observation-return-mini']);
+const MINI_PHASES=new Set(['mini','full-overview','full-zone','observation-return-mini','selection']);
 function miniDenial(value){
  if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).length!==5||!MINI_KINDS.has(value.kind)||!MINI_REASONS.has(value.reason)||value.phase!==null&&!MINI_PHASES.has(value.phase)||value.count!==null&&(!Number.isSafeInteger(value.count)||value.count<0||value.count>1000)||value.limit!==null&&![1,2].includes(value.limit))return null;
+ // New selection diagnostics are a closed pair for the exact local
+ // sensor-history module. Never reinterpret other Mini/full asset failures.
+ if((value.kind==='sensor-history-module')!==(value.phase==='selection'))return null;
+ if(value.kind==='sensor-history-module'&&(value.limit!==1||value.count!==null&&![0,1].includes(value.count)))return null;
  return {kind:value.kind,reason:value.reason,phase:value.phase,count:value.count,limit:value.limit};
 }
 const FILES=Object.freeze({'test_app_direct_stock_cockpit_browser.cjs':'COCKPIT','app_direct_brain_fixture_helpers.cjs':'BRAIN'});

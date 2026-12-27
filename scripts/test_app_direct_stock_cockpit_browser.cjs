@@ -369,6 +369,43 @@ const currentMiniMeta='assets/app-panel/brain-anatomy-segments-v1.json';
 const currentMiniGeometry=new Map(Object.entries({"brain-volume-r48-v1-overview.vertices.bin":{"sha256":"96972d4fd20bcdc8d17267868c5c3e34b00ba9d588d42e866087de454a20b374","bytes":819624},"brain-volume-r48-v1-overview.indices.bin":{"sha256":"b8f93075fa47644f3845294d6872e364280c1279b139d504b7d481c1c431dfff","bytes":409860},"brain-volume-r48-v1-overview.ranges.json":{"sha256":"6c1b6574e9f0c171de78bbf4a1766c0330b97d26cdc094dbb5b66697e662e3eb","bytes":914}}).map(([name,pin])=>['assets/app-panel/'+name,pin]));
 const currentMiniScenePath='assets/stock-scene-preview.js',currentMiniStage='stock-main-current-mini',
  currentObservationReturnStage='stock-main-current-observation-return-mini';
+// Exact local code import after the deliberately opened current Temperature
+// card. This is not a Recorder query or a new general asset namespace.
+function currentTemperatureHistoryOffer({enabled,path,stage,method,sameFrame,hasBody,redirected,count,ownerCurrent,cardCurrent}){
+ return enabled===true&&path===observationAssetPath&&stage==='stock-main-selection'&&method==='GET'&&sameFrame===true&&
+  hasBody===false&&redirected===false&&count===0&&ownerCurrent===true&&cardCurrent===true?currentObservationAssetPin:null;
+}
+function currentTemperatureHistoryBody(pin,body,status){
+ return pin===currentObservationAssetPin&&status===200&&body.length===pin.bytes&&require('node:crypto').createHash('sha256').update(body).digest('hex')===pin.sha256;
+}
+function currentTemperatureRegistry(rows,data){
+ if(!Array.isArray(rows)||rows.length>8192)return null;
+ const matching=rows.filter(row=>row?.entity_id===data.temperature),row=matching[0];
+ if(matching.length!==1||row.platform!=='protocol_test'||row.unique_id!=='direct_fixture_temperature'||
+    !/^[a-f0-9]{32}$/.test(row.id??'')||rows.filter(v=>v?.id===row.id).length!==1||row.area_id!==data.area||
+    row.hidden_by!==null||row.disabled_by!==null||!Array.isArray(row.labels)||row.labels.length!==1||row.labels[0]!=='direct_fixture_zone')return null;
+ return Object.freeze({id:row.id,entity:row.entity_id,uid:row.unique_id});
+}
+function currentTemperatureCardWitness(el,{anchor,entity}){
+ const doc=el.ownerDocument,card=el.parentElement,section=card?.closest('#ps-native-workspace > section.panel.ps-stock-inventory'),
+  title=section?.querySelector('[data-ps-stock-zone-title="true"]'),zone=title?.parentElement?.parentElement,code=card?.querySelector(':scope > code');
+ const g={hits:0,trusted:false,current:()=>g.hits===1&&g.trusted&&physical()&&card.open===true&&
+  card.querySelectorAll('[data-ps-stock-sensor-history]').length===1,stop:()=>el.removeEventListener('click',click,true)};
+ const physical=()=>{
+  const state=doc.defaultView.history.state;
+  return doc.visibilityState==='visible'&&doc.defaultView.location.hash==='#ps-native-zones'&&state?.psNativeZone?.anchor===anchor&&state.psNativeZone.room==null&&
+   el.isConnected&&card?.isConnected&&section?.isConnected&&zone?.isConnected&&zone.open===true&&zone.contains(card)&&section.contains(zone)&&
+   el.ownerDocument===doc&&card.ownerDocument===doc&&el.parentElement===card&&card.querySelector(':scope > summary')===el&&
+   code?.parentElement===card&&code.textContent===entity&&section.querySelectorAll('[data-ps-stock-zone-title="true"]').length===1&&
+   [...section.querySelectorAll('li > details')].filter(row=>row.querySelector(':scope > code')?.textContent===entity).length===1&&
+   [el,card,zone,section].every(node=>{const style=doc.defaultView.getComputedStyle(node);return !node.hidden&&!node.inert&&
+    !node.closest('[hidden],[aria-hidden="true"]')&&style.display!=='none'&&style.visibility==='visible'&&
+    [...node.getClientRects()].some(rect=>rect.width>0&&rect.height>0);});
+ };
+ function click(event){g.hits++;g.trusted=g.hits===1&&event.isTrusted===true&&event.currentTarget===el&&event.composedPath().includes(el)&&physical()&&card.open===false;}
+ if(!physical()||card.open!==false)throw Error('Temperature card not current');
+ el.addEventListener('click',click,true);return g;
+}
 function currentMiniRoot(rows,data){
  if(!Array.isArray(rows)||rows.length>8192)return null;
  const roots=rows.filter(r=>Array.isArray(r?.labels)&&r.labels.includes('habitus_zone'));
@@ -586,6 +623,7 @@ const editorMode=Object.keys(editorCases).find(mode=>process.argv.includes(mode)
 const dailyFan=process.argv.includes('--daily-fan'),dailyClimate=process.argv.includes('--daily-climate'),dailyVacuum=process.argv.includes('--daily-vacuum');
 const oneLight=process.argv.includes('--light-on'),rulesCurrent=process.argv.includes('--rules-scenes-current'),rulesScenes=process.argv.includes('--rules-scenes')||rulesCurrent||editorCase!==null;
 const actionService=oneLight||dailyFan||dailyClimate||dailyVacuum;
+const singletonTemperatureHistoryMode=currentMiniStock&&(dailyClimate||dailyVacuum||effectMode==='light');
 const opt=houseShared?['--main-app','--house-shared-switches']:dailyFan?['--main-app','--daily-fan']:dailyClimate?['--main-app','--daily-climate']:dailyVacuum?['--main-app','--daily-vacuum']:observationMode?['--main-app',observationMode]:zoneBJourney?['--main-app',zoneBCrosslinks?'--zone-b-crosslinks':zoneBOriginalRepeat?'--zone-b-original-repeat':'--zone-b-journey']:zoneLabelMode?['--main-app',zoneLabelMode]:m5?['--main-app','--brain-effect-'+effectMode]:brainMode?['--main-app',miniMode?'--brain-mini-complete':'--brain-'+brainMode]:oneLight?['--main-app','--light-on']:editorCase?['--main-app',editorMode]:rulesCurrent?['--main-app','--rules-scenes-current']:rulesScenes?['--main-app','--rules-scenes']:['--main-app'];
 const rule='automation.route_manual_existing_fixture',scene='scene.route_manual_arrival_fixture';
 if(houseShared)assert(houseSharedMode(process.argv.slice(2))&&mainApp&&!currentMiniStock&&!houseOverview);
@@ -835,6 +873,11 @@ function emitFailure(stage,error,phase){
     assert.deepEqual(meta.files.filter(row=>row.path===name),[{path:name,...pin}]);
     if(name!=='app-panel/brain-volume-r48-v1-manifest.json')miniPackagePins.set('assets/'+name+(name==='workspace.js'?'?v=0.1.0-alpha.145':''),pin);
    }
+   if(singletonTemperatureHistoryMode){
+    const name=observationAssetPath.slice('assets/'.length),raw=fs.readFileSync(path.join(dir,'web',name));
+    assert(currentTemperatureHistoryBody(currentObservationAssetPin,raw,200));
+    assert.deepEqual(meta.files.filter(row=>row.path===name),[{path:name,...currentObservationAssetPin}]);
+   }
   }
   if(miniBrain&&!currentMiniStock){
    // The exact independently generated final App web identity is a hard
@@ -970,6 +1013,7 @@ function emitFailure(stage,error,phase){
   let liveActor=null,afterLogin=false,afterAppReady=false,popups=0,authRequests=0,custom=[],customResults=[],writes=[],inventory=null,inventoryReads=0,historyReads=0,mocks=[];
   let ownerlessReceipts=null,authFaultRequest=null,authFaultGesture=null,authFaultAttempts=0,authContractReceipt=null;
   let styxModuleRequest=null,styxReceipt=null;
+  let temperatureHistoryRegistry=null,temperatureHistoryGesture=null,temperatureHistoryReceipt=null;
   c.on('page',page=>{if(page!==p&&(mainApp||afterLogin))popups++;});
   const httpEvidence=[],consoleEvidence={typeError:0,referenceError:0,otherError:0,failedHostCheck:0};
   p.on('pageerror',error=>{const key=error.name==='TypeError'?'typeError':error.name==='ReferenceError'?'referenceError':'otherError';consoleEvidence[key]++;});
@@ -990,8 +1034,8 @@ function emitFailure(stage,error,phase){
   }
   if(currentMiniStock){
    const settle=(req,finished)=>{
-    const entry=currentMiniAssets.get(req);if(!entry)return;
-    if(!finished||entry.terminal)denied.push('current Mini asset terminal');
+    const entry=currentMiniAssets.get(req)??(temperatureHistoryReceipt?.req===req?temperatureHistoryReceipt:null);if(!entry)return;
+    if(!finished||entry.terminal){if(entry===temperatureHistoryReceipt)noteTemperatureHistoryDenial('body-custody');denied.push('current Mini asset terminal');}
     entry.terminal=true;entry.end(finished);
    };
    c.on('requestfailed',req=>settle(req,false));c.on('requestfinished',req=>settle(req,true));
@@ -1235,6 +1279,7 @@ function emitFailure(stage,error,phase){
    if(reason==='scope'&&limit!==null&&count!==null&&count>=limit)reason='count';
    miniDenial=Object.freeze({kind,reason,phase,count,limit});
   };
+  const noteTemperatureHistoryDenial=reason=>{if(failureTelemetry&&!miniDenial)miniDenial=Object.freeze({kind:'sensor-history-module',reason,phase:'selection',count:temperatureHistoryReceipt?1:0,limit:1});};
   failureContext=()=>({substep:brainSubstep,frameReason:brainFocusFailure?.frameReason,poseReason:brainFocusFailure?.poseReason,httpReason:firstHTTP,miniSubstep,miniDenial});
   const frameReasons=Object.freeze(['frame-record','draw-count','canvas-lifetime','stage-roster','paintability','dimensions','frame-size','frame-retired','pose-or-final-frame','exception']);
   const poseReasons=Object.freeze(['probe-fault','pose-record','pose-basis','pose-stage','pose-scope','pose-level','pose-revision','pose-value','would-read','exception','unavailable']);
@@ -1387,6 +1432,13 @@ function emitFailure(stage,error,phase){
    // The final physical owner await can retire either the phase or the actual
    // selected mount. Observe the same mount again before a synchronous gate.
    return !!(await physical(f))&&basis()&&!!(await mountCurrent())&&basis();
+  };
+  const temperatureHistoryBasis=f=>singletonTemperatureHistoryMode&&stage==='stock-main-selection'&&!!temperatureHistoryRegistry&&
+   !!temperatureHistoryGesture&&Number.isSafeInteger(singletonMiniCanvasId)&&singletonMiniCanvasId>0&&f===appFrame&&!closing&&!denied.length&&
+   proofNumber===1&&sent.size===7&&acked.size===7&&!!proofReady();
+  const temperatureHistoryCurrent=async f=>{
+   const basis=()=>temperatureHistoryBasis(f),witness=()=>temperatureHistoryGesture.evaluate(g=>g.current());
+   return basis()&&!!(await physical(f))&&basis()&&!!(await witness())&&basis()&&!!(await physical(f))&&basis()&&!!(await witness())&&basis();
   };
   const currentFullBasis=f=>currentMiniStock&&!!m5&&!!currentMiniRootReceipt&&stage==='m5-zone'&&f===appFrame&&!closing&&!denied.length&&
    sent.size===7&&acked.size===7&&proofNumber===1&&!!proofReady();
@@ -1638,6 +1690,11 @@ function emitFailure(stage,error,phase){
      const root=currentMiniRoot(row.result,data);if(!root)return false;
      if(currentMiniRootReceipt&&(root.id!==currentMiniRootReceipt.id||root.entity!==currentMiniRootReceipt.entity||root.uid!==currentMiniRootReceipt.uid))return false;
      currentMiniRootReceipt=root;
+     if(singletonTemperatureHistoryMode){
+      const temperature=currentTemperatureRegistry(row.result,data);
+      if(!temperature||temperatureHistoryRegistry&&(temperature.id!==temperatureHistoryRegistry.id||temperature.entity!==temperatureHistoryRegistry.entity||temperature.uid!==temperatureHistoryRegistry.uid))return false;
+      temperatureHistoryRegistry=temperature;
+     }
     }
     if(miniMode&&key===lists[2]){
      const hits=row.result.filter(r=>r?.entity_id===data.light),[r]=hits;
@@ -1774,7 +1831,7 @@ function emitFailure(stage,error,phase){
    });
   });
   await c.route('**/*',async r=>{
-   const req=r.request(),u=new URL(req.url());let brainAsset=null,effectAsset=null,journeyAsset=null,currentMiniAsset=null;
+   const req=r.request(),u=new URL(req.url());let brainAsset=null,effectAsset=null,journeyAsset=null,currentMiniAsset=null,temperatureAsset=null;
    if(mainApp){
     const method=req.method(),reject=reason=>{
      firstHTTP??=u.pathname===ingress+'api/v1/status'?'status':u.pathname===ingress+'api/v1/maintenance'?'maintenance':
@@ -1830,6 +1887,15 @@ function emitFailure(stage,error,phase){
         !await f.evaluate(()=>location.hash==='#ps-native-rules'&&JSON.stringify(history.state)===JSON.stringify({psNativeRules:{anchor:null,section:'rules'}})).catch(()=>false))return reject('auth contract fault scope');
      authFaultRequest=req;
      return r.fulfill({status:503,contentType:'text/javascript',headers:{'cache-control':'no-store'},body:''});
+    }
+    else if(singletonTemperatureHistoryMode&&path===observationAssetPath){
+     const count=temperatureHistoryReceipt?1:0,hasBody=!!req.postDataBuffer()?.length,redirected=!!req.redirectedFrom(),sameFrame=f===appFrame;
+     if(count||method!=='GET'||hasBody||redirected||!sameFrame){noteTemperatureHistoryDenial(count?'count':sameFrame?'request':'frame');return reject('temperature history module');}
+     const current=await temperatureHistoryCurrent(f).catch(()=>false);
+     const pin=currentTemperatureHistoryOffer({enabled:singletonTemperatureHistoryMode,path,stage,method,sameFrame,hasBody,redirected,
+      count:temperatureHistoryReceipt?1:0,ownerCurrent:temperatureHistoryBasis(f),cardCurrent:current&&req.frame()===f});
+     if(!pin){noteTemperatureHistoryDenial(temperatureHistoryReceipt?'count':'retired');return reject('temperature history module');}
+     temperatureAsset={req,frame:f,pin,delivery:null};temperatureAsset.finished=new Promise(end=>{temperatureAsset.end=end;});temperatureHistoryReceipt=temperatureAsset;
     }
     else if(observationMode&&path===observationAssetPath){
      if(method!=='GET'||req.postDataBuffer()?.length||req.redirectedFrom()||f!==appFrame||closing||denied.length||
@@ -1999,6 +2065,10 @@ function emitFailure(stage,error,phase){
        !miniRouteBasis(selectedMiniPhase,selectedMiniFrame,selectedMiniRow)||req.frame()!==selectedMiniFrame)){
      denied.push('mini retired body');return r.abort();
     }
+    if(temperatureAsset&&(!currentTemperatureHistoryBody(temperatureAsset.pin,body,response.status)||
+       !await temperatureHistoryCurrent(temperatureAsset.frame).catch(()=>false)||req.frame()!==temperatureAsset.frame||temperatureHistoryReceipt!==temperatureAsset)){
+     noteTemperatureHistoryDenial(currentTemperatureHistoryBody(temperatureAsset.pin,body,response.status)?'body-custody':'body-pin');denied.push('temperature history module body');return r.abort();
+    }
     if(currentMiniAsset&&(!await currentStockAssetCurrent(currentMiniAsset.phase,currentMiniAsset.frame).catch(()=>false)||
        !currentStockAssetBasis(currentMiniAsset.phase,currentMiniAsset.frame)||req.frame()!==currentMiniAsset.frame||
        body.length!==currentMiniAsset.pin.bytes||require('node:crypto').createHash('sha256').update(body).digest('hex')!==currentMiniAsset.pin.sha256)){
@@ -2031,12 +2101,16 @@ function emitFailure(stage,error,phase){
     if(selectedMiniPhase&&(!miniRouteBasis(selectedMiniPhase,selectedMiniFrame,selectedMiniRow)||req.frame()!==selectedMiniFrame)){
      denied.push('mini retired body');return r.abort();
     }
+    if(temperatureAsset&&(!temperatureHistoryBasis(temperatureAsset.frame)||req.frame()!==temperatureAsset.frame||temperatureHistoryReceipt!==temperatureAsset)){
+     noteTemperatureHistoryDenial('body-custody');denied.push('temperature history module retired body');return r.abort();
+    }
     if(currentMiniAsset&&(!currentStockAssetBasis(currentMiniAsset.phase,currentMiniAsset.frame)||req.frame()!==currentMiniAsset.frame)){
      noteMiniDenial('body-custody',currentMiniAsset.path,currentMiniAsset.phase);denied.push('current Mini retired body');return r.abort();
     }
     try{
      const delivery=r.fulfill({status:response.status,headers:returned,body});
      if(currentMiniAsset)currentMiniAsset.delivery=delivery;
+     if(temperatureAsset)temperatureHistoryReceipt.delivery=delivery;
      if(effectAsset)effectAsset.delivery=delivery;
      if(journeyAsset)journeyAsset.delivery=delivery;
      if(dailyFan){const fanAsset=fanAssets.get(u.pathname.slice(ingress.length));if(fanAsset?.req===req)fanAsset.delivery=delivery;}
@@ -2757,7 +2831,20 @@ function emitFailure(stage,error,phase){
     const row=selected.locator('li > details').filter({hasText:id});
     const label=row.locator(':scope > summary');
     assert.equal(await label.innerText(),name);
-    if(!await row.evaluate(el=>el.open))await operate(label);
+    if(singletonTemperatureHistoryMode&&id===data.light)recordMiniSubstep('selection-light-open');
+    if(singletonTemperatureHistoryMode&&id===data.temperature){
+     recordMiniSubstep('selection-temperature-open');assert(!temperatureHistoryGesture&&!temperatureHistoryReceipt&&!await row.evaluate(el=>el.open));
+     temperatureHistoryGesture=await label.evaluateHandle(currentTemperatureCardWitness,{anchor:data.anchor,entity:id});
+     try{
+      await operate(label);recordMiniSubstep('selection-temperature-invite');
+      const invitation=row.getByRole('button',{name:'Verlauf (2 h)',exact:true});await invitation.waitFor({state:'visible'});assert.equal(await invitation.count(),1);assert(await invitation.isEnabled());
+      recordMiniSubstep('selection-temperature-audit');const receipt=temperatureHistoryReceipt;
+      assert(receipt&&receipt.frame===appFrame&&receipt.delivery&&await bounded(receipt.finished));await receipt.delivery;
+      const response=await receipt.req.response();assert(response?.request()===receipt.req&&response.frame()===appFrame&&receipt.req.frame()===appFrame);
+      assert(currentTemperatureHistoryBody(receipt.pin,await response.body(),response.status())&&await temperatureHistoryCurrent(appFrame));
+      assert(!writes.length&&!custom.length); // The Recorder invitation was never clicked.
+     }finally{const witness=temperatureHistoryGesture;temperatureHistoryGesture=null;try{await witness.evaluate(g=>g.stop());}finally{await witness.dispose();}}
+    }else if(!await row.evaluate(el=>el.open))await operate(label);
     const reading=row.locator(':scope > p:not([role])');await reading.waitFor();
     assert.equal(await reading.innerText(),'Aktuell gemeldet: '+state);
     assert.equal(await row.locator(':scope > code').textContent(),id);

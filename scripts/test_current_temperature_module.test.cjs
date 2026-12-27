@@ -1,0 +1,32 @@
+'use strict';
+const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm'),path=require('node:path'),crypto=require('node:crypto');
+const source=fs.readFileSync(path.join(__dirname,'test_app_direct_stock_cockpit_browser.cjs'),'utf8');
+const expectedPath='assets/legacy-zone-history.js',base=source.slice(source.indexOf('const observationAssetPath='),source.indexOf('const observationExpectedPin='));
+const oldAssets=vm.runInNewContext(source.slice(source.indexOf('const assets=new Set('),source.indexOf('const watches='))+';assets');
+const oldMini=vm.runInNewContext(source.slice(source.indexOf('const currentMiniPinSource='),source.indexOf('// M6 read-only House overview:'))+';currentMiniModules');
+const helperStart=source.indexOf('function currentTemperatureHistoryOffer('),helperEnd=source.indexOf('function currentMiniRoot(',helperStart);
+const gate=helperStart<0?null:vm.runInNewContext(base+source.slice(helperStart,helperEnd)+';({currentTemperatureHistoryOffer,currentTemperatureHistoryBody,currentTemperatureRegistry})',{require});
+const good={enabled:true,path:expectedPath,stage:'stock-main-selection',method:'GET',sameFrame:true,hasBody:false,redirected:false,count:0,ownerCurrent:true,cardCurrent:true};
+test('current selected actual Temperature card local history-module import has one scoped exact route, old generic route rejects it',()=>{
+ assert(!oldAssets.has(expectedPath)&&!oldMini.has(expectedPath),'keep generic historical and Mini rosters closed');
+ const value=gate?.currentTemperatureHistoryOffer(good)??null;
+ assert(value,'SOURCE RED: exact local module after genuine temperature card mount fell through proxy denial');
+ const raw=fs.readFileSync(path.join(__dirname,'../pilotsuite/pilotsuite/web/legacy-zone-history.js'));
+ assert.deepEqual(JSON.parse(JSON.stringify(value)),{bytes:34255,sha256:'76bac599d20f1cd4ee4ca424facd6aaf510900a7a99d5de1e5ed897e3fd983e9'});
+ assert.equal(raw.length,value.bytes);assert.equal(crypto.createHash('sha256').update(raw).digest('hex'),value.sha256);
+ assert(gate.currentTemperatureHistoryBody(value,raw,200));
+ assert(!gate.currentTemperatureHistoryBody(value,raw.subarray(1),200));assert(!gate.currentTemperatureHistoryBody(value,raw,503));
+ const changed=Buffer.from(raw);changed[0]^=1;assert(!gate.currentTemperatureHistoryBody(value,changed,200));
+ assert(source.includes("currentTemperatureHistoryOffer({enabled:singletonTemperatureHistoryMode")&&source.includes('temperatureHistoryReceipt.delivery=delivery'));
+});
+test('temperature local asset gate rejects other module, body, retry, frame, route and retired card/actor',()=>{
+ assert(gate,'selected fixture gate is required');
+ for(const row of [{enabled:false},{path:expectedPath+'?other'},{path:'assets/app-panel/brain-v7.js'},{path:'api/history'},{stage:'stock-main-current-mini'},{stage:'stock-main-zones'},{stage:'stock-main-climate-plus'},{method:'POST'},{method:'HEAD'},{sameFrame:false},{hasBody:true},{redirected:true},{count:1},{count:2},{count:-1},{ownerCurrent:false},{cardCurrent:false}])assert.equal(gate.currentTemperatureHistoryOffer({...good,...row}),null,JSON.stringify(row));
+});
+test('temperature registry witness admits only one exact current synthetic enrolled member',()=>{
+ assert(gate,'selected fixture gate is required');const data={temperature:'sensor.direct_fixture_temperature',area:'fixture-area'};
+ const row={entity_id:data.temperature,id:'a'.repeat(32),unique_id:'direct_fixture_temperature',platform:'protocol_test',area_id:data.area,hidden_by:null,disabled_by:null,labels:['direct_fixture_zone']};
+ assert(gate.currentTemperatureRegistry([row],data));
+ for(const bad of [{...row,id:'foreign'},{...row,unique_id:'wrong'},{...row,platform:'other'},{...row,area_id:'elsewhere'},{...row,hidden_by:'user'},{...row,disabled_by:'user'},{...row,labels:['foreign']}])assert.equal(gate.currentTemperatureRegistry([bad],data),null);
+ assert.equal(gate.currentTemperatureRegistry([row,{...row,entity_id:'sensor.other'}],data),null);assert.equal(gate.currentTemperatureRegistry([row,row],data),null);
+});
