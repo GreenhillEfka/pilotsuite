@@ -378,13 +378,22 @@ function currentMiniRoot(rows,data){
     root.area_id!==data.area||root.hidden_by!==null||root.disabled_by!==null||!zoneLabelSet(root.labels,['habitus_zone','direct_fixture_zone']))return null;
  return Object.freeze({id:root.id,entity:root.entity_id,uid:root.unique_id});
 }
+// The same immutable slots module is imported directly and by two static
+// consumers. Routed WebKit provably requested it twice on the initial
+// singleton Mini, as on the established M3/B fixture. No other module,
+// phase, body, request identity or owner scope receives this exception.
+const currentMiniSlots='assets/app-panel/brain-anatomy-slots-v1.js';
+function currentMiniAssetLimit(path,phase){
+ if(phase==='mini'&&currentMiniModules.has(path))return path===currentMiniSlots?2:1;
+ if(!['mini','full-overview','full-zone','observation-return-mini'].includes(phase))return null;
+ if(currentMiniGeometry.has(path))return 1;
+ if(path===currentMiniMeta)return phase==='full-zone'?1:2;
+ return null;
+}
 function currentMiniOffer(path,phase,counts){
- let pin,limit;
- if(phase==='mini'&&currentMiniModules.has(path)){pin=currentMiniModules.get(path);limit=1;}
- else if(['mini','full-overview','full-zone','observation-return-mini'].includes(phase)&&currentMiniGeometry.has(path)){pin=currentMiniGeometry.get(path);limit=1;}
- else if(['mini','full-overview','full-zone','observation-return-mini'].includes(phase)&&path===currentMiniMeta){
-  pin=currentMiniPinSource['app-panel/brain-anatomy-segments-v1.json'];limit=phase==='full-zone'?1:2;
- }
+ const limit=currentMiniAssetLimit(path,phase);
+ if(limit===null)return null;
+ const pin=currentMiniModules.get(path)??currentMiniGeometry.get(path)??currentMiniPinSource['app-panel/brain-anatomy-segments-v1.json'];
  if(!pin)return null;
  const key=phase+'|'+path,count=counts.get(key)??0;
  if(!Number.isSafeInteger(count)||count<0||count>=limit)return null;
@@ -394,7 +403,10 @@ function currentMiniAudit(counts,phase){
  if(!['mini','full-overview','full-zone','observation-return-mini'].includes(phase))return false;
  const roster=new Map([...currentMiniGeometry].map(([path])=>[path,1]));
  if(phase==='mini')for(const [path] of currentMiniModules)roster.set(path,1);
- for(const [path,n] of roster)if(counts.get(phase+'|'+path)!==n)return false;
+ for(const [path,n] of roster){
+  const count=counts.get(phase+'|'+path);
+  if(phase==='mini'&&path===currentMiniSlots?count!==1&&count!==2:count!==n)return false;
+ }
  const metadata=counts.get(phase+'|'+currentMiniMeta)??0;
  if(metadata<1||metadata>(phase==='full-zone'?1:2))return false;
  for(const [key,n] of counts){const i=key.indexOf('|');if(key.slice(0,i)===phase&&key.slice(i+1)!==currentMiniMeta&&!roster.has(key.slice(i+1)))return false;}
@@ -917,7 +929,7 @@ function emitFailure(stage,error,phase){
   if(dailyVacuum){
    assert(editorExact(vacuumProof,['entity','name','registry','uid','platform','area','tag','state','battery','features','peer','peer_registry','peer_uid']));
    assert.deepEqual([vacuumProof.entity,vacuumProof.name,vacuumProof.uid,vacuumProof.platform,vacuumProof.area,vacuumProof.tag,vacuumProof.state,vacuumProof.battery,vacuumProof.features,vacuumProof.peer,vacuumProof.peer_uid],
-    ['vacuum.direct_fixture_vacuum','Direct Fixture Vacuum','direct_fixture_vacuum','protocol_test',data.area,'direct_fixture_zone','docked',73,8192|4|16,'vacuum.direct_fixture_vacuum_peer','direct_fixture_vacuum_peer']);
+    ['vacuum.direct_fixture_vacuum','Direct Fixture Vacuum','direct_fixture_vacuum','vacuum',data.area,'direct_fixture_zone','docked',73,8192|4096|4|16,'vacuum.direct_fixture_vacuum_peer','direct_fixture_vacuum_peer']);
    assert([vacuumProof.registry,vacuumProof.peer_registry].every(id=>/^[a-f0-9]{32}$/.test(id))&&vacuumProof.registry!==vacuumProof.peer_registry);
   }else assert.equal(vacuumProof,undefined);
   const actionEntity=dailyFan?fanProof.entity:dailyClimate?climateProof.entity:dailyVacuum?vacuumProof.entity:zoneBJourney?journey.light:data.light,actionArea=zoneBJourney?journey.area:data.area;
@@ -1217,8 +1229,7 @@ function emitFailure(stage,error,phase){
     currentMiniGeometry.has(path)?path.endsWith('.vertices.bin')?'overview-vertices':path.endsWith('.indices.bin')?'overview-indices':'overview-ranges':'other';
    let limit=null,count=null;
    if(['mini','full-overview','full-zone','observation-return-mini'].includes(phase)){
-    if(phase==='mini'&&currentMiniModules.has(path)||currentMiniGeometry.has(path))limit=1;
-    else if(path===currentMiniMeta)limit=phase==='full-zone'?1:2;
+    limit=currentMiniAssetLimit(path,phase);
     const n=currentMiniCounts.get(phase+'|'+path)??0;if(Number.isSafeInteger(n)&&n>=0&&n<=1000)count=n;
    }else phase=null;
    if(reason==='scope'&&limit!==null&&count!==null&&count>=limit)reason='count';
@@ -1417,7 +1428,7 @@ function emitFailure(stage,error,phase){
   const liveAction=async()=>!closing&&!denied.length&&await physical(appFrame)&&await clicked()&&
     await owner.evaluate((v,{id,opening,fan,climate,vacuum,previous})=>v.host.hass.states[id]===v.sample&&
     (fan?v.sample.state==='on'&&v.sample.attributes?.percentage===(opening?100:40)&&v.sample.attributes.percentage_step===20&&v.sample.attributes.supported_features===1:
-     vacuum?v.sample.state===(opening?'cleaning':'docked')&&v.sample.attributes?.supported_features===(8192|4|16)&&v.sample.attributes.battery_level===73:
+     vacuum?v.sample.state===(opening?'cleaning':'docked')&&v.sample.attributes?.supported_features===(8192|4096|4|16)&&v.sample.attributes.battery_level===73:
      climate?v.sample.state==='heat'&&v.sample.attributes?.temperature===(opening?21.5:21)&&v.sample.attributes.current_temperature===19.5&&
       v.sample.attributes.target_temp_step===.5&&v.sample.attributes.temperature_unit==='°C'&&v.sample.attributes.supported_features===1&&
       v.sample.attributes.min_temp===10&&v.sample.attributes.max_temp===30&&v.sample.attributes.hvac_action==='heating':v.sample.state===(opening?'on':'off'))&&
@@ -1746,7 +1757,7 @@ function emitFailure(stage,error,phase){
         (!fan||v.sample.attributes?.percentage===100&&v.sample.attributes.supported_features===1)&&
         (!climate||v.sample.attributes?.temperature===21.5&&v.sample.attributes.current_temperature===19.5&&v.sample.attributes.target_temp_step===.5&&
          v.sample.attributes.temperature_unit==='°C'&&v.sample.attributes.supported_features===1)&&
-        (!vacuum||v.sample.attributes?.supported_features===(8192|4|16)&&v.sample.attributes.battery_level===73),
+        (!vacuum||v.sample.attributes?.supported_features===(8192|4096|4|16)&&v.sample.attributes.battery_level===73),
         {id:actionEntity,expected:dailyClimate?'heat':dailyVacuum?'cleaning':actionService?'on':'off',fan:dailyFan,climate:dailyClimate,vacuum:dailyVacuum,events:zoneBOriginalRepeat?proofNumber-1:1});
        if(!ok||closing||denied.length||!proofReady())throw Error('Gesture retired');
        if(zoneBJourney&&(!await labelHostCommand(r,false)||closing||denied.length||!proofReady()))throw Error('Journey Original owner retired');
@@ -2574,7 +2585,7 @@ function emitFailure(stage,error,phase){
      for(const other of [rule,scene])assert.equal(await item.getByText(other,{exact:true}).count(),0);
      await historyIs('psNativeRules',['#ps-native-'+key,{anchor:journey.anchor,section:key}]);await checkStable();
     };
-    stage='journey-brain';const brainLink=await enterRoute('brain','Brain');await checkBrainB();assert.equal(await brainLink.getAttribute('aria-current'),'page');
+    stage='journey-brain';const brainLink=await enterRoute('brain','3D-Brain');await checkBrainB();assert.equal(await brainLink.getAttribute('aria-current'),'page');
     stage='journey-rules';const rulesLink=await enterRoute('rules','Automationen');await checkListB('rules');assert.equal(await rulesLink.getAttribute('aria-current'),'page');
     stage='journey-scenes';const scenesLink=await enterRoute('scenes','Szenen');await checkListB('scenes');assert.equal(await scenesLink.getAttribute('aria-current'),'page');
     // Real child session-history traversal, not setState/route injection.

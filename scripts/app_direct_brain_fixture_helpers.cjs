@@ -68,6 +68,11 @@ function installAtlasProbe(){
    r.errors.length===snap.errors.length&&r.draws.length===snap.draws.length&&canvas.isConnected&&!canvas.hidden;
  }
  window.fixtureAtlasFrameCurrent=stillCurrent;
+ // An exact local stamp immediately after a real scene draw. No new GL call.
+ window.fixtureAtlasFrameStamp=canvas=>{
+  const r=records.get(canvas);
+  return r&&canvas.isConnected&&!canvas.hidden?{frameId:r.id,frameSerial:r.serial}:null;
+ };
  // Failure-only identity predicates: the live GL record is not drawn,
  // mutated or returned as raw data, even if its asynchronous read raced.
  window.fixtureAtlasFrameIdentity=(canvas,before)=>{
@@ -112,11 +117,10 @@ async function actualCurrentFrame(canvas,view,withPose=false,focusWitness=null,r
       paintable(style)&&paintable(getComputedStyle(stage))&&box.width>0&&box.height>0&&
       box.width===r.cssWidth&&box.height===r.cssHeight&&bounds?.width>0&&bounds?.height>0&&
       doc.defaultView.fixtureAtlasFrameCurrent(el,r)===true){
-     // Ordinary reads remain draw-current. Only the explicit, locally armed
-     // marker epoch may join the same still-current physical draw to the
-     // one subsequent manual input revision, or re-read that exact receipt.
+     // Ordinary reads remain draw-current. The explicit armed semantic marker
+     // has a separate bounded receipt of its actual settled last draw.
      const probe=doc.defaultView.fixtureMiniPoseProbe;
-     const pose=withPose?(probe?.read(stage)??(focusWitness&&focusMode?probe?.readFocus(stage,el,r,focusWitness,focusMode):null)):null;
+     const pose=withPose?(focusWitness&&focusMode?probe?.readFocus(stage,el,r,focusWitness,focusMode):probe?.read(stage)):null;
     if(!withPose||pose&&doc.defaultView.fixtureAtlasFrameCurrent(el,r)===true){
       let rectStyle=null;
       // Exact failure-only CSS evidence, in the same accepted frame task.
@@ -407,7 +411,7 @@ function prepareM3(root,data,{miniMode=false}={}){
 async function installM3PoseProbe(el,{moduleURL,actor}){
  const doc=el.ownerDocument,w=doc.defaultView,parent=w.parent,host=parent.document.querySelector('home-assistant'),
    frame=w.frameElement,conn=host?.hass?.connection,socket=conn?.socket;
- const {BrainScene}=await import(moduleURL),P=BrainScene.prototype,original=P.draw;
+ const {BrainScene}=await import(moduleURL),P=BrainScene.prototype,original=P.draw,originalFly=P.flyTo;
  const records=new WeakMap(),scopeIDs=new WeakMap(),bound=[];let next=0,nextScope=0,serial=0,fault=false,armed=false;
  const visible=node=>{if(!node?.isConnected||node.ownerDocument!==doc||node.hidden)return false;
   const r=node.getBoundingClientRect(),s=w.getComputedStyle(node);
@@ -418,7 +422,7 @@ async function installM3PoseProbe(el,{moduleURL,actor}){
    host===parent.document.querySelector('home-assistant')&&host?.isConnected&&host.hass?.user?.id===actor&&
    host.hass.user.is_admin===true&&host.hass.connection===conn&&conn.connected===true&&conn.socket===socket&&socket?.readyState===1&&
    w.location.hash==='#ps-native-brain'&&!doc.hidden&&doc.visibilityState!=='hidden';
- const basis=scene=>{
+ const basis=(scene,semantic=false)=>{
   const {view,stage,scope}=scene,container=view?.parentElement,level=view?.dataset.brainLevel;
   if(!owner()||!visible(container)||!visible(view)||!visible(stage)||stage.parentElement!==view||view.parentElement!==container||
    !container.matches('.ps-stock-brain-renderer')||container.children.length!==1||
@@ -426,13 +430,15 @@ async function installM3PoseProbe(el,{moduleURL,actor}){
    !doc.querySelector('#ps-native-workspace')?.contains(container)||view.dataset.brainLayout!=='primary'||
    !['overview','zone'].includes(level)||scope?.spatialOverview!==(level==='overview')||
    scene.lifetime?.signal.aborted!==false||scene.lastProjection?.scope!==scope||scene.lastSemanticDraw?.scope!==scope||
-   scene.flight||scene.zoomTransfer)return null;
+   (!semantic&&scene.flight)||scene.zoomTransfer)return null;
   const c=scene.camera,pose=[c?.yaw,c?.pitch,c?.distance,c?.panX??0,c?.panY??0],revision=scene.manualCameraRevision??0;
   if(!pose.every(Number.isFinite)||Math.abs(pose[0])>360||Math.abs(pose[1])>75||pose[2]<3.2||pose[2]>8||
-   Math.abs(pose[3])>.2||Math.abs(pose[4])>.2||!Number.isSafeInteger(revision)||revision<0)return null;
+   Math.abs(pose[3])>(semantic ? .85 : .2)||Math.abs(pose[4])>(semantic ? .85 : .2)||!Number.isSafeInteger(revision)||revision<0)return null;
   return {level,pose,revision};
  };
  function wrapped(...args){
+  let preStamp=null;
+  try{const t=focusTicket;if(t?.scene===this&&t.semantic)preStamp=w.fixtureAtlasFrameStamp(t.canvas);}catch{fault=true;}
   const result=Reflect.apply(original,this,args);
   try{
    const b=basis(this);if(b){
@@ -442,6 +448,7 @@ async function installM3PoseProbe(el,{moduleURL,actor}){
     r.lastDraw=this.lastSemanticDraw;
     r.latest={...b,scene:r.id,scope:scopeIDs.get(this.scope),serial:++serial};
    }
+   captureFocusedDraw(this,preStamp);
   }catch{fault=true;}
   return result;
  }
@@ -452,10 +459,9 @@ async function installM3PoseProbe(el,{moduleURL,actor}){
    b.level!==s.level||b.revision!==s.revision||b.pose.some((v,i)=>v!==s.pose[i]))return null;
   return {current:true,...s};
  };
- // The one actual marker input is observed locally before the existing
- // renderer's pointerdown handler. A frame ID/serial alone cannot grant an
- // exception: keep exact current physical and draw references, one observed
- // trusted pointer, and the original draw/current input revisions separate.
+ // Observe the one actual marker input before the renderer's pointerdown.
+ // A frame ID/serial alone grants nothing: retain the exact current physical
+ // marker and prior draw, one trusted pointer, and its manual input revision.
  let focusTicket=null;
  const witnessFields=['frameId','frameSerial','pixelWidth','pixelHeight','cssWidth','cssHeight','stageWidth','stageHeight',
   'scene','scope','poseSerial','revision','markerKey'];
@@ -492,7 +498,7 @@ async function installM3PoseProbe(el,{moduleURL,actor}){
   const offered=Object.freeze({...before,pose:Object.freeze(before.pose.slice())});
   const t={before:offered,stage,canvas,marker,record,scene,view:scene.view,container:scene.view.parentElement,
    scope:scene.scope,renderer:scene.anatomyRenderer,projection:scene.lastProjection,draw:scene.lastSemanticDraw,
-   inputs:0,choices:0,retired:false,acceptedRevision:null};
+   markerParent:marker.parentNode,markerRoot:marker.getRootNode(),inputs:0,choices:0,retired:false,acceptedRevision:null};
   try{const b=focusBasis(t);if(!b||b.revision!==offered.revision)return false;}catch{return false;}
   t.observe=event=>{
    if(t.retired)return;
@@ -519,21 +525,103 @@ async function installM3PoseProbe(el,{moduleURL,actor}){
   };
   focusTicket=t;stage.addEventListener('pointerdown',t.observe,true);return true;
  };
+ // Semantic click deliberately starts an existing stock-owned light flight.
+ // Capture its actual final GL draw, which the scene paints *before* clearing
+ // flight. Do not equate a manual input revision with a rendered pose. Keep
+ // this exception confined to one physical marker ticket, not ordinary read().
+ const focusedBasis=(t,exactVisibility=true)=>{
+  const {before,stage,canvas,marker,scene,record}=t,b=basis(scene,true),box=canvas.getBoundingClientRect(),
+   bounds=stage.getBoundingClientRect(),projection=scene.lastProjection,draw=scene.lastSemanticDraw,
+   identity=w.fixtureAtlasFrameIdentity(canvas,before);
+  if(fault||t.retired||!b||records.get(stage)!==record||record.scene!==scene||scene.stage!==stage||
+   scene.view!==t.view||scene.view.parentElement!==t.container||scene.scope!==t.scope||scene.anatomyRenderer!==t.renderer||
+   b.level!=='zone'||scopeIDs.get(scene.scope)!==before.scope||record.id!==before.scene||b.revision!==before.revision+1||
+   (!marker.isConnected||marker.ownerDocument!==doc||marker.parentNode!==t.markerParent||marker.getRootNode()!==t.markerRoot||
+    marker.dataset.brainKey!==before.markerKey||!scene.regions.contains(marker)||
+    (exactVisibility&&!exactMarker(stage,marker,before.markerKey)))||!visible(canvas)||canvas.closest('.brain-figure')!==stage||
+   stage.querySelectorAll('canvas.brain-anatomy-underlay').length!==1||stage.querySelector('canvas.brain-anatomy-underlay')!==canvas||
+   identity.sameFrameId!==true||canvas.width!==before.pixelWidth||canvas.height!==before.pixelHeight||
+   box.width!==before.cssWidth||box.height!==before.cssHeight||bounds.width!==before.stageWidth||bounds.height!==before.stageHeight||
+   draw?.width!==bounds.width||draw?.height!==bounds.height||projection?.width!==bounds.width||projection?.height!==bounds.height)return null;
+  return b;
+ };
+ const samePose=(a,b)=>a.length===5&&b.length===5&&a.every((v,i)=>v===b[i]);
+ const targetPose=(t,b)=>{
+  const {width,height,focal,nodes}=t.scene.lastProjection??{},matches=nodes?.filter(n=>n.button===t.marker&&n.button.dataset.brainKey===t.before.markerKey);
+  if(![width,height,focal].every(value=>Number.isFinite(value)&&value>0)||matches?.length!==1||
+   !Array.isArray(matches[0].world)||matches[0].world.length!==3||!matches[0].world.every(Number.isFinite))return null;
+  const [yaw,pitch,priorDistance]=b.pose,[x,y,z]=matches[0].world,angle=Math.PI/180,
+   c=Math.cos(yaw*angle),s=Math.sin(yaw*angle),cp=Math.cos(pitch*angle),sp=Math.sin(pitch*angle),
+   side=c*x+s*z,forward=c*z-s*x,distance=Math.min(priorDistance,4.15),depth=distance-(sp*y+cp*forward),
+   panX=-side*focal/depth/width,panY=(cp*y-sp*forward)*focal/depth/height;
+  return depth>0&&[panX,panY].every(value=>Number.isFinite(value)&&Math.abs(value)<=.85)?
+   [yaw,pitch,distance,panX,panY]:null;
+ };
+ // Scope and actual input are established before invocation. Observe the
+ // original operation unchanged, including its return and exact flight owner.
+ function wrappedFly(key,options){
+  const t=focusTicket;let a=null;
+  if(t?.scene===this&&!t.retired)try{
+   const b=focusBasis(t),token=options?.flightOwner;
+   if(t.semantic||t.inputs!==1||!b||b.revision!==t.before.revision+1||key!==t.before.markerKey||
+    !token||!Object.isFrozen(token)||Reflect.ownKeys(token).length!==0||options.allowMini!==false||
+    Reflect.ownKeys(options).sort().join(',')!=='allowMini,current,flightOwner'||typeof options.current!=='function'){
+    t.retired=true;
+   }else{
+    const expected=targetPose(t,b);
+    // A real inward focus, not a stationary or unprojectable light click.
+    if(!expected||expected[2]>=b.pose[2])t.retired=true;
+    else t.semantic=a={expected,token,starting:true,flight:null,last:null};
+   }
+  }catch{t.retired=true;}
+  const result=Reflect.apply(originalFly,this,arguments);
+  if(a){
+   a.starting=false;const flight=this.flight;
+   if(result!==true||(flight?flight.presentationOwner!==a.token:!a.last))t.retired=true;
+   else a.flight=flight??null;
+  }
+  return result;
+ }
+ P.flyTo=wrappedFly;
+ function captureFocusedDraw(scene,preStamp){
+  const t=focusTicket,a=t?.semantic;
+  if(!a||t.retired||scene!==t.scene)return;
+  const b=focusedBasis(t,false),flight=scene.flight;
+  if(!b){t.retired=true;return;}
+  if(flight?flight!==a.flight||flight.presentationOwner!==a.token:!a.starting&&!a.last){t.retired=true;return;}
+  // Actual interpolation may have intermediate frames. Only the exact
+  // independently projected end pose can become a completed receipt.
+  if(!b.pose.every((v,i)=>Math.abs(v-a.expected[i])<1e-8))return;
+  const target=targetPose(t,{pose:t.before.pose});
+  if(!target||target.some((v,i)=>Math.abs(v-a.expected[i])>=1e-8)){t.retired=true;return;}
+  const stamp=w.fixtureAtlasFrameStamp(t.canvas);
+  if(!focusedBasis(t)||!preStamp||!stamp||preStamp.frameId!==stamp.frameId||stamp.frameId!==t.before.frameId||
+   stamp.frameSerial<=preStamp.frameSerial||stamp.frameSerial<=t.before.frameSerial){t.retired=true;return;}
+  if(a.last?.frameSerial===stamp.frameSerial)return;
+  a.last={...b,...stamp,scene:t.record.id,scope:t.before.scope,serial:++serial,
+   draw:scene.lastSemanticDraw,projection:scene.lastProjection};
+ }
  const readFocus=(stage,canvas,frame,before,mode)=>{
   const t=focusTicket;if(!t||t.retired)return null;
   try{
-   const b=focusBasis(t),s=t.record.latest;
-   if(!b||stage!==t.stage||canvas!==t.canvas||!sameWitness(t.before,before)||t.inputs!==1||
-    frame.id!==t.before.frameId||frame.serial!==t.before.frameSerial||
+   if(stage!==t.stage||canvas!==t.canvas||!sameWitness(t.before,before)||t.inputs!==1){t.retired=true;return null;}
+   const a=t.semantic,pending=!a||a.starting||t.scene.flight===a.flight&&a.flight;
+   const b=focusedBasis(t,!pending);
+   if(!b){t.retired=true;return null;}
+   // Waiting is observational only; no extra draw or camera operation.
+   if(pending)return null;
+   const s=a.last;
+   if(t.scene.flight||!s||t.scene.lastSemanticDraw!==s.draw||t.scene.lastProjection!==s.projection||
+    !samePose(b.pose,s.pose)||b.revision!==s.revision||frame.id!==s.frameId||frame.serial!==s.frameSerial||
     frame.width!==t.before.pixelWidth||frame.height!==t.before.pixelHeight||
     frame.cssWidth!==t.before.cssWidth||frame.cssHeight!==t.before.cssHeight||
-    w.fixtureAtlasFrameCurrent(canvas,frame)!==true||b.revision!==s.revision+1||
+    w.fixtureAtlasFrameCurrent(canvas,frame)!==true||
     (mode==='marker'?t.acceptedRevision!==null:
      mode==='return'?t.acceptedRevision!==b.revision||before.acceptedRevision!==t.acceptedRevision:true)){
     t.retired=true;return null;
    }
    if(mode==='marker')t.acceptedRevision=b.revision;
-   return {current:true,...s,drawRevision:s.revision,revision:b.revision,markerInputEpoch:true};
+   return {current:true,level:s.level,pose:s.pose,revision:s.revision,scene:s.scene,scope:s.scope,serial:s.serial,semanticFocus:true};
   }catch{t.retired=true;return null;}
  };
  // Only the exact failed focus-frame poll requests these predicates.
@@ -574,7 +662,7 @@ async function installM3PoseProbe(el,{moduleURL,actor}){
   }
  });
  boundObserver.observe(doc,{subtree:true,attributes:true,attributeFilter:['data-anatomy-fully-bound']});
- const stop=()=>{releaseFocus();boundObserver.disconnect();if(P.draw!==wrapped)throw Error('scene observer replaced');P.draw=original;delete w.fixtureMiniPoseProbe;};
+ const stop=()=>{releaseFocus();boundObserver.disconnect();if(P.draw!==wrapped||P.flyTo!==wrappedFly)throw Error('scene observer replaced');P.draw=original;P.flyTo=originalFly;delete w.fixtureMiniPoseProbe;};
  w.fixtureMiniPoseProbe=Object.freeze({read,armFocus,readFocus,releaseFocus,diagnose,owner,retired:stage=>{const r=records.get(stage);return !!r&&!stage.isConnected&&r.scene.lifetime.signal.aborted===true;},
   armBound:()=>{if(armed||bound.length||fault)throw Error('initial bound observer already used');armed=true;return bound.length;},
   boundCount:()=>fault?-1:bound.length,bound:async i=>{const x=bound[i];if(fault||!x)return null;
@@ -936,24 +1024,25 @@ async function runM3({m3,data,frame,p,operate,menu,sidebar,branch,check,miniChec
  substep('focus-frame');
  const focus=await m3Pose(canvas,selectedView,focusWitness,reportFocusFailure,'marker',false,reportRectFailure);substep('focus-identity');
  assert.equal(focus.frame.id,focusBefore.frame.id);assert.equal(focus.pose.scope,focusBefore.pose.scope);
- assert.equal(focus.pose.scene,focusBefore.pose.scene);assert.deepEqual(focus.pose.pose,focusBefore.pose.pose);
- const markerEpoch=focus.pose.markerInputEpoch===true;
- if(markerEpoch){
-  assert.equal(focus.pose.drawRevision,focusBefore.pose.revision);assert.equal(focus.pose.revision,focus.pose.drawRevision+1);
-  assert.equal(focus.pose.serial,focusBefore.pose.serial);assert.equal(focus.frame.serial,focusBefore.frame.serial);
- }
+ assert.equal(focus.pose.scene,focusBefore.pose.scene);assert.equal(focus.pose.semanticFocus,true);
+ assert.deepEqual(focus.pose.pose.slice(0,2),focusBefore.pose.pose.slice(0,2));
+ assert(focus.pose.pose[2]<focusBefore.pose.pose[2]&&focus.pose.serial>focusBefore.pose.serial&&focus.frame.serial>focusBefore.frame.serial);
+ assert.equal(focus.pose.revision,focusBefore.pose.revision+1);verifyM3Draw(focus.frame,selectedView,m3,data.anchor);
  phase('stock-main-brain-original');await openOriginal(info,markerHandle);
- const returnWitness=markerEpoch?Object.freeze({...focusWitness,acceptedRevision:focus.pose.revision}):null;
- const returned=await m3Pose(canvas,selectedView,returnWitness,null,markerEpoch?'return':null);
+ const returnWitness=Object.freeze({...focusWitness,acceptedRevision:focus.pose.revision});
+ const returned=await m3Pose(canvas,selectedView,returnWitness,null,'return');
  assert.deepEqual(returned.pose.pose,focus.pose.pose);assert.equal(returned.pose.scope,focus.pose.scope);
  assert.equal(returned.pose.revision,focus.pose.revision);assert.equal(returned.frame.id,focus.frame.id);assert.equal(returned.pose.scene,focus.pose.scene);
- if(returned.pose.markerInputEpoch===true){
-  assert(markerEpoch);assert.equal(returned.pose.drawRevision,focus.pose.drawRevision);
-  assert.equal(returned.pose.serial,focus.pose.serial);assert.equal(returned.frame.serial,focus.frame.serial);
- }
+ assert.equal(returned.pose.semanticFocus,true);verifyM3Draw(returned.frame,selectedView,m3,data.anchor);
+ assert(returned.pose.serial>=focus.pose.serial&&returned.frame.serial>=focus.frame.serial);
  await frame.locator('body').evaluate(el=>el.ownerDocument.defaultView.fixtureMiniPoseProbe.releaseFocus());
  const detailClose=info.getByRole('button',{name:'Details schließen',exact:true});await operate(detailClose);
  assert(await markerHandle.evaluate(el=>el.isConnected&&el.getRootNode().activeElement===el));await markerHandle.dispose();
+ const closed=await m3Pose(canvas,selectedView);
+ assert.deepEqual(closed.pose.pose,focusBefore.pose.pose);assert.equal(closed.pose.revision,focus.pose.revision);
+ assert.equal(closed.pose.scope,focus.pose.scope);assert.equal(closed.pose.scene,focus.pose.scene);
+ assert.equal(closed.frame.id,focus.frame.id);assert(closed.pose.serial>returned.pose.serial&&closed.frame.serial>returned.frame.serial);
+ verifyM3Draw(closed.frame,selectedView,m3,data.anchor);
  phase('stock-main-brain-return-overview');const crumb=panel.getByRole('button',{name:'Gesamtübersicht',exact:true});
  const oldSelectedCanvas=await canvas.elementHandle();assert(oldSelectedCanvas);
  let back;
@@ -995,6 +1084,6 @@ async function runM3({m3,data,frame,p,operate,menu,sidebar,branch,check,miniChec
  verifyM3Draw(initial.frame,m3.atlas.views.get('overview'),m3);assert.notEqual(initial.frame.id,arrived.frame.id);
  await check();await frame.locator('body').evaluate(el=>el.ownerDocument.defaultView.fixtureMiniPoseProbe.stop());
  return {variant:'complete',declaredRoots:13,admittedRoots:13,overviewRanges:first.draws.length,
-  selectedRanges:[selected.frame.draws.length,arrived.frame.draws.length],initialOverview:true,poseControls:true,wheel,original:1,graph:false,markerReveal,focusEpoch:markerEpoch?'one-manual-no-draw':'draw-current'};
+  selectedRanges:[selected.frame.draws.length,arrived.frame.draws.length],initialOverview:true,poseControls:true,wheel,original:1,graph:false,markerReveal,focusEpoch:'semantic-final-draw-current'};
 }
 module.exports={prepareM3,installAtlasProbe,runM3,runMiniM3,miniMountCurrent,currentSingletonFullMountPhase,verifySelectedMini,loadAtlasDirectory,actualCurrentFrame,exactTint,exactSelectedBounds};

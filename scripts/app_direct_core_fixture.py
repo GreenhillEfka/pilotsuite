@@ -467,73 +467,101 @@ async def prepare_direct_vacuum(hass,registry,area,tag,owner):
 
 
 async def _prepare_direct_vacuum(hass,registry,area,tag,owner,mark):
-    """Real stock Core State/registry/service transport, deliberately inert device.
+    """Real stock StateVacuumEntity pair; the devices are deliberately inert.
 
-    This is not a vendor vacuum or a physical cleaning run. Only one exact
-    stock service can mutate one isolated fixture State; no native integration.
-    Reuse the repository's existing inert vacuum service/registry pattern.
+    Core owns all vacuum service registration and dispatch. Only the exact
+    selected fixture's Start can report a changed State, never a physical
+    run, peer, Pause/return/other action or native integration.
     """
     mark('enum-import')
-    from homeassistant.components.vacuum import VacuumEntityFeature
+    from homeassistant.components.vacuum import DATA_COMPONENT, StateVacuumEntity, VacuumActivity, VacuumEntityFeature
     from homeassistant.core import callback
     mark('enum-mask')
-    mask=int(VacuumEntityFeature.START|VacuumEntityFeature.PAUSE|VacuumEntityFeature.RETURN_HOME)
-    assert mask==8192|4|16
+    features=VacuumEntityFeature.STATE|VacuumEntityFeature.START|VacuumEntityFeature.PAUSE|VacuumEntityFeature.RETURN_HOME
+    mask=int(features);assert mask==8192|4096|4|16
     key='vacuum.direct_fixture_vacuum';peer='vacuum.direct_fixture_vacuum_peer'
-    uid='direct_fixture_vacuum';peer_uid='direct_fixture_vacuum_peer';platform='protocol_test'
+    uid='direct_fixture_vacuum';peer_uid='direct_fixture_vacuum_peer';platform='vacuum'
+    events=[];changes=[];invoked=[];forbidden=[]
+    initial=foreign_state=entry=foreign=None
+    class InertVacuum(StateVacuumEntity):
+        _attr_should_poll=False
+        _attr_activity=VacuumActivity.DOCKED
+        _attr_supported_features=features
+        def __init__(self,name,unique_id,battery,selected):
+            self._attr_name=name
+            self._attr_unique_id=unique_id
+            # A reported legacy battery attribute, not a guessed sensor or
+            # core feature flag. The real Entity writes it with its State.
+            self._attr_extra_state_attributes={'battery_level':battery}
+            self.selected=selected
+        async def async_start(self):
+            if not self.selected:
+                forbidden.append('peer-start');raise AssertionError('No unrequested vacuum action')
+            assert self.entity_id==key and not invoked and not forbidden and len(events)==1 and not changes
+            event=events[0]
+            # Exact stock dispatch from one admitted owner and single entity.
+            # A broad target or extra value cannot mutate the fixture State.
+            assert event.data=={'domain':'vacuum','service':'start','service_data':{'entity_id':key}}
+            assert self._context is event.context and self._context.user_id==owner.id and self._context.parent_id is None
+            assert registry.async_get(key) is entry and registry.async_get(peer) is foreign
+            assert self.registry_entry is entry and hass.states.get(key) is initial and hass.states.get(peer) is foreign_state
+            assert self.activity==VacuumActivity.DOCKED
+            invoked.append(self._context.id)
+            self._attr_activity=VacuumActivity.CLEANING
+            self.async_write_ha_state()
+        async def async_pause(self):
+            forbidden.append('pause');raise AssertionError('No unrequested vacuum action')
+        async def async_return_to_base(self,**kwargs):
+            forbidden.append('return');raise AssertionError('No unrequested vacuum action')
+        async def async_stop(self,**kwargs):
+            forbidden.append('stop');raise AssertionError('No unrequested vacuum action')
+    mark('service-availability')
+    # The stock Core component owns these service handlers. Never overwrite
+    # them with fixture registrations, even if they already existed.
+    assert 'vacuum' in hass.config.components and DATA_COMPONENT in hass.data
+    component=hass.data[DATA_COMPONENT]
+    assert all(hass.services.has_service('vacuum',service) for service in ('start','pause','return_to_base'))
     mark('registry-create')
-    entry=registry.async_get_or_create('vacuum',platform,uid,suggested_object_id=uid)
-    foreign=registry.async_get_or_create('vacuum',platform,peer_uid,suggested_object_id=peer_uid)
-    assert entry.entity_id==key and foreign.entity_id==peer and entry.id!=foreign.id
+    own=InertVacuum('Direct Fixture Vacuum',uid,73,True)
+    other=InertVacuum('Direct Fixture Vacuum Peer',peer_uid,61,False)
+    await component.async_add_entities([own,other])
+    assert own.entity_id==key and other.entity_id==peer and component.get_entity(key) is own and component.get_entity(peer) is other
     mark('registry-area-label')
     registry.async_update_entity(key,area_id=area.id,labels={tag},name='Direct Fixture Vacuum')
     registry.async_update_entity(peer,name='Direct Fixture Vacuum Peer')
+    await hass.async_block_till_done()
     entry=registry.async_get(key);foreign=registry.async_get(peer)
+    assert entry is own.registry_entry and foreign is other.registry_entry and entry.id!=foreign.id
+    assert entry.platform==foreign.platform==platform and entry.unique_id==uid and foreign.unique_id==peer_uid
     assert entry.labels=={tag} and entry.area_id==area.id and foreign.labels==set() and foreign.area_id is None
+    assert entry.hidden_by is entry.disabled_by is foreign.hidden_by is foreign.disabled_by is None
     mark('state-seed')
-    attrs={'friendly_name':'Direct Fixture Vacuum','supported_features':mask,'battery_level':73}
-    hass.states.async_set(key,'docked',attrs)
-    hass.states.async_set(peer,'docked',{'friendly_name':'Direct Fixture Vacuum Peer','supported_features':mask,'battery_level':61})
+    assert own.activity==other.activity==VacuumActivity.DOCKED and int(own.supported_features)==int(other.supported_features)==mask
     await hass.async_block_till_done()
     mark('state-receipt')
     initial=hass.states.get(key);foreign_state=hass.states.get(peer)
-    assert initial.state==foreign_state.state=='docked' and initial.attributes['supported_features']==mask
-    events=[];changes=[];invoked=[]
+    assert initial.state==foreign_state.state=='docked' and initial.attributes['supported_features']==foreign_state.attributes['supported_features']==mask
+    assert initial.attributes['battery_level']==73 and foreign_state.attributes['battery_level']==61
+    mark('observer-registration')
     @callback
     def service_seen(event):events.append(event)
     @callback
     def change_seen(event):
         if event.data['entity_id'] in (key,peer):changes.append(event)
-    async def inert(call):
-        # Reject any peer, area/room target, extra value or repeat before changing State.
-        assert call.service=='start' and dict(call.data)=={'entity_id':key} and not invoked and len(events)==1 and not changes
-        event=events[0]
-        assert event.data=={'domain':'vacuum','service':'start','service_data':{'entity_id':key}}
-        assert call.context.id==event.context.id and call.context.user_id==owner.id and call.context.parent_id is None
-        assert registry.async_get(key) is entry and registry.async_get(peer) is foreign
-        assert hass.states.get(key) is initial and hass.states.get(peer) is foreign_state
-        invoked.append(call.context.id)
-        hass.states.async_set(key,'cleaning',attrs,context=call.context)
-    async def forbidden(call):
-        raise AssertionError('No unrequested vacuum action')
-    mark('service-availability')
-    assert not hass.services.has_service('vacuum','start') and not hass.services.has_service('vacuum','pause') and not hass.services.has_service('vacuum','return_to_base')
-    mark('service-registration')
-    hass.services.async_register('vacuum','start',inert)
-    hass.services.async_register('vacuum','pause',forbidden)
-    hass.services.async_register('vacuum','return_to_base',forbidden)
-    mark('observer-registration')
     hass.bus.async_listen('call_service',service_seen);hass.bus.async_listen('state_changed',change_seen)
     async def audit():
         await hass.async_block_till_done()
-        assert len(invoked)==len(events)==len(changes)==1
+        assert len(invoked)==len(events)==len(changes)==1 and not forbidden
         live=hass.states.get(key);change=changes[0]
+        assert own.activity==VacuumActivity.CLEANING and other.activity==VacuumActivity.DOCKED
         assert live.state=='cleaning' and live.attributes['supported_features']==mask and live.attributes['battery_level']==73
         assert change.data['entity_id']==key and change.data['old_state'] is initial and change.data['new_state'] is live
         assert live.last_changed>initial.last_changed and live.context.id!=initial.context.id and invoked==[live.context.id]
         for context in (events[0].context,change.context,live.context):
             assert context.id==live.context.id and context.user_id==owner.id and context.parent_id is None
         assert hass.states.get(peer) is foreign_state and registry.async_get(key) is entry and registry.async_get(peer) is foreign
+        assert component.get_entity(key) is own and component.get_entity(peer) is other
+        assert all(hass.services.has_service('vacuum',service) for service in ('start','pause','return_to_base'))
         return {'vacuum_context':live.context.id,'vacuum_actor':live.context.user_id,'vacuum_state':live.state,
                 'vacuum_battery':73,'vacuum_registry_unchanged':True,'vacuum_peer_unchanged':True}
     mark('receipt-seal')
@@ -589,6 +617,7 @@ async def main():
             config['light']={}
         if daily_fan:config['fan']={}
         if daily_climate:config['climate']={}
+        if daily_vacuum:config['vacuum']={}
         if house_shared:config['switch']={}
         if effect:
             motion='binary_sensor.direct_fixture_motion';timer='timer.direct_effect'
