@@ -6,6 +6,9 @@ const M=require('../pilotsuite/web/workspace-model.js');
 const src=fs.readFileSync(path.join(__dirname,'../pilotsuite/web/workspace.js'),'utf8');
 const range=(start,end)=>{const a=src.indexOf(start),b=src.indexOf(end,a);assert(a>=0&&b>a);return src.slice(a,b);};
 const routes=['native-brain','native-rules','native-scenes','native-settings','native-editor','native-styx'];
+// Use the actual immutable compatibility declarations, not fixture-selected versions.
+const directCompatibility=range(' const directStockCoreVersion=', ' const borrowedReadRoutes=');
+const compatibilityCopy='Derzeit zugelassene direkte Kombination: Home Assistant Core 2026.12.3 · Supervisor 2026.12.4. Vollständige HAOS-/Ingress-Abnahme noch offen. Andere Versionen erst nach Kompatibilitätsprüfung; die Versionsangabe allein bestätigt keine Sitzung.';
 const directState=range(' let appStockAttempt=', ' async function nativeAvailability(');
 const directView=range(' function appStockUnavailable(', ' async function showStockView(');
 const oldRoute=range(' async function openNativeView(', ' const topbar=');
@@ -109,7 +112,7 @@ async function run(next,{ingress=true,owner=false,phone=false,borrowed=false,pen
   mountNativeSessionHandoff:()=>events.push('legacy diagnostic helper'),startNativeAuth:()=>events.push('login'),openAppPanelView:()=>events.push('native view'),
   syncNativeRender(){},markNativeZoneSidebar(){},next,denied,module};
  const routeStart=src.indexOf(' const borrowedReadRoutes='),routeEnd=src.indexOf('\n',routeStart);assert(routeStart>0&&routeEnd>routeStart);
- const binding=src.slice(routeStart,routeEnd)+'\n'+directState+'\n'+directView+'\n'+oldRoute+'\nloadDirectStockInventory=()=>Promise.resolve(module);loadDirectStockSceneRules=()=>Promise.resolve(module);loadDirectStockBrain=loadTestBrain;loadDirectStockStyx=()=>Promise.resolve(module);appStockDenied=denied;openNativeView(next)';
+ const binding=directCompatibility+src.slice(routeStart,routeEnd)+'\n'+directState+'\n'+directView+'\n'+oldRoute+'\nloadDirectStockInventory=()=>Promise.resolve(module);loadDirectStockSceneRules=()=>Promise.resolve(module);loadDirectStockBrain=loadTestBrain;loadDirectStockStyx=()=>Promise.resolve(module);appStockDenied=denied;openNativeView(next)';
  await vm.runInNewContext(binding,s);await new Promise(ok=>setImmediate(ok));
  const back=async(mode='current')=>{
   const listeners={};win.addEventListener=(name,fn)=>{listeners[name]=fn;};
@@ -163,6 +166,7 @@ async function run(next,{ingress=true,owner=false,phone=false,borrowed=false,pen
    section.children=section.children.filter(n=>n!==child);other.append(child);other.children=[];section.append(child);
   },miniScope:{parent,replaceBasis:field=>{actualBasis={...miniBasis,[field]:{}};},restoreBasis:()=>{actualBasis=miniBasis;},retire:()=>{live=false;},setOriginal:flag=>{s.directOriginalOperation=flag?{}:null;},otherRoute:()=>{s.view='native-brain';}},mounted:optionsSeen?optionsSeen.selectedAnchor:styxOptions?.typed.anchor??engineAnchor??editorAnchor,hasMount:!!optionsSeen||!!styxOptions||!!engineAnchor||!!editorAnchor,
   editorOriginal:all.find(x=>x.tag==='button'&&x.text==='HA-Original · Labels verwalten'),currentButtons:()=>host.children.flatMap(walk).filter(x=>x.tag==='button'),currentText:()=>host.children.flatMap(walk).map(x=>x.textContent??x.text).filter(Boolean).join('\n'),editorText:all.map(x=>x.textContent??x.text).filter(Boolean).join('\n'),buttons:all.filter(x=>x.tag==='button').map(x=>x.text),links:all.filter(x=>x.tag==='a').map(x=>x.target),
+  compatibilityNotes:all.filter(x=>x.text?.startsWith('Derzeit zugelassene direkte Kombination:')).map(x=>x.text),
   denied:all.some(x=>x.text?.includes('Es wird keine zweite Anmeldung geöffnet.')),
   unavailable:all.some(x=>x.text?.includes('Diese PilotSuite-Ansicht ist im direkten Home-Assistant-Betrieb noch nicht bestätigt.')),
   legacyNotice:all.some(x=>x.text?.startsWith('Die native PilotSuite-Anbindung für diese Ansicht ist derzeit nicht bestätigt.')||x.text?.startsWith('Beim Aufruf war die Home-Assistant-Sitzung bestätigt.'))};
@@ -171,7 +175,7 @@ for(const route of routes)for(const mode of [{},{phone:true},{owner:true},{borro
  test(`canonical ${route} uses only the existing direct App owner, supported route or neutral fallback ${JSON.stringify(mode)}`,async()=>{
    const r=await run(route,mode);
    if(mode.owner){
-    assert.equal(r.denied,false);
+    assert.equal(r.denied,false);assert.deepEqual(r.compatibilityNotes,[]);
     const kind={'native-brain':'stock Brain','native-rules':'stock automation','native-scenes':'stock scene'}[route];
     if(kind){
      assert.equal(r.unavailable,false);assert.equal(r.hasMount,true);assert.equal(r.mounted,null);
@@ -183,7 +187,7 @@ for(const route of routes)for(const mode of [{},{phone:true},{owner:true},{borro
      assert.equal(r.unavailable,true);assert.equal(r.hasMount,false);assert.deepEqual(r.events,['stock owner','stock publication','stock sidebar']);assert.deepEqual(r.links,['native-zones']);assert.deepEqual(r.buttons,[]);
     }
    }else{
-    assert.equal(r.denied,true);assert.equal(r.unavailable,false);assert.equal(r.hasMount,false);assert.deepEqual(r.events,['stock owner']);assert.deepEqual(r.links,['config']);assert.deepEqual(r.buttons,['Bestehende HA-Sitzung erneut prüfen']);
+    assert.equal(r.denied,true);assert.deepEqual(r.compatibilityNotes,[compatibilityCopy]);assert.equal(r.unavailable,false);assert.equal(r.hasMount,false);assert.deepEqual(r.events,['stock owner']);assert.deepEqual(r.links,['config']);assert.deepEqual(r.buttons,['Bestehende HA-Sitzung erneut prüfen']);
    }
    assert.equal(r.legacyNotice,false);
  });
@@ -199,9 +203,9 @@ test('settings guidance names App as shared entry, not native duplicate',()=>{
 test('observed direct owner retirement stays neutral despite old host or presentation preference, never standalone login or cockpit',async()=>{
  for(const owner of [true,false]){
   const r=await run('native-zones',{owner,pending:true,direct:true,guardExpected:true,denied:true});
-  assert.deepEqual(r.events,[]);assert.deepEqual(r.buttons,['Bestehende HA-Sitzung erneut prüfen']);assert.deepEqual(r.links,['config']);assert(r.denied);
+  assert.deepEqual(r.events,[]);assert.deepEqual(r.buttons,['Bestehende HA-Sitzung erneut prüfen']);assert.deepEqual(r.links,['config']);assert(r.denied);assert.deepEqual(r.compatibilityNotes,[compatibilityCopy]);
  }
- const linked=await run('native-editor',{direct:true,guardExpected:true,denied:true});assert(linked.denied);assert.deepEqual(linked.links,['config']);assert.deepEqual(linked.events,[]);
+ const linked=await run('native-editor',{direct:true,guardExpected:true,denied:true});assert(linked.denied);assert.deepEqual(linked.links,['config']);assert.deepEqual(linked.events,[]);assert.deepEqual(linked.compatibilityNotes,[compatibilityCopy]);
 });
 // Canonical explicit zone selection uses the existing direct stock renderer,
 // not a legacy navigation, route migration or second owner.

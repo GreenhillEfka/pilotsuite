@@ -599,7 +599,9 @@ async def main():
         label_mode=next((mode for mode in label_modes if sys.argv[1:]==['--main-app',mode]),None)
         if any(mode in sys.argv for mode in label_modes) and label_mode is None:raise ValueError('Invalid zone label fixture mode')
         label_save=label_mode=='--zone-label-save'
-        zone_journey=sys.argv[1:]==['--main-app','--zone-b-journey']
+        zone_condition=sys.argv[1:]==['--main-app','--zone-b-condition-original']
+        if '--zone-b-condition-original' in sys.argv and not zone_condition:raise ValueError('Invalid Zone B condition fixture mode')
+        zone_journey=sys.argv[1:]==['--main-app','--zone-b-journey'] or zone_condition
         observation_modes=('--zone-observation','--zone-observation-no-profile','--zone-observation-stale')
         observation_mode=next((mode for mode in observation_modes if sys.argv[1:]==['--main-app',mode]),None)
         if any(arg.startswith('--zone-observation') for arg in sys.argv[1:]) and observation_mode is None:raise ValueError('Invalid selected observation fixture mode')
@@ -639,8 +641,16 @@ async def main():
         if zone_journey:
             config['scene'].append({'id':'fixture_journey_scene_b','name':'Route journey B scene fixture',
                 'entities':{'light.direct_journey_light_b':{'state':'on','color_mode':'onoff'}}})
-            config['automation'].append({'id':'fixture_journey_rule_b','alias':'Route journey B rule fixture',
-                'triggers':[{'trigger':'event','event_type':never}],'actions':[{'stop':'inert fixture'}]})
+            b_recipe={'id':'fixture_journey_rule_b','alias':'Route journey B rule fixture',
+                'triggers':[{'trigger':'event','event_type':never}],'actions':[{'stop':'inert fixture'}]}
+            if zone_condition:
+                # The initial synthetic absent→off state cannot satisfy on→off.
+                # No test stimulus or command is allowed; JourneyLight rejects either service.
+                b_recipe={'id':'fixture_journey_rule_b','alias':'Route journey B rule fixture','mode':'single',
+                    'triggers':[{'trigger':'state','entity_id':'binary_sensor.direct_journey_presence_b','from':'on','to':'off'}],
+                    'conditions':[{'condition':'state','entity_id':'light.direct_journey_light_b','state':'off'}],
+                    'actions':[{'action':'light.turn_on','target':{'entity_id':'light.direct_journey_light_b'}}]}
+            config['automation'].append(b_recipe)
         editor_unchanged=None
         if editor_mode is not None:config,editor_unchanged=await asyncio.to_thread(write_editor_seed,temp,config)
         try:
@@ -740,6 +750,7 @@ async def main():
                 label_proof={'mode':label_mode,'entity':assigned,'registry':ent.id,'uid':ent.unique_id,'platform':ent.platform,
                     'name':assignment.name,'keep':keep,'tag':tag}
             journey_proof={}
+            journey_condition_proof={}
             if zone_journey or house_shared:
                 b_name='Direct Journey Zone B'
                 b_tag=labels.async_create(b_name).label_id
@@ -771,6 +782,14 @@ async def main():
                 if zone_journey:
                     journey_proof={'anchor':b_anchor,'name':b_name,'light':b_light,'registry':b_entry.id,'uid':b_entry.unique_id,
                         'area':b_area.id,'tag':b_tag,'rule':b_rule,'scene':b_scene}
+                    if zone_condition:
+                        rule_entry=registry.async_get(b_rule)
+                        assert rule_entry and rule_entry.unique_id=='fixture_journey_rule_b' and rule_entry.platform=='automation'
+                        assert len(rule_entry.id)==32 and rule_entry.id!=b_entry.id
+                        assert rule_entry.area_id==b_area.id and rule_entry.labels=={b_tag}
+                        assert rule_entry.hidden_by is rule_entry.disabled_by is None
+                        journey_condition_proof={'entity':b_rule,'registry':rule_entry.id,'id':rule_entry.unique_id,'platform':rule_entry.platform,
+                            'area':b_area.id,'tag':b_tag}
             if house_shared:
                 house_switches,house_attempts=await prepare_house_shared_switches(hass,registry,area,tag,b_area,b_tag)
             temperature=row('sensor','temperature','Direct Fixture Temperature')
@@ -927,6 +946,16 @@ async def main():
                 assert [journey_before[key][1].state for key in (b_anchor,b_light,b_rule,b_scene)]==['off','off','on','unknown']
                 assert journey_before[b_rule][1].attributes.get('id')=='fixture_journey_rule_b'
                 assert 'last_triggered' in journey_before[b_rule][1].attributes and journey_before[b_rule][1].attributes['last_triggered'] is None
+                if zone_condition:
+                    from homeassistant.components.automation.const import EVENT_AUTOMATION_TRIGGERED
+                    from homeassistant.components.trace.util import async_list_traces
+                    assert journey_before[b_rule][1].attributes['current']==0
+                    # Core trace/list uses domain + configured item_id, not HA entity_id.
+                    journey_trace_key='automation.'+journey_condition_proof['id']
+                    assert journey_trace_key=='automation.fixture_journey_rule_b' and journey_trace_key!=b_rule
+                    assert not await async_list_traces(hass,'automation',journey_trace_key)
+                    journey_automation_events=[]
+                    hass.bus.async_listen(EVENT_AUTOMATION_TRIGGERED,lambda event:journey_automation_events.append(event))
             house_receipt={}
             if house_shared:
                 # Genuine returned registry ids and State references, never
@@ -990,7 +1019,7 @@ async def main():
                     hass.bus.async_listen(never,unexpected_trigger)
                 hass.bus.async_listen('state_changed',observe)
             reply({'port':port,'owner':owner.id,'token':token,'browser':{'username':username,'password':password},
-                   'anchor':anchor,'light':light,'temperature':temperature,'area':area.id,'start':start,'end':end,'native_absent':True,**brain_receipt,**({'editor':editor} if editor_mode is not None else {}),**({'rules_current':rules_current_proof} if rules_current else {}),**({'zone_label':label_proof} if label_mode else {}),**({'zone_journey':journey_proof} if zone_journey else {}),**({'zone_observation':observation_receipt} if observation_mode else {}),**({'daily_fan':fan_proof} if daily_fan else {}),**({'daily_climate':climate_proof} if daily_climate else {}),**({'daily_vacuum':vacuum_proof} if daily_vacuum else {}),**({'house_shared':house_receipt} if house_shared else {})})
+                   'anchor':anchor,'light':light,'temperature':temperature,'area':area.id,'start':start,'end':end,'native_absent':True,**brain_receipt,**({'editor':editor} if editor_mode is not None else {}),**({'rules_current':rules_current_proof} if rules_current else {}),**({'zone_label':label_proof} if label_mode else {}),**({'zone_journey':journey_proof} if zone_journey else {}),**({'zone_journey_condition':journey_condition_proof} if zone_condition else {}),**({'zone_observation':observation_receipt} if observation_mode else {}),**({'daily_fan':fan_proof} if daily_fan else {}),**({'daily_climate':climate_proof} if daily_climate else {}),**({'daily_vacuum':vacuum_proof} if daily_vacuum else {}),**({'house_shared':house_receipt} if house_shared else {})})
             while line:=await asyncio.to_thread(sys.stdin.readline):
                 if daily_fan and json.loads(line)!={'operation':'audit'}:
                     assert not changes and not invocations and audit=={'services':0,'registry':0}
@@ -1022,6 +1051,12 @@ async def main():
                     assert all(registry.async_get(key) is entry and hass.states.get(key) is state
                                for key,(entry,state) in journey_before.items())
                     extra['zone_b_journey_unchanged']=True
+                    if zone_condition:
+                        assert not await async_list_traces(hass,'automation',journey_trace_key)
+                        assert not journey_automation_events and not changes and not invocations and audit=={'services':0,'registry':0}
+                        assert hass.states.get(b_rule) is journey_before[b_rule][1]
+                        assert hass.states.get(b_rule).attributes['current']==0 and hass.states.get(b_rule).attributes['last_triggered'] is None
+                        extra['zone_b_condition_unchanged']={'trace_count':0,'automation_events':0,'rule_current':0,'last_triggered':None}
                 if label_mode:
                     current=registry.async_get(assigned)
                     assert current is assignment.registry_entry and current is not None and not assignment.is_on

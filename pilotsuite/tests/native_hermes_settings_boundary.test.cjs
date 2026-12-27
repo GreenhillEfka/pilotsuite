@@ -4,6 +4,9 @@ const {webcrypto}=require('node:crypto');
 const root=path.resolve(__dirname,'..','..'),source=fs.readFileSync(path.join(root,'pilotsuite/pilotsuite/web/workspace.js'),'utf8');
 const start=source.indexOf(' function bindNativeHermesSettings('),end=source.indexOf(' function openAppUtility(',start);
 assert(start>=0&&end>start);const sectionSource=source.slice(start,end);
+// Keep the shipped physical-host version boundary inside both extracted closures.
+const ownerVersionStart=source.indexOf(' const directStockCoreVersion='),ownerVersionEnd=source.indexOf(' const borrowedReadRoutes=',ownerVersionStart);
+assert(ownerVersionStart>=0&&ownerVersionEnd>ownerVersionStart);const ownerVersionSource=source.slice(ownerVersionStart,ownerVersionEnd);
 const prefix='pilotsuite_single_action/hermes_native_';
 const event=()=>({isTrusted:true,preventDefault(){}});
 function node(){return {hidden:false,value:'',checked:false,disabled:false,textContent:'',events:new Map(),elements:[],children:[],
@@ -205,7 +208,7 @@ test('Hermes setup only navigates from the current stock App and visible legacy 
  const html=fs.readFileSync(path.join(root,'pilotsuite/pilotsuite/web/chat.html'),'utf8');
  assert.match(html.slice(html.indexOf('id="styx-hermes-legacy"'),html.indexOf('id="styx-hermes-native"')),/<button type="button" id="styx-hermes-apps" hidden disabled>PilotSuite-Konfiguration in Home Assistant öffnen<\/button>/);
  const part=(a,b)=>source.slice(source.indexOf(' function '+a+'('),source.indexOf(b,source.indexOf(' function '+a+'(')));
- const code=part('borrowedAppFrame',' function retireBorrowedFacade(')+part('borrowedHost',' async function attestOwningActor(')+
+ const code=ownerVersionSource+part('borrowedAppFrame',' function retireBorrowedFacade(')+part('borrowedHost',' async function attestOwningActor(')+
   part('createBorrowedStateDelivery',' function directStockRegistry(')+part('bindHermesSetup',' function bindNativeHermesSettings(');
  function fixture(){
   const el=(props={})=>Object.assign(node(),{isConnected:true,removeEventListener(k){this.events.delete(k);}},props);
@@ -225,9 +228,13 @@ test('Hermes setup only navigates from the current stock App and visible legacy 
   const appUtility={route:'chat',section:target.hash,dialog:el({open:true,contains:v=>v===frame}),frame};
   let tick;
   const ctx={window,document,location,appUtility,borrowedSlug:slug,ingressNative:true,setInterval:fn=>(tick=fn),clearInterval:()=>{tick=null}};
-  const api=vm.runInNewContext(code+'\n;({borrowedAppFrame,borrowedHost,bindHermesSetup})',ctx),basis=api.borrowedHost();assert(basis);
-  return {nav,button,child,frame,top,hass,conn,appUtility,host,ctx,tick:()=>tick?.(),path:api.borrowedAppFrame,
+  const api=vm.runInNewContext(code+'\n;({borrowedAppFrame,borrowedHost,directStockHost,bindHermesSetup})',ctx),basis=api.borrowedHost();assert(basis);
+  return {nav,button,child,frame,top,hass,conn,appUtility,host,ctx,tick:()=>tick?.(),path:api.borrowedAppFrame,borrowed:api.borrowedHost,direct:api.directStockHost,
    mount:()=>api.bindHermesSetup(appUtility,child,target,basis),click:(props={})=>button.fire('click',{...event(),button:0,...props})};
+ }
+ // Exercise the shipped version boundary, not a hardcoded VM permission override.
+ const versions=fixture();for(const [version,legacy,stock] of [['2026.12.2',true,false],['2026.12.3',true,true],['2026.12.1',false,false],['2026.12.4',false,false],[undefined,false,false]]){
+  versions.hass.config.version=version;assert.equal(!!versions.borrowed(),legacy);assert.equal(!!versions.direct(),stock);
  }
  const ok=fixture();ok.mount();assert(!ok.button.hidden&&!ok.button.disabled);ok.click({isTrusted:false});ok.click({ctrlKey:true});assert.deepEqual(ok.nav,[]);
  ok.click();assert.deepEqual(ok.nav,['/config/app/0d79c5e8_pilotsuite/config']);ok.appUtility.hermesCleanup();
@@ -271,6 +278,7 @@ const model=fs.readFileSync(path.join(root,'pilotsuite/pilotsuite/web/workspace-
  const msource=model.slice(model.indexOf('  const PS_NATIVE_BUILD='),model.indexOf('  const roles = '));
 const M=new Function(msource+';return {primaryView,nativeBuildDiagnosis,views,PS_NATIVE_BUILD}')();
 const code=[
+ ownerVersionSource,
  part(' function retireBorrowedFacade(', ' function beginBorrowedHost('),
  part(' function borrowedHost(', ' async function attestOwningActor('),
  part(' function settingsReturnOwner(', ' function enableDirectAppOverview('),

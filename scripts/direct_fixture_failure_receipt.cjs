@@ -2,8 +2,9 @@
 // stack text, URLs, credentials, IDs, state, or arbitrary context values.
 'use strict';
 const path=require('node:path'),fs=require('node:fs');
-const STAGES=new Set(["audit","direct-app-cockpit","direct-auth-module-failure","direct-auth-module-return","direct-styx-chooser","direct-styx-selected","existing-recorder-route","journey-back-brain","journey-back-rules","journey-brain","journey-close","journey-crosslink-back-scenes","journey-crosslink-back-zone","journey-crosslink-scenes","journey-crosslink-select","journey-crosslink-zone","journey-original","journey-original-repeat","journey-rules","journey-rules-crosslink-back-rules","journey-rules-crosslink-back-zone","journey-rules-crosslink-rules","journey-rules-crosslink-zone","journey-scenes","journey-select","m5-current","m5-natural-end","m5-reported-context","m5-rule","m5-trace","m5-trigger","m5-zone","observation","one-stock-owner-login","original-stock-entity-primary","outer","setup","stock-main-","stock-main-audit","stock-main-brain-initial-b","stock-main-brain-original","stock-main-brain-overview","stock-main-brain-return-overview","stock-main-brain-zone-a","stock-main-cleanup","stock-main-climate-original","stock-main-climate-plus","stock-main-current-mini","stock-main-editor-close","stock-main-editor-open","stock-main-editor-original","stock-main-editor-return","stock-main-fan-availability","stock-main-fan-original","stock-main-fan-speed","stock-main-light","stock-main-mini-a","stock-main-mini-b-after-a","stock-main-mini-before-initial-b","stock-main-mini-full-a","stock-main-mini-return-a","stock-main-original","stock-main-return","stock-main-selection","stock-main-vacuum-preflight","stock-main-vacuum-core-start","stock-main-vacuum-core-receive","stock-main-vacuum-core-receipt","stock-main-vacuum-app-start","stock-main-vacuum-app-receive","stock-main-vacuum-browser-launch","stock-main-vacuum-original","stock-main-vacuum-return","stock-main-vacuum-start","stock-main-zone-label-close","stock-main-zone-label-editor","stock-main-zone-label-original","stock-main-zone-label-return","stock-main-zone-label-save","stock-main-zone-label-settings","stock-main-zones","stock-sidebar"]);
-const SUBSTEPS=new Set(["detail-owner","focus-before-frame","focus-frame","focus-identity","focus-reset","hit-choice","member-click","member-focus","member-heading","member-reveal","member-values","member-visible","open-zone-a","partial-no-anatomy","selected-draw","selected-fit","selected-frame","selected-identity","selected-reset","selected-wheel","zone-heading","zone-history","zone-history-depth","zone-level","zone-no-path","zone-owner"]);
+const STAGES=new Set(["audit","direct-app-cockpit","direct-auth-module-failure","direct-auth-module-return","direct-styx-chooser","direct-styx-selected","existing-recorder-route","journey-back-brain","journey-back-rules","journey-brain","journey-close","journey-condition-back-zone","journey-condition-close","journey-condition-list","journey-condition-original","journey-condition-read","journey-crosslink-back-scenes","journey-crosslink-back-zone","journey-crosslink-scenes","journey-crosslink-select","journey-crosslink-zone","journey-original","journey-original-repeat","journey-rules","journey-rules-crosslink-back-rules","journey-rules-crosslink-back-zone","journey-rules-crosslink-rules","journey-rules-crosslink-zone","journey-scenes","journey-select","m5-current","m5-natural-end","m5-reported-context","m5-rule","m5-trace","m5-trigger","m5-zone","observation","one-stock-owner-login","original-stock-entity-primary","outer","setup","stock-main-","stock-main-audit","stock-main-brain-initial-b","stock-main-brain-original","stock-main-brain-overview","stock-main-brain-return-overview","stock-main-brain-zone-a","stock-main-cleanup","stock-main-climate-original","stock-main-climate-plus","stock-main-current-mini","stock-main-editor-close","stock-main-editor-open","stock-main-editor-original","stock-main-editor-return","stock-main-fan-availability","stock-main-fan-original","stock-main-fan-speed","stock-main-light","stock-main-mini-a","stock-main-mini-b-after-a","stock-main-mini-before-initial-b","stock-main-mini-full-a","stock-main-mini-return-a","stock-main-original","stock-main-return","stock-main-selection","stock-main-vacuum-preflight","stock-main-vacuum-core-start","stock-main-vacuum-core-receive","stock-main-vacuum-core-receipt","stock-main-vacuum-app-start","stock-main-vacuum-app-receive","stock-main-vacuum-browser-launch","stock-main-vacuum-original","stock-main-vacuum-return","stock-main-vacuum-start","stock-main-zone-label-close","stock-main-zone-label-editor","stock-main-zone-label-original","stock-main-zone-label-return","stock-main-zone-label-save","stock-main-zone-label-settings","stock-main-zones","stock-sidebar"]);
+const M5_TRACE_SUBSTEPS=new Set(["m5-trace-denied","m5-trace-owner-proof","m5-trace-wire-missing","m5-trace-reply-missing","m5-trace-module-missing","m5-trace-module-pending","m5-trace-probe-unavailable","m5-trace-surface-retired","m5-trace-effect-retired","m5-trace-effect-present","m5-trace-historical-only","m5-trace-unconfirmed","m5-trace-pending","m5-trace-other"]);
+const SUBSTEPS=new Set(["detail-owner","focus-before-frame","focus-frame","focus-identity","focus-reset","hit-choice","member-click","member-focus","member-heading","member-reveal","member-values","member-visible","open-zone-a","partial-no-anatomy","selected-draw","selected-fit","selected-frame","selected-identity","selected-reset","selected-wheel","zone-heading","zone-history","zone-history-depth","zone-level","zone-no-path","zone-owner",...M5_TRACE_SUBSTEPS]);
 const CLASSES=new Set(['Error','AssertionError','TimeoutError','TypeError','ReferenceError','RangeError','SyntaxError','AbortError','AggregateError','EvalError','URIError']);
 const PHASES=new Set(['body','cleanup','outer']);
 const FRAME_REASONS=new Set(['frame-record','draw-count','canvas-lifetime','stage-roster','paintability','dimensions','frame-size','frame-retired','pose-or-final-frame','exception']);
@@ -39,12 +40,36 @@ function knownLocation(stack,root=__dirname){
  }
  return null;
 }
+// Only finite observations of the failed synthetic M5 fixture. A note
+// absent at timeout is not proof that the product never rendered it.
+function m5TraceSubstep({denied,ownerProof,wires,replies,moduleRequested,moduleTerminal,dom}={}){
+ const unavailable='m5-trace-probe-unavailable';
+ if(![denied,ownerProof,moduleRequested,moduleTerminal].every(v=>typeof v==='boolean')||
+    ![wires,replies].every(v=>Number.isSafeInteger(v)&&v>=0&&v<=3)||replies>wires||moduleTerminal&&!moduleRequested)return unavailable;
+ if(denied)return 'm5-trace-denied';
+ if(!ownerProof)return 'm5-trace-owner-proof';
+ if(wires!==3)return 'm5-trace-wire-missing';
+ if(replies!==3)return 'm5-trace-reply-missing';
+ if(!moduleRequested)return 'm5-trace-module-missing';
+ if(!moduleTerminal)return 'm5-trace-module-pending';
+ const keys=['current','noteSeen','notePresent','noteVisible','historical','unconfirmed','pending'];
+ if(!dom||Object.keys(dom).length!==keys.length||keys.some(k=>!Object.hasOwn(dom,k)||typeof dom[k]!=='boolean'))return unavailable;
+ if(dom.noteVisible&&(!dom.current||!dom.notePresent)||dom.notePresent&&!dom.noteSeen)return unavailable;
+ if(dom.noteSeen&&!dom.notePresent)return 'm5-trace-effect-retired';
+ if(!dom.current)return 'm5-trace-surface-retired';
+ if(dom.notePresent)return 'm5-trace-effect-present';
+ if(dom.historical)return 'm5-trace-historical-only';
+ if(dom.unconfirmed)return 'm5-trace-unconfirmed';
+ if(dom.pending)return 'm5-trace-pending';
+ return 'm5-trace-other';
+}
 function receipt(stage,error,phase,context={},root=__dirname){
  const allowed=(set,v)=>typeof v==='string'&&set.has(v)?v:null;
  const name=allowed(CLASSES,error?.name)??'OtherError';
+ const substep=allowed(SUBSTEPS,context.substep),m5Body=stage==='m5-trace'&&phase==='body';
  const category=Object.hasOwn(MESSAGE_CATEGORIES,error?.message)?MESSAGE_CATEGORIES[error.message]:name==='AssertionError'?'ASSERTION':name==='TimeoutError'?'TIMEOUT':'PROGRAM_ERROR';
  return {version:1,stage:allowed(STAGES,stage)??'unknown',phase:allowed(PHASES,phase)??'outer',error: name,category,
-  location:knownLocation(error?.stack,root),substep:allowed(SUBSTEPS,context.substep),frameReason:allowed(FRAME_REASONS,context.frameReason),
+  location:knownLocation(error?.stack,root),substep:M5_TRACE_SUBSTEPS.has(substep)&&!m5Body?null:substep,frameReason:allowed(FRAME_REASONS,context.frameReason),
   poseReason:allowed(POSE_REASONS,context.poseReason),httpReason:allowed(HTTP_REASONS,context.httpReason),miniSubstep:allowed(MINI_SUBSTEPS,context.miniSubstep),miniDenial:miniDenial(context.miniDenial)};
 }
-module.exports={receipt,knownLocation,STAGES,SUBSTEPS,CLASSES,PHASES,FRAME_REASONS,POSE_REASONS,HTTP_REASONS,MESSAGE_CATEGORIES,FILES,MINI_SUBSTEPS,MINI_KINDS,MINI_REASONS,MINI_PHASES};
+module.exports={receipt,knownLocation,m5TraceSubstep,STAGES,SUBSTEPS,M5_TRACE_SUBSTEPS,CLASSES,PHASES,FRAME_REASONS,POSE_REASONS,HTTP_REASONS,MESSAGE_CATEGORIES,FILES,MINI_SUBSTEPS,MINI_KINDS,MINI_REASONS,MINI_PHASES};

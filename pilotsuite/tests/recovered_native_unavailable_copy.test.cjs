@@ -11,6 +11,8 @@ const directDispatch='  if(ingressNative)return openAppDirectStockView(next,loca
 assert.equal(entry.split(directDispatch).length,2);
 const [legacySignature,legacyBody]=entry.split(directDispatch);
 const blocked=legacySignature+legacyBody;
+const directCompatibility=clip(' const directStockCoreVersion=', ' const borrowedReadRoutes=');
+const compatibilityCopy='Derzeit zugelassene direkte Kombination: Home Assistant Core 2026.12.3 · Supervisor 2026.12.4. Vollständige HAOS-/Ingress-Abnahme noch offen. Andere Versionen erst nach Kompatibilitätsprüfung; die Versionsangabe allein bestätigt keine Sitzung.';
 const direct=clip(' function appStockUnavailable(', ' async function showStockView(');
 const delegation=clip(" document.addEventListener('click',event=>{", " function keepRuleHistoryDraft()");
 const unconfirmed='Die native PilotSuite-Anbindung für diese Ansicht ist derzeit nicht bestätigt. Ob die Home-Assistant-Sitzung oder die Integration die Ursache ist, lässt sich hier nicht feststellen.';
@@ -51,10 +53,10 @@ test('confirmed borrowed session but unsupported route is different; disconnecte
  const stale=fixture({target:'native-editor',facade:{...live,connection:{connected:false}}});await stale.open();assert.equal(stale.notes()[0].textContent,unconfirmed);assert.equal(stale.audit.retire,1);
  const allowed=fixture({target:'native-brain',facade:live});await allowed.open();assert.equal(allowed.audit.otherwise,1);assert.equal(allowed.notes().length,0);
 });
-function dispatchFallback(f,a,{dirty=false,hidden=false,view='native-brain',localUtilities=true,sidebar=false,serial=1,modified=false}={}){
+function dispatchFallback(f,a,{dirty=false,hidden=false,view='native-brain',localUtilities=true,sidebar=false,serial=1,modified=false,trusted=false}={}){
   f.host.hidden=hidden;const audit={prevent:0,stop:0,utility:[],menu:0,notice:[],navigation:[],history:[]};
-  const event={target:{closest:q=>q==='a'?a:null},ctrlKey:modified,preventDefault(){audit.prevent++;},stopImmediatePropagation(){audit.stop++;}};
   let handler=null;const document={addEventListener(type,fn){assert.equal(type,'click');handler=fn;}};
+  const event={target:{closest:q=>q==='a'?a:null},currentTarget:document,isTrusted:trusted,ctrlKey:modified,preventDefault(){audit.prevent++;},stopImmediatePropagation(){audit.stop++;}};
   const run=new Function('document','sidebar','nav','view','nativeHost','settingsMaintenanceLinks','appUtilityRoutes','localUtilities','dirty','say','smallScreen','setMenu','openAppUtility','toggle','nativeRoutes','nativeOpenSerial',
    'route','navigate','zoneNavOverview','connectionZonesLink','location','history','nativePanel','nativeFacade','operatorPreview','readBrief',delegation);
   run(document,{contains:()=>sidebar},{contains:()=>false},view,f.host,new Map([['maintenance#maintenance-updates','#maintenance-updates']]),{maintenance:'Diagnose'},localUtilities,()=>dirty,t=>audit.notice.push(t),{matches:false},()=>audit.menu++,(...args)=>audit.utility.push(args),{}, {'native-brain':'brain','native-editor':'editor','native-zones':'zones'},serial,
@@ -66,7 +68,9 @@ test('only exact current fallback Version und Update anchor uses existing local 
  assert(update&&setting);const actions=update.parentElement;
  assert.equal(actions.parentElement,f.host);assert.equal(actions.dataset.psNativeUnavailableActions,'native-brain');assert.equal(actions.dataset.psNativeUnavailableSerial,'1');assert.equal(update.dataset.psNativeUnavailableUpdate,'true');
  const click=(a,opts)=>dispatchFallback(f,a,opts);
- const current=click(update);assert.deepEqual(current.utility,[['maintenance',update,{section:'#maintenance-updates'}]]);assert.equal(current.prevent,1);assert.equal(current.stop,1);assert.equal(current.menu,0);
+ const current=click(update);assert.deepEqual(current.utility,[['maintenance',update,{section:'#maintenance-updates',directMenuIntent:false}]]);assert.equal(current.prevent,1);assert.equal(current.stop,1);assert.equal(current.menu,0);
+ // Even a trusted fallback click is not an explicit sidebar owner/return grant.
+ assert.deepEqual(click(update,{trusted:true}).utility,[['maintenance',update,{section:'#maintenance-updates',directMenuIntent:false}]]);
  const unsaved=click(update,{dirty:true});assert.equal(unsaved.utility.length,0);assert.equal(unsaved.notice.length,1);assert.equal(unsaved.prevent,1);
  const foreign={...update,parentElement:null};const retired={...update,isConnected:false};const wrongHref={...update,href:'maintenance#maintenance-backups'};
  for(const [a,opts] of [[foreign,{}],[retired,{}],[wrongHref,{}],[update,{hidden:true}],[update,{view:'config'}],[update,{view:'native-zones'}],[update,{view:'native-editor'}],[update,{serial:2}],[update,{localUtilities:false}],[update,{modified:true}]]){
@@ -75,8 +79,10 @@ test('only exact current fallback Version und Update anchor uses existing local 
  const configRoute=click(setting);assert.equal(configRoute.utility.length,0);assert.deepEqual(configRoute.navigation,['config']);
  f.host.hidden=false;
  const config=Object.assign(f.link('Version und Update','maintenance#maintenance-updates'),{insideConfig:true});
- assert.equal(click(config,{view:'config'}).utility.length,1);
- assert.equal(click(f.link('Version und Update','maintenance#maintenance-updates'),{sidebar:true}).utility.length,1);
+ assert.deepEqual(click(config,{view:'config',trusted:true}).utility,[['maintenance',config,{section:'#maintenance-updates',directMenuIntent:false}]]);
+ const sidebarUpdate=f.link('Version und Update','maintenance#maintenance-updates');
+ assert.deepEqual(click(sidebarUpdate,{sidebar:true}).utility,[['maintenance',sidebarUpdate,{section:'#maintenance-updates',directMenuIntent:false}]]);
+ assert.deepEqual(click(sidebarUpdate,{sidebar:true,trusted:true}).utility,[['maintenance',sidebarUpdate,{section:'#maintenance-updates',directMenuIntent:true,directUpdatesIntent:true}]]);
 });
 test('whole document callback rejects exact marked update anchor changed to a generic hash before navigation',async()=>{
  const f=fixture();await f.open();const update=f.links().find(n=>n.textContent==='Version und Update');
@@ -87,7 +93,7 @@ test('whole document callback denies a copied marked anchor even under the same 
  const f=fixture();await f.open();const update=f.links().find(n=>n.textContent==='Version und Update'),actions=update.parentElement;
  const copied={...update,parentElement:actions};const denied=dispatchFallback(f,copied);
  assert.equal(denied.prevent,1);assert.equal(denied.stop,1);assert.deepEqual(denied.utility,[],'foreign marked anchor cannot become utility opener');assert.deepEqual(denied.navigation,[]);
- assert.deepEqual(dispatchFallback(f,update).utility,[['maintenance',update,{section:'#maintenance-updates'}]]);
+ assert.deepEqual(dispatchFallback(f,update).utility,[['maintenance',update,{section:'#maintenance-updates',directMenuIntent:false}]]);
 });
 
 
@@ -116,15 +122,21 @@ test('current Ingress direct unavailable uses neutral same-App retry, not histor
  // Read the exact owner state and its local helpers, not a second hand
  // initialized fixture state that could omit newly introduced custody.
  const state=clip(' let appStockAttempt=', '\n function loadDirectStockInventory(');
- const run=new Function(...Object.keys(env),state+'\nappStockDenied=true;\n'+clear+retire+direct+entry+'audit.legacy++;}\nreturn {open:openNativeView,setView:v=>view=v,serial:()=>nativeOpenSerial};')(...Object.values(env));
+ const run=new Function(...Object.keys(env),directCompatibility+state+'\nappStockDenied=true;\n'+clear+retire+direct+entry+'audit.legacy++;}\nreturn {open:openNativeView,setView:v=>view=v,serial:()=>nativeOpenSerial};')(...Object.values(env));
  const note=()=>host.children.find(n=>n.attrs.role==='status');
  const button=()=>host.children.find(n=>n.tag==='button');
  const config=()=>host.children.find(n=>n.tag==='a');
+ const assertCompatibility=()=>{
+  assert.deepEqual(host.children.map(n=>n.tag),['p','p','button','a']);
+  assert.equal(host.children[1].textContent,compatibilityCopy);
+  assert.equal(host.children.filter(n=>n.attrs.role==='status').length,1);
+  assert.equal(host.children[1].attrs.role,undefined);
+ };
  await run.open(target);assert.equal(audit.attempts,0);assert.equal(audit.legacy,0);
  assert.equal(note().textContent,'Die bestehende Home-Assistant-Sitzung oder der aktuelle Zonenbestand konnte nicht bestätigt werden. Es wird keine zweite Anmeldung geöffnet.');
  assert.equal(button().textContent,'Bestehende HA-Sitzung erneut prüfen');
  assert.deepEqual([config().textContent,config().href],['PilotSuite & Verbindung','#ps-config']);
- assert.equal(host.children.length,3);assert.equal(host.psNativeUnavailableUpdateLink,null);
+ assertCompatibility();assert.equal(host.children.length,4);assert.equal(host.psNativeUnavailableUpdateLink,null);
  let prior=button(),serial=run.serial();
  host.hidden=true;prior.invoke();host.hidden=false;doc.hidden=true;prior.invoke();doc.hidden=false;
  run.setView('native-zones');prior.invoke();run.setView(target);
@@ -133,5 +145,6 @@ test('current Ingress direct unavailable uses neutral same-App retry, not histor
  const fresh=button();fresh.invoke();await new Promise(resolve=>setImmediate(resolve));
  assert.equal(audit.attempts,1);assert.equal(audit.legacy,0);
  assert.equal(note().textContent,'Die bestehende Home-Assistant-Sitzung oder der aktuelle Zonenbestand konnte nicht bestätigt werden. Es wird keine zweite Anmeldung geöffnet.');
+ assertCompatibility();assert.equal(host.psNativeUnavailableUpdateLink,null);
  fresh.invoke();assert.equal(audit.attempts,1);
 });

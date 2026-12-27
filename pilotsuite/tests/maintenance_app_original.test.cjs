@@ -71,6 +71,7 @@ function setup({owner=true,actor=true,build='expected',section='#maintenance-upd
    opens.push(event.detail);modal={_entityId:event.detail.entityId,shadowRoot:{querySelector:()=>({})}};
   });
   const real=new Function('window','document','location','ingressNative','borrowedSlug','fetch','nativeBase',
+   slice(js,' const directStockCoreVersion=',' const borrowedReadRoutes=')+
    slice(js,' function borrowedHost(',' function retireDirectOriginal(')+';return {borrowedHost,attestOwningActor}')(view,document,location,true,slug,attest,location);
   Object.assign(env,real);appUtility.maintenanceOwnerBasis=real.borrowedHost();assert(appUtility.maintenanceOwnerBasis);
   // Drive the actual delivery tick without timers or a real subscription.
