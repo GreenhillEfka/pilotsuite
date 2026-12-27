@@ -741,9 +741,17 @@ function start(exe,script,prefix='',args=[]){
  })};
 }
 async function stop(f){if(!f)return;f.child.stdin.end();await new Promise(ok=>f.child.exitCode!==null?ok():f.child.once('exit',ok));}
+const failureTelemetry=process.env.PILOTSUITE_QA_FAILURE_RECEIPT==='1';
+let emittedFailure=false,failureContext=()=>({});
+function emitFailure(stage,error,phase){
+ if(!failureTelemetry)return;
+ try{const {receipt}=require('./direct_fixture_failure_receipt.cjs');console.error('DIRECT_FIXTURE_FAILURE '+JSON.stringify(receipt(stage,error,phase,failureContext())));emittedFailure=true;}
+ catch{console.error('DIRECT_FIXTURE_FAILURE {"version":1,"stage":"unknown","phase":"outer","error":"OtherError","category":"PROGRAM_ERROR","location":null,"substep":null,"frameReason":null,"poseReason":null,"httpReason":null,"miniSubstep":null,"miniDenial":null}');emittedFailure=true;}
+}
 (async()=>{
  let b,core,app,diagnose,brainTerminal=null,crosslinkTerminal=null,houseTerminal=null,stage='setup';
  try{
+  if(dailyVacuum&&failureTelemetry)stage='stock-main-vacuum-preflight';
   if(m5)m5.preflight();
   if(directStyxMenu){
    const fs=require('node:fs'),crypto=require('node:crypto'),dir=path.join(root,'pilotsuite/pilotsuite');
@@ -868,8 +876,12 @@ async function stop(f){if(!f)return;f.child.stdin.end();await new Promise(ok=>f.
    }
   }
   // Crosslinks use the exact pre-existing genuine two-zone Core seed.
+  if(dailyVacuum&&failureTelemetry)stage='stock-main-vacuum-core-start';
   core=start(process.env.HA_PROTOCOL_PYTHON,'scripts/app_direct_core_fixture.py',prefix,mainApp?((zoneBCrosslinks||zoneBOriginalRepeat)?['--main-app','--zone-b-journey']:miniMode?['--main-app','--brain-complete']:opt):[]);
-  const data=await core.receive();assert.equal(data.native_absent,true);
+  if(dailyVacuum&&failureTelemetry)stage='stock-main-vacuum-core-receive';
+  const data=await core.receive();
+  if(dailyVacuum&&failureTelemetry)stage='stock-main-vacuum-core-receipt';
+  assert.equal(data.native_absent,true);
   const houseReceipt=houseShared?houseSharedReceipt(data):null;
   if(houseShared)assert(houseReceipt);else assert.equal(data.house_shared,undefined);
   const houseRegistryAccepted=new Set();
@@ -929,11 +941,14 @@ async function stop(f){if(!f)return;f.child.stdin.end();await new Promise(ok=>f.
    }
   }
   const origin='http://127.0.0.1:'+data.port;
+  if(dailyVacuum&&failureTelemetry)stage='stock-main-vacuum-app-start';
   app=start(process.env.PYTHON,'scripts/app_direct_stock_app_fixture.py');
   const appInput=Object.fromEntries(['port','owner','token','area','temperature','anchor','light'].map(k=>[k,data[k]]));
   if(observationMode)appInput.zone_observation=Object.fromEntries(['mode','label_id','root','relevant','ignored','temperature'].map(k=>[k,observation[k]]));
   app.send(appInput);
+  if(dailyVacuum&&failureTelemetry)stage='stock-main-vacuum-app-receive';
   const ap=await app.receive(),appURL=new URL(ap.workspace),ingress=appURL.pathname;
+  if(dailyVacuum&&failureTelemetry)stage='stock-main-vacuum-browser-launch';
   b=await webkit.launch({executablePath:process.env.PILOTSUITE_WEBKIT_PATH});
   const c=await b.newContext(mainApp?{...(width===320?devices['iPhone 13']:{}),viewport:{width,height:900},locale:'en-US',serviceWorkers:'block'}:
    {viewport:{width,height:900},locale:'en-US',userAgent:'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Home Assistant/2026.12 Mobile/HomeAssistant, like Safari'}),p=await c.newPage();p.setDefaultTimeout(25000);
@@ -1194,6 +1209,22 @@ async function stop(f){if(!f)return;f.child.stdin.end();await new Promise(ok=>f.
   }
   const mount={attempts:0,current:0,last:'none'};
   let firstFrame=null,firstHTTP=null,firstBrainAssetDenial=null,brainSubstep=null,brainFocusFailure=null,brainMarkerReveal=null,brainRectFailure=null;
+  let miniSubstep=null,miniDenial=null;
+  const recordMiniSubstep=value=>{if(failureTelemetry)miniSubstep=value;};
+  const noteMiniDenial=(reason,path,phase=null)=>{
+   if(!failureTelemetry||miniDenial)return;
+   const kind=path==='assets/app-panel/brain-anatomy-slots-v1.js'?'slots-module':currentMiniModules.has(path)?'module':path===currentMiniMeta?'metadata':
+    currentMiniGeometry.has(path)?path.endsWith('.vertices.bin')?'overview-vertices':path.endsWith('.indices.bin')?'overview-indices':'overview-ranges':'other';
+   let limit=null,count=null;
+   if(['mini','full-overview','full-zone','observation-return-mini'].includes(phase)){
+    if(phase==='mini'&&currentMiniModules.has(path)||currentMiniGeometry.has(path))limit=1;
+    else if(path===currentMiniMeta)limit=phase==='full-zone'?1:2;
+    const n=currentMiniCounts.get(phase+'|'+path)??0;if(Number.isSafeInteger(n)&&n>=0&&n<=1000)count=n;
+   }else phase=null;
+   if(reason==='scope'&&limit!==null&&count!==null&&count>=limit)reason='count';
+   miniDenial=Object.freeze({kind,reason,phase,count,limit});
+  };
+  failureContext=()=>({substep:brainSubstep,frameReason:brainFocusFailure?.frameReason,poseReason:brainFocusFailure?.poseReason,httpReason:firstHTTP,miniSubstep,miniDenial});
   const frameReasons=Object.freeze(['frame-record','draw-count','canvas-lifetime','stage-roster','paintability','dimensions','frame-size','frame-retired','pose-or-final-frame','exception']);
   const poseReasons=Object.freeze(['probe-fault','pose-record','pose-basis','pose-stage','pose-scope','pose-level','pose-revision','pose-value','would-read','exception','unavailable']);
   const focusBooleans=Object.freeze(['frameCurrent','sameFrameId','sameFrameSerial','sameCanvasSize','sameStageSize','basisCurrent','sameScene','sameScope','samePose','samePoseSerial',
@@ -1820,11 +1851,11 @@ async function stop(f){if(!f)return;f.child.stdin.end();await new Promise(ok=>f.
     }
     else if(currentMiniStock&&(currentMiniModules.has(path)||path===currentMiniMeta||currentMiniGeometry.has(path))&&
       !(editorCase?.edit===true&&editorPhase==='returning'&&stage==='stock-main-editor-return'&&path===currentMiniScenePath)){
-     if(method!=='GET'||req.postDataBuffer()?.length||req.redirectedFrom()||f!==appFrame||currentMiniAssets.has(req))return reject('current Mini asset');
+     if(method!=='GET'||req.postDataBuffer()?.length||req.redirectedFrom()||f!==appFrame||currentMiniAssets.has(req)){noteMiniDenial(f!==appFrame?'frame':'request',path);return reject('current Mini asset');}
      const phase=stage===currentMiniStage?'mini':stage===currentObservationReturnStage&&observationReturnBasis()?'observation-return-mini':
       currentFullBasis(f)?'full-'+await currentFullLevel(f).catch(()=>null):null;
-     if(!phase||!await currentStockAssetCurrent(phase,f).catch(()=>false)||!currentStockAssetBasis(phase,f)||req.frame()!==f)return reject('current Mini retired');
-     const offer=currentMiniOffer(path,phase,currentMiniCounts);if(!offer)return reject('current Mini scope');
+     if(!phase||!await currentStockAssetCurrent(phase,f).catch(()=>false)||!currentStockAssetBasis(phase,f)||req.frame()!==f){noteMiniDenial('retired',path,phase);return reject('current Mini retired');}
+     const offer=currentMiniOffer(path,phase,currentMiniCounts);if(!offer){noteMiniDenial('scope',path,phase);return reject('current Mini scope');}
      const {key,count,pin}=offer;currentMiniCounts.set(key,count+1);
      currentMiniAsset={req,frame:f,path,phase,pin,delivery:null};currentMiniAsset.finished=new Promise(end=>{currentMiniAsset.end=end;});currentMiniAssets.set(req,currentMiniAsset);
      if(rulesScenes&&path===currentMiniScenePath){if(moduleRequest||phase!=='mini')return reject('current rules module');moduleRequest=req;}
@@ -1948,7 +1979,7 @@ async function stop(f){if(!f)return;f.child.stdin.end();await new Promise(ok=>f.
     const miniPackagePin=miniPackagePins.get(u.href.slice((origin+ingress).length));
     if(miniPackagePin&&(req.method()!=='GET'||response.status!==200||body.length!==miniPackagePin.bytes||
        require('node:crypto').createHash('sha256').update(body).digest('hex')!==miniPackagePin.sha256)){
-     denied.push('mini package bytes');return r.abort();
+     if(currentMiniAsset)noteMiniDenial('body-pin',currentMiniAsset.path,currentMiniAsset.phase);denied.push('mini package bytes');return r.abort();
     }
     const selectedMiniPhase=journeyAsset&&journeyMiniStages.includes(journeyAsset.phase)?journeyAsset.phase:
       brainAsset&&m3?.miniPhase(brainAsset.stage)?brainAsset.stage:null;
@@ -1960,7 +1991,7 @@ async function stop(f){if(!f)return;f.child.stdin.end();await new Promise(ok=>f.
     if(currentMiniAsset&&(!await currentStockAssetCurrent(currentMiniAsset.phase,currentMiniAsset.frame).catch(()=>false)||
        !currentStockAssetBasis(currentMiniAsset.phase,currentMiniAsset.frame)||req.frame()!==currentMiniAsset.frame||
        body.length!==currentMiniAsset.pin.bytes||require('node:crypto').createHash('sha256').update(body).digest('hex')!==currentMiniAsset.pin.sha256)){
-     denied.push('current Mini retired body');return r.abort();
+     if(failureTelemetry)noteMiniDenial(body.length!==currentMiniAsset.pin.bytes||require('node:crypto').createHash('sha256').update(body).digest('hex')!==currentMiniAsset.pin.sha256?'body-pin':'body-custody',currentMiniAsset.path,currentMiniAsset.phase);denied.push('current Mini retired body');return r.abort();
     }
     if(req===styxModuleRequest&&(stage!=='direct-styx-selected'||closing||denied.length||!proofReady()||
        response.status!==200||body.length!==styxModulePin.bytes||require('node:crypto').createHash('sha256').update(body).digest('hex')!==styxModulePin.sha256)){
@@ -1990,7 +2021,7 @@ async function stop(f){if(!f)return;f.child.stdin.end();await new Promise(ok=>f.
      denied.push('mini retired body');return r.abort();
     }
     if(currentMiniAsset&&(!currentStockAssetBasis(currentMiniAsset.phase,currentMiniAsset.frame)||req.frame()!==currentMiniAsset.frame)){
-     denied.push('current Mini retired body');return r.abort();
+     noteMiniDenial('body-custody',currentMiniAsset.path,currentMiniAsset.phase);denied.push('current Mini retired body');return r.abort();
     }
     try{
      const delivery=r.fulfill({status:response.status,headers:returned,body});
@@ -2685,14 +2716,15 @@ async function stop(f){if(!f)return;f.child.stdin.end();await new Promise(ok=>f.
    assert.match(await zone.innerText(),/Direct Fixture Zone/);await check();
    const selected=section.locator('details[open]').filter({hasText:'Direct Fixture Zone'});
    assert.equal(await selected.count(),0);
-   if(currentMiniStock)stage=currentMiniStage;
+   if(currentMiniStock){stage=currentMiniStage;recordMiniSubstep('zone-click');}
    await operate(zone);
    if(!currentMiniStock)stage='stock-main-selection';
-   await selected.waitFor();assert.equal(await selected.count(),1);await check();
+   if(currentMiniStock)recordMiniSubstep('selected-details');
+   await selected.waitFor();assert.equal(await selected.count(),1);if(currentMiniStock)recordMiniSubstep('owner-check');await check();
    if(currentMiniStock){
     const verified=await miniBrain.verifySelectedMini({frame,row:{entity:data.anchor,name:'Direct Fixture Zone',state:'on'},
-     selectedView:currentMiniView,color:'#66b0f3',present:1});
-    await verifyCurrentMiniAssets('mini');assert(await miniRouteCurrent(currentMiniStage,appFrame));
+     selectedView:currentMiniView,color:'#66b0f3',present:1,substep:recordMiniSubstep});
+    recordMiniSubstep('mini-asset-audit');await verifyCurrentMiniAssets('mini');assert(await miniRouteCurrent(currentMiniStage,appFrame));
     singletonMiniCanvasId=verified.id;assert(Number.isSafeInteger(singletonMiniCanvasId)&&singletonMiniCanvasId>0);
     stage='stock-main-selection';await check();
    }
@@ -3682,15 +3714,16 @@ async function stop(f){if(!f)return;f.child.stdin.end();await new Promise(ok=>f.
   console.log('PASS direct stock App '+width+' marked; genuine one owner login; selected visible primary zone and exact original stock modal/editable settings/return; actual stock Registry and Recorder selected read; no native integration, no second login/popup/write; Supervisor boundary simulated; custom capability attempts '+custom.length);
   await c.close();
  }catch(error){
+  emitFailure(stage,error,'body');
   try{if(diagnose)await diagnose(error);}catch{console.error('M1 diagnostic unavailable');}
   console.error('Direct stock fixture failed at '+stage+': '+error.name);throw error;
  }
  finally{
   if(mainApp){
-   try{if(b)await bounded(b.close());}finally{
+   try{try{if(b)await bounded(b.close());}finally{
     const results=await Promise.allSettled([stopMain(core),stopMain(app)]);
     for(const result of results)if(result.status==='rejected')throw result.reason;
-   }
+   }}catch(error){emitFailure(stage,error,'cleanup');throw error;}
    if(stage==='stock-main-cleanup'){
     if(houseOverview){assert(houseTerminal);console.log('M6_HOUSE_OVERVIEW_PROOF '+JSON.stringify(houseTerminal));}
     if(houseShared){assert(houseTerminal);console.log('M6_HOUSE_SHARED_PROOF '+JSON.stringify(houseTerminal));}
@@ -3716,4 +3749,4 @@ async function stop(f){if(!f)return;f.child.stdin.end();await new Promise(ok=>f.
    }
   }else{await b?.close();await Promise.all([stop(core),stop(app)]);}
  }
-})().catch(error=>{console.error(error.name);process.exitCode=1;});
+})().catch(error=>{if(!emittedFailure)emitFailure('outer',error,'outer');console.error(error.name);process.exitCode=1;});

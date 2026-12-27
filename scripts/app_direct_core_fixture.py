@@ -452,29 +452,50 @@ async def prepare_house_shared_switches(hass,registry,area,tag,b_area,b_tag):
 
 
 async def prepare_direct_vacuum(hass,registry,area,tag,owner):
+    # Diagnostic only: a closed setup phase, never exception contents or a
+    # fixture credential, id, service argument or state. The original error
+    # and failing exit remain unchanged in the private raw receipt.
+    phase='enum-import'
+    def mark(value):
+        nonlocal phase
+        phase=value
+    try:
+        return await _prepare_direct_vacuum(hass,registry,area,tag,owner,mark)
+    except Exception:
+        print('Direct vacuum Core fixture failed at '+phase,file=sys.stderr,flush=True)
+        raise
+
+
+async def _prepare_direct_vacuum(hass,registry,area,tag,owner,mark):
     """Real stock Core State/registry/service transport, deliberately inert device.
 
     This is not a vendor vacuum or a physical cleaning run. Only one exact
     stock service can mutate one isolated fixture State; no native integration.
     Reuse the repository's existing inert vacuum service/registry pattern.
     """
+    mark('enum-import')
     from homeassistant.components.vacuum import VacuumEntityFeature
     from homeassistant.core import callback
+    mark('enum-mask')
     mask=int(VacuumEntityFeature.START|VacuumEntityFeature.PAUSE|VacuumEntityFeature.RETURN_HOME)
     assert mask==8192|4|16
     key='vacuum.direct_fixture_vacuum';peer='vacuum.direct_fixture_vacuum_peer'
     uid='direct_fixture_vacuum';peer_uid='direct_fixture_vacuum_peer';platform='protocol_test'
+    mark('registry-create')
     entry=registry.async_get_or_create('vacuum',platform,uid,suggested_object_id=uid)
     foreign=registry.async_get_or_create('vacuum',platform,peer_uid,suggested_object_id=peer_uid)
     assert entry.entity_id==key and foreign.entity_id==peer and entry.id!=foreign.id
+    mark('registry-area-label')
     registry.async_update_entity(key,area_id=area.id,labels={tag},name='Direct Fixture Vacuum')
     registry.async_update_entity(peer,name='Direct Fixture Vacuum Peer')
     entry=registry.async_get(key);foreign=registry.async_get(peer)
     assert entry.labels=={tag} and entry.area_id==area.id and foreign.labels==set() and foreign.area_id is None
+    mark('state-seed')
     attrs={'friendly_name':'Direct Fixture Vacuum','supported_features':mask,'battery_level':73}
     hass.states.async_set(key,'docked',attrs)
     hass.states.async_set(peer,'docked',{'friendly_name':'Direct Fixture Vacuum Peer','supported_features':mask,'battery_level':61})
     await hass.async_block_till_done()
+    mark('state-receipt')
     initial=hass.states.get(key);foreign_state=hass.states.get(peer)
     assert initial.state==foreign_state.state=='docked' and initial.attributes['supported_features']==mask
     events=[];changes=[];invoked=[]
@@ -495,10 +516,13 @@ async def prepare_direct_vacuum(hass,registry,area,tag,owner):
         hass.states.async_set(key,'cleaning',attrs,context=call.context)
     async def forbidden(call):
         raise AssertionError('No unrequested vacuum action')
+    mark('service-availability')
     assert not hass.services.has_service('vacuum','start') and not hass.services.has_service('vacuum','pause') and not hass.services.has_service('vacuum','return_to_base')
+    mark('service-registration')
     hass.services.async_register('vacuum','start',inert)
     hass.services.async_register('vacuum','pause',forbidden)
     hass.services.async_register('vacuum','return_to_base',forbidden)
+    mark('observer-registration')
     hass.bus.async_listen('call_service',service_seen);hass.bus.async_listen('state_changed',change_seen)
     async def audit():
         await hass.async_block_till_done()
@@ -512,6 +536,7 @@ async def prepare_direct_vacuum(hass,registry,area,tag,owner):
         assert hass.states.get(peer) is foreign_state and registry.async_get(key) is entry and registry.async_get(peer) is foreign
         return {'vacuum_context':live.context.id,'vacuum_actor':live.context.user_id,'vacuum_state':live.state,
                 'vacuum_battery':73,'vacuum_registry_unchanged':True,'vacuum_peer_unchanged':True}
+    mark('receipt-seal')
     return {'entity':key,'name':'Direct Fixture Vacuum','registry':entry.id,'uid':uid,'platform':platform,
             'area':area.id,'tag':tag,'state':'docked','battery':73,'features':mask,'peer':peer,
             'peer_registry':foreign.id,'peer_uid':peer_uid},audit

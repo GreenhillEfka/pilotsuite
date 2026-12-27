@@ -668,25 +668,25 @@ function miniMountCurrent({anchor,name,state}){
  }
  return withinPane;
 }
-async function verifySelectedMini({frame,row,selectedView,color,present}){
+async function verifySelectedMini({frame,row,selectedView,color,present,substep=()=>{}}){
  const host=frame.locator('[data-ps-stock-selected-mini="true"]');
- await host.waitFor({state:'visible'});assert.equal(await host.count(),1);
- assert(await host.evaluate((el,args)=>{const zone=el.parentElement;return el.isConnected&&zone?.open===true&&
+ substep('mini-host-visible');await host.waitFor({state:'visible'});assert.equal(await host.count(),1);
+ substep('mini-host-owner');assert(await host.evaluate((el,args)=>{const zone=el.parentElement;return el.isConnected&&zone?.open===true&&
   location.hash==='#ps-native-zones'&&history.state?.psNativeZone?.anchor===args.anchor&&
   zone.querySelector(':scope > summary > [data-ps-stock-zone-title="true"]')?.textContent===args.title;
  },{anchor:row.entity,title:row.name+' · '+({on:'Anwesend',off:'Nicht anwesend',unavailable:'Unbekannt'})[row.state]}));
  const panel=host.locator('.ps-stock-brain-mini-renderer > .brain-panel[data-brain-layout="mini"][data-brain-level="zone"]');
- await panel.waitFor({state:'visible'});assert.equal(await panel.count(),1);
+ substep('mini-panel-visible');await panel.waitFor({state:'visible'});assert.equal(await panel.count(),1);
  assert.equal(await frame.locator('.ps-stock-brain-renderer > .brain-panel,.brain-panel[data-brain-layout="primary"]').count(),0);
  for(const name of ['Brain öffnen','Zur Zonensteuerung']){
-  const button=host.getByRole('button',{name,exact:true});await button.waitFor({state:'visible'});assert.equal(await button.count(),1);assert(await button.isEnabled());
+  const button=host.getByRole('button',{name,exact:true});substep(name==='Brain öffnen'?'mini-open-button':'mini-focus-button');await button.waitFor({state:'visible'});assert.equal(await button.count(),1);assert(await button.isEnabled());
  }
  const canvas=panel.locator('.brain-figure > canvas.brain-anatomy-underlay');
- await canvas.waitFor({state:'visible'});assert.equal(await frame.locator('canvas.brain-anatomy-underlay').count(),1);
- await canvas.scrollIntoViewIfNeeded();
+ substep('mini-canvas-visible');await canvas.waitFor({state:'visible'});assert.equal(await frame.locator('canvas.brain-anatomy-underlay').count(),1);
+ substep('mini-scroll');await canvas.scrollIntoViewIfNeeded();
  assert(await canvas.evaluate(el=>{const r=el.getBoundingClientRect();return r.width>0&&r.height>0&&r.right>0&&r.bottom>0&&r.left<innerWidth&&r.top<innerHeight;}));
- const verified=await actualCurrentFrame(canvas,selectedView);
- exactSelectedBounds(selectedView,verified);
+ substep('mini-frame');const verified=await actualCurrentFrame(canvas,selectedView);
+ substep('mini-fit/tint');exactSelectedBounds(selectedView,verified);
  assert.equal(verified.draws.length,1);exactTint(verified.draws[0],color,present);
  assert.deepEqual([verified.draws[0].presentRead,verified.draws[0].proof,verified.draws[0].proofRead],[present,0,0]);
  return verified;
