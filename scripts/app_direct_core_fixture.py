@@ -686,6 +686,82 @@ async def _prepare_direct_vacuum(hass,registry,area,tag,owner,mark):
             'peer_registry':foreign.id,'peer_uid':peer_uid},audit
 
 
+async def prepare_direct_media(hass,registry,area,tag,owner,mode):
+    """Stock media_player dispatch to two inert entities. Platform names are
+    registry evidence for the UI, never loaded integrations or transports."""
+    from homeassistant.components.media_player import (
+        DATA_COMPONENT, MediaPlayerDeviceClass, MediaPlayerEntity, MediaPlayerEntityFeature as F, MediaPlayerState as S,
+    )
+    from homeassistant.core import callback
+    from homeassistant.helpers.entity_platform import EntityPlatform
+    assert mode in ('pause','play') and 'media_player' in hass.config.components
+    platform,start,end,opposite=('sonos',S.PLAYING,S.PAUSED,F.PLAY) if mode=='pause' else ('androidtv',S.PAUSED,S.PLAYING,F.PAUSE)
+    service='media_'+mode
+    assert hass.services.has_service('media_player',service)
+    assert not {'sonos','androidtv','androidtv_remote'} & hass.config.components
+    events=[];changes=[];calls=[]
+    class InertPlayer(MediaPlayerEntity):
+        _attr_should_poll=False
+        _attr_state=start
+        def __init__(self,name,features):
+            self._attr_name=name
+            self._attr_unique_id=name.lower().replace(' ','_')
+            self._attr_supported_features=features
+            if platform=='sonos':self._attr_group_members=['media_player.'+self.unique_id]
+            else:self._attr_device_class=MediaPlayerDeviceClass.TV
+        async def async_media_pause(self):self.command('media_pause')
+        async def async_media_play(self):self.command('media_play')
+        def command(self,verb):
+            calls.append((self,verb))
+            assert calls==[(own,service)] and len(events)==1 and not changes
+            assert events[0].data=={'domain':'media_player','service':service,'service_data':{'entity_id':key}}
+            ctx=events[0].context
+            assert self._context is ctx and ctx.user_id==owner.id and ctx.parent_id is None
+            assert all(registry.async_get(k) is entries[k] and hass.states.get(k) is initial[k] for k in entries)
+            self._attr_state=end
+            self.async_write_ha_state()
+    own=InertPlayer('Direct Fixture Media',F.PAUSE|F.PLAY)
+    other=InertPlayer('Direct Quiet Player',opposite)
+    # Component service resolution uses Core's shared domain_entities. No
+    # service override, integration setup, polling, real device or ADB.
+    inert=EntityPlatform(hass=hass,logger=logging.getLogger(__name__),domain='media_player',
+        platform_name=platform,platform=None,scan_interval=timedelta(seconds=60),entity_namespace=None)
+    await inert.async_add_entities([own,other])
+    key,peer=own.entity_id,other.entity_id
+    assert (key,peer)==('media_player.direct_fixture_media','media_player.direct_quiet_player')
+    for player in (own,other):
+        assert hass.data[DATA_COMPONENT].get_entity(player.entity_id) is player
+        registry.async_update_entity(player.entity_id,area_id=area.id,labels={tag},name=player.name)
+    await hass.async_block_till_done()
+    entries={k:registry.async_get(k) for k in (key,peer)}
+    initial={k:hass.states.get(k) for k in entries}
+    for player in (own,other):
+        k=player.entity_id;e=entries[k];s=initial[k]
+        assert e is player.registry_entry and e.platform==platform and e.unique_id==player.unique_id
+        assert e.labels=={tag} and e.area_id==area.id and e.hidden_by is e.disabled_by is None
+        assert s.state==start and s.attributes['supported_features']==player.supported_features
+        if platform=='sonos':assert list(s.attributes['group_members'])==[k]
+        else:assert s.attributes['device_class']=='tv' and 'group_members' not in s.attributes
+    @callback
+    def observe(event):
+        if event.event_type=='call_service':events.append(event)
+        elif event.data['entity_id'] in entries:changes.append(event)
+    hass.bus.async_listen('call_service',observe);hass.bus.async_listen('state_changed',observe)
+    async def audit():
+        await hass.async_block_till_done()
+        assert calls==[(own,service)] and len(events)==len(changes)==1
+        live=hass.states.get(key);change=changes[0];ctx=events[0].context
+        assert live.state==end and live.attributes['supported_features']==own.supported_features
+        assert change.data['entity_id']==key and change.data['old_state'] is initial[key] and change.data['new_state'] is live
+        assert change.context.id==live.context.id==ctx.id and live.context.user_id==owner.id and live.context.parent_id is None
+        assert all(registry.async_get(k) is e for k,e in entries.items()) and hass.states.get(peer) is initial[peer]
+        assert not {'sonos','androidtv','androidtv_remote'} & hass.config.components
+        return {'media_context':ctx.id,'media_actor':ctx.user_id,'media_state':live.state,'media_registry_unchanged':True,'media_peer_unchanged':True}
+    return {'entity':key,'name':own.name,'registry':entries[key].id,'uid':own.unique_id,'platform':platform,
+        'state':start,'after':end,'service':service,'features':int(own.supported_features),'tag':tag,
+        'peer':peer,'peer_registry':entries[peer].id,'peer_uid':other.unique_id,'peer_features':int(opposite)},audit
+
+
 async def main():
     logging.basicConfig(level=logging.WARNING,stream=sys.stderr)
     with tempfile.TemporaryDirectory(prefix='ps-direct-stock-core-') as temp:
@@ -698,10 +774,14 @@ async def main():
         config={'homeassistant':{'name':'Disposable stock direct App','latitude':0,'longitude':0,'elevation':0,'time_zone':'UTC','unit_system':'metric'},
                 'http':{'server_host':'127.0.0.1','server_port':port},'api':{},'websocket_api':{},'config':{},
                 'frontend':{},'recorder':{'commit_interval':0},'history':{}}
+        role_revoke=sys.argv[1:]==['--main-app','--direct-role-revocation']
+        if '--direct-role-revocation' in sys.argv and not role_revoke:raise ValueError('Invalid isolated role fixture mode')
         one_light=sys.argv[1:]==['--main-app','--light-on']
         daily_fan=sys.argv[1:]==['--main-app','--daily-fan']
         daily_climate=sys.argv[1:]==['--main-app','--daily-climate']
         if '--daily-climate' in sys.argv and not daily_climate:raise ValueError('Invalid daily climate fixture mode')
+        daily_media=next((v for v in ('pause','play') if sys.argv[1:]==['--main-app','--daily-media-'+v]),None)
+        if any(v.startswith('--daily-media') for v in sys.argv[1:]) and not daily_media:raise ValueError('Invalid daily media fixture mode')
         daily_vacuum=sys.argv[1:]==['--main-app','--daily-vacuum']
         house_shared=sys.argv[1:]==['--main-app','--house-shared-switches']
         if '--house-shared-switches' in sys.argv and not house_shared:raise ValueError('Invalid shared House fixture mode')
@@ -729,7 +809,7 @@ async def main():
         rules_scenes=sys.argv[1:]==['--main-app','--rules-scenes'] or rules_current or editor_mode is not None or zone_journey
         if '--rules-scenes' in sys.argv and sys.argv[1:]!=['--main-app','--rules-scenes']:raise ValueError('Invalid read-only fixture mode')
         effect=next((d for d in ('light','switch') if sys.argv[1:]==['--main-app','--brain-effect-'+d]),None)
-        main_app=one_light or daily_fan or daily_climate or daily_vacuum or house_shared or rules_scenes or brain_mode is not None or effect is not None or label_mode is not None or observation_mode is not None or afterrun or sys.argv[1:]==['--main-app']
+        main_app=daily_media is not None or one_light or daily_fan or daily_climate or daily_vacuum or house_shared or rules_scenes or brain_mode is not None or effect is not None or label_mode is not None or observation_mode is not None or afterrun or role_revoke or sys.argv[1:]==['--main-app']
         if '--light-on' in sys.argv and not one_light:raise ValueError('Invalid light fixture mode')
         if any(arg.startswith('--brain-') for arg in sys.argv[1:]) and brain_mode is None and effect is None:raise ValueError('Invalid Brain fixture mode')
         if main_app:
@@ -737,6 +817,7 @@ async def main():
             config['light']={}
         if daily_fan:config['fan']={}
         if daily_climate:config['climate']={}
+        if daily_media:config['media_player']={}
         if daily_vacuum:config['vacuum']={}
         if house_shared:config['switch']={}
         if afterrun:
@@ -778,8 +859,14 @@ async def main():
             assert await async_from_config_dict(config,hass) is hass
             frontend.async_register_built_in_panel(hass,'app',frontend_url_path=SLUG,sidebar_title='Fixture PilotSuite App',
                 sidebar_icon='mdi:brain',require_admin=True,config={'addon':SLUG},update=True)
-            owner=await hass.auth.async_create_user('isolated-direct-owner',group_ids=[GROUP_ID_ADMIN])
-            assert owner.is_owner and owner.is_admin and not owner.system_generated
+            first_owner=await hass.auth.async_create_user('isolated-direct-owner',group_ids=[GROUP_ID_ADMIN])
+            assert first_owner.is_owner and first_owner.is_admin and not first_owner.system_generated
+            if role_revoke:
+                # The actual HA owner cannot be demoted merely by changing groups.
+                # Only this disposable second, ordinary admin is the browser actor.
+                owner=await hass.auth.async_create_user('isolated-direct-admin',group_ids=[GROUP_ID_ADMIN])
+                assert owner.id!=first_owner.id and not owner.is_owner and owner.is_admin and owner.is_active and not owner.system_generated
+            else:owner=first_owner
             provider=next(p for p in hass.auth.auth_providers if p.type=='homeassistant')
             username='isolated-direct-webkit';password=token_urlsafe(24)
             await provider.async_add_auth(username,password)
@@ -843,6 +930,7 @@ async def main():
             if daily_fan:fan_proof,fan_stimulus,fan_audit=await prepare_direct_fan(hass,registry,area,tag,owner)
             climate_proof={}
             if daily_climate:climate_proof,climate_audit=await prepare_direct_climate(hass,registry,area,tag,owner)
+            if daily_media:media_proof,media_audit=await prepare_direct_media(hass,registry,area,tag,owner,daily_media)
             vacuum_proof={}
             if daily_vacuum:vacuum_proof,vacuum_audit=await prepare_direct_vacuum(hass,registry,area,tag,owner)
             label_proof={}
@@ -1113,6 +1201,17 @@ async def main():
                 house_states={key:hass.states.get(key) for key in [*(v['entity'] for v in roots+controls),temperature]}
                 assert all(state is not None for state in house_states.values()) and not house_attempts
             audit={'services':0,'registry':0}
+            role_events=[];role_done=False
+            if role_revoke:
+                from homeassistant.auth import EVENT_USER_UPDATED
+                from homeassistant.auth.const import GROUP_ID_READ_ONLY
+                from homeassistant.core import callback
+                role_rows={entry.entity_id:entry for entry in registry.entities.values()}
+                role_states={key:hass.states.get(key) for key in (anchor,light,temperature)}
+                assert all(role_states.values()) and role_states[light].state=='off'
+                @callback
+                def role_changed(event):role_events.append(event)
+                hass.bus.async_listen(EVENT_USER_UPDATED,role_changed)
             def service_seen(_):audit['services']+=1
             def registry_seen(event):
                 audit['registry']+=1
@@ -1142,8 +1241,25 @@ async def main():
                     hass.bus.async_listen(never,unexpected_trigger)
                 hass.bus.async_listen('state_changed',observe)
             reply({'port':port,'owner':owner.id,'token':token,'browser':{'username':username,'password':password},
-                   'anchor':anchor,'light':light,'temperature':temperature,'area':area.id,'start':start,'end':end,'native_absent':True,**brain_receipt,**({'editor':editor} if editor_mode is not None else {}),**({'rules_current':rules_current_proof} if rules_current else {}),**({'zone_label':label_proof} if label_mode else {}),**({'zone_journey':journey_proof} if zone_journey else {}),**({'zone_journey_condition':journey_condition_proof} if zone_condition else {}),**({'zone_observation':observation_receipt} if observation_mode else {}),**({'direct_afterrun':afterrun_receipt} if afterrun else {}),**({'daily_fan':fan_proof} if daily_fan else {}),**({'daily_climate':climate_proof} if daily_climate else {}),**({'daily_vacuum':vacuum_proof} if daily_vacuum else {}),**({'house_shared':house_receipt} if house_shared else {})})
+                   **({'role_fixture':{'actor':owner.id,'initial_admin':owner.is_admin,'is_owner':owner.is_owner,'group':GROUP_ID_ADMIN}} if role_revoke else {}),
+                   'anchor':anchor,'light':light,'temperature':temperature,'area':area.id,'start':start,'end':end,'native_absent':True,**brain_receipt,**({'editor':editor} if editor_mode is not None else {}),**({'rules_current':rules_current_proof} if rules_current else {}),**({'zone_label':label_proof} if label_mode else {}),**({'zone_journey':journey_proof} if zone_journey else {}),**({'zone_journey_condition':journey_condition_proof} if zone_condition else {}),**({'zone_observation':observation_receipt} if observation_mode else {}),**({'direct_afterrun':afterrun_receipt} if afterrun else {}),**({'daily_fan':fan_proof} if daily_fan else {}),**({'daily_climate':climate_proof} if daily_climate else {}),**({'daily_media':media_proof} if daily_media else {}),**({'daily_vacuum':vacuum_proof} if daily_vacuum else {}),**({'house_shared':house_receipt} if house_shared else {})})
             while line:=await asyncio.to_thread(sys.stdin.readline):
+                if role_revoke and json.loads(line)=={'operation':'role-revoke'}:
+                    assert not role_done and not role_events and audit=={'services':0,'registry':0} and not changes and not invocations
+                    assert Path(hass.config.config_dir)==Path(temp) and Path(temp).name.startswith('ps-direct-stock-core-')
+                    assert owner.name=='isolated-direct-admin' and not owner.is_owner and owner.is_admin and owner.is_active
+                    assert owner is await hass.auth.async_get_user(owner.id)
+                    assert [group.id for group in owner.groups]==[GROUP_ID_ADMIN]
+                    await hass.auth.async_update_user(owner,group_ids=[GROUP_ID_READ_ONLY])
+                    await hass.async_block_till_done()
+                    assert owner is await hass.auth.async_get_user(owner.id)
+                    assert owner.is_active and not owner.is_owner and not owner.is_admin
+                    assert [group.id for group in owner.groups]==[GROUP_ID_READ_ONLY]
+                    assert first_owner.is_owner and first_owner.is_admin and service.is_admin and service.system_generated
+                    assert len(role_events)==1 and role_events[0].data=={'user_id':owner.id}
+                    role_done=True
+                    reply({'actor':owner.id,'is_admin':False,'is_owner':False,'group':GROUP_ID_READ_ONLY})
+                    continue
                 if daily_fan and json.loads(line)!={'operation':'audit'}:
                     assert not changes and not invocations and audit=={'services':0,'registry':0}
                     reply(await fan_stimulus(json.loads(line)))
@@ -1221,6 +1337,9 @@ async def main():
                     if daily_climate:
                         extra=await climate_audit()
                         assert audit=={'services':1,'registry':0} and not changes and not invocations
+                    if daily_media:
+                        extra=await media_audit()
+                        assert audit=={'services':1,'registry':0} and not changes and not invocations
                     if daily_vacuum:
                         extra=await vacuum_audit()
                         assert audit=={'services':1,'registry':0} and not changes and not invocations
@@ -1241,6 +1360,17 @@ async def main():
                         assert all(registry.async_get(key) is value for key,value in house_registry_basis.items())
                         assert all(hass.states.get(key) is value for key,value in house_states.items())
                         extra={'house_shared_unchanged':True}
+                    if role_revoke:
+                        assert role_done and len(role_events)==1 and role_events[0].data=={'user_id':owner.id}
+                        assert owner is await hass.auth.async_get_user(owner.id) and owner.is_active and not owner.is_admin and not owner.is_owner
+                        assert [g.id for g in owner.groups]==[GROUP_ID_READ_ONLY]
+                        assert first_owner.is_owner and first_owner.is_admin and service.is_admin
+                        assert audit=={'services':0,'registry':0} and not changes and not invocations
+                        assert {entry.entity_id:entry for entry in registry.entities.values()}==role_rows
+                        assert all(registry.async_get(key) is row for key,row in role_rows.items())
+                        assert all(hass.states.get(key) is state for key,state in role_states.items())
+                        extra={'role_revoked':{'actor':owner.id,'is_admin':False,'is_owner':False,'group':GROUP_ID_READ_ONLY,
+                            'role_events':1,'first_owner_unchanged':True,'registry_states_unchanged':True}}
                     if brain_mode:
                         assert audit=={'services':0,'registry':0}
                         assert recorded==[brain_row(key) for key in brain_roots]

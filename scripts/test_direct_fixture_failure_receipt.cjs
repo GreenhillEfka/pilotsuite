@@ -115,7 +115,11 @@ test('actual current rule/scene stages remain finite and the selection-only Mini
   assert.equal(row.stage,stage);assert.equal(row.miniSubstep,null);assert(!JSON.stringify(row).includes('raw-secret'));
  }
  assert.equal(receipt('stock-main-rules?private=secret',{name:'Error'},'body').stage,'unknown');
- assert(source.includes("await check();await checkSummary();\n   recordMiniSubstep(null); // temperature-selection evidence belongs to the previous stage\n   if(m5){"));
+ const custody="await check();await checkSummary();\n   recordMiniSubstep(null); // temperature-selection evidence belongs to the previous stage\n   if(roleRevocation){";
+ assert(source.includes(custody)&&source.split(custody).length===2);
+ const start=source.indexOf(custody),role=source.indexOf('   if(roleRevocation){',start),m5=source.indexOf('   if(m5){',role),afterrun=source.indexOf('   if(afterrunMode){',m5),media=source.indexOf('   if(dailyMedia){',afterrun);
+ assert(start>=0&&role>start&&m5>role&&afterrun>m5&&media>afterrun);
+ assert.equal(source.indexOf('recordMiniSubstep(null)',start),source.lastIndexOf('recordMiniSubstep(null)'));
 });
 
 test('finite first actual stock rule/scene Original denial does not reflect foreign values or retire other proof stages',()=>{
@@ -155,4 +159,17 @@ test('Original finite witness captures only first rejected frame and rethrows ex
  await assert.rejects(f(async()=>{throw err;},true,'stock-main-editor-original',['frame'],'registry-repeat',null,()=>helper,v=>val=v),v=>v===err);assert.equal(val,'editor-original-frame-registry-repeat');
  await assert.rejects(f(async()=>{throw err;},true,'stock-main-editor-original',[],null,null,()=>helper,v=>val=v),v=>v===err);assert.equal(val,null);
  await f(async()=>{},true,'stock-main-editor-original',[],null,null,()=>helper,v=>val=v);assert.equal(val,null);
+});
+
+
+test('closed actual stock media and role phases remain finite without changing previous denial or actor boundaries',()=>{
+ const source=require('node:fs').readFileSync(path.join(__dirname,'test_app_direct_stock_cockpit_browser.cjs'),'utf8');
+ const stages=['stock-main-role-revoke','stock-media-zone','stock-main-media-action','stock-main-media-original','stock-main-media-return'];
+ assert(source.includes("rolePhase='stock-main-role-revoke'"));
+ assert(source.includes('stage=rolePhase;proofNumber++'));
+ for(const stage of stages){
+  if(stage!==stages[0])assert(source.includes("stage='"+stage+"'"));
+  const row=receipt(stage,{name:'TimeoutError',message:'raw-secret'},'body');assert.equal(row.stage,stage);assert(!JSON.stringify(row).includes('raw-secret'));
+ }
+ for(const stage of ['stock-main-role-private','stock-main-media-action?id=raw-secret','stock-main-media-write','stock-media-zone-other'])assert.equal(receipt(stage,{name:'Error'},'body').stage,'unknown');
 });
