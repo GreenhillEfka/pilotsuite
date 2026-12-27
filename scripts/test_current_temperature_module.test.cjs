@@ -30,3 +30,23 @@ test('temperature registry witness admits only one exact current synthetic enrol
  for(const bad of [{...row,id:'foreign'},{...row,unique_id:'wrong'},{...row,platform:'other'},{...row,area_id:'elsewhere'},{...row,hidden_by:'user'},{...row,disabled_by:'user'},{...row,labels:['foreign']}])assert.equal(gate.currentTemperatureRegistry([bad],data),null);
  assert.equal(gate.currentTemperatureRegistry([row,{...row,entity_id:'sensor.other'}],data),null);assert.equal(gate.currentTemperatureRegistry([row,row],data),null);
 });
+
+test('current Fan/Light, rule/scene invitations and four exact Original modes reuse only the selected Temperature asset witness',()=>{
+ const pattern=/^const singletonTemperatureHistoryMode=(.+);$/m,expression=source.match(pattern)?.[1];assert(expression);
+ const start=source.indexOf('const editorCases=Object.freeze('),end=source.indexOf('const editorRoute=',start);
+ assert(start>=0&&end>start);
+ const cases=vm.runInNewContext(source.slice(start,end)+';editorCases');
+ assert.deepEqual(Object.keys(cases),['--rule-original','--scene-original','--rule-original-editor','--scene-original-editor']);
+ const basis={currentMiniStock:true,dailyClimate:false,dailyVacuum:false,effectMode:null,dailyFan:false,oneLight:false,rulesCurrent:false,editorCase:null};
+ const positive=[{dailyClimate:true},{dailyVacuum:true},{effectMode:'light'},{dailyFan:true},{oneLight:true},{rulesCurrent:true},...Object.values(cases).map(editorCase=>({editorCase}))];
+ const mode=change=>vm.runInNewContext(expression,{...basis,...change});
+ for(const row of positive){
+  assert.equal(!!mode(row),true,'exact intended current fixture must admit the selected Temperature module');
+  assert.equal(!!mode({...row,currentMiniStock:false}),false,'historical/unstamped mode remains closed');
+  const enabled=!!mode(row);assert(gate.currentTemperatureHistoryOffer({...good,enabled}));
+  for(const denial of [{sameFrame:false},{ownerCurrent:false},{cardCurrent:false},{count:1},{stage:'stock-main-rules'},{path:'api/history'}])
+   assert.equal(gate.currentTemperatureHistoryOffer({...good,enabled,...denial}),null);
+ }
+ for(const row of [{},{effectMode:'switch'},{rulesScenes:true},{houseShared:true},{observationMode:'--zone-observation'},{zoneLabelMode:'--zone-label-original'}])
+  assert.equal(!!mode(row),false,'unrelated fixture mode receives no extra module permission');
+});

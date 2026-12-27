@@ -662,7 +662,7 @@ const editorMode=Object.keys(editorCases).find(mode=>process.argv.includes(mode)
 const dailyFan=process.argv.includes('--daily-fan'),dailyClimate=process.argv.includes('--daily-climate'),dailyVacuum=process.argv.includes('--daily-vacuum');
 const oneLight=process.argv.includes('--light-on'),rulesCurrent=process.argv.includes('--rules-scenes-current'),rulesScenes=process.argv.includes('--rules-scenes')||rulesCurrent||editorCase!==null;
 const actionService=oneLight||dailyFan||dailyClimate||dailyVacuum;
-const singletonTemperatureHistoryMode=currentMiniStock&&(dailyClimate||dailyVacuum||effectMode==='light');
+const singletonTemperatureHistoryMode=currentMiniStock&&(dailyClimate||dailyVacuum||effectMode==='light'||dailyFan||oneLight||rulesCurrent||editorCase!==null);
 const opt=houseShared?['--main-app','--house-shared-switches']:dailyFan?['--main-app','--daily-fan']:dailyClimate?['--main-app','--daily-climate']:dailyVacuum?['--main-app','--daily-vacuum']:observationMode?['--main-app',observationMode]:zoneBJourney?['--main-app',zoneBCrosslinks?'--zone-b-crosslinks':zoneBOriginalRepeat?'--zone-b-original-repeat':zoneBConditionOriginal?journeyConditionMode:'--zone-b-journey']:zoneLabelMode?['--main-app',zoneLabelMode]:m5?['--main-app','--brain-effect-'+effectMode]:brainMode?['--main-app',miniMode?'--brain-mini-complete':'--brain-'+brainMode]:oneLight?['--main-app','--light-on']:editorCase?['--main-app',editorMode]:rulesCurrent?['--main-app','--rules-scenes-current']:rulesScenes?['--main-app','--rules-scenes']:['--main-app'];
 const rule='automation.route_manual_existing_fixture',scene='scene.route_manual_arrival_fixture';
 if(houseShared)assert(houseSharedMode(process.argv.slice(2))&&mainApp&&!currentMiniStock&&!houseOverview);
@@ -3039,8 +3039,8 @@ function emitFailure(stage,error,phase){
     assert.equal(await row.locator(':scope > code').textContent(),id);
    }
    await check();await checkSummary();
+   recordMiniSubstep(null); // temperature-selection evidence belongs to the previous stage
    if(m5){
-    recordMiniSubstep(null); // temperature-selection evidence belongs to the previous stage
     const {ids}=m5;
     const panel=frame.locator('.ps-stock-brain-renderer > .brain-panel[data-brain-layout="primary"]');
     const detail=frame.getByRole('region',{name:'Direkt zugeordnete Entität',exact:true});

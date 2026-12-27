@@ -80,3 +80,14 @@ test('exact M5 gesture observer remembers same-turn note insertion/removal witho
  observed=null;location.hash='#ps-native-brain';const neutral=gesture(el,{anchor:'fixture',rule:'fixture-rule',trace:true,telemetry:false});
  assert.equal(observed,null);assert.equal(neutral.traceSnapshot(),null);neutral.stop();
 });
+
+test('actual current rule/scene stages remain finite and the selection-only Mini substep is retired before later actions',()=>{
+ const source=require('node:fs').readFileSync(path.join(__dirname,'test_app_direct_stock_cockpit_browser.cjs'),'utf8');
+ assert(source.includes("stage='stock-main-'+key;await operate(link)"));
+ for(const stage of ['stock-main-rules','stock-main-scenes']){
+  const row=receipt(stage,{name:'TimeoutError',message:'raw-secret'},'body');
+  assert.equal(row.stage,stage);assert.equal(row.miniSubstep,null);assert(!JSON.stringify(row).includes('raw-secret'));
+ }
+ assert.equal(receipt('stock-main-rules?private=secret',{name:'Error'},'body').stage,'unknown');
+ assert(source.includes("await check();await checkSummary();\n   recordMiniSubstep(null); // temperature-selection evidence belongs to the previous stage\n   if(m5){"));
+});
