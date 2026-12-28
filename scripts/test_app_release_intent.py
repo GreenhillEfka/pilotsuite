@@ -133,6 +133,11 @@ class AppIntent(unittest.TestCase):
         writes = gate_workflow()
         writes["jobs"]["test"]["permissions"] = {"contents": "write"}
         variants.append(writes)
+        upload = gate_workflow()
+        upload["jobs"]["mobile-webkit"]["steps"].append({
+            "uses": "actions/upload-artifact@v4", "with": {
+                "name": "pilotsuite-native-installable", "path": "native-package/pilotsuite-native.zip"}})
+        variants.append(upload)
         for value in variants:
             self.write(workflow, json.dumps(value))
             self.set_marker(json.dumps(self.marker))
@@ -443,8 +448,17 @@ class AppComparisonSourceBoundary(unittest.TestCase):
 
 class AppOnlyWorkflowSchema(unittest.TestCase):
     def test_current_private_workflow_preserves_exact_six_gates(self):
+        import yaml
         raw = (Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml").read_bytes()
-        self.assertEqual(validate_app_workflow_yaml(raw), CHECKS)
+        current = yaml.load(raw, Loader=yaml.BaseLoader)
+        self.assertEqual({key: job.get("name", key) for key, job in current["jobs"].items()}, CHECKS)
+        self.assertEqual(current["permissions"], {"contents": "read"})
+        if b"pilotsuite-native-installable" in raw:
+            # This exact mixed-source transition does not yet satisfy App-only.
+            with self.assertRaisesRegex(ValueError, "unreviewed artifact upload"):
+                validate_app_workflow_yaml(raw)
+        else:
+            self.assertEqual(validate_app_workflow_yaml(raw), CHECKS)
 
     def test_exact_gate_names_permissions_and_known_publisher(self):
         valid = gate_workflow()
@@ -473,12 +487,57 @@ class AppOnlyWorkflowSchema(unittest.TestCase):
                 validate_app_workflow_yaml(json.dumps(value).encode())
 
 
+    def test_only_exact_source_and_ui_uploads_with_historical_local_native_tests(self):
+        value = gate_workflow()
+        ui = {"uses": "actions/upload-artifact@v4", "with": {
+            "name": "usability-review", "path": "ui-review/*.png", "retention-days": 7}}
+        source = {"uses": "actions/upload-artifact@v4", "with": {
+            "name": "source-checkout", "path": "source-evidence/*", "retention-days": 1,
+            "if-no-files-found": "error"}}
+        value["jobs"]["browser"]["steps"].append(ui)
+        value["jobs"]["source"]["steps"].append(source)
+        value["jobs"]["mobile-webkit"]["steps"].append({"run":
+            "python scripts/build_native_marketplace_zip.py --ref ARCHIVED --output-dir native-package\n"
+            "python scripts/test_native_marketplace_upgrade_core.py --asset native-package/pilotsuite-native.zip"})
+        self.assertEqual(validate_app_workflow_yaml(json.dumps(value).encode()), CHECKS)
+        native = {"uses": "actions/upload-artifact@v4", "with": {
+            "name": "pilotsuite-native-installable",
+            "path": "native-package/pilotsuite-native.zip\nnative-package/pilotsuite-native-receipt.json",
+            "retention-days": 7, "if-no-files-found": "error"}}
+        for job, upload in [
+            ("mobile-webkit", native), ("mobile-webkit", {**native, "with": {**native["with"], "name": "source-checkout"}}),
+            ("browser", {**ui, "with": {**ui["with"], "path": "ui-review/*.png\nnative-package/*"}}),
+            ("source", {**source, "with": {**source["with"], "path": "**/*"}}),
+            ("source", {**source, "with": {**source["with"], "path": "${{ env.EVIDENCE_PATH }}"}}),
+            ("source", {**source, "uses": "Actions/Upload-Artifact@v4"}),
+            ("source", {**source, "with": {**source["with"], "retention-days": True}}),
+            ("browser", {**ui, "uses": "actions/upload-artifact@v5"}),
+            ("browser", {**ui, "uses": "actions/upload-artifact"}),
+            ("browser", ui),
+        ]:
+            with self.subTest(job=job, artifact=upload):
+                bad = copy.deepcopy(value)
+                # Replacements also fail, not merely duplicate admissions.
+                if job in ("browser", "source") and upload != ui:
+                    bad["jobs"][job]["steps"][-1] = upload
+                else:
+                    bad["jobs"][job]["steps"].append(upload)
+                with self.assertRaisesRegex(ValueError, "unreviewed artifact upload"):
+                    validate_app_workflow_yaml(json.dumps(bad).encode())
+
     def test_workflow_yaml12_quoted_on_duplicate_is_rejected(self):
         import yaml
         raw = (Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml").read_bytes()
         duplicate = raw + b'\n"on":\n  workflow_dispatch:\n'
         before = yaml.safe_load(b"on: yes\n")
-        self.assertEqual(validate_app_workflow_yaml(raw), CHECKS)
+        # Current mixed-source transition still uploads a native installable.
+        # This actual workflow must fail App-only evidence until that delivery
+        # path retires; the YAML duplicate checks remain independent.
+        if b"pilotsuite-native-installable" in raw:
+            with self.assertRaisesRegex(ValueError, "unreviewed artifact upload"):
+                validate_app_workflow_yaml(raw)
+        else:
+            self.assertEqual(validate_app_workflow_yaml(raw), CHECKS)
         with self.assertRaisesRegex(ValueError, "duplicate or invalid workflow key"):
             validate_app_workflow_yaml(duplicate)
         for key in (b"true", b"false", b"123", b"null"):

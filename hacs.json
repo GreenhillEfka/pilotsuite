@@ -1,7 +1,0 @@
-{
-  "name": "PilotSuite",
-  "homeassistant": "2026.12.2",
-  "hide_default_branch": true,
-  "zip_release": true,
-  "filename": "pilotsuite-native.zip"
-}

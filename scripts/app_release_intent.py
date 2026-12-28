@@ -16,6 +16,18 @@ JOBS = {"test": "test", "container": "container", "browser": "browser",
         "source": "Reproducible source checkout", "protocol": "Disposable Home Assistant protocol"}
 JOB_FIELDS = {"name", "id", "run_id", "run_attempt", "head_sha", "status", "conclusion"}
 
+# Only these existing non-installable, source/UX evidence artifacts are
+# admitted by the App-only workflow source boundary. Historical native ZIP
+# build/install/upgrade fixtures may execute locally, but never upload the
+# native package or receipt as an installable artifact. New upload sinks need
+# explicit review; this is not a general shell/action security proof.
+EVIDENCE_UPLOADS = {
+    "browser": {"name": "usability-review", "path": "ui-review/*.png", "retention-days": 7},
+    "source": {"name": "source-checkout", "path": "source-evidence/*", "retention-days": 1,
+               "if-no-files-found": "error"},
+}
+
+
 
 def require(ok, error):
     if not ok:
@@ -67,8 +79,9 @@ def validate_app_workflow_yaml(raw):
     """Known one-App CI source boundary, not a proof of test execution.
 
     The existing six gate IDs and names are closed. Native historical ZIP
-    tests may remain inside the WebKit gate during migration; an active
-    Native publication job or its known delivery command may not.
+    tests may remain inside the WebKit gate in disposable local fixtures;
+    an active Native publication job, its known delivery command, or
+    an unreviewed upload-artifact sink may not.
     """
     import yaml
 
@@ -110,6 +123,7 @@ def validate_app_workflow_yaml(raw):
     jobs = workflow.get("jobs")
     require(type(jobs) is dict and jobs.keys() == JOBS.keys(),
             "App-only workflow requires exactly the six gates, no delivery job")
+    evidence_uploads = set()
     for key, name in JOBS.items():
         job = jobs[key]
         require(type(job) is dict and job.get("name", key) == name
@@ -122,6 +136,17 @@ def validate_app_workflow_yaml(raw):
                     and type(step.get("run", step.get("uses"))) is str
                     and bool(step.get("run", step.get("uses"))),
                     "invalid App-only gate step")
+            action = step.get("uses", "")
+            if action.casefold() == "actions/upload-artifact" or action.casefold().startswith("actions/upload-artifact@"):
+                allowed = EVIDENCE_UPLOADS.get(key)
+                actual = step.get("with")
+                require(action == "actions/upload-artifact@v4" and allowed is not None
+                        and key not in evidence_uploads and type(actual) is dict
+                        and actual.keys() == allowed.keys()
+                        and all(type(actual[field]) is type(expected) and actual[field] == expected
+                                for field, expected in allowed.items()),
+                        "App-only workflow contains unreviewed artifact upload")
+                evidence_uploads.add(key)
 
     # This rejects the known active Native publisher even if moved into a
     # gate. It is not a generic proof about arbitrary scripts or shell code.

@@ -51,21 +51,32 @@ function inspectPython(exe, role) {
   try { return JSON.parse(p.stdout); } catch { throw Error('invalid probe output'); }
 }
 
+// The existing package metadata check is shared by the Chromium selection
+// fixture. It does not import either module or require a WebKit installation.
+// A supplied external resolver path must be the same installed dependency
+// qualified by the common CI runner; metadata alone is not toolchain proof.
+function resolvePinnedPlaywright(env, io=fs, resolve=(spec,from)=>from ? createRequire(from).resolve(spec) : require.resolve(spec)) {
+  const read = file => JSON.parse(io.readFileSync(file,'utf8'));
+  let entry, core;
+  try { entry = resolve(env.PILOTSUITE_PLAYWRIGHT || env.PLAYWRIGHT || 'playwright'); }
+  catch { return {problem:'playwright not resolved from runner'}; }
+  try { core = resolve('playwright-core',entry); }
+  catch { return {problem:'playwright-core not resolved from playwright'}; }
+  for (const [file, name] of [[entry,'playwright'],[core,'playwright-core']]) {
+    const pkg = read(path.join(path.dirname(file),'package.json'));
+    if (pkg.name !== name || pkg.version !== '1.62.1' || path.basename(file) !== 'index.js')
+      return {problem:name+' requires 1.62.1'};
+  }
+  return {entry,core,problem:null};
+}
+
 function browser(env, mac, darwin, io=fs, resolve=(spec,from)=>from ? createRequire(from).resolve(spec) : require.resolve(spec)) {
   const debug = env.PWDEBUG ?? env.npm_config_pwdebug ?? env.npm_package_config_pwdebug;
   if (debug && debug!=='0' && debug!=='false') return 'active PWDEBUG outside headless inventory';
   const read = file => JSON.parse(io.readFileSync(file,'utf8'));
-  let entry, core;
-  try { entry = resolve(env.PILOTSUITE_PLAYWRIGHT || env.PLAYWRIGHT || 'playwright'); }
-  catch { return 'playwright not resolved from runner'; }
-  try { core = resolve('playwright-core',entry); }
-  catch { return 'playwright-core not resolved from playwright'; }
-  for (const [file, name] of [[entry,'playwright'],[core,'playwright-core']]) {
-    const pkg = read(path.join(path.dirname(file),'package.json'));
-    if (pkg.name !== name || pkg.version !== '1.62.1' || path.basename(file) !== 'index.js')
-      return name+' requires 1.62.1';
-  }
-  const root = path.dirname(core);
+  const dependency = resolvePinnedPlaywright(env,io,resolve);
+  if (dependency.problem) return dependency.problem;
+  const root = path.dirname(dependency.core);
   const rows = read(path.join(root,'browsers.json')).browsers.filter(b=>b.name==='webkit');
   const special = mac && darwin===23;
   if (rows.length!==1 || rows[0].revision!=='2336' || (special && rows[0].revisionOverrides?.['mac14-arm64']!=='2251'))
@@ -180,4 +191,4 @@ if (require.main===module) {
   console.log(JSON.stringify(result));
   if (result.hold.length) process.exitCode=1;
 }
-module.exports={inspect,browser,space,probe};
+module.exports={inspect,browser,space,probe,resolvePinnedPlaywright};

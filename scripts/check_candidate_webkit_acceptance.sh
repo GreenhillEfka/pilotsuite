@@ -2,11 +2,12 @@
 # Production JavaScript, synthetic Home Assistant/Recorder fixtures only.
 # Neither an integrated test nor a CI success attests the live household.
 set -euo pipefail
+normal_inherited_engine=${PILOTSUITE_BROWSER_ENGINE-}
 export PILOTSUITE_BROWSER_ENGINE=webkit
 usage() {
   printf 'Usage: %s [--list [--shard INDEX COUNT] | --shard INDEX COUNT | --parallel COUNT]\n' "$0" >&2
   printf 'Parallel COUNT is 2 or 3; INDEX is one-based. Without options run every case sequentially.\n' >&2
-  printf 'Retained component preview: --parallel 2 --retained-first9 PHASE (tdz|premises); or --list [--shard INDEX COUNT] --retained-first9 PHASE. Partial execution always HOLDs the gate.\n' >&2
+  printf 'Normal retained source-custody preview: --parallel 2 --normal-retained CONTEXT or --list [--shard INDEX COUNT] --normal-retained CONTEXT. Context must be separately verified.\n' >&2
   exit 2
 }
 parallel() {
@@ -30,16 +31,22 @@ parallel() {
   fi
   if (( ${#selection[@]} )); then
     # A closed tranche may not silently lose a case before a worker even starts.
-    retained_first9_expected "${selection[1]}" >"$dir/selected.expected"
+    normal_expected "${selection[1]}" >"$dir/selected.expected"
     diff -u "$dir/selected.expected" "$dir/expected"
   fi
   for ((index=1;index<=count;index++)); do
     mkdir "$dir/fixture-$index"
     # FD 3 streams only the scheduler's public progress records. Raw child
     # logs remain separate and are replayed unchanged at terminal collection.
-    TMPDIR="$dir/fixture-$index" PILOTSUITE_WEBKIT_SHARD_RECEIPT="$dir/cases-$index" \
-      PILOTSUITE_WEBKIT_SHARD_PROGRESS=1 \
-      bash "$0" --shard "$index" "$count" "${selection[@]}" 3>&1 >"$dir/shard-$index.log" 2>&1 &
+    if [[ ${selection[0]:-} == --normal-retained ]]; then
+      TMPDIR="$dir/fixture-$index" PILOTSUITE_WEBKIT_SHARD_RECEIPT="$dir/cases-$index" \
+        PILOTSUITE_WEBKIT_SHARD_PROGRESS=1 PILOTSUITE_NORMAL_PARENT="$dir" \
+        bash "$0" --shard "$index" "$count" "${selection[@]}" 3>&1 >"$dir/shard-$index.log" 2>&1 &
+    else
+      TMPDIR="$dir/fixture-$index" PILOTSUITE_WEBKIT_SHARD_RECEIPT="$dir/cases-$index" \
+        PILOTSUITE_WEBKIT_SHARD_PROGRESS=1 \
+        bash "$0" --shard "$index" "$count" "${selection[@]}" 3>&1 >"$dir/shard-$index.log" 2>&1 &
+    fi
     pids+=("$!")
   done
   for ((index=1;index<=count;index++)); do
@@ -58,34 +65,32 @@ parallel() {
   elif ! diff -u "$dir/expected.sorted" "$dir/observed.sorted"; then status=1; fi
   if ! awk -F '\t' 'NF!=2 || $2!="0" {failed=1} END{exit failed}' "$dir/observed"; then status=1; fi
   if (( ${#selection[@]} )); then
-    if ! retained_first9_receipts "$dir" "$count" "${selection[1]}"; then status=1; fi
+    if ! normal_retained_receipts "$dir" "$count" "${selection[1]}"; then status=1; fi
   fi
   printf '[acceptance-shards] processes=%d completed=%d expected=%d elapsed_seconds=%d exit=%d\n' \
     "$count" "$(wc -l <"$dir/observed")" "$(wc -l <"$dir/expected")" "$((SECONDS-started))" "$status"
   if (( ${#selection[@]} )); then
-    printf '[retained-first9] phase=%s component_exit=%d HOLD_PARTIAL_NORMAL_GATE; no full acceptance claim\n' "${selection[1]}" "$status"
-    return 1
+    # Source custody also rechecked after all child processes have exited.
+    if ! normal_check "${selection[1]}"; then status=1; fi
+    # Seal/validate actual external raw receipts BEFORE the shard temp tree
+    # is deleted. This is a captured component, not a released product gate.
+    if [[ -n ${PILOTSUITE_NORMAL_RETAINED_COLLECTION:-} ]]; then
+      if ! normal_collection "${selection[1]}" --finish --scheduler-dir "$dir"; then status=1; fi
+    fi
+    printf '[normal-retained-subgate] context=%s roster=%d component_exit=%d product_release_authorized=false\n' "${selection[1]}" "$(wc -l <"$dir/expected")" "$status"
+    return "$status"
   fi
   return "$status"
-}
-# These are existing step15 identities, not additional tests or a replacement for them.
-# Selection occurs before the shard counter so 2+2 / 3+2 cases are balanced.
-retained_first9_expected() {
-  case "$1" in
-    tdz) printf '%s\n' contextual-device-glyphs shared-camera-registry-watch brain-outgoing-target-groups brain-derived-render-gate ;;
-    premises) printf '%s\n' shared-summary-timecursor unknown-numeric-inline-history label-invalidation-scroll media-capability-cards native-wiki-changelog ;;
-    *) usage ;;
-  esac
 }
 # Parent proves the exact closed per-shard label/status roster and hashes
 # actual raw child bytes before its private temporary tree is deleted. Raw
 # case or child-shell output is never replayed in this explicit opt-in mode.
-retained_first9_receipts() {
-  local dir=$1 count=$2 phase=$3 index label code extra raw digest n=0
-  local sealed="$dir/retained-first9-verified"
+normal_retained_receipts() {
+  local dir=$1 count=$2 context=$3 index label code extra raw digest n=0
+  local sealed="$dir/normal-retained-verified"
   : >"$sealed"
   for ((index=1;index<=count;index++)); do
-    bash "$0" --list --shard "$index" "$count" --retained-first9 "$phase" >"$dir/retained-labels-$index" || return 1
+    bash "$0" --list --shard "$index" "$count" --normal-retained "$context" >"$dir/retained-labels-$index" || return 1
     [[ -s "$dir/cases-$index" && ! -L "$dir/cases-$index" ]] || return 1
     cut -f1 "$dir/cases-$index" >"$dir/retained-observed-$index" || return 1
     cmp -s "$dir/retained-labels-$index" "$dir/retained-observed-$index" || return 1
@@ -95,6 +100,11 @@ retained_first9_receipts() {
     while IFS=$'\t' read -r label code extra; do
       [[ $label =~ ^[a-z0-9][a-z0-9-]*$ && $code =~ ^(0|[1-9][0-9]{0,2})$ && -z $extra ]] || return 1
       raw="$dir/fixture-$index/retained-$label.log"
+      # Actual collected mode stores raw bytes in the qualified caller's
+      # private collection, not the soon-deleted scheduling directory.
+      if [[ -n ${PILOTSUITE_NORMAL_RETAINED_COLLECTION:-} ]]; then
+        raw="$PILOTSUITE_NORMAL_RETAINED_COLLECTION/cases/$label/process.log"
+      fi
       [[ -f "$raw" && ! -L "$raw" ]] || return 1
       digest=$(sha256sum <"$raw") || return 1
       digest=${digest%% *}
@@ -105,17 +115,51 @@ retained_first9_receipts() {
   done
   [[ $n == $(wc -l <"$dir/expected") ]] || return 1
   while IFS=$'\t' read -r label code digest; do
-    printf '[retained-first9-receipt] phase=%s case=%s exit=%s sha256=%s\n' "$phase" "$label" "$code" "$digest"
+    printf '[normal-retained-receipt] context=%s case=%s exit=%s sha256=%s\n' "$context" "$label" "$code" "$digest"
   done <"$sealed"
 }
-retained_phase=''
+# Normal comparator context is a separately materialized source workspace.
+# Use the actual current checkout's harness, never an archived harness copy.
+normal_source_root() { cd -- "$(dirname -- "$0")" && pwd -P; }
+normal_expected() { bash "$0" --list | "${PYTHON:-python3}" -E -B "$(normal_source_root)/normal_app_gate/contract.py" --retained-roster "$1"; }
+normal_collection() {
+  local context=$1; shift
+  [[ -n ${PILOTSUITE_NORMAL_RETAINED_COLLECTION:-} && ${PILOTSUITE_NORMAL_RETAINED_HEADER_SHA:-} =~ ^[a-f0-9]{64}$ ]] || return 1
+  "${PYTHON:-python3}" -I -B "$(normal_source_root)/normal_app_gate/retained_context_capture.py" --context "$context" --receipt "$PILOTSUITE_NORMAL_CONTEXT_RECEIPT" --collection "$PILOTSUITE_NORMAL_RETAINED_COLLECTION" --header-sha "$PILOTSUITE_NORMAL_RETAINED_HEADER_SHA" "$@"
+}
+normal_check() {
+  [[ -n ${PILOTSUITE_NORMAL_CONTEXT_RECEIPT:-} ]] || { printf 'HOLD: no normal component source custody\n' >&2; return 1; }
+  local name
+  [[ -z $normal_inherited_engine || $normal_inherited_engine == webkit ]] || { printf 'HOLD: foreign component browser engine\n' >&2; return 1; }
+  # Closed inherited fixture selector boundary. All other PILOTSUITE_/PS_
+  # variables are denied, including width, scene source, route-case (can
+  # silently select zero cases), screenshots and alternate Python paths.
+  # The two browser infrastructure paths remain the existing lab's pinned
+  # inputs; this source-only subgate is not a browser qualification.
+  for name in $(compgen -v); do
+    case $name in
+      PILOTSUITE_NORMAL_CONTEXT_RECEIPT|PILOTSUITE_NORMAL_PARENT|PILOTSUITE_NORMAL_RETAINED_COLLECTION|PILOTSUITE_NORMAL_RETAINED_HEADER_SHA|PILOTSUITE_WEBKIT_SHARD_PROGRESS|PILOTSUITE_WEBKIT_SHARD_RECEIPT|PILOTSUITE_BROWSER_ENGINE|PILOTSUITE_PLAYWRIGHT|PILOTSUITE_WEBKIT_PATH) ;;
+      PILOTSUITE_*|PS_*|PROBE_WIDTH|PLAYWRIGHT|NODE_OPTIONS|NODE_PATH|PYTHONPATH|PYTHONHOME|PYTHONSTARTUP|PYTHONUSERBASE|PYTHONOPTIMIZE|PYTHONINSPECT|LD_PRELOAD|DYLD_INSERT_LIBRARIES)
+        printf 'HOLD: inherited component fixture selector must be absent\n' >&2; return 1;;
+    esac
+  done
+  "${PYTHON:-python3}" -E -B "$(normal_source_root)/normal_app_gate/custody.py" --context "$1" --check-context "$PILOTSUITE_NORMAL_CONTEXT_RECEIPT" || return 1
+  # The old source-only scheduler still works without a collection. Actual
+  # capture requires the exact parent-owned prepared header and digest.
+  if [[ ${PILOTSUITE_NORMAL_RETAINED_COLLECTION+x} || ${PILOTSUITE_NORMAL_RETAINED_HEADER_SHA+x} ]]; then
+    normal_collection "$1" --check-prepared || return 1
+  fi
+}
+normal_context=''
+declare -A normal_labels=()
 list=false
 shard_index=1
 shard_count=1
 if [[ ${1:-} == --parallel ]]; then
-  if [[ $# == 4 && $2 == 2 && $3 == --retained-first9 && $4 =~ ^(tdz|premises)$ ]]; then
-    # A pinned product/fixture/archive preflight runs before any browser child.
-    "${PYTHON:-python3}" scripts/check_retained_first9.py --phase "$4"
+  if [[ $# == 4 && $2 == 2 && $3 == --normal-retained && $4 =~ ^(current-app|archived-native|mixed-comparator)$ ]]; then
+    [[ ! ${PILOTSUITE_NORMAL_PARENT+x} && ! ${PILOTSUITE_WEBKIT_SHARD_RECEIPT+x} && ! ${PILOTSUITE_WEBKIT_SHARD_PROGRESS+x} ]] || usage
+    normal_check "$4"
+    if [[ -n ${PILOTSUITE_NORMAL_RETAINED_COLLECTION:-} ]]; then umask 077; fi
     parallel "$2" "$3" "$4"
     exit $?
   fi
@@ -125,19 +169,23 @@ if [[ ${1:-} == --parallel ]]; then
 fi
 if [[ ${1:-} == --list ]]; then list=true; shift; fi
 if [[ ${1:-} == --shard ]]; then
-  [[ ( $# == 3 || ( $# == 5 && $4 == --retained-first9 ) ) && $2 =~ ^[123]$ && $3 =~ ^[23]$ && $2 -le $3 ]] || usage
+  [[ ( $# == 3 || ( $# == 5 && $4 == --normal-retained ) ) && $2 =~ ^[123]$ && $3 =~ ^[23]$ && $2 -le $3 ]] || usage
   shard_index=$2 shard_count=$3
   shift 3
 fi
-if [[ ${1:-} == --retained-first9 ]]; then
-  [[ $# == 2 && $2 =~ ^(tdz|premises)$ ]] || usage
-  retained_phase=$2
-  [[ $shard_count == 1 || $shard_count == 2 ]] || usage
-  # Runtime subset is reachable only through the two-process parent with a receipt.
+if [[ ${1:-} == --normal-retained ]]; then
+  [[ $# == 2 && $2 =~ ^(current-app|archived-native|mixed-comparator)$ && ( $shard_count == 1 || $shard_count == 2 ) ]] || usage
+  normal_context=$2; shift 2
   if ! $list; then
-    [[ $shard_count == 2 && -n ${PILOTSUITE_WEBKIT_SHARD_RECEIPT:-} && ${PILOTSUITE_WEBKIT_SHARD_PROGRESS:-0} == 1 ]] || usage
+    [[ $shard_count == 2 && ${PILOTSUITE_WEBKIT_SHARD_PROGRESS:-0} == 1 && -n ${PILOTSUITE_NORMAL_PARENT:-} && -d $PILOTSUITE_NORMAL_PARENT && ! -L $PILOTSUITE_NORMAL_PARENT && $TMPDIR == "$PILOTSUITE_NORMAL_PARENT/fixture-$shard_index" && ${PILOTSUITE_WEBKIT_SHARD_RECEIPT:-} == "$PILOTSUITE_NORMAL_PARENT/cases-$shard_index" ]] || usage
+    normal_check "$normal_context"
   fi
-  shift 2
+  roster=$(normal_expected "$normal_context")
+  while IFS= read -r label; do
+    [[ $label =~ ^[a-z0-9][a-z0-9-]*$ && ! ${normal_labels[$label]+x} ]] || usage
+    normal_labels[$label]=1
+  done <<< "$roster"
+  (( ${#normal_labels[@]} > 0 )) || usage
 fi
 [[ $# == 0 ]] || usage
 case_index=0
@@ -178,13 +226,7 @@ if (( shard_count>1 )) && ! $list; then trap cancel_case INT TERM; fi
 run() {
   local label=$1 started=$SECONDS status=0 elapsed raw
   [[ $label =~ ^[a-z0-9][a-z0-9-]*$ ]] || { printf 'Invalid acceptance case label\n' >&2; exit 2; }
-  if [[ -n $retained_phase ]]; then
-    case "$retained_phase:$label" in
-      tdz:contextual-device-glyphs|tdz:shared-camera-registry-watch|tdz:brain-outgoing-target-groups|tdz:brain-derived-render-gate) ;;
-      premises:shared-summary-timecursor|premises:unknown-numeric-inline-history|premises:label-invalidation-scroll|premises:media-capability-cards|premises:native-wiki-changelog) ;;
-      *) return 0 ;;
-    esac
-  fi
+  if [[ -n $normal_context && ! ${normal_labels[$label]+x} ]]; then return 0; fi
   ((++case_index))
   if (( (case_index-1)%shard_count+1 != shard_index )); then return 0; fi
   if $list; then printf '%s\n' "$label"; return 0; fi
@@ -194,12 +236,18 @@ run() {
   fi
   shift
   if (( shard_count>1 )); then
-    if [[ -n $retained_phase ]]; then
+    if [[ -n $normal_context ]]; then
       raw="$TMPDIR/retained-$label.log"
       [[ ! -e "$raw" && ! -L "$raw" ]] || return 2
-      # An actual timeout/error writes only to this owned private file. The
-      # parent will hash it only after this child has terminated.
-      timeout --signal=TERM --kill-after=5s 90s "$@" >"$raw" 2>&1 3>&- &
+      if [[ -n ${PILOTSUITE_NORMAL_RETAINED_COLLECTION:-} ]]; then
+        # Same exact declared argv and label, but the closed actual capture
+        # adapter records process status/signal/timeout/raw/cleanup before
+        # deletion. Only the normalized private record exits this process.
+        (exec "${PYTHON:-python3}" -I -B "$(normal_source_root)/normal_app_gate/retained_context_capture.py" --context "$normal_context" --receipt "$PILOTSUITE_NORMAL_CONTEXT_RECEIPT" --collection "$PILOTSUITE_NORMAL_RETAINED_COLLECTION" --header-sha "$PILOTSUITE_NORMAL_RETAINED_HEADER_SHA" --case "$label" -- "$@") 3>&- &
+      else
+        # Original source-only retained scheduler; no actual gate credit.
+        timeout --signal=TERM --kill-after=5s 90s env -u PILOTSUITE_NORMAL_CONTEXT_RECEIPT -u PILOTSUITE_NORMAL_PARENT PYTHONDONTWRITEBYTECODE=1 "$@" >"$raw" 2>&1 3>&- &
+      fi
     elif $live_progress; then timeout --signal=TERM --kill-after=5s 90s "$@" 3>&- &
     else timeout --signal=TERM --kill-after=5s 90s "$@" & fi
     active_case_pid=$!
@@ -215,7 +263,7 @@ run() {
   elapsed=$((SECONDS-started))
   printf '[acceptance-duration] case=%s elapsed_seconds=%d exit=%d\n' "$label" "$elapsed" "$status"
   if $live_progress; then
-    if [[ -n $retained_phase ]]; then printf '[acceptance-duration] case=%s elapsed_seconds=%d exit=%d\n' "$label" "$elapsed" "$status" >&3; fi
+    if [[ -n $normal_context ]]; then printf '[acceptance-duration] case=%s elapsed_seconds=%d exit=%d\n' "$label" "$elapsed" "$status" >&3; fi
     printf '[acceptance-progress] shard=%d/%d case=%s event=finish elapsed_seconds=%d exit=%d\n' \
       "$shard_index" "$shard_count" "$label" "$elapsed" "$status" >&3
   fi
