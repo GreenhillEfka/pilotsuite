@@ -5,7 +5,7 @@ const expectedPath='assets/legacy-zone-history.js',base=source.slice(source.inde
 const oldAssets=vm.runInNewContext(source.slice(source.indexOf('const assets=new Set('),source.indexOf('const watches='))+';assets');
 const oldMini=vm.runInNewContext(source.slice(source.indexOf('const currentMiniPinSource='),source.indexOf('// M6 read-only House overview:'))+';currentMiniModules');
 const helperStart=source.indexOf('function currentTemperatureHistoryOffer('),helperEnd=source.indexOf('function currentMiniRoot(',helperStart);
-const gate=helperStart<0?null:vm.runInNewContext(base+source.slice(helperStart,helperEnd)+';({currentTemperatureHistoryOffer,currentTemperatureHistoryBody,currentTemperatureRegistry})',{require});
+const gate=helperStart<0?null:vm.runInNewContext(base+source.slice(helperStart,helperEnd)+';({currentTemperatureHistoryOffer,currentTemperatureHistoryBody,currentTemperatureRegistry,additionalCurrentTemperatureHistoryMode:typeof additionalCurrentTemperatureHistoryMode==="function"?additionalCurrentTemperatureHistoryMode:null})',{require});
 const good={enabled:true,path:expectedPath,stage:'stock-main-selection',method:'GET',sameFrame:true,hasBody:false,redirected:false,count:0,ownerCurrent:true,cardCurrent:true};
 test('current selected actual Temperature card local history-module import has one scoped exact route, old generic route rejects it',()=>{
  assert(!oldAssets.has(expectedPath)&&!oldMini.has(expectedPath),'keep generic historical and Mini rosters closed');
@@ -37,7 +37,7 @@ test('current Fan/Light, rule/scene invitations and four exact Original modes re
  assert(start>=0&&end>start);
  const cases=vm.runInNewContext(source.slice(start,end)+';editorCases');
  assert.deepEqual(Object.keys(cases),['--rule-original','--scene-original','--rule-original-editor','--scene-original-editor']);
- const basis={currentMiniStock:true,dailyClimate:false,dailyVacuum:false,effectMode:null,dailyFan:false,oneLight:false,rulesCurrent:false,editorCase:null};
+ const basis={currentMiniStock:true,dailyClimate:false,dailyVacuum:false,effectMode:null,dailyFan:false,oneLight:false,rulesCurrent:false,editorCase:null,singletonTemperatureHistoryAdditional:false};
  const positive=[{dailyClimate:true},{dailyVacuum:true},{effectMode:'light'},{dailyFan:true},{oneLight:true},{rulesCurrent:true},...Object.values(cases).map(editorCase=>({editorCase}))];
  const mode=change=>vm.runInNewContext(expression,{...basis,...change});
  for(const row of positive){
@@ -49,4 +49,73 @@ test('current Fan/Light, rule/scene invitations and four exact Original modes re
  }
  for(const row of [{},{effectMode:'switch'},{rulesScenes:true},{houseShared:true},{observationMode:'--zone-observation'},{zoneLabelMode:'--zone-label-original'}])
   assert.equal(!!mode(row),false,'unrelated fixture mode receives no extra module permission');
+});
+
+test('four exact current singleton and switch-effect modes reuse the same single local Temperature module witness',()=>{
+ const expression=source.match(/^const singletonTemperatureHistoryMode=(.+);$/m)?.[1];assert(expression);
+ const basis={currentMiniStock:true,dailyClimate:false,dailyVacuum:false,effectMode:null,dailyFan:false,oneLight:false,rulesCurrent:false,editorCase:null};
+ const extra=(args,width)=>gate.additionalCurrentTemperatureHistoryMode?.(args,width)??false;
+ const mode=(args,width,change={})=>!!vm.runInNewContext(expression,{...basis,...change,singletonTemperatureHistoryAdditional:extra(args,width)});
+ for(const width of [320,1280])for(const args of [['--main-app','--current-mini-stock'],['--main-app','--brain-effect-switch','--current-mini-stock']]){
+  const effectMode=args.length===3?'switch':null;
+  assert(mode(args,width,{effectMode}),'SOURCE RED: exact current fixture opens Temperature but local module witness is disabled');
+  assert.equal(extra(args,width),true);assert.equal(mode(args,width,{effectMode,currentMiniStock:false}),false);
+  assert(gate.currentTemperatureHistoryOffer({...good,enabled:mode(args,width,{effectMode})}));
+  for(const denial of [{sameFrame:false},{ownerCurrent:false},{cardCurrent:false},{count:1},{method:'POST'},{method:'HEAD'},{stage:'stock-main-rules'},{path:'api/history'},{path:expectedPath+'?other'},{hasBody:true},{redirected:true}])
+   assert.equal(gate.currentTemperatureHistoryOffer({...good,enabled:mode(args,width,{effectMode}),...denial}),null);
+ }
+ const malformed=[
+  [],['--current-mini-stock'],['--main-app'],['--main-app','--brain-effect-switch'],
+  ['--current-mini-stock','--main-app'],['--main-app','--current-mini-stock','--brain-effect-switch'],
+  ['--main-app','--current-mini-stock','--foreign'],['--main-app','--brain-effect-switch','--current-mini-stock','--foreign'],
+  ['--main-app','--brain-effect-switch','--brain-effect-switch','--current-mini-stock'],
+  ['--main-app','--current-mini-stock','--current-mini-stock'],
+  ['--main-app','--direct-role-revocation','--current-mini-stock'],
+  ['--main-app','--daily-media-zone-pause','--current-mini-stock'],['--main-app','--daily-media-brain-play','--current-mini-stock'],
+  ['--main-app','--zone-observation','--current-mini-stock'],
+  ['--main-app','--direct-afterrun-compare','--current-mini-stock'],['--main-app','--brain-effect-light','--current-mini-stock']
+ ];
+ for(const args of malformed)for(const width of [320,1280])assert.equal(extra(args,width),false);
+ for(const width of [0,319,321,1279,1281,'320',true,null,undefined,NaN])assert.equal(extra(['--main-app','--current-mini-stock'],width),false);
+ assert.equal(extra(null,320),false);assert.equal(extra('--main-app --current-mini-stock',1280),false);
+ assert(source.includes('const singletonTemperatureHistoryAdditional=additionalCurrentTemperatureHistoryMode(process.argv.slice(2),width);'));
+ // The already approved light-effect witness is unchanged; neither role nor media
+ // enters the additional path or gains any extra query or service permission.
+ assert(mode(['--main-app','--brain-effect-light','--current-mini-stock'],320,{effectMode:'light'}));
+ assert(!mode(['--main-app','--direct-role-revocation','--current-mini-stock'],320,{roleRevocation:true}));
+ assert(!mode(['--main-app','--daily-media-brain-play','--current-mini-stock'],1280,{dailyMedia:true}));
+});
+
+test('two exact stock label Settings modes at 1280 reuse only the existing selected Temperature local-module witness',()=>{
+ const expression=source.match(/^const singletonTemperatureHistoryMode=(.+);$/m)?.[1];assert(expression);
+ const basis={currentMiniStock:true,dailyClimate:false,dailyVacuum:false,effectMode:null,dailyFan:false,oneLight:false,rulesCurrent:false,editorCase:null};
+ const extra=(args,width)=>gate.additionalCurrentTemperatureHistoryMode?.(args,width)??false;
+ const mode=(args,width,change={})=>!!vm.runInNewContext(expression,{...basis,...change,singletonTemperatureHistoryAdditional:extra(args,width)});
+ for(const label of ['--zone-label-original','--zone-label-save']){
+  const args=['--main-app',label,'--current-mini-stock'];
+  assert(mode(args,1280,{zoneLabelMode:label}),'SOURCE RED: exact stock label fixture opens Temperature but local module witness is disabled');
+  assert.equal(extra(args,1280),true);
+  assert(!mode(args,320,{zoneLabelMode:label}));
+  assert(!mode(args,1280,{zoneLabelMode:label,currentMiniStock:false}));
+  assert(gate.currentTemperatureHistoryOffer({...good,enabled:mode(args,1280,{zoneLabelMode:label})}));
+  for(const denial of [{sameFrame:false},{ownerCurrent:false},{cardCurrent:false},{count:1},{count:2},{method:'POST'},{method:'HEAD'},{stage:'stock-main-zone-label-settings'},{stage:'stock-main-zone-label-save'},{path:'api/history'},{path:'assets/app-panel/zone-v27.js'},{path:expectedPath+'?other'},{hasBody:true},{redirected:true}])
+   assert.equal(gate.currentTemperatureHistoryOffer({...good,enabled:mode(args,1280,{zoneLabelMode:label}),...denial}),null);
+  for(const wrong of [
+   [],[label,'--current-mini-stock'],['--main-app',label],['--main-app','--current-mini-stock',label],
+   [label,'--main-app','--current-mini-stock'],['--main-app',label,'--current-mini-stock','--foreign'],
+   ['--main-app',label,label,'--current-mini-stock'],['--main-app',label,'--current-mini-stock','--current-mini-stock'],
+   ['--main-app',label==='--zone-label-original'?'--zone-label-save':'--zone-label-original',label,'--current-mini-stock'],
+   ['--main-app','--zone-label-foreign','--current-mini-stock'],['--main-app','--zone-label','--current-mini-stock'],
+   ['--main-app','--direct-role-revocation','--current-mini-stock'],['--main-app','--zone-observation','--current-mini-stock']
+  ])assert.equal(extra(wrong,1280),false);
+  for(const unsupported of [320,0,1279,1281,'1280',true,null,undefined,NaN])assert.equal(extra(args,unsupported),false);
+ }
+ // The actual opt-in/width check, local selected-card step, strict existing
+ // registry write accounting and no Recorder click remain in the real driver.
+ assert(source.includes("const zoneLabelModes=Object.freeze(['--zone-label-original','--zone-label-save']);"));
+ assert(source.includes('if(zoneLabelMode)assert(mainApp&&!oneLight&&!rulesScenes&&!brainMode&&!m5&&width===1280);'));
+ assert(source.includes('if(singletonTemperatureHistoryMode&&id===data.temperature){'));
+ assert(source.includes('assert(!writes.length&&!custom.length); // The Recorder invitation was never clicked.'));
+ assert(source.includes("assert.deepEqual([denied,writes,custom,customResults],[[],zoneLabelSave?['config/entity_registry/update']:actionService?['call_service']:[],[],[]]);"));
+ assert(source.includes("labelWrite=r.id;kind='save';"));
 });

@@ -472,6 +472,16 @@ function currentTemperatureHistoryOffer({enabled,path,stage,method,sameFrame,has
  return enabled===true&&path===observationAssetPath&&stage==='stock-main-selection'&&method==='GET'&&sameFrame===true&&
   hasBody===false&&redirected===false&&count===0&&ownerCurrent===true&&cardCurrent===true?currentObservationAssetPin:null;
 }
+// Only the exact current argv forms at their supported browser widths.
+// Singleton/switch allow both widths, stock label Settings only 1280.
+// They already open the real selected Temperature card; this changes only
+// which fixture uses the existing one local history-module witness.
+function additionalCurrentTemperatureHistoryMode(args,width){
+ if(![320,1280].includes(width)||!Array.isArray(args)||args[0]!=='--main-app')return false;
+ return args.length===2&&args[1]==='--current-mini-stock'||
+  args.length===3&&args[1]==='--brain-effect-switch'&&args[2]==='--current-mini-stock'||
+  width===1280&&args.length===3&&['--zone-label-original','--zone-label-save'].includes(args[1])&&args[2]==='--current-mini-stock';
+}
 function currentTemperatureHistoryBody(pin,body,status){
  return pin===currentObservationAssetPin&&status===200&&body.length===pin.bytes&&require('node:crypto').createHash('sha256').update(body).digest('hex')===pin.sha256;
 }
@@ -876,7 +886,8 @@ const mediaMode=process.argv.slice(2).map(s=>/^--daily-media-(zone|brain)-(pause
 const dailyMedia=!!mediaMode,mediaBrain=mediaMode?.[1]==='brain';
 if(process.argv.slice(2).some(s=>s.startsWith('--daily-media')))assert(dailyMedia&&mainApp&&currentMiniStock);
 const actionService=dailyMedia||oneLight||dailyFan||dailyClimate||dailyVacuum;
-const singletonTemperatureHistoryMode=currentMiniStock&&(dailyClimate||dailyVacuum||effectMode==='light'||dailyFan||oneLight||rulesCurrent||editorCase!==null);
+const singletonTemperatureHistoryAdditional=additionalCurrentTemperatureHistoryMode(process.argv.slice(2),width);
+const singletonTemperatureHistoryMode=currentMiniStock&&(dailyClimate||dailyVacuum||effectMode==='light'||dailyFan||oneLight||rulesCurrent||editorCase!==null||singletonTemperatureHistoryAdditional);
 const opt=afterrunMode?['--main-app','--direct-afterrun-compare']:roleRevocation?['--main-app','--direct-role-revocation']:dailyMedia?['--main-app',mediaMode[0]]:houseShared?['--main-app','--house-shared-switches']:dailyFan?['--main-app','--daily-fan']:dailyClimate?['--main-app','--daily-climate']:dailyVacuum?['--main-app','--daily-vacuum']:observationMode?['--main-app',observationMode]:zoneBJourney?['--main-app',zoneBCrosslinks?'--zone-b-crosslinks':zoneBOriginalRepeat?'--zone-b-original-repeat':zoneBConditionOriginal?journeyConditionMode:'--zone-b-journey']:zoneLabelMode?['--main-app',zoneLabelMode]:m5?['--main-app','--brain-effect-'+effectMode]:brainMode?['--main-app',miniMode?'--brain-mini-complete':'--brain-'+brainMode]:oneLight?['--main-app','--light-on']:editorCase?['--main-app',editorMode]:rulesCurrent?['--main-app','--rules-scenes-current']:rulesScenes?['--main-app','--rules-scenes']:['--main-app'];
 const rule='automation.route_manual_existing_fixture',scene='scene.route_manual_arrival_fixture';
 if(houseShared)assert(houseSharedMode(process.argv.slice(2))&&mainApp&&!currentMiniStock&&!houseOverview);
