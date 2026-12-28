@@ -7272,7 +7272,7 @@
     "protocol": 118,
     "webkitSetupMethods": 2
   },
-  "ordinaryOccurrencesSHA256": "04ea36e8a54da9004f675af81354e623466141d624420609fd6e915ccedeace0",
+  "ordinaryOccurrencesSHA256": "c32a2bb4a3da9bab963de463956153d5aac2ee534cbc33a1bcbba79eb5766fd9",
   "ordinaryScreenshotSourcePreview": {
     "artifactDelivery": false,
     "currentOrdinaryContextAdapterSHA256": "43b371906bb927da2bdb05db32c3cbd254c1cdf958203fb8daf455c505eca514",
@@ -8923,7 +8923,7 @@
   "sourceDiagnosticPlanV13SHA256": "ec193e662e3c3a538ff77eda9c36c6d2960948102594f0155789081b2268106d",
   "sourcePinCounts": {
     "archive": 128,
-    "current": 201
+    "current": 206
   },
   "status": "SOURCE_PREVIEW_NOT_NORMAL_RELEASE_GATE",
   "supplementalCurrentCoverage": [
@@ -9514,6 +9514,45 @@
       "status": "EXACT_CURRENT_ONLY_AFTERRUN_AND_DEPENDENCY_REBIND_QUALIFIED_ACTUAL_AND_FINAL_PUBLIC_HEAD_ANCESTRY_HOLD",
       "transitionPolicySHA256": "fef80a2cd615cb387468a9e7a778ef208efd41baf336e1a0c1b98d00a1679bb9"
     }
+  },
+  "unitRosterQualificationSourcePreview": {
+    "actualGuardVariableChanged": false,
+    "actualOwnedTempCleanupRequired": true,
+    "appendedWorkflowBlockSHA256": "c0bdef96bc0488ced95b7edc385fc9cd940a0a2f2a8227718006ae27c4542d2b",
+    "basePublicPilotCommit": "dc112202299713ef8e6eac384fafb5c6a0686fea",
+    "cleanupHandoffSchema": "pilotsuite-unit-roster-private-cleanup-handoff/1",
+    "cleanupParentExitSchema": "pilotsuite-unit-roster-parent-exit/2",
+    "cleanupRequiresActualParentReturn": true,
+    "cleanupRequiresCompletionHeldHandoff": true,
+    "methodPlanQualified": false,
+    "normalGateAuthorized": false,
+    "previousPilotWorkflowSHA256": "223924868b604822a222b46906e7af27e29e0e3e62b02e12d58f8bec23359931",
+    "privateSourceCommit": "c0dc91aebbbe057cd9ff7000475c762c6308f4b1",
+    "privateSourceTree": "1cfc49402a227349c871f819b75cec2e99f7e292",
+    "prospectiveWorkflowSHA256": "5e58cc0323273fa4b62e9545a452bd4983b0df99cc7820792b23816376ea0c86",
+    "rawArtifactDelivery": false,
+    "rawEvidencePrinted": false,
+    "registeredOwners": {
+      "currentNode": 201,
+      "currentPythonDiscovery": 337,
+      "legacyNode": 195,
+      "legacyPythonDiscovery": 337,
+      "opaqueCommandsNotMethods": 4
+    },
+    "releaseAuthorized": false,
+    "runtimeVerified": false,
+    "schema": "pilotsuite-unit-method-roster-qualification/1",
+    "sourcePins": {
+      "scripts/normal_app_gate/test_unit_baseline_capture.py": "615e49834d3a49036a059766135762da5fd54ee4836d131352250eecf90f22ea",
+      "scripts/normal_app_gate/test_unit_baseline_qualification.py": "a3a05102cbb7518339dc8f0d6fefdbdbca23d65d398d0ba09b73674ff794caad",
+      "scripts/normal_app_gate/unit_baseline_capture.py": "3e86b094e5fcbb840e23498119526c7969b708397ee44f903b6a55740b641802",
+      "scripts/normal_app_gate/unit_baseline_node.cjs": "c3f84577366ef792cb66e308a959f1b8cd9ca4e0da9b61dc5d6079690f7a15f1",
+      "scripts/normal_app_gate/unit_baseline_qualification.py": "6032543459fe1095a12fb99d3be171da2228352d2d48b82db6606f349ade29ed"
+    },
+    "status": "SOURCE_PREVIEW_ACTUAL_ROSTER_REVIEW_REQUIRED_NOT_PLAN_OR_GATE",
+    "unsafeCleanupRetention": true,
+    "workflowOptInGuard": "${{ !cancelled() && github.event_name == 'pull_request' && github.repository == 'GreenhillEfka/pilotsuite' && github.event.pull_request.head.repo.full_name == 'GreenhillEfka/pilotsuite' && vars.PILOTSUITE_UNIT_ROSTER_SHA == github.event.pull_request.head.sha && vars.PILOTSUITE_CONTEXT_PILOT_SHA != github.event.pull_request.head.sha }}",
+    "workflowOptInVariable": "PILOTSUITE_UNIT_ROSTER_SHA"
   },
   "v13SelectedCurrentSourceIds": [
     "current-320-direct-styx-menu",

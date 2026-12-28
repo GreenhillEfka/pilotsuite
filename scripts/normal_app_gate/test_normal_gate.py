@@ -117,6 +117,47 @@ class OuterSource(unittest.TestCase):
         self.assertFalse(preview['actualGuardVariableChanged'] or preview['runtimeVerified'] or preview['normalGateAuthorized'] or preview['releaseAuthorized'])
         self.assertEqual(self.p['currentFixtureBaseSource']['publicEquivalentCommit'],'f37fa064569d70f5aecbf8b350542f663140503d')
         current=(gate.ROOT/'.github/workflows/ci.yml').read_bytes()
+        roster=self.p['unitRosterQualificationSourcePreview']
+        start_roster=current.index(b'      - name: Set up exact App Python for opt-in Unit roster qualification\n')
+        end_roster=current.index(b'\n  container:\n',start_roster)
+        appended=current[start_roster:end_roster];prior=current[:start_roster]+current[end_roster:]
+        self.assertEqual(contract.hashlib.sha256(current).hexdigest(),roster['prospectiveWorkflowSHA256'])
+        self.assertEqual(contract.hashlib.sha256(appended).hexdigest(),roster['appendedWorkflowBlockSHA256'])
+        self.assertEqual(contract.hashlib.sha256(prior).hexdigest(),roster['previousPilotWorkflowSHA256'])
+        full=workflow.parse_source(current);before=workflow.parse_source(prior)
+        self.assertEqual({k:v for k,v in full.items() if k!='jobs'},{k:v for k,v in before.items() if k!='jobs'})
+        self.assertEqual(list(full['jobs']),contract.JOB_IDS)
+        self.assertEqual({k:v for k,v in full['jobs'].items() if k!='test'},{k:v for k,v in before['jobs'].items() if k!='test'})
+        self.assertEqual({k:v for k,v in full['jobs']['test'].items() if k!='steps'},{k:v for k,v in before['jobs']['test'].items() if k!='steps'})
+        roster_steps=full['jobs']['test']['steps'];prior_steps=before['jobs']['test']['steps'];self.assertEqual((len(prior_steps),len(roster_steps)),(15,19));self.assertEqual(roster_steps[:15],prior_steps)
+        extra_roster=roster_steps[15:];self.assertEqual([x['id'] for x in extra_roster],['unit_roster_python','unit_roster_node','unit_roster_dependencies','unit_roster_qualification'])
+        expected_guard="${{ !cancelled() && github.event_name == 'pull_request' && github.repository == 'GreenhillEfka/pilotsuite' && github.event.pull_request.head.repo.full_name == 'GreenhillEfka/pilotsuite' && vars.PILOTSUITE_UNIT_ROSTER_SHA == github.event.pull_request.head.sha && vars.PILOTSUITE_CONTEXT_PILOT_SHA != github.event.pull_request.head.sha }}"
+        self.assertEqual(roster['workflowOptInGuard'],expected_guard);self.assertEqual(extra_roster[0]['if'],expected_guard)
+        prior_outcomes=[]
+        for step in extra_roster[1:]:
+            prior_outcomes.append(extra_roster[len(prior_outcomes)]['id'])
+            self.assertEqual(step['if'],expected_guard[:-3]+''.join(" && steps."+key+".outcome == 'success'" for key in prior_outcomes)+' }}')
+        self.assertEqual(extra_roster[0]['with'],{'python-version':'3.14.11','architecture':'x64','check-latest':'false'})
+        self.assertEqual(extra_roster[1]['with'],{'node-version':'24.24.0','architecture':'x64','check-latest':'false','package-manager-cache':'false'})
+        self.assertEqual(extra_roster[2]['run'],'python -m pip install --disable-pip-version-check --no-cache-dir --requirement pilotsuite/requirements.txt PyYAML==6.0.3')
+        launch_roster=extra_roster[3]['run'];self.assertEqual(extra_roster[3]['timeout-minutes'],'33');self.assertEqual(launch_roster.count('--qualify-roster'),1);self.assertNotIn('--run-pilot',launch_roster)
+        self.assertIn('shutil.rmtree(root.name,dir_fd=parentfd)',launch_roster);self.assertIn('os.O_NOFOLLOW',launch_roster);self.assertIn('UNIT_ROSTER_PRIVATE_SCRATCH_CLEANUP_CONFIRMED',launch_roster);self.assertTrue(launch_roster.rstrip().endswith('exit 1'))
+        self.assertIn('if [[ "$roster_child_returned" != 1 ]]',launch_roster);self.assertIn('HOLD_UNIT_ROSTER_PRIVATE_SCRATCH_RETAINED',launch_roster)
+        self.assertLess(launch_roster.index('roster_child_returned=0'),launch_roster.index('--qualify-roster'));self.assertGreater(launch_roster.index('roster_child_returned=1'),launch_roster.index('[[ "$rc" == 0 ]]'))
+        self.assertLess(launch_roster.index('assert canonical(handoff)==canonical(expected)'),launch_roster.index('os.fchmod(dirfd,0o700)'))
+        self.assertIn("'--cleanup-run-id',run_id,'--cleanup-run-attempt',run_attempt",launch_roster)
+        self.assertIn('start_new_session=True',launch_roster);self.assertIn('child.wait(timeout=32*60)',launch_roster);self.assertIn('assert result==1',launch_roster);self.assertIn('unit-roster-parent-exit.json',launch_roster)
+        self.assertEqual(roster['cleanupHandoffSchema'],'pilotsuite-unit-roster-private-cleanup-handoff/1');self.assertTrue(roster['cleanupRequiresActualParentReturn']);self.assertTrue(roster['unsafeCleanupRetention'])
+        self.assertEqual(roster['cleanupParentExitSchema'],'pilotsuite-unit-roster-parent-exit/2');self.assertTrue(roster['cleanupRequiresCompletionHeldHandoff'])
+        supervisor=launch_roster.split("<<'PY' || rc=$?\n",1)[1].split('\nPY\n',1)[0];cleanup=launch_roster.split("<<'PY'\n",1)[1].split('\nPY\n',1)[0]
+        self.assertLess(supervisor.index("absent(evidencefd,'unit-roster-cleanup-handoff.json')"),supervisor.index('subprocess.Popen'));self.assertLess(supervisor.index('assert result==1'),supervisor.index("handoff_raw,handoff,handoff_identity=document"));self.assertLess(supervisor.index("assert canonical(handoff)==canonical(expected)"),supervisor.index("fd=os.open('unit-roster-parent-exit.json'"))
+        for field in ('heldHandoffSha256','heldHandoffIdentity','heldBaselineCaptureSha256','evidenceIdentity'):
+            self.assertIn(field,supervisor);self.assertIn(field,cleanup)
+        self.assertLess(cleanup.index('assert canonical(parent_exit)==canonical(expected_parent)'),cleanup.index('os.fchmod(dirfd,0o700)'));self.assertLess(cleanup.index('final_raw,_,final_identity=held_document'),cleanup.index('os.fchmod(dirfd,0o700)'))
+        self.assertFalse(any('upload-artifact' in step.get('uses','') or step.get('continue-on-error') for step in extra_roster))
+        self.assertFalse(any(roster[k] for k in ('actualGuardVariableChanged','runtimeVerified','normalGateAuthorized','releaseAuthorized','methodPlanQualified','rawEvidencePrinted','rawArtifactDelivery')))
+        self.assertTrue(roster['actualOwnedTempCleanupRequired']);self.assertEqual(roster['registeredOwners'],{'legacyPythonDiscovery':337,'legacyNode':195,'currentPythonDiscovery':337,'currentNode':201,'opaqueCommandsNotMethods':4})
+        current=prior
         # The private intermediate commit is provenance, not a required
         # object in a future full public checkout. Recover the exact prior
         # workflow bytes by removing just the four reviewed pilot steps.

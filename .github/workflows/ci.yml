@@ -150,6 +150,257 @@ jobs:
           python scripts/check_app_host_security.py
       - name: Assert candidate source remained unchanged
         run: bash scripts/check_ci_candidate.sh "$CANDIDATE_SHA"
+      - name: Set up exact App Python for opt-in Unit roster qualification
+        id: unit_roster_python
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && github.repository == 'GreenhillEfka/pilotsuite' && github.event.pull_request.head.repo.full_name == 'GreenhillEfka/pilotsuite' && vars.PILOTSUITE_UNIT_ROSTER_SHA == github.event.pull_request.head.sha && vars.PILOTSUITE_CONTEXT_PILOT_SHA != github.event.pull_request.head.sha }}
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.14.11"
+          architecture: x64
+          check-latest: false
+      - name: Set up exact Node for opt-in Unit roster qualification
+        id: unit_roster_node
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && github.repository == 'GreenhillEfka/pilotsuite' && github.event.pull_request.head.repo.full_name == 'GreenhillEfka/pilotsuite' && vars.PILOTSUITE_UNIT_ROSTER_SHA == github.event.pull_request.head.sha && vars.PILOTSUITE_CONTEXT_PILOT_SHA != github.event.pull_request.head.sha && steps.unit_roster_python.outcome == 'success' }}
+        uses: actions/setup-node@v6
+        with:
+          node-version: "24.24.0"
+          architecture: x64
+          check-latest: false
+          package-manager-cache: false
+      - name: Install existing pinned App dependencies for opt-in Unit roster qualification
+        id: unit_roster_dependencies
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && github.repository == 'GreenhillEfka/pilotsuite' && github.event.pull_request.head.repo.full_name == 'GreenhillEfka/pilotsuite' && vars.PILOTSUITE_UNIT_ROSTER_SHA == github.event.pull_request.head.sha && vars.PILOTSUITE_CONTEXT_PILOT_SHA != github.event.pull_request.head.sha && steps.unit_roster_python.outcome == 'success' && steps.unit_roster_node.outcome == 'success' }}
+        run: python -m pip install --disable-pip-version-check --no-cache-dir --requirement pilotsuite/requirements.txt PyYAML==6.0.3
+      - name: Run finite actual Unit roster qualification (HOLD, no normal acceptance)
+        id: unit_roster_qualification
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && github.repository == 'GreenhillEfka/pilotsuite' && github.event.pull_request.head.repo.full_name == 'GreenhillEfka/pilotsuite' && vars.PILOTSUITE_UNIT_ROSTER_SHA == github.event.pull_request.head.sha && vars.PILOTSUITE_CONTEXT_PILOT_SHA != github.event.pull_request.head.sha && steps.unit_roster_python.outcome == 'success' && steps.unit_roster_node.outcome == 'success' && steps.unit_roster_dependencies.outcome == 'success' }}
+        timeout-minutes: 33
+        env:
+          ROSTER_SELECTED_SHA: ${{ vars.PILOTSUITE_UNIT_ROSTER_SHA }}
+          ROSTER_PRIOR_PILOT_SHA: ${{ vars.PILOTSUITE_CONTEXT_PILOT_SHA }}
+          ROSTER_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          ROSTER_PR_HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ "$GITHUB_EVENT_NAME" == pull_request && "$GITHUB_REPOSITORY" == GreenhillEfka/pilotsuite && "$ROSTER_PR_HEAD_REPOSITORY" == GreenhillEfka/pilotsuite ]]
+          [[ "$ROSTER_SELECTED_SHA" =~ ^[0-9a-f]{40}$ && "$ROSTER_SELECTED_SHA" == "$ROSTER_PR_HEAD_SHA" && "$ROSTER_SELECTED_SHA" == "$CANDIDATE_SHA" && "$ROSTER_PRIOR_PILOT_SHA" != "$ROSTER_SELECTED_SHA" ]]
+          bash scripts/check_ci_candidate.sh "$CANDIDATE_SHA"
+          roster_python="$(/usr/bin/readlink -f "$(type -P python)")"
+          roster_node="$(/usr/bin/readlink -f "$(type -P node)")"
+          [[ "$roster_python" == /* && -x "$roster_python" && "$roster_node" == /* && -x "$roster_node" ]]
+          [[ "$RUNNER_TEMP" == /* && -d "$RUNNER_TEMP" && "$(/usr/bin/readlink -f "$RUNNER_TEMP")" == "$RUNNER_TEMP" ]]
+          roster_launch="$(/usr/bin/mktemp -d "$RUNNER_TEMP/pilotsuite-unit-roster-launch.XXXXXXXX")"
+          roster_identity="$(/usr/bin/stat -c '%d:%i' -- "$roster_launch")"
+          [[ "$GITHUB_RUN_ID" =~ ^[1-9][0-9]{0,18}$ && "$GITHUB_RUN_ATTEMPT" =~ ^[1-9][0-9]{0,18}$ ]]
+          roster_child_returned=0
+          cleanup_roster_launch() {
+            local rc=$?
+            trap - EXIT
+            if [[ "$roster_child_returned" != 1 ]]; then
+              echo 'HOLD_UNIT_ROSTER_PRIVATE_SCRATCH_RETAINED' >&2
+              exit 1
+            fi
+            if ! /usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 LC_ALL=C.UTF-8 "$roster_python" -I -B - "$roster_launch" "$RUNNER_TEMP" "$roster_identity" "$CANDIDATE_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" <<'PY'
+          import hashlib,json,os,pathlib,re,shutil,stat,sys
+          def canonical(value):
+              return json.dumps(value,ensure_ascii=True,sort_keys=True,separators=(',',':'),allow_nan=False).encode('ascii')
+          def sha(raw): return hashlib.sha256(raw).hexdigest()
+          def strict(pairs):
+              result={}
+              for key,value in pairs:
+                  assert key not in result;result[key]=value
+              return result
+          def fingerprint(st):
+              return [st.st_dev,st.st_ino,st.st_mode,st.st_uid,st.st_gid,st.st_nlink,st.st_size,st.st_mtime_ns,st.st_ctime_ns]
+          def read(base,name,maximum,held=False):
+              parts=pathlib.PurePosixPath(name).parts;assert parts and all(x not in ('','..','.','/') for x in parts)
+              fd=os.dup(base)
+              try:
+                  for part in parts[:-1]:
+                      child=os.open(part,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=fd);os.close(fd);fd=child
+                      st=os.fstat(fd);assert st.st_uid==os.geteuid() and stat.S_IMODE(st.st_mode)==0o700
+                  leaf=os.open(parts[-1],os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=fd)
+                  with os.fdopen(leaf,'rb') as stream:
+                      st=os.fstat(stream.fileno());assert stat.S_ISREG(st.st_mode) and st.st_uid==os.geteuid() and st.st_nlink==1 and stat.S_IMODE(st.st_mode)==0o600 and 0<st.st_size<=maximum
+                      raw=stream.read(maximum+1);assert len(raw)==st.st_size
+                      if held:
+                          identity=fingerprint(st);assert fingerprint(os.fstat(stream.fileno()))==identity and fingerprint(os.stat(parts[-1],dir_fd=fd,follow_symlinks=False))==identity
+                          return raw,identity
+                      return raw
+              finally: os.close(fd)
+          def document(base,name,maximum):
+              raw=read(base,name,maximum);value=json.loads(raw,object_pairs_hook=strict);assert canonical(value)+b'\n'==raw;return raw,value
+          def held_document(base,name,maximum):
+              raw,identity=read(base,name,maximum,held=True);value=json.loads(raw,object_pairs_hook=strict);assert canonical(value)+b'\n'==raw;return raw,value,identity
+          def process(base,prefix,cap,code=None):
+              assert cap['cleanupConfirmed'] is True and cap['residualGroupDetected'] is False and cap['outputTruncated'] is False and cap['timedOut'] is False and cap['signal'] is None and cap['normalGateAuthorized'] is False
+              assert type(cap['exitCode']) is int and cap['exitCode'] in (0,1) and (code is None or cap['exitCode']==code)
+              raw=read(base,prefix+'/process.log',1024*1024);assert type(cap['rawProcessLogBytes']) is int and len(raw)==cap['rawProcessLogBytes'] and sha(raw)==cap['rawProcessLogSha256']
+          try:
+              root,parent=map(pathlib.Path,sys.argv[1:3]);identity=tuple(map(int,sys.argv[3].split(':')));candidate,run_id,run_attempt=sys.argv[4:7]
+              assert root.is_absolute() and parent.resolve()==parent and root.parent==parent and root.name.startswith('pilotsuite-unit-roster-launch.')
+              assert re.fullmatch(r'[0-9a-f]{40}',candidate) and all(re.fullmatch(r'[1-9][0-9]{0,18}',x) for x in (run_id,run_attempt))
+              assert shutil.rmtree.avoids_symlink_attacks
+              parentfd=os.open(parent,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+              try:
+                  fd=os.open(root.name,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=parentfd)
+                  try:
+                      original=os.fstat(fd);assert (original.st_dev,original.st_ino)==identity and original.st_uid==os.geteuid() and stat.S_IMODE(original.st_mode)==0o700
+                      _,parent_exit=document(fd,'unit-roster-parent-exit.json',4096)
+                      pid=parent_exit['qualifierProcessGroup'];assert type(pid) is int and pid>1
+                      try: os.killpg(pid,0)
+                      except ProcessLookupError: pass
+                      else: raise ValueError('qualifier group remains')
+                      evidencefd=os.open('evidence',os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=fd)
+                      try:
+                          evidence=os.fstat(evidencefd);assert evidence.st_uid==os.geteuid() and evidence.st_dev==original.st_dev and stat.S_IMODE(evidence.st_mode)==0o700
+                          handoff_raw,handoff,handoff_identity=held_document(evidencefd,'unit-roster-cleanup-handoff.json',4096)
+                          summary_raw,summary=document(evidencefd,'baseline-capture.json',16*1024*1024)
+                          expected_parent={'schema':'pilotsuite-unit-roster-parent-exit/2','candidateCommit':candidate,'runId':run_id,'runAttempt':run_attempt,'launchIdentity':list(identity),'evidenceIdentity':[evidence.st_dev,evidence.st_ino],'qualifierExecutable':str(pathlib.Path(sys.executable).resolve()),'qualifierProcessGroup':pid,'exitCode':1,'processGroupEmpty':True,'heldHandoffSha256':sha(handoff_raw),'heldHandoffIdentity':handoff_identity,'heldBaselineCaptureSha256':sha(summary_raw),'normalGateAuthorized':False}
+                          assert canonical(parent_exit)==canonical(expected_parent)
+                          assert summary['candidateCommit']==candidate and summary['status'] in ('BASELINE_INVENTORIES_PRIVATE_PLAN_REQUIRED','BASELINE_INVENTORIES_RETAINED_WITH_RED_PLAN_HOLD')
+                          assert all(summary[k] is True for k in ('processCleanupConfirmed','sourceCleanupConfirmed','sourceScratchRemoved')) and all(summary[k] is False for k in ('normalGateAuthorized','releaseAuthorized','methodPlanQualified','actualFullUnitParity'))
+                          try: os.stat('source-scratch',dir_fd=evidencefd,follow_symlinks=False)
+                          except FileNotFoundError: pass
+                          else: raise ValueError('residual source')
+                          tools_raw,tools=document(evidencefd,'toolchain.json',16*1024*1024);assert sha(tools_raw)==summary['toolchainSha256']
+                          for kind in ('python','node'): process(evidencefd,kind+'-toolchain',tools[kind+'Probe'],0)
+                          for kind in ('python','node'):
+                              _,cap=document(evidencefd,kind+'-producer/capture.json',16*1024*1024);process(evidencefd,kind+'-producer',cap,0)
+                          for side,count in (('legacy',195),('candidate',201)):
+                              role_raw,role=document(evidencefd,side+'/role-capture.json',16*1024*1024);assert sha(role_raw)==summary['roleCaptureSha256'][side] and role['side']==side and role['sourceCleanupConfirmed'] is True and role['pythonMethodExecution'] is False and canonical(role['before'])==canonical(role['after'])
+                              assert type(role['pythonOwnerCount']) is int and role['pythonOwnerCount']==337 and type(role['nodeOwnerCount']) is int and role['nodeOwnerCount']==count and len(role['nodeOwners'])==count
+                              cap_raw,cap=document(evidencefd,side+'/python/capture.json',16*1024*1024);assert sha(cap_raw)==role['pythonDiscoveryCaptureSha256'];process(evidencefd,side+'/python',cap,0)
+                              for i,row in enumerate(role['nodeOwners']):
+                                  assert type(row['ordinal']) is int and row['ordinal']==i;prefix=side+'/node-'+f'{i:03d}';cap_raw,cap=document(evidencefd,prefix+'/capture.json',16*1024*1024);assert sha(cap_raw)==row['captureSha256'];process(evidencefd,prefix,cap)
+                          proof=summary['tenBaselineEventLogs'];changed=proof['changedBaselineLogs'];assert set(changed)=={'legacy','candidate'}
+                          total=0
+                          for side,items in changed.items():
+                              assert set(items)=={'layout','styx','stock','borrowed','temperature'}
+                              for ident,digest in items.items():
+                                  raw=read(evidencefd,'bundle/baseline-logs/'+side+'-'+ident+'.log',64*1024*1024);total+=len(raw);assert total<=256*1024*1024 and sha(raw)==digest
+                          expected={'schema':'pilotsuite-unit-roster-private-cleanup-handoff/1','candidateCommit':candidate,'runId':run_id,'runAttempt':run_attempt,'toolchainSha256':summary['toolchainSha256'],'roleCaptureSha256':summary['roleCaptureSha256'],'baselineEventProofSha256':sha(canonical(proof)),'launchIdentity':list(identity),'evidenceIdentity':[evidence.st_dev,evidence.st_ino],'baselineCaptureSha256':sha(summary_raw),'processCleanupConfirmed':True,'sourceCleanupConfirmed':True,'sourceScratchRemoved':True,'projectionChecked':True,'normalGateAuthorized':False,'releaseAuthorized':False}
+                          assert canonical(handoff)==canonical(expected)
+                          # Recheck the exact completion-held handoff and
+                          # named evidence directory before any chmod/delete.
+                          final_raw,_,final_identity=held_document(evidencefd,'unit-roster-cleanup-handoff.json',4096)
+                          named=os.stat('evidence',dir_fd=fd,follow_symlinks=False)
+                          assert sha(final_raw)==parent_exit['heldHandoffSha256'] and final_identity==handoff_identity and (named.st_dev,named.st_ino)==(evidence.st_dev,evidence.st_ino) and stat.S_ISDIR(named.st_mode) and named.st_uid==os.geteuid() and stat.S_IMODE(named.st_mode)==0o700
+                      finally: os.close(evidencefd)
+                      # Only after all actual cleanup facts and identity
+                      # checks have passed may any source chmod/delete begin.
+                      for _,_,_,dirfd in os.fwalk('.',topdown=True,follow_symlinks=False,dir_fd=fd):
+                          info=os.fstat(dirfd);assert info.st_uid==os.geteuid() and info.st_dev==original.st_dev
+                          os.fchmod(dirfd,0o700)
+                      current=os.stat(root.name,dir_fd=parentfd,follow_symlinks=False);assert (current.st_dev,current.st_ino)==identity and stat.S_ISDIR(current.st_mode)
+                      shutil.rmtree(root.name,dir_fd=parentfd)
+                      assert not os.path.lexists(root)
+                  finally: os.close(fd)
+              finally: os.close(parentfd)
+          except Exception:
+              sys.exit(1)
+          PY
+            then
+              echo 'HOLD_UNIT_ROSTER_PRIVATE_SCRATCH_RETAINED' >&2
+              exit 1
+            fi
+            printf '%s\n' 'UNIT_ROSTER_PRIVATE_SCRATCH_CLEANUP_CONFIRMED (qualification only)'
+            exit "$rc"
+          }
+          trap cleanup_roster_launch EXIT
+          /usr/bin/mkdir -m 700 -- "$roster_launch/home" "$roster_launch/tmp" "$roster_launch/evidence"
+          # Only the finite source-admitted case-key projection is emitted;
+          # private raw scratch is retained if cleanup cannot be confirmed.
+          rc=0
+          /usr/bin/env -i PATH="$(/usr/bin/dirname "$roster_python"):$(/usr/bin/dirname "$roster_node"):/usr/bin:/bin" HOME="$roster_launch/home" TMPDIR="$roster_launch/tmp" LANG=C.UTF-8 LC_ALL=C.UTF-8 TZ=UTC PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1 GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 GIT_NO_LAZY_FETCH=1 "$roster_python" -I -B - "$roster_launch" "$roster_identity" "$CANDIDATE_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" <<'PY' || rc=$?
+          import hashlib,json,os,pathlib,re,signal,stat,subprocess,sys
+          def canonical(value):
+              return json.dumps(value,ensure_ascii=True,sort_keys=True,separators=(',',':'),allow_nan=False).encode('ascii')
+          def sha(raw): return hashlib.sha256(raw).hexdigest()
+          def strict(pairs):
+              result={}
+              for key,value in pairs:
+                  assert key not in result;result[key]=value
+              return result
+          def fingerprint(st):
+              return [st.st_dev,st.st_ino,st.st_mode,st.st_uid,st.st_gid,st.st_nlink,st.st_size,st.st_mtime_ns,st.st_ctime_ns]
+          def absent(base,name):
+              try: os.stat(name,dir_fd=base,follow_symlinks=False)
+              except FileNotFoundError: return
+              raise ValueError('unexpected named entry')
+          def owned_directory(d):
+              st=os.fstat(d);assert stat.S_ISDIR(st.st_mode) and st.st_uid==os.geteuid() and stat.S_IMODE(st.st_mode)==0o700
+              return st
+          def document(base,name,maximum):
+              leaf=os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=base)
+              with os.fdopen(leaf,'rb') as stream:
+                  st=os.fstat(stream.fileno());assert stat.S_ISREG(st.st_mode) and st.st_uid==os.geteuid() and st.st_nlink==1 and stat.S_IMODE(st.st_mode)==0o600 and 0<st.st_size<=maximum
+                  identity=fingerprint(st);raw=stream.read(maximum+1)
+                  assert len(raw)==st.st_size and fingerprint(os.fstat(stream.fileno()))==identity and fingerprint(os.stat(name,dir_fd=base,follow_symlinks=False))==identity
+                  value=json.loads(raw,object_pairs_hook=strict);assert canonical(value)+b'\n'==raw
+                  return raw,value,identity
+          try:
+              root=pathlib.Path(sys.argv[1]);identity=tuple(map(int,sys.argv[2].split(':')));candidate,run_id,run_attempt=sys.argv[3:6]
+              st=root.lstat();assert root.is_absolute() and root.resolve()==root and stat.S_ISDIR(st.st_mode) and st.st_uid==os.geteuid() and stat.S_IMODE(st.st_mode)==0o700 and (st.st_dev,st.st_ino)==identity and root.name.startswith('pilotsuite-unit-roster-launch.')
+              assert re.fullmatch(r'[0-9a-f]{40}',candidate) and all(re.fullmatch(r'[1-9][0-9]{0,18}',x) for x in (run_id,run_attempt))
+              executable=str(pathlib.Path(sys.executable).resolve())
+              launchfd=os.open(root,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW);initial=owned_directory(launchfd);assert (initial.st_dev,initial.st_ino)==identity
+              evidencefd=os.open('evidence',os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=launchfd);evidence=owned_directory(evidencefd);assert evidence.st_dev==initial.st_dev
+              absent(launchfd,'unit-roster-parent-exit.json');absent(evidencefd,'unit-roster-cleanup-handoff.json')
+              # One fixed qualifier parent. Inherited stdout is only the
+              # existing finite projection; owner raw files remain private.
+              child=subprocess.Popen([executable,'-I','-B','scripts/normal_app_gate/unit_baseline_qualification.py','--qualify-roster',str(root/'evidence'),'--cleanup-run-id',run_id,'--cleanup-run-attempt',run_attempt],stdin=subprocess.DEVNULL,env=dict(os.environ),start_new_session=True,close_fds=True)
+              try: result=child.wait(timeout=32*60)
+              except subprocess.TimeoutExpired:
+                  try: os.killpg(child.pid,signal.SIGTERM)
+                  except ProcessLookupError: pass
+                  try: child.wait(timeout=2)
+                  except subprocess.TimeoutExpired:
+                      try: os.killpg(child.pid,signal.SIGKILL)
+                      except ProcessLookupError: pass
+                      child.wait(timeout=2)
+                  raise ValueError('unconfirmed qualifier timeout')
+              assert result==1
+              try: os.killpg(child.pid,0)
+              except ProcessLookupError: pass
+              else: raise ValueError('qualifier group remains')
+              # Observe the actual existing private handoff immediately
+              # after the returned parent/group result. A late handoff must
+              # never make a missing handoff at this observation sufficient.
+              handoff_raw,handoff,handoff_identity=document(evidencefd,'unit-roster-cleanup-handoff.json',4096)
+              summary_raw,summary,_=document(evidencefd,'baseline-capture.json',16*1024*1024)
+              assert summary['candidateCommit']==candidate and summary['status'] in ('BASELINE_INVENTORIES_PRIVATE_PLAN_REQUIRED','BASELINE_INVENTORIES_RETAINED_WITH_RED_PLAN_HOLD')
+              assert all(summary[k] is True for k in ('processCleanupConfirmed','sourceCleanupConfirmed','sourceScratchRemoved')) and all(summary[k] is False for k in ('normalGateAuthorized','releaseAuthorized','methodPlanQualified','actualFullUnitParity'))
+              absent(evidencefd,'source-scratch')
+              tools_raw,_,_=document(evidencefd,'toolchain.json',16*1024*1024);assert sha(tools_raw)==summary['toolchainSha256']
+              assert set(summary['roleCaptureSha256'])=={'legacy','candidate'}
+              for side in ('legacy','candidate'):
+                  rolefd=os.open(side,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=evidencefd)
+                  try:
+                      owned_directory(rolefd);role_raw,role,_=document(rolefd,'role-capture.json',16*1024*1024)
+                      assert sha(role_raw)==summary['roleCaptureSha256'][side] and role['side']==side and role['sourceCleanupConfirmed'] is True and role['pythonMethodExecution'] is False and canonical(role['before'])==canonical(role['after'])
+                  finally: os.close(rolefd)
+              expected={'schema':'pilotsuite-unit-roster-private-cleanup-handoff/1','candidateCommit':candidate,'runId':run_id,'runAttempt':run_attempt,'toolchainSha256':summary['toolchainSha256'],'roleCaptureSha256':summary['roleCaptureSha256'],'baselineEventProofSha256':sha(canonical(summary['tenBaselineEventLogs'])),'launchIdentity':list(identity),'evidenceIdentity':[evidence.st_dev,evidence.st_ino],'baselineCaptureSha256':sha(summary_raw),'processCleanupConfirmed':True,'sourceCleanupConfirmed':True,'sourceScratchRemoved':True,'projectionChecked':True,'normalGateAuthorized':False,'releaseAuthorized':False}
+              assert canonical(handoff)==canonical(expected)
+              # The separately launched nested owner groups still require
+              # the full original capture verification in the cleanup trap.
+              # Bind the observed handoff bytes and file identity exclusively;
+              # neither parent return alone nor later replacement suffices.
+              final_raw,_,final_identity=document(evidencefd,'unit-roster-cleanup-handoff.json',4096)
+              now=root.lstat();named=os.stat('evidence',dir_fd=launchfd,follow_symlinks=False)
+              assert final_raw==handoff_raw and final_identity==handoff_identity and (now.st_dev,now.st_ino)==identity and (named.st_dev,named.st_ino)==(evidence.st_dev,evidence.st_ino) and stat.S_ISDIR(named.st_mode) and named.st_uid==os.geteuid() and stat.S_IMODE(named.st_mode)==0o700
+              held={'schema':'pilotsuite-unit-roster-parent-exit/2','candidateCommit':candidate,'runId':run_id,'runAttempt':run_attempt,'launchIdentity':list(identity),'evidenceIdentity':[evidence.st_dev,evidence.st_ino],'qualifierExecutable':executable,'qualifierProcessGroup':child.pid,'exitCode':result,'processGroupEmpty':True,'heldHandoffSha256':sha(handoff_raw),'heldHandoffIdentity':handoff_identity,'heldBaselineCaptureSha256':sha(summary_raw),'normalGateAuthorized':False}
+              fd=os.open('unit-roster-parent-exit.json',os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600,dir_fd=launchfd)
+              with os.fdopen(fd,'wb') as stream:stream.write(canonical(held)+b'\n')
+              os.close(evidencefd);os.close(launchfd)
+          except Exception:
+              sys.exit(1)
+          PY
+          [[ "$rc" == 0 ]] || { echo 'HOLD_UNIT_ROSTER_QUALIFICATION_UNEXPECTED_STATUS' >&2; exit 1; }
+          roster_child_returned=1
+          printf '%s\n' 'UNIT_ROSTER_QUALIFICATION_ONLY: normal Unit gate HOLD; reviewed method policy and exact per-run seals still required.'
+          exit 1
 
   container:
     runs-on: ubuntu-latest

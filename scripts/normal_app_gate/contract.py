@@ -5,7 +5,7 @@ from pathlib import Path
 ROOT=Path(__file__).resolve().parents[2]
 MANIFEST=Path(__file__).with_name('semantic-contract.json')
 ORDINARY=Path(__file__).with_name('ordinary-occurrences.json')
-SHA='d359104119fc2e413144ce23da5a0bc47d2395b93f50d9dee567830964eb1ef6'
+SHA='66dfda454996432b309e02f87e8ffe8f120ce2fc61538c869fa2588995d49adc'
 JOB_IDS=['test','container','browser','mobile-webkit','source','protocol']
 CONTEXTS={'current-app','archived-native','mixed-comparator'}
 
@@ -119,6 +119,12 @@ def pin_sets(p):
             require(path not in target or target[path]==digest)
             target[path]=digest
     merge(current,p['sharedDirectFixturePins'])
+    roster=p['unitRosterQualificationSourcePreview']
+    require(roster['status']=='SOURCE_PREVIEW_ACTUAL_ROSTER_REVIEW_REQUIRED_NOT_PLAN_OR_GATE' and roster['schema']=='pilotsuite-unit-method-roster-qualification/1')
+    require(all(roster[k] is False for k in ('actualGuardVariableChanged','runtimeVerified','normalGateAuthorized','releaseAuthorized','methodPlanQualified','rawEvidencePrinted','rawArtifactDelivery')))
+    require(roster['cleanupHandoffSchema']=='pilotsuite-unit-roster-private-cleanup-handoff/1' and roster['cleanupParentExitSchema']=='pilotsuite-unit-roster-parent-exit/2' and all(roster[k] is True for k in ('cleanupRequiresActualParentReturn','cleanupRequiresCompletionHeldHandoff','unsafeCleanupRetention')))
+    require(set(roster['sourcePins'])=={'scripts/normal_app_gate/'+name for name in ('unit_baseline_capture.py','unit_baseline_node.cjs','test_unit_baseline_capture.py','unit_baseline_qualification.py','test_unit_baseline_qualification.py')})
+    merge(current,roster['sourcePins'])
     for row in p['currentExecutions']:merge(current,row['sourcePins'])
     for row in p['retainedComponents']:
         target=archived if row['executionContext']=='archived-native' else current

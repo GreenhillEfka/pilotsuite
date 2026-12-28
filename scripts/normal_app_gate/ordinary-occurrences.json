@@ -4327,9 +4327,9 @@
       "sourceOnly": true,
       "sourceOrigin": "current",
       "sourcePins": {
-        ".github/workflows/ci.yml": "223924868b604822a222b46906e7af27e29e0e3e62b02e12d58f8bec23359931",
+        ".github/workflows/ci.yml": "5e58cc0323273fa4b62e9545a452bd4983b0df99cc7820792b23816376ea0c86",
         "scripts/normal_app_gate/normal_gate.py": "b581851237e4292e76b3203b6a8ffedd4954ac17d67d34bb9b17a0e56d788538",
-        "scripts/normal_app_gate/test_normal_gate.py": "6e08a1b6bea237ca0712aa19f147852b630b8b8d4eed8b708832a0c6086e3a21"
+        "scripts/normal_app_gate/test_normal_gate.py": "dc4fc671f5c8849f06547fb58514e40a5f5dc5845441009df8355b6e5c37554e"
       },
       "status": "HOLD_EXACT_SOURCE_CONTEXT_RECEIPT",
       "syntheticOnly": true
