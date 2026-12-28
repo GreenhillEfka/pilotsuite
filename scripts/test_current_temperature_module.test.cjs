@@ -37,7 +37,7 @@ test('current Fan/Light, rule/scene invitations and four exact Original modes re
  assert(start>=0&&end>start);
  const cases=vm.runInNewContext(source.slice(start,end)+';editorCases');
  assert.deepEqual(Object.keys(cases),['--rule-original','--scene-original','--rule-original-editor','--scene-original-editor']);
- const basis={currentMiniStock:true,dailyClimate:false,dailyVacuum:false,effectMode:null,dailyFan:false,oneLight:false,rulesCurrent:false,editorCase:null,singletonTemperatureHistoryAdditional:false};
+ const basis={currentMiniStock:true,hueScene:false,dailyClimate:false,dailyVacuum:false,effectMode:null,dailyFan:false,oneLight:false,rulesCurrent:false,editorCase:null,singletonTemperatureHistoryAdditional:false};
  const positive=[{dailyClimate:true},{dailyVacuum:true},{effectMode:'light'},{dailyFan:true},{oneLight:true},{rulesCurrent:true},...Object.values(cases).map(editorCase=>({editorCase}))];
  const mode=change=>vm.runInNewContext(expression,{...basis,...change});
  for(const row of positive){
@@ -47,13 +47,13 @@ test('current Fan/Light, rule/scene invitations and four exact Original modes re
   for(const denial of [{sameFrame:false},{ownerCurrent:false},{cardCurrent:false},{count:1},{stage:'stock-main-rules'},{path:'api/history'}])
    assert.equal(gate.currentTemperatureHistoryOffer({...good,enabled,...denial}),null);
  }
- for(const row of [{},{effectMode:'switch'},{rulesScenes:true},{houseShared:true},{observationMode:'--zone-observation'},{zoneLabelMode:'--zone-label-original'}])
+ for(const row of [{},{hueScene:true,rulesCurrent:true},{hueScene:true,singletonTemperatureHistoryAdditional:true},{hueScene:true,rulesCurrent:true,singletonTemperatureHistoryAdditional:true},{effectMode:'switch'},{rulesScenes:true},{houseShared:true},{observationMode:'--zone-observation'},{zoneLabelMode:'--zone-label-original'}])
   assert.equal(!!mode(row),false,'unrelated fixture mode receives no extra module permission');
 });
 
 test('four exact current singleton and switch-effect modes reuse the same single local Temperature module witness',()=>{
  const expression=source.match(/^const singletonTemperatureHistoryMode=(.+);$/m)?.[1];assert(expression);
- const basis={currentMiniStock:true,dailyClimate:false,dailyVacuum:false,effectMode:null,dailyFan:false,oneLight:false,rulesCurrent:false,editorCase:null};
+ const basis={currentMiniStock:true,hueScene:false,dailyClimate:false,dailyVacuum:false,effectMode:null,dailyFan:false,oneLight:false,rulesCurrent:false,editorCase:null};
  const extra=(args,width)=>gate.additionalCurrentTemperatureHistoryMode?.(args,width)??false;
  const mode=(args,width,change={})=>!!vm.runInNewContext(expression,{...basis,...change,singletonTemperatureHistoryAdditional:extra(args,width)});
  for(const width of [320,1280])for(const args of [['--main-app','--current-mini-stock'],['--main-app','--brain-effect-switch','--current-mini-stock']]){
@@ -88,7 +88,7 @@ test('four exact current singleton and switch-effect modes reuse the same single
 
 test('two exact stock label Settings modes at 1280 reuse only the existing selected Temperature local-module witness',()=>{
  const expression=source.match(/^const singletonTemperatureHistoryMode=(.+);$/m)?.[1];assert(expression);
- const basis={currentMiniStock:true,dailyClimate:false,dailyVacuum:false,effectMode:null,dailyFan:false,oneLight:false,rulesCurrent:false,editorCase:null};
+ const basis={currentMiniStock:true,hueScene:false,dailyClimate:false,dailyVacuum:false,effectMode:null,dailyFan:false,oneLight:false,rulesCurrent:false,editorCase:null};
  const extra=(args,width)=>gate.additionalCurrentTemperatureHistoryMode?.(args,width)??false;
  const mode=(args,width,change={})=>!!vm.runInNewContext(expression,{...basis,...change,singletonTemperatureHistoryAdditional:extra(args,width)});
  for(const label of ['--zone-label-original','--zone-label-save']){
@@ -116,7 +116,9 @@ test('two exact stock label Settings modes at 1280 reuse only the existing selec
  assert(source.includes('if(zoneLabelMode)assert(mainApp&&!oneLight&&!rulesScenes&&!brainMode&&!m5&&width===1280);'));
  assert(source.includes('if(singletonTemperatureHistoryMode&&id===data.temperature){'));
  assert(source.includes('assert(!writes.length&&!custom.length); // The Recorder invitation was never clicked.'));
- assert(source.includes("assert.deepEqual([denied,writes,custom,customResults],[[],zoneLabelSave?['config/entity_registry/update']:actionService?['call_service']:[],[],[]]);"));
+ const audit=source.match(/assert\.deepEqual\(\[denied,writes,custom,customResults\],\[\[\],(zoneLabelSave\?\['config\/entity_registry\/update'\]:actionService\|\|hueScene\?\['call_service'\]:\[\]),\[\],\[\]\]\);/)?.[1];assert(audit);
+ for(const [zoneLabelSave,actionService,hueScene,expected] of [[true,false,false,['config/entity_registry/update']],[false,true,false,['call_service']],[false,false,true,['call_service']],[false,false,false,[]]])
+  assert.deepEqual(JSON.parse(JSON.stringify(vm.runInNewContext(audit,{zoneLabelSave,actionService,hueScene}))),expected);
  assert(source.includes("labelWrite=r.id;kind='save';"));
 });
 

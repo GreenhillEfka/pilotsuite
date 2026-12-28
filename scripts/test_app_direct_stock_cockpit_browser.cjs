@@ -914,15 +914,34 @@ function roleOffAnswer(row,ids,acked){
   row.type==='result'&&row.success===true&&row.result===null;
 }
 const dailyFan=process.argv.includes('--daily-fan'),dailyClimate=process.argv.includes('--daily-climate'),dailyVacuum=process.argv.includes('--daily-vacuum');
-const oneLight=process.argv.includes('--light-on'),rulesCurrent=process.argv.includes('--rules-scenes-current'),rulesScenes=process.argv.includes('--rules-scenes')||rulesCurrent||editorCase!==null;
+const hueCheckFixture=require('./app_direct_hue_aftercheck_fixture_helpers.cjs'),hueCheckMode=hueCheckFixture.modeFor(process.argv.slice(2));
+const hueDevice=process.argv.includes('--hue-original-device'),hueScene=process.argv.includes('--scene-hue-activate')||!!hueCheckMode,
+ hueTarget='light.direct_fixture_hue_leaf',huePeer='light.direct_fixture_hue_foreign',
+ hueSceneKey='fixture_manual_route_arrival',hueSceneName='Route manual arrival fixture';
+const hueConfig=()=>({id:hueSceneKey,name:hueSceneName,entities:{[hueTarget]:{state:'on',color_mode:'onoff'}}});
+const hueSame=require('node:util').isDeepStrictEqual;
+function hueCommand(r,raw,scene,ready){
+ return ready===true&&Number.isSafeInteger(r?.id)&&r.id>0&&JSON.stringify(r)===raw&&hueSame(r,
+  {id:r.id,type:'call_service',domain:'scene',service:'turn_on',service_data:{entity_id:scene},return_response:false});
+}
+function hueReply(row,id,actor){
+ return editorExact(row,['id','type','success','result'])&&row.id===id&&row.type==='result'&&row.success===true&&
+  editorExact(row.result,['context'])&&editorExact(row.result.context,['id','user_id','parent_id'])&&
+  /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(row.result.context.id??'')&&row.result.context.user_id===actor&&row.result.context.parent_id===null;
+}
+function hueHTTP(u,method,frame,main,size,redirect,authorization,bearer,ready){
+ return ready===true&&method==='GET'&&frame===main&&!size&&!redirect&&!u.search&&!u.hash&&
+  u.pathname==='/api/config/scene/config/'+hueSceneKey&&typeof bearer==='string'&&bearer.length>0&&authorization==='Bearer '+bearer;
+}
+const oneLight=process.argv.includes('--light-on'),rulesCurrent=process.argv.includes('--rules-scenes-current')||hueScene,rulesScenes=process.argv.includes('--rules-scenes')||rulesCurrent||editorCase!==null;
 // One existing owner, one stock action and its Original in each isolated run.
 const mediaMode=process.argv.slice(2).map(s=>/^--daily-media-(zone|brain)-(pause|play)$/.exec(s)).find(Boolean);
 const dailyMedia=!!mediaMode,mediaBrain=mediaMode?.[1]==='brain';
 if(process.argv.slice(2).some(s=>s.startsWith('--daily-media')))assert(dailyMedia&&mainApp&&currentMiniStock);
 const actionService=dailyMedia||oneLight||dailyFan||dailyClimate||dailyVacuum;
 const singletonTemperatureHistoryAdditional=additionalCurrentTemperatureHistoryMode(process.argv.slice(2),width);
-const singletonTemperatureHistoryMode=currentMiniStock&&(dailyClimate||dailyVacuum||effectMode==='light'||dailyFan||oneLight||rulesCurrent||editorCase!==null||singletonTemperatureHistoryAdditional);
-const opt=afterrunMode?['--main-app','--direct-afterrun-compare']:roleRevocation?['--main-app','--direct-role-revocation']:dailyMedia?['--main-app',mediaMode[0]]:houseShared?['--main-app','--house-shared-switches']:dailyFan?['--main-app','--daily-fan']:dailyClimate?['--main-app','--daily-climate']:dailyVacuum?['--main-app','--daily-vacuum']:observationMode?['--main-app',observationMode]:zoneBJourney?['--main-app',zoneBCrosslinks?'--zone-b-crosslinks':zoneBOriginalRepeat?'--zone-b-original-repeat':zoneBConditionOriginal?journeyConditionMode:'--zone-b-journey']:zoneLabelMode?['--main-app',zoneLabelMode]:m5?['--main-app','--brain-effect-'+effectMode]:brainMode?['--main-app',miniMode?'--brain-mini-complete':'--brain-'+brainMode]:oneLight?['--main-app','--light-on']:editorCase?['--main-app',editorMode]:rulesCurrent?['--main-app','--rules-scenes-current']:rulesScenes?['--main-app','--rules-scenes']:['--main-app'];
+const singletonTemperatureHistoryMode=currentMiniStock&&!hueScene&&(dailyClimate||dailyVacuum||effectMode==='light'||dailyFan||oneLight||rulesCurrent||editorCase!==null||singletonTemperatureHistoryAdditional);
+const opt=hueDevice?['--main-app','--hue-original-device']:hueScene?['--main-app',hueCheckMode??'--scene-hue-activate']:afterrunMode?['--main-app','--direct-afterrun-compare']:roleRevocation?['--main-app','--direct-role-revocation']:dailyMedia?['--main-app',mediaMode[0]]:houseShared?['--main-app','--house-shared-switches']:dailyFan?['--main-app','--daily-fan']:dailyClimate?['--main-app','--daily-climate']:dailyVacuum?['--main-app','--daily-vacuum']:observationMode?['--main-app',observationMode]:zoneBJourney?['--main-app',zoneBCrosslinks?'--zone-b-crosslinks':zoneBOriginalRepeat?'--zone-b-original-repeat':zoneBConditionOriginal?journeyConditionMode:'--zone-b-journey']:zoneLabelMode?['--main-app',zoneLabelMode]:m5?['--main-app','--brain-effect-'+effectMode]:brainMode?['--main-app',miniMode?'--brain-mini-complete':'--brain-'+brainMode]:oneLight?['--main-app','--light-on']:editorCase?['--main-app',editorMode]:rulesCurrent?['--main-app','--rules-scenes-current']:rulesScenes?['--main-app','--rules-scenes']:['--main-app'];
 const rule='automation.route_manual_existing_fixture',scene='scene.route_manual_arrival_fixture';
 if(houseShared)assert(houseSharedMode(process.argv.slice(2))&&mainApp&&!currentMiniStock&&!houseOverview);
 if(houseOverview)assert(houseOverviewMode(process.argv.slice(2))&&mainApp&&!currentMiniStock&&!miniMode&&!!brainMode);
@@ -943,6 +962,9 @@ if(editorCase)assert(mainApp&&!oneLight&&!brainMode&&width===1280);
 if(zoneBJourney)assert(mainApp&&!oneLight&&!rulesScenes&&!brainMode&&!m5&&!zoneLabelMode);
 if(zoneLabelMode)assert(mainApp&&!oneLight&&!rulesScenes&&!brainMode&&!m5&&width===1280);
 if(rulesCurrent)assert(mainApp&&!oneLight&&!brainMode&&!editorCase);
+if(hueScene)assert.deepEqual(process.argv.slice(2),['--main-app',hueCheckMode??'--scene-hue-activate','--current-mini-stock']);
+if(hueDevice)assert.deepEqual(process.argv.slice(2),['--main-app','--hue-original-device','--current-mini-stock']);
+if(process.argv.slice(2).some(s=>s.startsWith('--scene-hue-')||s.startsWith('--hue-original-device')))assert(hueScene||hueDevice);
 if(process.argv.slice(2).some(arg=>arg.startsWith('--brain-')))assert((brainMode||m5)&&mainApp&&!oneLight);
 const brainOriginal=brainMode==='complete';
 const assets=new Set(['styles.css','workspace.css','rooms.css','workspace-model.js','selections.js','release-header.js',
@@ -1105,14 +1127,15 @@ function start(exe,script,prefix='',args=[]){
 }
 async function stop(f){if(!f)return;f.child.stdin.end();await new Promise(ok=>f.child.exitCode!==null?ok():f.child.once('exit',ok));}
 const failureTelemetry=process.env.PILOTSUITE_QA_FAILURE_RECEIPT==='1';
+const hueFailureMode=hueDevice?'--hue-original-device':hueScene?hueCheckMode??'--scene-hue-activate':null;
 let emittedFailure=false,failureContext=()=>({});
 function emitFailure(stage,error,phase){
  if(!failureTelemetry)return;
- try{const {receipt}=require('./direct_fixture_failure_receipt.cjs');console.error('DIRECT_FIXTURE_FAILURE '+JSON.stringify(receipt(stage,error,phase,failureContext())));emittedFailure=true;}
+ try{const {receipt}=require('./direct_fixture_failure_receipt.cjs');console.error('DIRECT_FIXTURE_FAILURE '+JSON.stringify(receipt(stage,error,phase,{...failureContext(),hueMode:hueFailureMode,hueWidth:width})));emittedFailure=true;}
  catch{console.error('DIRECT_FIXTURE_FAILURE {"version":1,"stage":"unknown","phase":"outer","error":"OtherError","category":"PROGRAM_ERROR","location":null,"substep":null,"frameReason":null,"poseReason":null,"httpReason":null,"miniSubstep":null,"miniDenial":null}');emittedFailure=true;}
 }
 (async()=>{
- let b,core,app,diagnose,brainTerminal=null,crosslinkTerminal=null,conditionTerminal=null,houseTerminal=null,houseOrderTerminal=null,afterrunTerminal=null,roleTerminal=null,stage='setup';
+ let b,core,app,diagnose,brainTerminal=null,crosslinkTerminal=null,conditionTerminal=null,houseTerminal=null,houseOrderTerminal=null,afterrunTerminal=null,roleTerminal=null,hueTerminal=null,deviceTerminal=null,stage='setup';
  try{
   if(dailyVacuum&&failureTelemetry)stage='stock-main-vacuum-preflight';
   if(m5)m5.preflight();
@@ -1169,6 +1192,7 @@ function emitFailure(stage,error,phase){
   // One outer owner: both the generic selected branch and observation use
   // this receipt; the terminal audit is outside either branch.
   let currentMiniView=null,currentMiniRootReceipt=null,singletonMiniCanvasId=null,
+   deviceOldRoot=null,deviceReturnCanvasId=null,
    observationReturnMiniCanvasId=null,observationReturnArmed=false;
   const currentMiniCounts=new Map(),currentMiniAssets=new Map();
   if(afterrunMode)afterrunFixture.validatePins(path.join(root,'pilotsuite/pilotsuite'));
@@ -1179,6 +1203,7 @@ function emitFailure(stage,error,phase){
    assert.equal(meta.schema,'pilotsuite-app-web-assets-v1');assert.equal(meta.app_panel_generation?.version,'0.1.0-alpha.145');
    assert(/^[a-f0-9]{64}$/.test(generation??'')&&!/^0+$/.test(generation)&&meta.app_panel_generation.generation===generation);
    if(roleRevocation)assert.equal(generation,roleGeneration);
+   if(hueScene||hueDevice){assert.equal(generation,hueCheckFixture.currentGeneration);assert.deepEqual(currentMiniPinSource['workspace.js'],hueCheckFixture.workspacePin);}
    const atlas=miniBrain.loadAtlasDirectory(path.join(dir,'web','app-panel')),exterior=atlas.views.get('overview');
    assert.equal(exterior.vertexBytes,819624);assert.equal(exterior.indexBytes,409860);assert.equal(exterior.indices.length,204930);
    assert.equal(atlas.manifest.activeSlotMask,'0x1fff');
@@ -1320,7 +1345,7 @@ function emitFailure(stage,error,phase){
     peer_registry:mediaProof.peer_registry,peer_uid:'direct_quiet_player',peer_features:pause?16384:1});
    assert([mediaProof.registry,mediaProof.peer_registry].every(id=>/^[a-f0-9]{32}$/.test(id))&&mediaProof.registry!==mediaProof.peer_registry);
   }else assert.equal(mediaProof,undefined);
-  const actionEntity=dailyMedia?mediaProof.entity:dailyFan?fanProof.entity:dailyClimate?climateProof.entity:dailyVacuum?vacuumProof.entity:zoneBJourney?journey.light:data.light,actionArea=zoneBJourney?journey.area:data.area;
+  const actionEntity=hueDevice?hueTarget:dailyMedia?mediaProof.entity:dailyFan?fanProof.entity:dailyClimate?climateProof.entity:dailyVacuum?vacuumProof.entity:zoneBJourney?journey.light:data.light,actionArea=zoneBJourney?journey.area:data.area;
   const journeyAssets=new Map();
   const brain=brainMode?require('./app_direct_brain_fixture_helpers.cjs'):null;
   const m3=brain?brain.prepareM3(root,data,{miniMode}):null;if(m3)assert.equal(m3.mode,brainMode);
@@ -1348,6 +1373,19 @@ function emitFailure(stage,error,phase){
     const proof=data.rules_current[id];assert(editorExact(proof,['id','registry_id'])&&proof.id===key&&/^[a-f0-9]{32}$/.test(proof.registry_id));
    }
   }
+  if(hueScene){
+   assert(editorExact(data.scene_hue,[hueTarget,huePeer]));
+   for(const [id,uid] of [[hueTarget,'00000000-0000-4000-8000-000000000011'],[huePeer,'00000000-0000-4000-8000-000000000012']]){
+    const row=data.scene_hue[id];assert(editorExact(row,['registry','uid','device'])&&row.uid===uid&&
+     /^[a-f0-9]{32}$/.test(row.registry)&&/^[a-f0-9]{32}$/.test(row.device));
+   }
+   assert(data.scene_hue[hueTarget].device!==data.scene_hue[huePeer].device&&
+    data.scene_hue[hueTarget].registry!==data.scene_hue[huePeer].registry);
+  }
+  if(hueCheckMode)assert.deepEqual(data.hue_check_actor,{actor:data.owner,is_admin:true,is_owner:hueCheckMode!==hueCheckFixture.revoked});
+  else assert.equal(data.hue_check_actor,undefined);
+  const deviceContract=hueDevice?require('./app_direct_hue_original_device_contract.cjs'):null;
+  if(hueDevice)assert(deviceContract.seedOK(data.device_hue));else assert.equal(data.device_hue,undefined);
   const origin='http://127.0.0.1:'+data.port;
   if(dailyVacuum&&failureTelemetry)stage='stock-main-vacuum-app-start';
   app=start(process.env.PYTHON,'scripts/app_direct_stock_app_fixture.py');
@@ -1626,9 +1664,15 @@ function emitFailure(stage,error,phase){
    const kind=path==='assets/app-panel/brain-anatomy-slots-v1.js'?'slots-module':currentMiniModules.has(path)?'module':path===currentMiniMeta?'metadata':
     currentMiniGeometry.has(path)?path.endsWith('.vertices.bin')?'overview-vertices':path.endsWith('.indices.bin')?'overview-indices':'overview-ranges':'other';
    let limit=null,count=null;
-   if(['mini','full-overview','full-zone','observation-return-mini'].includes(phase)){
-    limit=currentMiniAssetLimit(path,phase);
-    const n=currentMiniCounts.get(phase+'|'+path)??0;if(Number.isSafeInteger(n)&&n>=0&&n<=1000)count=n;
+   const deviceMini=phase==='device-return-mini';
+   if(deviceMini&&(hueFailureMode!=='--hue-original-device'||stage!=='stock-main-hue-device-return'||![320,1280].includes(width)))return;
+   if(deviceMini||['mini','full-overview','full-zone','observation-return-mini'].includes(phase)){
+    // The returned document's phase count is independent; only the limit
+    // uses the existing immutable initial-Mini asset roster.
+    limit=currentMiniAssetLimit(path,deviceMini?'mini':phase);
+    const n=currentMiniCounts.get(phase+'|'+path)??0;
+    if(deviceMini&&(![1,2].includes(limit)||!Number.isSafeInteger(n)||n<0||n>limit))return;
+    if(Number.isSafeInteger(n)&&n>=0&&n<=1000)count=n;
    }else phase=null;
    if(reason==='scope'&&limit!==null&&count!==null&&count>=limit)reason='count';
    miniDenial=Object.freeze({kind,reason,phase,count,limit});
@@ -1775,6 +1819,61 @@ function emitFailure(stage,error,phase){
      el?.isConnected&&el.ownerDocument===v.doc&&el.getRootNode()?.host===panel&&panel?.isConnected&&
      panel.localName==='ha-panel-app'&&panel.shadowRoot.querySelector('iframe')===el&&location.pathname==='/'+slug;
    },{actor:data.owner,slug});
+  // Native device page is a distinct, deliberate stock parent route; it
+  // never converts the App's old entity Original offer into device authority.
+  const deviceReturnStage='stock-main-hue-device-return',deviceReturnMini='device-return-mini';
+  const nativeDevicePath=hueDevice?'/config/devices/device/'+data.device_hue[hueTarget].device:null;
+  let deviceLedger=null,deviceMenu=null,devicePhase='app',devicePageProved=false,firstDeviceFrame=null,
+   resolveDeviceOutside,resolveDeviceOff;
+  const deviceOutsideDone=hueDevice&&new Promise(ok=>{resolveDeviceOutside=ok;});
+  const deviceOffDone=hueDevice&&new Promise(ok=>{resolveDeviceOff=ok;});
+  const deviceSettle=()=>{if(deviceLedger?.outsideReady())resolveDeviceOutside();if(deviceLedger?.complete())resolveDeviceOff();};
+  const deviceMenuClicked=async()=>!!deviceMenu&&await deviceMenu.evaluate(g=>g.hits===1&&g.valid===true).catch(()=>false);
+  const deviceParent=async(...paths)=>await currentOwner()&&await owner.evaluate((v,paths)=>
+   v.doc===document&&v.host===document.querySelector('home-assistant')&&v.host.hass.connection===v.conn&&
+   v.conn.socket===v.socket&&paths.includes(location.pathname),paths);
+  const deviceOutsideCurrent=async()=>hueDevice&&devicePhase==='outside'&&!closing&&!denied.length&&
+   await deviceMenuClicked()&&await deviceParent(nativeDevicePath);
+  const deviceReturnCurrent=async()=>hueDevice&&devicePhase==='returning'&&devicePageProved&&deviceLedger?.outsideReady()&&
+   await deviceMenuClicked()&&await deviceParent('/'+slug);
+  // Same immutable current Mini contract in a NEW physical App document,
+  // not a second permission or widened old phase. Gate it by the new
+  // current owner/selected zone, and independently audit its own bytes.
+  const deviceReturnBasis=()=>hueDevice&&devicePhase==='returning'&&devicePageProved&&deviceLedger?.outsideReady()&&
+   firstDeviceFrame?.isDetached()&&appFrame!==firstDeviceFrame&&!!currentMiniRootReceipt&&
+   currentMiniRootReceipt.id===deviceOldRoot?.id&&proofNumber===3;
+  const deviceMiniCounts=counts=>new Map([...counts].filter(([key])=>key.startsWith(deviceReturnMini+'|')).map(([key,n])=>['mini|'+key.slice(deviceReturnMini.length+1),n]));
+  const deviceMiniOffer=(path,counts)=>{
+   if(!deviceReturnBasis())return null;
+   const offer=currentMiniOffer(path,'mini',deviceMiniCounts(counts));
+   return offer?{...offer,key:deviceReturnMini+'|'+path}:null;
+  };
+  let hueBearer=null,hueConfigRequest=null,hueConfigAccepted=false,hueServiceId=null,hueContext=null;
+  let hueCoreRows=null,hueStateRequest=null,hueStateReceipt=null,hueStateDelivered=false,hueFinalId=null,hueFinalAnswer=null,hueRoleCore=null,hueRoleRefused=false,resolveHueState,releaseHueState,resolveHueOffs;
+  const hueOffs=new Map(),hueOffAcks=new Set(),hueStateReady=hueCheckMode&&new Promise(ok=>{resolveHueState=ok;});
+  // Hold the single genuine response until the driver witnesses its predecessor;
+  // no timer sleeps or racing final actor receipt in the positive path.
+  const hueStateHold=hueCheckMode&&new Promise(ok=>{releaseHueState=ok;});
+  const hueOffDone=hueCheckMode===hueCheckFixture.revoked&&new Promise(ok=>{resolveHueOffs=ok;});
+  const hueStage=()=>proofNumber===2&&stage==='scene-hue-config'||proofNumber===3&&stage==='scene-hue-start'||
+   !!hueCheckMode&&proofNumber===4&&stage===hueCheckFixture.phase;
+  const hueCurrent=async()=>hueScene&&!closing&&!denied.length&&!!gesture&&hueStage()&&
+   await clicked()&&await physical(appFrame)&&await currentOwner()&&await owner.evaluate((v,{target,peer,scene,anchor,post,ctx})=>{
+    const h=v.host.hass,s=h.states;
+    return !v.requests.length&&!history.state?.dialog&&!history.state?.dialogData&&location.href===v.url&&
+     s[peer]===v.huePeer&&s[peer].state==='off'&&
+     (post?s[target]===v.hueTargetAfter&&s[scene]===v.hueSceneAfter&&s[target].state==='on'&&s[scene].context.id===ctx:
+     s[target]===v.hueTarget&&s[scene]===v.hueScene&&s[target].state==='off'&&s[scene].state==='unknown')&&
+     JSON.stringify(s[scene].attributes.entity_id)===JSON.stringify([target])&&s[anchor].state==='on';
+   },{target:hueTarget,peer:huePeer,scene,anchor:data.anchor,post:stage===hueCheckFixture.phase,ctx:hueContext});
+  const hueCleanupCurrent=async()=>hueCheckMode===hueCheckFixture.revoked&&hueRoleCore&&hueRoleRefused&&stage===hueCheckFixture.phase&&
+   !closing&&!denied.length&&!!owner&&!!appFrame&&appFrame.parentFrame()===p.mainFrame()&&await owner.evaluate((v,{actor,slug})=>{
+    const h=v.host.hass,el=v.frame,panel=v.panel;
+    return v.doc===document&&v.host===document.querySelector('home-assistant')&&v.host.isConnected&&h.user?.id===actor&&
+     h.connection===v.conn&&v.conn.connected===true&&v.conn.socket===v.socket&&v.socket?.readyState===1&&el?.isConnected&&el.ownerDocument===v.doc&&
+     el.getRootNode()?.host===panel&&panel?.isConnected&&panel.shadowRoot?.querySelector('iframe')===el&&location.pathname==='/'+slug;
+   },{actor:data.owner,slug});
+  const hueReady=()=>hueScene&&authenticated&&!!appFrame&&!closing&&!denied.length&&acked.size===7&&proofReady();
   const observationReturnBasis=()=>currentMiniStock&&!!observationMode&&observationReturnArmed&&!!currentMiniRootReceipt&&
    Number.isSafeInteger(singletonMiniCanvasId)&&singletonMiniCanvasId>0&&proofNumber===2&&!!observationAsset&&observationHistoryReceipt&&
    (observationMode==='--zone-observation'?observationLocalRequests.length===2&&observationLocalReplies.length===2:
@@ -1782,6 +1881,7 @@ function emitFailure(stage,error,phase){
   const miniPhaseRow=phase=>{
    if(phase===currentMiniStage&&currentMiniStock&&currentMiniRootReceipt)return {entity:data.anchor,name:'Direct Fixture Zone',state:'on',proof:1};
    if(phase===currentObservationReturnStage&&observationReturnBasis())return {entity:data.anchor,name:'Direct Fixture Zone',state:'on',proof:2};
+   if(phase===deviceReturnStage&&deviceReturnBasis())return {entity:data.anchor,name:'Direct Fixture Zone',state:'on',proof:3};
    if(zoneBJourney&&journeyMiniStages.includes(phase))return {entity:journey.anchor,name:journey.name,state:'off',proof:phase==='journey-select'?1:phase==='journey-condition-back-zone'?4:2};
    const row=m3?.miniPhase(phase);return row?{...row,proof:phase==='stock-main-mini-a'?1:2}:null;
   };
@@ -1790,7 +1890,7 @@ function emitFailure(stage,error,phase){
    return !!row&&!!live&&!!miniBrain&&phase===stage&&f===appFrame&&!closing&&!denied.length&&sent.size===7&&acked.size===7&&
     live.entity===row.entity&&live.name===row.name&&live.state===row.state&&live.proof===row.proof&&proofNumber===row.proof&&
     !!proofReady()&&(phase==='stock-main-mini-a'||phase==='journey-select'||phase===currentMiniStage&&currentMiniStock&&!!currentMiniRootReceipt||
-     phase===currentObservationReturnStage&&observationReturnBasis()||!!entry&&!!readID);
+     phase===currentObservationReturnStage&&observationReturnBasis()||phase===deviceReturnStage&&deviceReturnBasis()||!!entry&&!!readID);
   };
   const miniRouteCurrent=async(phase,f,row=miniPhaseRow(phase))=>{
    const basis=()=>miniRouteBasis(phase,f,row);
@@ -1810,11 +1910,12 @@ function emitFailure(stage,error,phase){
   const currentFullBasis=f=>currentMiniStock&&!!currentMiniRootReceipt&&(mediaBrain?stage==='stock-media-zone':!!m5&&stage==='m5-zone')&&f===appFrame&&!closing&&!denied.length&&
    sent.size===7&&acked.size===7&&proofNumber===1&&!!proofReady();
   const currentStockAssetBasis=(phase,f)=>phase==='mini'?miniRouteBasis(currentMiniStage,f):
-   phase==='observation-return-mini'?miniRouteBasis(currentObservationReturnStage,f):currentFullBasis(f);
+   phase==='observation-return-mini'?miniRouteBasis(currentObservationReturnStage,f):phase===deviceReturnMini?miniRouteBasis(deviceReturnStage,f):currentFullBasis(f);
   const currentFullLevel=f=>f.evaluate(miniBrain.currentSingletonFullMountPhase,data.anchor);
   const currentStockAssetCurrent=async(phase,f)=>{
    if(phase==='mini')return miniRouteCurrent(currentMiniStage,f);
    if(phase==='observation-return-mini')return miniRouteCurrent(currentObservationReturnStage,f);
+   if(phase===deviceReturnMini)return miniRouteCurrent(deviceReturnStage,f);
    if(!['full-overview','full-zone'].includes(phase))return false;
    const level=phase.slice(5),basis=()=>currentFullBasis(f);
    if(!basis()||!await physical(f)||!basis()||await currentFullLevel(f)!==level||!basis())return false;
@@ -1822,7 +1923,7 @@ function emitFailure(stage,error,phase){
   };
   const verifyCurrentMiniAssets=async phase=>{
    const rows=[...currentMiniAssets.values()].filter(row=>row.phase===phase);
-   assert(currentMiniAudit(currentMiniCounts,phase));assert.equal(rows.length,[...currentMiniCounts].filter(([key])=>key.startsWith(phase+'|')).reduce((n,[,count])=>n+count,0));
+   assert(phase===deviceReturnMini?currentMiniAudit(deviceMiniCounts(currentMiniCounts),'mini'):currentMiniAudit(currentMiniCounts,phase));assert.equal(rows.length,[...currentMiniCounts].filter(([key])=>key.startsWith(phase+'|')).reduce((n,[,count])=>n+count,0));
    await bounded(Promise.all(rows.map(async row=>{
     if(row.checked)return;assert(row.delivery&&await row.finished);await row.delivery;
     const response=await row.req.response();assert(response&&response.request()===row.req&&response.status()===200&&response.frame()===row.frame&&row.req.frame()===row.frame);
@@ -1881,7 +1982,7 @@ function emitFailure(stage,error,phase){
     v.requests.length===previous&&v.requests.every(Boolean)&&location.href===v.url&&!history.state?.dialog&&!history.state?.dialogData,
     {id:actionEntity,opening:actionService&&proofNumber===3,fan:dailyFan,climate:dailyClimate,vacuum:dailyVacuum,media:mediaProof,previous:zoneBOriginalRepeat?proofNumber-2:0});
   function actionFrame(r,raw){
-   if(!(actionService||brainOriginal||zoneBJourney)||!appFrame||closing||denied.length||!actorConfirmed||!attested||posted!==proofNumber||
+   if(!(actionService||brainOriginal||zoneBJourney||hueDevice)||!appFrame||closing||denied.length||!actorConfirmed||!attested||posted!==proofNumber||
       !Number.isSafeInteger(r.id)||r.id<=0||seen.has(r.id)||JSON.stringify(r)!==raw)return false;
    if(r.type==='call_service'){
     if(!actionService||proofNumber!==2||serviceID||Object.keys(r).length!==6||r.return_response!==false)return false;
@@ -1902,6 +2003,7 @@ function emitFailure(stage,error,phase){
     if(r.type!=='config/entity_registry/get'||proofNumber!==(zoneBOriginalRepeat?journeyOriginalReplies.length+2:actionService?3:2)||!helper||actionService&&!contextID||dailyFan&&stage!=='stock-main-fan-original'||dailyClimate&&stage!=='stock-main-climate-original'||dailyMedia&&stage!=='stock-main-media-original'||dailyVacuum&&stage!=='stock-main-vacuum-original'||readID||
        Object.keys(r).length!==3||r.entity_id!==actionEntity)return false;
     if(zoneBOriginalRepeat&&(journeyOriginalReplies.length>=2||stage!==(proofNumber===2?'journey-original':'journey-original-repeat')))return false;
+    if(hueDevice&&(stage!=='stock-main-hue-device-original'||proofNumber!==2||devicePhase!=='app'))return false;
     readID=r.id;
    }
    seen.add(r.id);return true;
@@ -1922,6 +2024,7 @@ function emitFailure(stage,error,phase){
        row.result.platform!==climateProof.platform||row.result.hidden_by!==null||row.result.disabled_by!==null||!zoneLabelSet(row.result.labels,[climateProof.tag])))return false;
     if(dailyMedia&&(stage!=='stock-main-media-original'||row.result.id!==mediaProof.registry||row.result.unique_id!==mediaProof.uid||
        row.result.platform!==mediaProof.platform||row.result.hidden_by!==null||row.result.disabled_by!==null||!zoneLabelSet(row.result.labels,[mediaProof.tag])))return false;
+    if(hueDevice&&(stage!=='stock-main-hue-device-original'||!deviceContract.registryEntry(row.result,hueTarget,data.device_hue,data.area)))return false;
     if(dailyVacuum&&(stage!=='stock-main-vacuum-original'||row.result.id!==vacuumProof.registry||row.result.unique_id!==vacuumProof.uid||
        row.result.platform!==vacuumProof.platform||row.result.hidden_by!==null||row.result.disabled_by!==null||!zoneLabelSet(row.result.labels,[vacuumProof.tag])))return false;
     entry=true;
@@ -1960,6 +2063,11 @@ function emitFailure(stage,error,phase){
    hostAck.add(type);return true;
   };
   function outgoing(r,simulated,raw){
+   if(hueScene&&r?.type==='call_service'){
+    if(simulated||!hueCommand(r,raw,scene,!!hueReady()&&stage==='scene-hue-start'&&proofNumber===3&&
+       hueConfigAccepted&&hueServiceId===null&&!seen.has(r.id)))return false;
+    hueServiceId=r.id;seen.add(r.id);return true;
+   }
    if(observationMode&&r?.type==='history/history_during_period'){
     if(observationMode==='--zone-observation-no-profile'||simulated||!authenticated||!appFrame||closing||denied.length||
        stage!=='observation'||!proofReady()||acked.size!==7||observationLocalReplies.length!==1||observationHistoryId!==null||
@@ -1979,12 +2087,24 @@ function emitFailure(stage,error,phase){
    }else if(!passive(r,simulated))return false;
    const phase=appFrame?traffic.frame:traffic.host;
    phase[r.type]=(phase[r.type]??0)+1;
-   if(r.type==='auth')return !appFrame&&++authFrames===1&&Object.keys(r).length===2&&typeof r.access_token==='string'&&!!r.access_token&&r.access_token!==data.token;
+   if(r.type==='auth'){
+    const valid=!appFrame&&++authFrames===1&&Object.keys(r).length===2&&typeof r.access_token==='string'&&!!r.access_token&&r.access_token!==data.token;
+    if(valid&&hueScene)hueBearer=r.access_token;
+    return valid;
+   }
    if(!Number.isSafeInteger(r.id)||r.id<=0||seen.has(r.id))return false;
    seen.add(r.id);
    if(bootstrap)hostOps.set(r.id,r.type);
    if(r.type==='auth/current_user'){
-    if(appFrame){if(closing||!attested||appActor!==null||Object.keys(r).length!==2)return false;appActor=r.id;}
+    if(appFrame){
+     if(closing||!attested||Object.keys(r).length!==2)return false;
+     if(appActor!==null){
+      if(!hueCheckFixture.finalActorPacket(r,raw,!!hueCheckMode&&hueStage()&&proofNumber===4&&hueStateDelivered&&
+         actorConfirmed&&!actorRequests.size&&hueFinalId===null&&
+         (hueCheckMode!==hueCheckFixture.revoked||!!hueRoleCore),hueCheckMode))return false;
+      hueFinalId=r.id;
+     }else appActor=r.id;
+    }
     actorRequests.add(r.id);return true;
    }
    if(!appFrame){
@@ -1996,6 +2116,11 @@ function emitFailure(stage,error,phase){
      const owned=new Set([...sent].filter(([,key])=>watches.includes(key)).map(([id])=>id));
      if(simulated||!roleOffPacket(r,raw,stage,roleRefusal&&proofNumber===2&&!denied.length,owned,offs))return false;
      roleOffIds.set(r.id,r.subscription);offs.add(r.subscription);return true;
+    }
+    if(!closing&&hueRoleRefused){
+     const owned=new Set([...sent].filter(([,key])=>watches.includes(key)).map(([id])=>id));
+     if(simulated||!hueCheckFixture.offPacket(r,raw,owned,offs,stage===hueCheckFixture.phase&&!!hueRoleCore))return false;
+     hueOffs.set(r.id,r.subscription);offs.add(r.subscription);return true;
     }
     if(!closing||Object.keys(r).length!==3||!watches.includes(sent.get(r.subscription))||offs.has(r.subscription))return false;
     offs.add(r.subscription);return true;
@@ -2018,6 +2143,19 @@ function emitFailure(stage,error,phase){
     roleOffAcks.add(row.id);if(roleOffAcks.size===4)resolveRoleOffs();return true;
    }
    if(afterrunReader?.wires.has(row?.id))return !!appFrame&&!closing&&!denied.length&&proofReady()&&afterrunReader.reply(row,stage);
+   if(hueFinalAnswer!==null&&row?.id===hueFinalId)return false;
+   if(hueOffs.has(row?.id)){
+    if(hueOffAcks.has(row.id)||!hueCheckFixture.offReply(row,row.id))return false;
+    hueOffAcks.add(row.id);if(hueOffAcks.size===4)resolveHueOffs?.();return true;
+   }
+   if(deviceLedger){
+    const value=deviceLedger.incoming(row,devicePhase);
+    if(value!==null){if(value)deviceSettle();return value;}
+   }
+   if(hueScene&&hueServiceId!==null&&row?.id===hueServiceId){
+    if(hueContext||!hueReply(row,hueServiceId,data.owner))return false;
+    hueContext=row.result.context.id;return true;
+   }
    if(observationMode&&observationHistoryId!==null&&row?.id===observationHistoryId){
     if(observationHistoryReceipt||!observationHistoryResult(row,observation))return false;
     observationHistoryReceipt=true;return true;
@@ -2026,7 +2164,7 @@ function emitFailure(stage,error,phase){
    if(m5&&m5.wires.has(row?.id))return m5.reply(row);
    if(conditionReader?.wires.has(row?.id))return !!appFrame&&!closing&&!denied.length&&proofReady()&&conditionReader.reply(row,stage);
    if(row?.type==='auth_required'||row?.type==='auth_ok'){
-    if(!keys(row,'type','ha_version')||!['2026.12.2','2026.12.3'].includes(row.ha_version)||(editorCase||rulesCurrent||m5||zoneLabelMode||zoneBJourney||observationMode||dailyFan||dailyClimate||dailyVacuum||dailyMedia||houseShared||afterrunMode||roleRevocation)&&row.ha_version!=='2026.12.3'||appFrame||authenticated)return false;
+    if(!keys(row,'type','ha_version')||!['2026.12.2','2026.12.3'].includes(row.ha_version)||(editorCase||rulesCurrent||m5||zoneLabelMode||zoneBJourney||observationMode||dailyFan||dailyClimate||dailyVacuum||dailyMedia||houseShared||afterrunMode||roleRevocation||hueDevice)&&row.ha_version!=='2026.12.3'||appFrame||authenticated)return false;
     if(row.type==='auth_required'){if(challenge)return false;challenge=row.ha_version;return true;}
     if(challenge!==row.ha_version||authFrames!==1)return false;
     authenticated=true;return true;
@@ -2036,7 +2174,7 @@ function emitFailure(stage,error,phase){
     settleHost();return true;
    }
    if(zoneBOriginalRepeat&&journeyOriginalReplies.includes(row?.id))return false;
-   if((actionService||brainOriginal||zoneBJourney)&&row?.id&&(row.id===serviceID||row.id===readID))return actionResult(row);
+   if((actionService||brainOriginal||zoneBJourney||hueDevice)&&row?.id&&(row.id===serviceID||row.id===readID))return actionResult(row);
    const editorResult=editorIncoming(row);if(editorResult!==null)return editorResult;
    if(editorCase&&row?.type==='event'&&[...editorOffs.values()].includes(row.id))return false;
    if(row?.type==='event'&&sent.has(row.id))return false;
@@ -2047,6 +2185,12 @@ function emitFailure(stage,error,phase){
      // after the private disposable Core demotion; never replace the reply.
      if(roleRefusal||!roleRefusalAnswer(row,appActor,data.owner,!!roleCore&&stage===rolePhase&&attested&&posted===2))return false;
      roleRefusal=true;actorReceipts++;return true;
+    }
+    if(row.id===hueFinalId){
+     if(!hueCheckFixture.finalActorReply(row,hueFinalId,data.owner,hueCheckMode))return false;
+     hueFinalAnswer=hueCheckMode===hueCheckFixture.revoked?'revoked':'admin';actorReceipts++;
+     if(hueFinalAnswer==='revoked'){if(!hueRoleCore)return false;hueRoleRefused=true;actorConfirmed=false;}
+     return true;
     }
     if(row.success!==true||row.result?.id!==data.owner||row.result.is_admin!==true)return false;
     actorReceipts++;if(row.id===appActor)actorConfirmed=true;
@@ -2143,6 +2287,24 @@ function emitFailure(stage,error,phase){
      miniLightIdentity=Object.freeze({id:r.id,uid:r.unique_id,platform:r.platform});
     }
     if(m5&&key===lists[2]&&!m5.registry(row.result,data.effect,data.area))return false;
+    if(hueDevice&&key===lists[2]){
+     for(const id of [hueTarget,huePeer]){
+      const seed=data.device_hue[id],matches=row.result.filter(x=>x?.entity_id===id||x?.id===seed.registry);
+      if(matches.length!==1||!deviceContract.registryEntry(matches[0],id,data.device_hue,data.area)||
+       row.result.filter(y=>y?.entity_id?.startsWith('light.')&&y.device_id===seed.device).length!==1)return false;
+     }
+    }
+    if(hueScene&&key===lists[2]){
+     for(const id of [hueTarget,huePeer]){
+      const seed=data.scene_hue[id],matches=row.result.filter(x=>x?.entity_id===id||x?.id===seed.registry),x=matches[0];
+      if(matches.length!==1||x.entity_id!==id||x.id!==seed.registry||x.unique_id!==seed.uid||x.platform!=='hue'||
+       x.translation_key!=='hue_light'||x.device_id!==seed.device||x.hidden_by!==null||x.disabled_by!==null||
+       !zoneLabelSet(x.labels,id===hueTarget?['direct_fixture_zone']:[])||
+       (id===hueTarget?x.area_id!==data.area:x.area_id===data.area)||
+       row.result.filter(y=>y?.entity_id?.startsWith('light.')&&y.device_id===seed.device).length!==1)return false;
+     }
+     if(hueCoreRows)return false;hueCoreRows=true;
+    }
     if(rulesScenes&&key===lists[2])for(const [id,platform] of [[rule,'automation'],[scene,'homeassistant']]){
      const matches=row.result.filter(x=>x?.entity_id===id),x=matches[0];
      if(matches.length!==1||x.platform!==platform||x.area_id!==data.area||x.hidden_by||x.disabled_by||
@@ -2180,7 +2342,7 @@ function emitFailure(stage,error,phase){
     else if(r?.type==='supervisor/api'&&r.endpoint==='/ingress/panels')result={panels:{}};
     const duplicate=mainApp&&seen.has(r?.id);
     if(mainApp&&Number.isSafeInteger(r?.id)&&(duplicate||tracked.includes(r.id)))collisions.add(r.id);
-    const action=actionService&&(r?.type==='call_service'||r?.type==='config/entity_registry/get')||(brainOriginal||zoneBJourney)&&r?.type==='config/entity_registry/get';
+    const action=actionService&&(r?.type==='call_service'||r?.type==='config/entity_registry/get')||(brainOriginal||zoneBJourney||hueDevice)&&r?.type==='config/entity_registry/get';
     const afterrunWire=!!afterrunReader&&afterrunReader.types.includes(r?.type);
     const afterrunPermit=()=>result===undefined&&authenticated&&!!appFrame&&!closing&&!denied.length&&acked.size===7&&
      afterrunReader.permit(r,raw,stage,proofReady()&&proofNumber===(stage===afterrunFixture.configuredPhase?2:3),seen);
@@ -2192,14 +2354,24 @@ function emitFailure(stage,error,phase){
     // The parent stock App bootstrap after Back may only reuse simulated
     // Supervisor's existing bounded read-only session commands, never the
     // broad pre-frame dashboard allowance.
-    const reentry=editorCase?.edit===true&&editorPhase==='returning'&&!appFrame;
+    const nativeKind=deviceLedger&&result===undefined&&deviceLedger.permit(r,raw,devicePhase,seen,
+     hueDevice&&!closing&&!denied.length&&devicePhase!=='app');
+    const nativePing=hueDevice&&['outside','returning'].includes(devicePhase)&&!closing&&!denied.length&&result===undefined&&
+     r?.type==='ping'&&editorExact(r,['id','type'])&&Number.isSafeInteger(r.id)&&r.id>0&&!seen.has(r.id)&&JSON.stringify(r)===raw;
+    if(nativePing)seen.add(r.id);
+    const deviceReentry=hueDevice&&devicePhase==='returning'&&!appFrame;
+    const reentry=deviceReentry||editorCase?.edit===true&&editorPhase==='returning'&&!appFrame;
     const legalReentry=reentry&&result!==undefined&&['supervisor/ingress/info','supervisor/ingress/session','supervisor/ingress/validate_session','supervisor/api'].includes(r.type)&&
       Number.isSafeInteger(r.id)&&r.id>0&&!seen.has(r.id)&&JSON.stringify(r)===raw&&
       (r.type==='supervisor/ingress/info'||r.type==='supervisor/ingress/session'?keys(r,'id','type','slug')&&r.slug===slug:
        r.type==='supervisor/ingress/validate_session'?keys(r,'id','type','session')&&r.session==='fixture-only-session':
        keys(r,'id','type','endpoint','method')&&r.endpoint==='/ingress/panels'&&r.method==='GET');
     if(legalReentry)seen.add(r.id);
-    if(mainApp&&!(reentry?legalReentry:labelSpecial!==null?labelSpecial:special!==null?special:afterrunWire?afterrunPermit():conditionWire?conditionPermit():action?actionFrame(r,raw):outgoing(r,result!==undefined,raw))){
+    // During the device route there is no fallback to the ordinary
+    // stock/App read allowlist: exact native ledger only. The existing
+    // harmless stock ping and simulated same App session remain separate.
+    const nativeBlocked=hueDevice&&devicePhase==='outside'&&!nativeKind&&r?.type!=='ping';
+    if(mainApp&&!(nativeKind||nativePing?true:nativeBlocked?false:reentry?legalReentry:labelSpecial!==null?labelSpecial:special!==null?special:afterrunWire?afterrunPermit():conditionWire?conditionPermit():action?actionFrame(r,raw):outgoing(r,result!==undefined,raw))){
      // Classify only the first actual denied frame in this exact gesture.
      // No arbitrary command, entity, raw payload or ID is emitted; the old
      // denial and all transport gates below remain unchanged.
@@ -2222,13 +2394,30 @@ function emitFailure(stage,error,phase){
     }
     if(conditionWire||afterrunWire)traffic.frame[r.type]=(traffic.frame[r.type]??0)+1;
     if(result!==undefined){
-     if(reentry){queue=queue.then(async()=>{if(!await editorReturnCurrent())throw Error('Retired editor return');
+     if(reentry){queue=queue.then(async()=>{if(!(deviceReentry?await deviceReturnCurrent():await editorReturnCurrent()))throw Error('Retired stock return');
        mocks.push(r.type);socket.send(JSON.stringify({id:r.id,type:'result',success:true,result}));}).catch(()=>{denied.push('owner');});return;}
      mocks.push(r.type);socket.send(JSON.stringify({id:r.id,type:'result',success:true,result}));return;
     }
     if(afterLogin&&typeof r?.type==='string'){
      if(r.type.startsWith('pilotsuite_single_action/')){custom.push({type:r.type,selected:Object.hasOwn(r,'anchor')});pending.set(r.id,r.type);}
      if(r.type==='call_service'||/^config\/(?:entity|label|device|area)_registry\/(?:create|update|delete|remove)$/.test(r.type))writes.push(r.type);
+    }
+    if(nativePing){
+     queue=queue.then(async()=>{
+      if(!await deviceMenuClicked()||!await deviceParent(nativeDevicePath,'/'+slug)||closing||denied.length)throw Error('Retired stock device connection ping');
+      server.send(raw);sentToCore.afterFrame++;
+     }).catch(()=>{denied.push('owner');});return;
+    }
+    if(nativeKind){
+     queue=queue.then(async()=>{
+      const old=nativeKind==='old-off',contextOff=nativeKind==='context-off';
+      const valid=old?await deviceMenuClicked()&&await deviceParent('/'+slug,nativeDevicePath):
+       contextOff?['returning','returned'].includes(devicePhase)&&await deviceMenuClicked()&&await deviceParent('/'+slug):
+       await deviceOutsideCurrent();
+      if(!valid||closing||denied.length||deviceLedger.wires.get(r.id)!==nativeKind||
+       !old&&!contextOff&&devicePhase!=='outside')throw Error('Retired stock native device read');
+      server.send(raw);sentToCore.afterFrame++;
+     }).catch(()=>{denied.push('owner');});return;
     }
     if(labelSpecial===true){
      queue=queue.then(async()=>{await forwardLabel(r,raw);server.send(raw);sentToCore.afterFrame++;}).catch(()=>{denied.push('owner');});return;
@@ -2264,6 +2453,10 @@ function emitFailure(stage,error,phase){
       server.send(raw);sentToCore.afterFrame++;
      }).catch(()=>{denied.push('owner');});return;
     }
+    if(hueOffs.has(r.id)){
+     queue=queue.then(async()=>{if(!await hueCleanupCurrent())throw Error('Retired Hue cleanup owner');server.send(raw);sentToCore.afterFrame++;})
+      .catch(()=>{denied.push('owner');});return;
+    }
     if(mainApp&&appFrame&&!closing){
      queue=queue.then(async()=>{
       if(!await physical(appFrame))throw Error('Retired owner');
@@ -2273,6 +2466,8 @@ function emitFailure(stage,error,phase){
          (!await observationClick()||closing||denied.length||r.id===observationHistoryId&&!proofReady()))throw Error('Retired observation gesture');
       if(m5&&(m5.wires.has(r.id)||r.type==='auth/current_user'&&proofNumber>1)&&
          (!await effectClick()||closing||denied.length||m5.wires.has(r.id)&&!proofReady()))throw Error('Retired effect gesture');
+      if(hueScene&&(r.id===hueServiceId||r.type==='auth/current_user'&&proofNumber>1)&&
+       (!await hueCurrent()||closing||denied.length||!hueStage()||r.id===hueServiceId&&!hueReady()))throw Error('Retired isolated Hue scene gesture');
       if(zoneBOriginalRepeat&&r.type==='auth/current_user'&&proofNumber>1&&
          (!await liveAction()||closing||denied.length||!attested))throw Error('Retired repeat Original actor');
       if(afterrunReader&&(afterrunWire||r.type==='auth/current_user'&&proofNumber>1)){
@@ -2298,6 +2493,7 @@ function emitFailure(stage,error,phase){
        if(dailyClimate&&(!await labelHostCommand(r,false)||closing||denied.length||!proofReady()))throw Error('Climate stock action owner retired');
        if(dailyMedia&&(!await labelHostCommand(r,false)||closing||denied.length||!proofReady()))throw Error('Media stock action owner retired');
        if(dailyVacuum&&(!await labelHostCommand(r,false)||closing||denied.length||!proofReady()))throw Error('Vacuum stock action owner retired');
+       if(hueDevice&&(!await labelHostCommand(r,false)||closing||denied.length||!proofReady()))throw Error('Hue Original owner retired');
       }
       server.send(raw);
       sentToCore.afterFrame++;if(sent.has(r.id))forwarded.add(sent.get(r.id));
@@ -2318,6 +2514,37 @@ function emitFailure(stage,error,phase){
     };
     if(u.origin!==origin)return reject('origin');
     if(!u.pathname.startsWith(ingress)){
+     if(hueCheckMode&&u.pathname===hueCheckFixture.statePath){
+      if(!hueCheckFixture.stateRequest({url:u,method,frame:req.frame(),main:p.mainFrame(),bytes:req.postDataBuffer()?.length,
+        redirect:req.redirectedFrom(),authorization:await req.headerValue('authorization'),bearer:hueBearer,cache:await req.headerValue('cache-control'),
+        ready:!!hueReady()&&stage===hueCheckFixture.phase&&proofNumber===4&&!!hueContext&&!hueStateRequest})||
+        !await hueCurrent()||!hueReady()||hueStateRequest)return reject('Hue aftercheck state custody');
+      hueStateRequest=req;
+      try{
+       const upstream=await r.fetch({timeout:5000,maxRedirects:0});
+       if(upstream.status()!==200||upstream.url()!==req.url()||
+          !/^application\/json(?:;|$)/i.test(upstream.headers()['content-type']??''))return reject('Hue aftercheck upstream');
+       const actual=await upstream.body(),state=hueCheckFixture.stateBody(actual);
+       if(!state||!await hueCurrent()||!hueReady())return reject('Hue aftercheck exact state');
+       const forwarded=hueCheckMode===hueCheckFixture.malformed?hueCheckFixture.malformedBody(actual):actual;
+       hueStateReceipt={req,upstreamSHA:state.sha256,forwardedSHA:hueCheckFixture.hash(forwarded),delivery:null};
+       resolveHueState(hueStateReceipt);
+       if(hueStateHold)await bounded(hueStateHold,7500);
+       if(hueCheckMode===hueCheckFixture.stale){
+        if(stage!==hueCheckFixture.phase+'-stale-return'||!await physical(appFrame)||hueFinalId!==null||closing||denied.length)return reject('Hue aftercheck stale release');
+       }else{
+        if(!await hueCurrent()||!hueReady()||hueCheckMode===hueCheckFixture.revoked&&!hueRoleCore)return reject('Hue aftercheck body custody');
+       }
+       const headers={...upstream.headers()};delete headers['content-encoding'];delete headers['content-length'];
+       hueStateDelivered=true;hueStateReceipt.delivery=r.fulfill({status:200,headers,body:forwarded});await hueStateReceipt.delivery;return;
+      }catch{return reject('Hue aftercheck state transport');}
+     }
+     if(hueScene&&u.pathname==='/api/config/scene/config/'+hueSceneKey){
+      if(!hueHTTP(u,method,req.frame(),p.mainFrame(),req.postDataBuffer()?.length,req.redirectedFrom(),
+       await req.headerValue('authorization'),hueBearer,!!hueReady()&&stage==='scene-hue-config'&&proofNumber===2&&!hueConfigRequest)||
+       !await hueCurrent()||!hueReady()||stage!=='scene-hue-config'||proofNumber!==2||hueConfigRequest)return reject('Hue scene config custody');
+      hueConfigRequest=req;return r.continue();
+     }
      if(editorCase?.edit===true&&u.pathname===editorAPI(editorCase)){
       if(editorConfig||!editorConfigRequest(u,method,req.frame(),p.mainFrame(),req.postDataBuffer()?.length,editorCase,editorPhase)||
          req.redirectedFrom()||!await editingCurrent().catch(()=>false))return reject('editor config');
@@ -2338,13 +2565,14 @@ function emitFailure(stage,error,phase){
     const path=u.href.slice((origin+ingress).length),f=req.frame();
     if(!afterLogin||!await physical(f).catch(()=>false))return reject('owner');
     if(!appFrame&&path===''&&method==='GET'&&req.isNavigationRequest()){
-     if(editorPhase==='returning'&&(!await editorReturnCurrent().catch(()=>false)||f===firstEditorFrame))return reject('editor return owner');
+      if(editorPhase==='returning'&&(!await editorReturnCurrent().catch(()=>false)||f===firstEditorFrame))return reject('editor return owner');
+      if(hueDevice&&devicePhase==='returning'&&(!await deviceReturnCurrent().catch(()=>false)||f===firstDeviceFrame))return reject('device return owner');
      appFrame=f;
     }
     else if(!appFrame||req.isNavigationRequest())return reject('document');
     else if(method==='POST'&&path==='api/v1/app-host-session'&&req.headers()['x-pilotsuite-expected-actor']===data.owner&&
             !req.postDataBuffer()?.length&&++posted===proofNumber){
-      if(proofNumber>1&&!(afterrunMode?await afterrunClick().catch(()=>false):observationMode?await observationClick().catch(()=>false):zoneLabelMode?(proofNumber===2?await labelOriginalCurrent().catch(()=>false):proofNumber===3&&await labelRetryCurrent().catch(()=>false)):m5?await effectClick().catch(()=>false):editorCase?(proofNumber===2?await originalClickCurrent().catch(()=>false):proofNumber===3&&await editorReturnCurrent().catch(()=>false)):
+      if(proofNumber>1&&!(hueDevice&&proofNumber===3?await deviceReturnCurrent().catch(()=>false):hueScene?await hueCurrent().catch(()=>false):afterrunMode?await afterrunClick().catch(()=>false):observationMode?await observationClick().catch(()=>false):zoneLabelMode?(proofNumber===2?await labelOriginalCurrent().catch(()=>false):proofNumber===3&&await labelRetryCurrent().catch(()=>false)):m5?await effectClick().catch(()=>false):editorCase?(proofNumber===2?await originalClickCurrent().catch(()=>false):proofNumber===3&&await editorReturnCurrent().catch(()=>false)):
           conditionReader&&proofNumber>=3?await journeyConditionClick().catch(()=>false):await liveAction().catch(()=>false)))return reject('gesture');
       postRequest=req;
     }
@@ -2419,10 +2647,10 @@ function emitFailure(stage,error,phase){
     else if(currentMiniStock&&(currentMiniModules.has(path)||path===currentMiniMeta||currentMiniGeometry.has(path))&&
       !(editorCase?.edit===true&&editorPhase==='returning'&&stage==='stock-main-editor-return'&&path===currentMiniScenePath)){
      if(method!=='GET'||req.postDataBuffer()?.length||req.redirectedFrom()||f!==appFrame||currentMiniAssets.has(req)){noteMiniDenial(f!==appFrame?'frame':'request',path);return reject('current Mini asset');}
-     const phase=stage===currentMiniStage?'mini':stage===currentObservationReturnStage&&observationReturnBasis()?'observation-return-mini':
+     const phase=stage===currentMiniStage?'mini':stage===currentObservationReturnStage&&observationReturnBasis()?'observation-return-mini':stage===deviceReturnStage&&deviceReturnBasis()?deviceReturnMini:
       currentFullBasis(f)?'full-'+await currentFullLevel(f).catch(()=>null):null;
      if(!phase||!await currentStockAssetCurrent(phase,f).catch(()=>false)||!currentStockAssetBasis(phase,f)||req.frame()!==f){noteMiniDenial('retired',path,phase);return reject('current Mini retired');}
-     const offer=currentMiniOffer(path,phase,currentMiniCounts);if(!offer){noteMiniDenial('scope',path,phase);return reject('current Mini scope');}
+     const offer=phase===deviceReturnMini?deviceMiniOffer(path,currentMiniCounts):currentMiniOffer(path,phase,currentMiniCounts);if(!offer){noteMiniDenial('scope',path,phase);return reject('current Mini scope');}
      const {key,count,pin}=offer;currentMiniCounts.set(key,count+1);
      currentMiniAsset={req,frame:f,path,phase,pin,delivery:null};currentMiniAsset.finished=new Promise(end=>{currentMiniAsset.end=end;});currentMiniAssets.set(req,currentMiniAsset);
      if((rulesScenes||afterrunMode)&&path===currentMiniScenePath){if(moduleRequest||phase!=='mini')return reject('current rules module');moduleRequest=req;}
@@ -2443,8 +2671,8 @@ function emitFailure(stage,error,phase){
      if(helper||!proofReady()||!(proofNumber===2&&await originalClickCurrent().catch(()=>false)))return reject('helper');
      helper=true;
     }
-    else if((actionService||brainOriginal)&&method==='GET'&&path==='assets/app-panel/zone-v27.js'){
-     if(helper||proofNumber!==(actionService?3:2)||!proofReady()||actionService&&!contextID||dailyFan&&stage!=='stock-main-fan-original'||dailyClimate&&stage!=='stock-main-climate-original'||dailyMedia&&stage!=='stock-main-media-original'||dailyVacuum&&stage!=='stock-main-vacuum-original'||!await liveAction().catch(()=>false)){
+    else if((actionService||brainOriginal||hueDevice)&&method==='GET'&&path==='assets/app-panel/zone-v27.js'){
+     if(helper||proofNumber!==(actionService?3:2)||!proofReady()||hueDevice&&stage!=='stock-main-hue-device-original'||actionService&&!contextID||dailyFan&&stage!=='stock-main-fan-original'||dailyClimate&&stage!=='stock-main-climate-original'||dailyMedia&&stage!=='stock-main-media-original'||dailyVacuum&&stage!=='stock-main-vacuum-original'||!await liveAction().catch(()=>false)){
       if(m3&&!firstBrainAssetDenial)try{firstBrainAssetDenial={assetKey:'original-helper',kind:'helper',phase:m3.assetPhase(stage),reason:'helper-gate'};}catch{/* Still deny. */}
       return reject('helper');
      }
@@ -2667,7 +2895,7 @@ function emitFailure(stage,error,phase){
    });
    assert(await currentOwner());
    if(directAuthContract)ownerlessReceipts=await probeOwnerlessDirectApp(b,{origin,appURL,ingress,actor:data.owner,currentOwner});
-   if(actionService||brainOriginal||rulesScenes||m5||zoneLabelMode||zoneBJourney||afterrunMode||roleRevocation)await owner.evaluate((v,{id,next})=>{
+   if(actionService||brainOriginal||rulesScenes||m5||zoneLabelMode||zoneBJourney||afterrunMode||roleRevocation||hueDevice)await owner.evaluate((v,{id,next})=>{
     v.requests=[];
     const record=e=>v.requests.push(e.composedPath()[0]===v.frame&&e.detail?.entityId===(next&&v.requests.length===1?next:id));
     window.addEventListener('hass-more-info',record,true);
@@ -3495,7 +3723,15 @@ function emitFailure(stage,error,phase){
      ['Temperatur: 18.75 °C','Lesbare Lichter: '+(expected==='on'?'Ein gemeldet':'Aus gemeldet')]);
    };
    await checkSummary();
-   for(const [name,id,state] of afterrunMode||dailyMedia?[]:[['Direct Fixture Light',data.light,'Aus'],['Direct Fixture Temperature',data.temperature,'18.75 °C']].filter(([,id])=>!roleRevocation||id===data.light)){
+   if(hueScene||hueDevice){
+    const admitted=selected.locator('li > details').filter({hasText:hueTarget});
+    assert.equal(await admitted.count(),1);assert.equal(await admitted.locator(':scope > code').textContent(),hueTarget);
+    assert.equal(await selected.locator('li > details').filter({hasText:huePeer}).count(),0);
+    assert(await owner.evaluate((v,{target,peer})=>v.host.hass.states[target]?.state==='off'&&v.host.hass.states[peer]?.state==='off',{target:hueTarget,peer:huePeer}));
+   }
+   // The activation journey does not open unrelated device/history cards.
+   // Their existing dedicated positive coverage remains unchanged.
+   for(const [name,id,state] of hueScene||hueDevice||afterrunMode||dailyMedia?[]:[['Direct Fixture Light',data.light,'Aus'],['Direct Fixture Temperature',data.temperature,'18.75 °C']].filter(([,id])=>!roleRevocation||id===data.light)){
     const row=selected.locator('li > details').filter({hasText:id});
     const label=row.locator(':scope > summary');
     assert.equal(await label.innerText(),name);
@@ -3568,6 +3804,170 @@ function emitFailure(stage,error,phase){
     }finally{
      if(gesture){try{await gesture.evaluate(g=>g.stop());}finally{await gesture.dispose();gesture=null;}}
      await prior.dispose();await owner.evaluate(v=>v.stop());
+    }
+   }
+   if(hueDevice){
+    const row=selected.locator('li > details').filter({hasText:hueTarget}),summary=row.locator(':scope > summary');
+    assert.equal(await row.count(),1);assert.equal(await row.locator(':scope > code').textContent(),hueTarget);
+    assert.equal(await selected.locator('li > details').filter({hasText:huePeer}).count(),0);
+    if(!await row.evaluate(el=>el.open))await operate(summary);
+    const original=row.getByRole('button',{name:/^Original in Home Assistant öffnen: /});
+    await original.waitFor({state:'visible'});assert.equal(await original.count(),1);assert(await original.isEnabled()&&proofReady()&&proofNumber===1);
+    const beforeHistory=await appFrame.evaluate(()=>[location.hash,history.state?.psNativeZone]);
+    assert.deepEqual(beforeHistory,['#ps-native-zones',{anchor:data.anchor,room:null}]);
+    assert(await owner.evaluate((v,{target,peer,device})=>{
+     const h=v.host.hass;v.sample=h.states[target];v.peerSample=h.states[peer];v.url=location.href;
+     return v.sample.state==='off'&&v.peerSample.state==='off'&&h.entities[target]?.device_id===device&&
+      h.entities[peer]?.device_id!==device&&!v.requests.length&&!history.state?.dialog&&!history.state?.dialogData;
+    },{target:hueTarget,peer:huePeer,device:data.device_hue[hueTarget].device}));
+    gesture=await original.evaluateHandle((el,{anchor,id})=>{
+     const card=el.closest('details'),parent=el.parentNode,zone=card?.parentElement.closest('details'),doc=el.ownerDocument;
+     const current=()=>el.isConnected&&el.ownerDocument===doc&&el.parentNode===parent&&el.closest('details')===card&&card.open&&
+      !!zone&&zone.open&&zone.contains(card)&&card.querySelector(':scope > code')?.textContent===id&&el.getClientRects().length>0&&
+      location.hash==='#ps-native-zones'&&history.state?.psNativeZone?.anchor===anchor&&history.state.psNativeZone.room===null;
+     const g={el,current,hits:0,valid:false,stop:()=>el.removeEventListener('click',observe,true)};
+     function observe(e){g.hits++;g.valid=e.isTrusted&&e.currentTarget===el&&e.composedPath().includes(el)&&!el.disabled&&current();}
+     el.addEventListener('click',observe,true);return g;
+    },{anchor:data.anchor,id:hueTarget});
+    const originalCaption=await original.getAttribute('aria-label');
+    assert(typeof originalCaption==='string'&&originalCaption.startsWith('Original in Home Assistant öffnen: '));
+    let oldElement=null,oldOriginal=await original.elementHandle();
+    const oldOriginalFrame=appFrame;
+    const retireDeviceOriginal=async(strict=false)=>{
+     const g=gesture,el=oldOriginal;
+     if(!g&&!el){assert(!strict);return;}
+     // Take the old handles out of outer cleanup before any await. The
+     // parent iframe ElementHandle (oldElement) is a separate witness.
+     gesture=null;oldOriginal=null;
+     const dispose=async handle=>{
+      if(!handle)return;
+      try{await handle.dispose();}catch(error){if(strict||!oldOriginalFrame?.isDetached())throw error;}
+     };
+     try{
+      if(strict){
+       assert(g&&el&&oldOriginalFrame&&oldOriginalFrame===firstDeviceFrame&&!oldOriginalFrame.isDetached()&&await physical(oldOriginalFrame));
+       assert(await el.ownerFrame()===oldOriginalFrame);
+       assert(await g.evaluate((g,el)=>g.el===el&&g.hits===1&&g.valid===true&&g.current(),el));
+      }
+      if(g&&oldOriginalFrame&&!oldOriginalFrame.isDetached()){
+       try{await g.evaluate(g=>g.stop());}catch(error){if(strict||!oldOriginalFrame.isDetached())throw error;}
+      }else if(strict)throw Error('Old Original frame retired before trusted native Device selection');
+     }finally{try{await dispose(g);}finally{await dispose(el);}}
+    };
+    try{
+     stage='stock-main-hue-device-original';proofNumber++;postRequest=appActor=null;attested=actorConfirmed=postFulfilled=postResponse=postDone=false;
+     await operate(original);assert(await clicked());
+     const modal=p.locator('ha-more-info-dialog'),dialog=modal.locator('ha-adaptive-dialog[open]');
+     await dialog.waitFor({state:'attached'});await modal.locator('ha-more-info-info').waitFor();
+     const seed=data.device_hue[hueTarget];
+     await p.waitForFunction(({target,registry,device,uid,actor})=>{
+      const h=document.querySelector('home-assistant'),m=h.shadowRoot.querySelector('ha-more-info-dialog');
+      return (m?._entityId??m?.entityId)===target&&m._entry?.entity_id===target&&m._entry?.id===registry&&
+       m._entry?.unique_id===uid&&m._entry?.device_id===device&&h.hass.user.id===actor&&h.hass.user.is_admin===true;
+     },{target:hueTarget,registry:seed.registry,device:seed.device,uid:seed.uid,actor:data.owner});
+     assert(helper&&readID&&entry&&proofReady()&&!serviceID&&!contextID);
+     assert(await owner.evaluate(v=>v.requests.length===1&&v.requests[0]));
+     // This is the actual stock HA more-info menu, not a PilotSuite
+     // imitation or programmatic navigate call.
+     const menuButton=modal.locator('ha-dropdown[slot="headerActionItems"] > ha-icon-button[slot="trigger"]');
+     await menuButton.waitFor({state:'visible'});assert.equal(await menuButton.count(),1);await operate(menuButton);
+     const deviceItem=modal.locator('ha-dropdown-item[value="device"]');
+     await deviceItem.waitFor({state:'visible'});assert.equal(await deviceItem.count(),1);
+     deviceMenu=await deviceItem.evaluateHandle((el,{target,device,actor})=>{
+      const doc=el.ownerDocument,root=doc.querySelector('home-assistant'),m=root.shadowRoot.querySelector('ha-more-info-dialog'),parent=el.parentNode;
+      const current=()=>el.isConnected&&el.ownerDocument===doc&&el.parentNode===parent&&el.getAttribute('value')==='device'&&
+       el.getRootNode()?.host===m&&m.shadowRoot.querySelector('ha-adaptive-dialog[open]')&&
+       (m._entityId??m.entityId)===target&&m._entry?.device_id===device&&root.hass.entities[target]?.device_id===device&&
+       root.hass.user.id===actor&&root.hass.user.is_admin===true;
+      const g={hits:0,valid:false,stop:()=>el.removeEventListener('click',observe,true)};
+      function observe(e){g.hits++;g.valid=e.isTrusted&&e.currentTarget===el&&e.composedPath().includes(el)&&current();}
+      el.addEventListener('click',observe,true);return g;
+     },{target:hueTarget,device:seed.device,actor:data.owner});
+     firstDeviceFrame=appFrame;oldElement=await firstDeviceFrame.frameElement();deviceOldRoot=currentMiniRootReceipt;
+     const oldSubs=new Set([...sent].filter(([,key])=>watches.includes(key)).map(([id])=>id));
+     deviceLedger=deviceContract.makeNativeDeviceLedger(data.device_hue,data.area,data.anchor,data.light,data.temperature,oldSubs);
+     await bounded(queue);assert.deepEqual([denied,writes,custom],[[],[],[]]);
+     await retireDeviceOriginal(true);assert(gesture===null&&oldOriginal===null);
+     stage='stock-main-hue-device-page';devicePhase='outside';
+     await operate(deviceItem);assert(await deviceMenuClicked());
+     await p.waitForURL(origin+nativeDevicePath);assert(await deviceOutsideCurrent());
+     const nativePage=p.locator('ha-config-device-page');await nativePage.waitFor({state:'visible'});assert.equal(await nativePage.count(),1);
+     await bounded(deviceOutsideDone,12000);await bounded(queue);assert(deviceLedger.outsideReady());
+     // The actual stock device-page and its native entity cards must be
+     // bound to this real DeviceRegistry identity; no peer device or
+     // unrelated selected entity may substitute for it.
+     const visible=await p.waitForFunction(({target,peer,device,uid,actor})=>{
+      const find=(root,tag)=>{if(!root)return null;const hit=root.querySelector(tag);if(hit)return hit;for(const e of root.querySelectorAll('*')){if(e.shadowRoot){const x=find(e.shadowRoot,tag);if(x)return x;}}return null;};
+      const root=document.querySelector('home-assistant'),page=find(root?.shadowRoot,'ha-config-device-page');
+      const info=page?.shadowRoot?.querySelector('ha-device-info-card'),cards=page?.shadowRoot?.querySelectorAll('ha-device-entities-card');
+      const entities=cards&&[...cards].flatMap(c=>c.entities??[]);
+      return page?.isConnected&&page.deviceId===device&&info?.device?.id===device&&
+       root.hass.user.id===actor&&root.hass.user.is_admin===true&&
+       entities?.length===1&&entities[0].entity_id===target&&entities[0].unique_id===uid&&entities[0].device_id===device&&
+       !entities.some(e=>e.entity_id===peer)&&root.hass.states[target]?.state==='off'&&root.hass.states[peer]?.state==='off';
+     },{target:hueTarget,peer:huePeer,device:seed.device,uid:seed.uid,actor:data.owner},{timeout:10000});await visible.dispose();
+     await dialog.waitFor({state:'detached'});
+     devicePageProved=true;
+     assert(await owner.evaluate((v,prior)=>v.frame===prior&&!prior.isConnected&&v.doc===document,oldElement));
+     assert(firstDeviceFrame.isDetached()&&deviceLedger.oldOffs.size===4);
+     assert.deepEqual([denied,writes,custom],[[],[],[]]);
+     // The actual child execution context is gone. Never evaluate an
+     // old-frame button or gesture after this observed physical detach.
+     assert(gesture===null&&oldOriginal===null);
+     await owner.evaluate(v=>{v.previousFrame=v.frame;v.frame=v.panel=null;});
+     sent.clear();acked.clear();currentMiniRootReceipt=null;appFrame=null;proofNumber++;postRequest=appActor=null;
+     attested=actorConfirmed=postFulfilled=postResponse=postDone=false;
+     stage=deviceReturnStage;devicePhase='returning';
+     // Actual browser Back only. Do NOT reselect the zone, inject history,
+     // force a hash or claim a restored camera from an unrelated overview.
+     await p.goBack();await p.waitForURL(origin+'/'+slug);
+     const returned=p.locator('ha-panel-app');await returned.waitFor();assert.equal(await returned.count(),1);
+     const returnedFrame=returned.locator('iframe[title="Fixture PilotSuite App"]');
+     await returnedFrame.waitFor({state:'attached'});assert.equal(await returnedFrame.count(),1);assert.equal(await returned.locator('iframe').count(),1);
+     // The existing FrameLocator re-resolves the current DOM on each
+     // operation; do not retain the old Frame or select a first match.
+     await frame.locator('body.ps-workspace-ready').waitFor();
+     assert(appFrame&&appFrame!==firstDeviceFrame&&!appFrame.isDetached()&&firstDeviceFrame.isDetached()&&await physical(appFrame));
+     const freshSelected=frame.locator('#ps-native-workspace section.panel.ps-stock-inventory details[open]').filter({hasText:'Direct Fixture Zone'});
+     await freshSelected.waitFor({state:'visible'});assert.equal(await freshSelected.count(),1);
+     assert.deepEqual(await appFrame.evaluate(()=>[location.hash,history.state?.psNativeZone]),beforeHistory,
+      'Native Device Back must restore original selected zone without manual selection');
+     const refreshed=await miniBrain.verifySelectedMini({frame,row:{entity:data.anchor,name:'Direct Fixture Zone',state:'on'},
+      selectedView:currentMiniView,color:'#66b0f3',present:1});
+     deviceReturnCanvasId=refreshed.id;assert(Number.isSafeInteger(deviceReturnCanvasId)&&deviceReturnCanvasId>0);
+     await verifyCurrentMiniAssets(deviceReturnMini);
+     assert(await miniRouteCurrent(deviceReturnStage,appFrame)&&proofReady()&&deviceReturnBasis());
+     assert.equal(await freshSelected.locator('li > details').filter({hasText:hueTarget}).count(),1);
+     assert.equal(await freshSelected.locator('li > details').filter({hasText:huePeer}).count(),0);
+     assert(await owner.evaluate(v=>v.previousFrame&&!v.previousFrame.isConnected&&v.frame?.isConnected&&v.frame!==v.previousFrame&&
+      v.panel.shadowRoot.querySelector('iframe')===v.frame&&v.host.hass.states[v.sample.entity_id]===v.sample&&
+      v.host.hass.states[v.peerSample.entity_id]===v.peerSample&&v.requests.length===1&&v.requests[0]&&v.url===location.href&&!history.state?.dialog&&!history.state?.dialogData));
+     // Cross-document focus is a separate observed product requirement.
+     // The existing exact FrameLocator performs a bounded strict re-resolve
+     // on the fresh document; never open a card, focus a node or reselect.
+     assert(gesture===null&&oldOriginal===null&&firstDeviceFrame.isDetached());
+     assert(await currentOwner()&&c.pages().length===1);
+     const freshCard=freshSelected.locator('li > details').filter({hasText:hueTarget});
+     assert.equal(await freshCard.count(),1);assert.equal(await freshCard.locator(':scope > code').textContent(),hueTarget);
+     const freshOriginal=freshCard.getByRole('button',{name:originalCaption,exact:true});
+     await freshOriginal.waitForFunction((el,{anchor,id,label})=>{
+      const doc=el.ownerDocument,win=doc.defaultView,card=el.closest('details'),zone=card?.parentElement?.closest('details');
+      return el.isConnected&&doc.activeElement===el&&!el.disabled&&el.getAttribute('aria-label')===label&&
+       !!card&&card.open&&card.querySelector(':scope > code')?.textContent===id&&!!zone&&zone.open&&zone.contains(card)&&
+       el.getClientRects().length>0&&win.location.hash==='#ps-native-zones'&&win.history.state?.psNativeZone?.anchor===anchor&&win.history.state.psNativeZone.room===null;
+     },{anchor:data.anchor,id:hueTarget,label:originalCaption},{timeout:1500});
+     assert.equal(await freshOriginal.count(),1);
+     assert(await physical(appFrame)&&proofReady()&&await owner.evaluate(v=>v.panel.shadowRoot.activeElement===v.frame));
+     devicePhase='returned';await bounded(deviceOffDone,9000);await bounded(queue);
+     assert(deviceLedger.complete()&&deviceLedger.contextOffs.size===2);
+     assert.deepEqual([denied,writes,custom],[[],[],[]]);
+     deviceTerminal=Object.freeze({width,entityOriginal:true,nativeDeviceMenu:true,exactPhysicalDevice:true,foreignPeerAbsent:true,
+      sameOwner:true,oldAppRetired:true,oldAppOffs:4,nativeContextOffs:2,freshApp:true,sameSelectedZone:true,
+      returnedMini:true,returnedFocus:true,manualReselection:false,configurationWrites:0,deviceCommands:0,physicalEffectClaimed:false});
+    }finally{
+     await retireDeviceOriginal(false);
+     if(deviceMenu){try{await deviceMenu.evaluate(g=>g.stop());}finally{await deviceMenu.dispose();deviceMenu=null;}}
+     await oldElement?.dispose();await owner.evaluate(v=>v.stop());
     }
    }
    if(m5){
@@ -3989,6 +4389,143 @@ function emitFailure(stage,error,phase){
        assert.equal(await item.locator('button').count(),2);assert.equal(await original.count(),1);assert.equal(await details.count(),1);
        assert(await original.isEnabled()&&await details.isEnabled());
        assert(await owner.evaluate(v=>v.requests.length===0&&!history.state?.dialog&&!history.state?.dialogData));
+       if(hueScene&&key==='scenes'){
+        assert(hueCoreRows&&proofReady()&&proofNumber===1&&!hueServiceId&&!hueConfigRequest);
+        const start=item.getByRole('button',{name:'HA-Szene starten: '+hueSceneName,exact:true});
+        assert.equal(await start.count(),0);
+        const prior=await owner.evaluate((v,{target,peer,scene})=>{
+         const h=v.host.hass,s=h.states;v.hueTarget=s[target];v.huePeer=s[peer];v.hueScene=s[scene];v.url=location.href;
+         return s[target].state==='off'&&s[peer].state==='off'&&s[scene].state==='unknown'&&
+          JSON.stringify(s[scene].attributes.entity_id)===JSON.stringify([target])&&
+          h.entities[target].device_id!==h.entities[peer].device_id;
+        },{target:hueTarget,peer:huePeer,scene});
+        assert(prior);
+        const clickHue=async(target,phase,startButton)=>{
+         assert(!gesture&&await physical(appFrame)&&await currentOwner());
+         gesture=await target.evaluateHandle((el,{anchor,scene,startButton})=>{
+          const doc=el.ownerDocument,win=doc.defaultView,row=el.closest('li'),parent=el.parentElement;
+          const current=()=>el.isConnected&&el.ownerDocument===doc&&el.parentElement===parent&&el.closest('li')===row&&
+           row?.isConnected&&row.querySelector(':scope > strong')?.textContent==='Route manual arrival fixture'&&
+           [...row.querySelectorAll('button')].filter(x=>x.getAttribute('aria-label')==='Original in Home Assistant · Route manual arrival fixture ('+scene+')').length===1&&el.getClientRects().length>0&&
+           doc.location.hash==='#ps-native-scenes'&&JSON.stringify(win.history.state?.psNativeRules)===JSON.stringify({anchor,section:'scenes'})&&
+           (startButton==='aftercheck'?el.textContent==='Ergebnis prüfen (Ein/Aus)':startButton?
+            el.getAttribute('aria-label')==='HA-Szene starten: Route manual arrival fixture':
+            el.getAttribute('aria-label')==='Konfiguration prüfen · Route manual arrival fixture ('+scene+')');
+          const g={hits:0,valid:false,current,stop:()=>win.removeEventListener('click',observe,true)};
+          function observe(e){if(!e.composedPath().includes(el))return;g.hits++;g.valid=e.isTrusted&&e.button===0&&!e.defaultPrevented&&
+           !e.ctrlKey&&!e.metaKey&&!e.shiftKey&&!e.altKey&&!el.disabled&&current();}
+          win.addEventListener('click',observe,true);return g;
+         },{anchor:data.anchor,scene,startButton});
+         stage=phase;proofNumber++;postRequest=appActor=null;attested=actorConfirmed=postFulfilled=postResponse=postDone=false;
+         await operate(target);
+        };
+        const releaseHue=async()=>{
+         if(!gesture)return;
+         try{assert(await gesture.evaluate(g=>{g.stop();return g.hits===1&&g.valid;}));}
+         finally{await gesture.dispose();gesture=null;}
+        };
+        try{
+         await clickHue(details,'scene-hue-config',false);
+         await start.waitFor({state:'visible'});assert.equal(await start.count(),1);assert(await start.isEnabled());
+         assert(hueConfigRequest&&proofNumber===2&&proofReady()&&await hueCurrent());
+         const configResponse=await hueConfigRequest.response();
+         assert(configResponse&&configResponse.status()===200&&configResponse.frame()===p.mainFrame()&&configResponse.request()===hueConfigRequest);
+         assert.deepEqual(await configResponse.json(),hueConfig());hueConfigAccepted=true;
+         await releaseHue();assert.deepEqual([denied,writes,custom],[[],[],[]]);
+         await start.evaluate(el=>el.click()); // explicitly untrusted, cannot spend the offer
+         assert(await start.isEnabled()&&!hueServiceId&&proofNumber===2&&hueConfigAccepted);
+         await clickHue(start,'scene-hue-start',true);
+         const readback=await p.waitForFunction(({target,peer,scene,actor})=>{
+          const h=document.querySelector('home-assistant')?.hass,s=h?.states;
+          return !!s&&s[target]?.state==='on'&&s[peer]?.state==='off'&&s[scene]?.state!=='unknown'&&
+           s[scene]?.context?.user_id===actor&&s[scene]?.context?.parent_id===null;
+         },{target:hueTarget,peer:huePeer,scene,actor:data.owner},{timeout:10000});await readback.dispose();
+         await item.getByText('Auftrag an Home Assistant gesendet. Wirkung nicht bestätigt.',{exact:true}).waitFor();
+         assert(hueServiceId&&hueContext&&proofReady()&&proofNumber===3);
+         assert(await owner.evaluate((v,{target,peer,scene,ctx})=>{
+          const s=v.host.hass.states;
+          v.hueTargetAfter=s[target];v.hueSceneAfter=s[scene];
+          return s[target].state==='on'&&s[target]!==v.hueTarget&&s[peer]===v.huePeer&&s[peer].state==='off'&&
+           s[scene]!==v.hueScene&&s[scene].context.id===ctx&&JSON.stringify(s[scene].attributes.entity_id)===JSON.stringify([target]);
+         },{target:hueTarget,peer:huePeer,scene,ctx:hueContext}));
+         await releaseHue();
+         assert.deepEqual([denied,writes,custom],[[],['call_service'],[]]);await check();
+         if(hueCheckMode){
+          const resultButton=item.getByRole('button',{name:'Ergebnis prüfen (Ein/Aus)',exact:true});
+          await resultButton.waitFor({state:'visible'});assert.equal(await resultButton.count(),1);
+          await appFrame.waitForFunction(()=>[...document.querySelectorAll('button')].some(b=>b.textContent==='Ergebnis prüfen (Ein/Aus)'&&!b.disabled));
+          const old=await resultButton.elementHandle();assert(old);
+          const reportText='1 von 1 Ein/Aus-Zielen entsprechen den zuvor gelesenen gespeicherten Werten · 0 abweichend · 0 nicht bestätigt. Einzelne HA-Meldungen beim Lesen, Helligkeit und Farbe nicht geprüft. Kein Nachweis einer physischen Wirkung oder Ursache.';
+          const match=item.getByText(reportText,{exact:true}),anyMatch=frame.getByText(reportText,{exact:true});
+          assert(!hueStateRequest&&hueFinalId===null&&await match.count()===0);
+          try{
+           await old.evaluate(el=>el.click());assert(!hueStateRequest&&proofNumber===3);
+           await clickHue(resultButton,hueCheckFixture.phase,'aftercheck');
+           const receipt=await bounded(hueStateReady);
+           assert(receipt===hueStateReceipt&&receipt.req===hueStateRequest&&proofNumber===4&&proofReady()&&await hueCurrent());
+           assert.equal(receipt.forwardedSHA!==receipt.upstreamSHA,hueCheckMode===hueCheckFixture.malformed);
+           if(hueCheckMode===hueCheckFixture.stale){
+            stage=hueCheckFixture.phase+'-stale-return';await appFrame.evaluate(()=>history.back());
+            await section.getByRole('heading',{name:'Automationen · Direct Fixture Zone',exact:true}).waitFor();await check();
+            assert(await old.evaluate(el=>!el.isConnected||el.disabled&&el.hidden));assert.equal(await match.count(),0);
+            releaseHueState();
+           }else if(hueCheckMode===hueCheckFixture.revoked){
+            core.send({operation:'hue-aftercheck-revoke'});hueRoleCore=await core.receive(5000);
+            assert.deepEqual(hueRoleCore,{actor:data.owner,is_admin:false,is_owner:false,group:'system-read-only',state_sha256:receipt.upstreamSHA});
+            assert(await hueCurrent(),'cached browser still belongs to the exact original actor before stock final role refusal');
+            releaseHueState();
+           }else releaseHueState();
+           const response=await receipt.req.response();assert(response?.request()===receipt.req&&response.status()===200&&response.frame()===p.mainFrame());
+           assert.equal(hueCheckFixture.hash(await response.body()),receipt.forwardedSHA);
+           assert(receipt.delivery);await bounded(receipt.delivery);
+           if(hueCheckMode===hueCheckFixture.positive){
+            await match.waitFor({state:'visible'});await bounded(queue);assert(hueFinalAnswer==='admin'&&Number.isSafeInteger(hueFinalId)&&proofReady()&&await hueCurrent());
+            assert(await item.getByText('Auftrag an Home Assistant gesendet. Wirkung nicht bestätigt.',{exact:true}).isVisible());
+           }else if(hueCheckMode===hueCheckFixture.malformed){
+            await item.getByText('Ein/Aus-Vergleich nicht bestätigt. Kein Befehl wiederholt.',{exact:true}).waitFor({state:'visible'});
+            assert.equal(await match.count(),0);assert(hueFinalId===null&&hueFinalAnswer===null&&receipt.forwardedSHA!==receipt.upstreamSHA);
+           }else if(hueCheckMode===hueCheckFixture.revoked){
+            const neutral=frame.getByText('Die bestehende Home-Assistant-Sitzung oder der aktuelle Zonenbestand konnte nicht bestätigt werden. Es wird keine zweite Anmeldung geöffnet.',{exact:true});
+            await neutral.waitFor({state:'visible'});await bounded(hueOffDone,6000);await bounded(queue);
+            assert(hueFinalAnswer==='revoked'&&hueRoleRefused&&!actorConfirmed&&hueOffs.size===4&&hueOffAcks.size===4&&offs.size===4);
+            assert.equal(await match.count(),0);assert.equal(await resultButton.count(),0);assert(await hueCleanupCurrent());
+           }else{
+            await appFrame.evaluate(()=>new Promise(ok=>requestAnimationFrame(()=>requestAnimationFrame(ok))));
+            assert(hueFinalId===null&&hueFinalAnswer===null&&await match.count()===0);
+           }
+           await releaseHue();
+           if(hueCheckMode===hueCheckFixture.positive||hueCheckMode===hueCheckFixture.malformed){
+            stage='scene-hue-return-rules';await appFrame.evaluate(()=>history.back());
+            await section.getByRole('heading',{name:'Automationen · Direct Fixture Zone',exact:true}).waitFor();await check();
+           }
+           assert(await old.evaluate(el=>!el.isConnected||el.hidden&&el.disabled));assert.equal(await anyMatch.count(),0);
+           await old.evaluate(el=>el.click());await bounded(queue);
+           assert.equal(posted,4);assert.equal(actorRequests.size,0);assert.deepEqual([denied,writes,custom],[[],['call_service'],[]]);
+           if(hueCheckMode!==hueCheckFixture.revoked){
+            assert.deepEqual(await appFrame.evaluate(()=>[location.hash,history.state?.psNativeRules]),['#ps-native-rules',{anchor:data.anchor,section:'rules'}]);
+            assert(await currentOwner()&&await physical(appFrame)&&proofReady());
+           }
+           hueTerminal=Object.freeze({width,mode:hueCheckMode,oneExistingOwner:true,configurationRead:1,explicitSceneCommand:1,
+            exactTargetStateReads:1,untrustedDenied:true,atReadBinaryMatch:hueCheckMode===hueCheckFixture.positive?1:null,
+            finalActor:hueFinalAnswer??'not-sent',lateOrMalformedOrRevokedResultDenied:hueCheckMode!==hueCheckFixture.positive,
+            retiredControlDenied:true,peerUnchanged:true,sameZoneBack:hueCheckMode!==hueCheckFixture.revoked,physicalEffectClaimed:false,brightnessColorClaimed:false});
+          }finally{releaseHueState?.();await old.dispose();}
+          continue;
+         }
+         // Same selected zone, same App owner and browser history, no new
+         // native route or automatic replay after the actual acknowledgement.
+         stage='scene-hue-return-rules';await appFrame.evaluate(()=>history.back());
+         await section.getByRole('heading',{name:'Automationen · Direct Fixture Zone',exact:true}).waitFor();await check();
+         assert.deepEqual(await appFrame.evaluate(()=>[location.hash,history.state?.psNativeRules]),
+          ['#ps-native-rules',{anchor:data.anchor,section:'rules'}]);
+         assert.equal(await start.count(),0);
+         assert(await section.getByText('Route manual existing fixture',{exact:true}).isVisible());
+         assert(await currentOwner()&&await physical(appFrame)&&proofReady()&&proofNumber===3);
+         hueTerminal=Object.freeze({width,oneExistingOwner:true,configurationRead:1,explicitSceneCommand:1,
+          untrustedDenied:true,acknowledgementOnlyInProduct:true,inertTargetReadback:'on',peerUnchanged:true,
+          sameZoneBack:true,physicalEffectClaimed:false});
+        }finally{await releaseHue();}
+       }
       }
       else{
        assert.equal(await original.count(),1);
@@ -4626,8 +5163,8 @@ function emitFailure(stage,error,phase){
    }
    await held.dispose();
    stage='stock-main-audit';assert.equal(c.pages().length,1);await bounded(queue);
-   const counts=editorCase?editorCounts(editorCase):zoneLabelMode?{proofs:zoneLabelSave?3:2,watches:zoneLabelSave?8:4,lists:zoneLabelSave?2:1,offs:zoneLabelSave?8:4}:null;
-   const proofs=counts?counts.proofs:afterrunMode?3:roleRevocation?2:zoneBConditionOriginal?4:zoneBJourney?journeyProofs:actionService||m5?3:brainOriginal||observationMode?2:1;
+   const counts=hueDevice?{proofs:3,watches:8,lists:2,offs:4}:editorCase?editorCounts(editorCase):zoneLabelMode?{proofs:zoneLabelSave?3:2,watches:zoneLabelSave?8:4,lists:zoneLabelSave?2:1,offs:zoneLabelSave?8:4}:null;
+   const proofs=counts?counts.proofs:hueCheckMode?4:hueScene?3:afterrunMode?3:roleRevocation?2:zoneBConditionOriginal?4:zoneBJourney?journeyProofs:actionService||m5?3:brainOriginal||observationMode?2:1;
    if(m5){
     assert(!helper&&!readID&&!serviceID&&!contextID&&!gesture&&m5.done===3&&m5.wires.size===3);
     assert.equal(effectAssets.size,m5.modules.size);
@@ -4648,25 +5185,29 @@ function emitFailure(stage,error,phase){
      assert(observationReturnBasis()&&Number.isSafeInteger(observationReturnMiniCanvasId)&&observationReturnMiniCanvasId>0&&observationReturnMiniCanvasId!==singletonMiniCanvasId);
      await verifyCurrentMiniAssets('observation-return-mini');
     }else assert(!observationReturnArmed&&observationReturnMiniCanvasId===null);
+    if(hueDevice){assert(deviceTerminal&&Number.isSafeInteger(deviceReturnCanvasId)&&deviceReturnCanvasId>0);await verifyCurrentMiniAssets(deviceReturnMini);}
     assert(Number.isSafeInteger(singletonMiniCanvasId)&&singletonMiniCanvasId>0);
     assert.deepEqual([...new Set([...currentMiniCounts.keys()].map(key=>key.split('|')[0]))].sort(),
-     m5||mediaBrain?['full-overview','full-zone','mini']:observationReturned?['mini','observation-return-mini']:['mini']);
+     hueDevice?[deviceReturnMini,'mini']:m5||mediaBrain?['full-overview','full-zone','mini']:observationReturned?['mini','observation-return-mini']:['mini']);
     console.log('STOCK_CURRENT_SINGLETON_MINI '+JSON.stringify({anchor:data.anchor,root:currentMiniRootReceipt.id,mask:8191,selectedDraw:[4,5123,204930,0],miniCanvas:singletonMiniCanvasId,
      ...(observationMode?{observationMode,observationReturnMiniCanvasId}:{}),phases:[...currentMiniCounts]}));
    }
    assert.equal(proofNumber,proofs);
    if(roleRevocation)assert(roleTerminal&&roleRefusal&&roleCore&&!actorConfirmed&&roleOffAcks.size===4&&roleOffIds.size===4&&attested&&posted===2&&!actorRequests.size);
-   else assert(proofReady());
+   else if(hueCheckMode===hueCheckFixture.revoked){
+    assert(hueRoleRefused&&hueRoleCore&&hueFinalAnswer==='revoked'&&!actorConfirmed&&hueOffs.size===4&&hueOffAcks.size===4&&attested&&posted===4&&!actorRequests.size);
+   }else assert(proofReady());
    assert(postRequest&&postFulfilled&&postResponse&&postDone&&postRequest.frame()===appFrame);
    assert(hostOps.size===3&&hostAck.size===3&&winter&&!checking);
    closing=true;
    await bounded(c.close());await owner.dispose();
    assert.deepEqual([sockets,authFrames,tokens,loginSteps,authRequests,popups,inventoryReads,historyReads],[1,1,1,2,0,0,0,0]);
    assert.equal(actorRequests.size,0);assert(mocks.includes('supervisor/ingress/info'));
-   assert.deepEqual([denied,writes,custom,customResults],[[],zoneLabelSave?['config/entity_registry/update']:actionService?['call_service']:[],[],[]]);assert.equal(consoleEvidence.failedHostCheck,0);
+   assert.deepEqual([denied,writes,custom,customResults],[[],zoneLabelSave?['config/entity_registry/update']:actionService||hueScene?['call_service']:[],[],[]]);assert.equal(consoleEvidence.failedHostCheck,0);
    const {ping=0,'supervisor/ingress/validate_session':keepalive=0,unsubscribe_events:off=0,...reads}=traffic.frame;
-   assert.deepEqual(reads,{'auth/current_user':proofs,subscribe_events:counts?counts.watches:4,...Object.fromEntries(lists.map(k=>[k,counts?counts.lists:1])),...(m5?Object.fromEntries(m5.reads.map(k=>[k,1])):{}),...(zoneBConditionOriginal?Object.fromEntries(conditionReader.types.map(k=>[k,1])):{}),...(afterrunMode?Object.fromEntries(afterrunReader.types.map(k=>[k,1])):{}),...(observationMode&&observationMode!=='--zone-observation-no-profile'?{'history/history_during_period':1}:{})});
-   assert.equal(off,offs.size);if(roleRevocation)assert.equal(off,4);
+   assert.deepEqual(reads,{'auth/current_user':proofs+Number(hueCheckMode===hueCheckFixture.positive||hueCheckMode===hueCheckFixture.revoked),subscribe_events:counts?counts.watches:4,...Object.fromEntries(lists.map(k=>[k,counts?counts.lists:1])),...(m5?Object.fromEntries(m5.reads.map(k=>[k,1])):{}),...(zoneBConditionOriginal?Object.fromEntries(conditionReader.types.map(k=>[k,1])):{}),...(afterrunMode?Object.fromEntries(afterrunReader.types.map(k=>[k,1])):{}),...(observationMode&&observationMode!=='--zone-observation-no-profile'?{'history/history_during_period':1}:{})});
+   assert.equal(off,offs.size);if(roleRevocation||hueCheckMode===hueCheckFixture.revoked)assert.equal(off,4);
+   if(hueDevice)assert(deviceTerminal&&deviceLedger.complete()&&off<=4);
    if(zoneLabelMode){
     assert.equal(off,counts.offs);assert.equal(labelHostEvents.size,1);assert.equal(labelHostAck.size,1);assert(labelOriginal&&labelPreviousEntry&&helper&&labelResults.size===labelOps.size);
     assert.deepEqual([...labelOps.values()].filter(x=>x==='context-list'||x==='context-watch').sort(),['context-list','context-watch']);
@@ -4696,18 +5237,28 @@ function emitFailure(stage,error,phase){
    }else assert.deepEqual(appAudit.audit,{attest:proofs,inventory:0,history:0,owner_checks:proofs});
    if(observationMode)stage='observation-core-audit';
    core.send({operation:'audit'});const actual=await core.receive(5000);
-   assert.deepEqual(actual,{audit:{services:m5?2:actionService?1:0,registry:zoneLabelSave?1:0},registry_unchanged:true,native_absent:true,
-    light_unchanged:!oneLight,temperature_unchanged:true,...((rulesScenes||zoneBJourney)?{rules_scenes_unchanged:true}:{}),...(zoneBJourney?{zone_b_journey_unchanged:true}:{}),...(zoneBConditionOriginal?{zone_b_condition_unchanged:{trace_count:0,automation_events:0,rule_current:0,last_triggered:null}}:{}),...(houseShared?{house_shared_unchanged:true}:{}),...(rulesCurrent?{rules_current_unchanged:true}:{}),...(editorCase?{editor_yaml_unchanged:true}:{}),...(oneLight?{light_context:contextID,light_actor:data.owner,light_state:'on'}:{}),
+   assert.deepEqual(actual,{audit:{services:m5||hueScene?2:actionService?1:0,registry:zoneLabelSave?1:0},registry_unchanged:true,native_absent:true,
+    light_unchanged:!oneLight,temperature_unchanged:true,...((rulesScenes||zoneBJourney)&&!hueScene?{rules_scenes_unchanged:true}:{}),...(zoneBJourney?{zone_b_journey_unchanged:true}:{}),...(zoneBConditionOriginal?{zone_b_condition_unchanged:{trace_count:0,automation_events:0,rule_current:0,last_triggered:null}}:{}),...(houseShared?{house_shared_unchanged:true}:{}),...(rulesCurrent&&!hueScene?{rules_current_unchanged:true}:{}),...(editorCase?{editor_yaml_unchanged:true}:{}),...(oneLight?{light_context:contextID,light_actor:data.owner,light_state:'on'}:{}),
     ...(dailyFan?{fan_context:contextID,fan_actor:data.owner,fan_state:'on',fan_percentage:100,fan_availability_transitions:2,fan_registry_unchanged:true}:{}),
     ...(dailyClimate?{climate_context:contextID,climate_actor:data.owner,climate_state:'heat',climate_target:21.5,climate_actual:19.5,climate_registry_unchanged:true}:{}),
     ...(dailyMedia?{media_context:contextID,media_actor:data.owner,media_state:mediaProof.after,media_registry_unchanged:true,media_peer_unchanged:true}:{}),
     ...(dailyVacuum?{vacuum_context:contextID,vacuum_actor:data.owner,vacuum_state:'cleaning',vacuum_battery:73,vacuum_registry_unchanged:true,vacuum_peer_unchanged:true}:{}),
     ...(m5?{effect:m5.seed,withdrawn:m5.domain==='light'?'context':'timer.finished'}:{}),
+    ...(hueDevice?{device_hue:{target:hueTarget,peer:huePeer,devices_distinct:true,registry_states_unchanged:true,
+     device_registry_unchanged:true,transport_requests:0,stock_service_calls:0}}:{}),
+    ...(hueScene?{scene_hue:{context:hueContext,actor:data.owner,scene,target:hueTarget,target_state:'on',peer_unchanged:true,
+     registry_unchanged:true,inert_transport_puts:1,stock_service_calls:2,physical_effect_claimed:false}}:{}),
+    ...(hueCheckMode?{hue_aftercheck:{state_sha256:hueStateReceipt.upstreamSHA,peer_unchanged:true,
+     role_events:Number(hueCheckMode===hueCheckFixture.revoked),first_owner_unchanged:true}}:{}),
     ...(roleRevocation?{role_revoked:{actor:data.owner,is_admin:false,is_owner:false,group:'system-read-only',
      role_events:1,first_owner_unchanged:true,registry_states_unchanged:true}}:{}),
     ...(m3?{brain_roster_unchanged:true,brain_states_unchanged:true}:{}),...(houseOverview?{house_order_unchanged:true}:{}),...(observationMode?{zone_observation_unchanged:true}:{}),...(directStyxMenu?{styx_fixture_unchanged:true}:{}),...(afterrunMode?{afterrun_unchanged:true,trace_count:0,automation_events:0,timer_events:0}:{}),
     ...(zoneLabelMode?{zone_label:{entity:zoneLabelEntity,registry:labelProof.registry,state:'off',labels:zoneLabelSave?[zoneLabelKeep,zoneLabelTag]:[zoneLabelKeep],
      one_registry_event:zoneLabelSave,all_other_entries_unchanged:true}}:{})});
+   if(hueCheckMode){
+    assert(hueTerminal&&hueStateReceipt&&hueStateDelivered&&actual.hue_aftercheck.state_sha256===hueStateReceipt.upstreamSHA&&actual.audit.services===2&&actual.audit.registry===0);
+    assert.equal(hueFinalAnswer,hueCheckMode===hueCheckFixture.positive?'admin':hueCheckMode===hueCheckFixture.revoked?'revoked':null);
+   }
    if(zoneBConditionOriginal)assert(conditionTerminal&&conditionReader.done===3&&conditionReader.wires.size===3&&actual.audit.services===0&&actual.audit.registry===0);
    if(afterrunMode)assert(afterrunTerminal&&afterrunReader.done===3&&afterrunReader.wires.size===3&&actual.afterrun_unchanged&&actual.audit.services===0&&actual.audit.registry===0);
    if(directStyxMenu){assert(styxReceipt&&styxModuleRequest&&styxRegistryAccepted&&actual.styx_fixture_unchanged===true&&actual.audit.services===0&&actual.audit.registry===0);console.log('DIRECT_STYX_MENU '+JSON.stringify(styxReceipt));}
@@ -4856,6 +5407,12 @@ function emitFailure(stage,error,phase){
     else if(houseShared)console.log('PASS stock Main App '+width+', M6 House shared/unknown/hidden switch at-read, zero writes, no registered grouping or Atlas claim, simulated Supervisor');
     else if(zoneBOriginalRepeat)console.log('PASS stock Main App '+width+', direct Zone B foreign A absent + untrusted Original denial, exact real HA Original opened and closed twice + same focus/owner, two exact registry reads, Brain → Automationen → Szenen → Back twice, 0 writes, no second login, native absent, simulated Supervisor');
     else if(zoneBJourney)console.log('PASS stock Main App '+width+', direct Zone B → Original + exact focus → Brain → Automationen → Szenen → Back twice, 0 writes, one stock owner, native absent, simulated Supervisor');
+    else if(hueCheckMode){assert(hueTerminal);console.log('STOCK_HUE_SCENE_AFTERCHECK_PROOF '+JSON.stringify(hueTerminal));
+     console.log('PASS stock Main App '+width+', '+hueCheckMode+', one actual selected scene action and one exact selected Hue State GET; same original actor evidence, no replay, no physical effect or brightness/color claim');}
+    else if(hueDevice){assert(deviceTerminal);console.log('STOCK_HUE_ORIGINAL_DEVICE_PROOF '+JSON.stringify(deviceTerminal));
+     console.log('PASS isolated stock HA entity Original → actual Device page → browser Back same selected zone, one owner, zero config writes or device commands');}
+    else if(hueScene){assert(hueTerminal);console.log('STOCK_HUE_SCENE_ACTIVATION_PROOF '+JSON.stringify(hueTerminal));
+     console.log('PASS stock Main App '+width+', selected persisted scene, one actual stock scene.turn_on and real HueLight reproduction over one isolated inert PUT, peer unchanged, same owner/zone Back; no physical effect or native integration claim');}
     else if(rulesCurrent)console.log('PASS stock Main App '+width+', current selected rule/scene Original and Details invitations only, 0 writes, no native, simulated Supervisor');
     else if(zoneLabelMode)console.log('PASS stock Main App '+width+', '+zoneLabelMode+', genuine stock label Settings, '+(zoneLabelSave?'one unchanged-identity label Save and fresh same-zone return':'no writes, original focus return')+', zero services, native absent, simulated Supervisor');
     else if(editorCase)console.log('PASS stock Main App '+width+', '+editorMode+', exact stock Original '+(editorCase.edit?'editor GET, browser Back and fresh focus':'same-frame close and focus')+', zero writes, no native, simulated Supervisor');

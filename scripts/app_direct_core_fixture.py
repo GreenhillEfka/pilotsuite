@@ -926,17 +926,36 @@ async def main():
         observation_mode=next((mode for mode in observation_modes if sys.argv[1:]==['--main-app',mode]),None)
         if any(arg.startswith('--zone-observation') for arg in sys.argv[1:]) and observation_mode is None:raise ValueError('Invalid selected observation fixture mode')
         if '--zone-b-journey' in sys.argv and not zone_journey:raise ValueError('Invalid Zone B journey fixture mode')
-        rules_current=sys.argv[1:]==['--main-app','--rules-scenes-current']
-        if '--rules-scenes-current' in sys.argv and not rules_current:raise ValueError('Invalid current read-only fixture mode')
+        device_hue=sys.argv[1:]==['--main-app','--hue-original-device']
+        if any(arg.startswith('--hue-original-device') for arg in sys.argv[1:]) and not device_hue:raise ValueError('Invalid isolated Hue Original device mode')
+        hue_check_modes=('--scene-hue-aftercheck','--scene-hue-aftercheck-stale','--scene-hue-aftercheck-malformed','--scene-hue-aftercheck-revoked')
+        hue_check=next((mode for mode in hue_check_modes if sys.argv[1:]==['--main-app',mode]),None)
+        hue_revoke=hue_check=='--scene-hue-aftercheck-revoked'
+        scene_hue=sys.argv[1:]==['--main-app','--scene-hue-activate'] or hue_check is not None
+        if any(arg.startswith('--scene-hue-') for arg in sys.argv[1:]) and not scene_hue:raise ValueError('Invalid isolated Hue scenario')
+        hue_stack=hue_stop=None
+        if scene_hue or device_hue:
+            from contextlib import ExitStack
+            from app_direct_hue_scene_fixture import require_pinned_hue,scene_config,prepare as prepare_hue
+            require_pinned_hue()
+            # New opt-in path alone requires the already-qualified isolated lab.
+            hass.config.skip_pip=True
+            hue_stack=ExitStack()
+        rules_current=sys.argv[1:]==['--main-app','--rules-scenes-current'] or scene_hue
+        if '--rules-scenes-current' in sys.argv and (not rules_current or scene_hue):raise ValueError('Invalid current read-only fixture mode')
         rules_scenes=sys.argv[1:]==['--main-app','--rules-scenes'] or rules_current or editor_mode is not None or zone_journey
         if '--rules-scenes' in sys.argv and sys.argv[1:]!=['--main-app','--rules-scenes']:raise ValueError('Invalid read-only fixture mode')
         effect=next((d for d in ('light','switch') if sys.argv[1:]==['--main-app','--brain-effect-'+d]),None)
-        main_app=daily_media is not None or one_light or daily_fan or daily_climate or daily_vacuum or house_shared or rules_scenes or brain_mode is not None or effect is not None or label_mode is not None or observation_mode is not None or afterrun or role_revoke or direct_styx or sys.argv[1:]==['--main-app']
+        main_app=daily_media is not None or one_light or daily_fan or daily_climate or daily_vacuum or house_shared or rules_scenes or brain_mode is not None or effect is not None or label_mode is not None or observation_mode is not None or afterrun or role_revoke or direct_styx or device_hue or sys.argv[1:]==['--main-app']
         if '--light-on' in sys.argv and not one_light:raise ValueError('Invalid light fixture mode')
         if any(arg.startswith('--brain-') for arg in sys.argv[1:]) and brain_mode is None and effect is None:raise ValueError('Invalid Brain fixture mode')
         if main_app:
             if not __debug__:raise RuntimeError('Fixture assertions required')
             config['light']={}
+        if device_hue:
+            # Standard HA stock related-device lookup only; no new
+            # PilotSuite layer or diagnostic/logbook/provider.
+            config['search']={}
         if daily_fan:config['fan']={}
         if daily_climate:config['climate']={}
         if daily_media:config['media_player']={}
@@ -960,6 +979,7 @@ async def main():
             never='pilot_manual_route_never_fired'
             config['scene']=[{'id':'fixture_manual_route_arrival','name':'Route manual arrival fixture',
                 'entities':{'light.direct_fixture_light':{'state':'on','color_mode':'onoff'}}}]
+            if scene_hue:config['scene']=[scene_config()]
             config['automation']=[{'id':'fixture_manual_route_existing','alias':'Route manual existing fixture',
                 'triggers':[{'trigger':'event','event_type':never}],'actions':[{'stop':'inert fixture'}]}]
         if zone_journey:
@@ -976,14 +996,14 @@ async def main():
                     'actions':[{'action':'light.turn_on','target':{'entity_id':'light.direct_journey_light_b'}}]}
             config['automation'].append(b_recipe)
         editor_unchanged=None
-        if editor_mode is not None:config,editor_unchanged=await asyncio.to_thread(write_editor_seed,temp,config)
+        if editor_mode is not None or scene_hue:config,editor_unchanged=await asyncio.to_thread(write_editor_seed,temp,config)
         try:
             assert await async_from_config_dict(config,hass) is hass
             frontend.async_register_built_in_panel(hass,'app',frontend_url_path=SLUG,sidebar_title='Fixture PilotSuite App',
                 sidebar_icon='mdi:brain',require_admin=True,config={'addon':SLUG},update=True)
             first_owner=await hass.auth.async_create_user('isolated-direct-owner',group_ids=[GROUP_ID_ADMIN])
             assert first_owner.is_owner and first_owner.is_admin and not first_owner.system_generated
-            if role_revoke:
+            if role_revoke or hue_revoke:
                 # The actual HA owner cannot be demoted merely by changing groups.
                 # Only this disposable second, ordinary admin is the browser actor.
                 owner=await hass.auth.async_create_user('isolated-direct-admin',group_ids=[GROUP_ID_ADMIN])
@@ -1011,6 +1031,14 @@ async def main():
             assert ancestor=='habitus_zone' and tag=='direct_fixture_zone'
             area=area_registry.async_get(hass).async_create('Direct Fixture Zone',labels={tag})
             registry=entity_registry.async_get(hass)
+            if scene_hue or device_hue:
+                assert hass.config.skip_pip is True
+                if device_hue:
+                    assert 'search' in hass.config.components and not {'logbook','diagnostics'} & hass.config.components
+                if hue_revoke:
+                    hue_proof,hue_arm,hue_stop=await prepare_hue(hass,registry,area,tag,first_owner,hue_stack,revocable_actor=owner)
+                else:
+                    hue_proof,hue_arm,hue_stop=await prepare_hue(hass,registry,area,tag,owner,hue_stack,read_only=device_hue)
             def row(domain,suffix,name,extra=()):
                 result=registry.async_get_or_create(domain,'protocol_test',f'direct_fixture_{suffix}',suggested_object_id=f'direct_fixture_{suffix}')
                 registry.async_update_entity(result.entity_id,area_id=area.id,labels={tag,*extra},name=name)
@@ -1329,6 +1357,7 @@ async def main():
                 house_registry_basis={entry.entity_id:entry for entry in registry.entities.values()}
                 house_states={key:hass.states.get(key) for key in [*(v['entity'] for v in roots+controls),temperature]}
                 assert all(state is not None for state in house_states.values()) and not house_attempts
+            if scene_hue or device_hue:hue_audit=hue_arm(anchor,light,temperature)
             audit={'services':0,'registry':0}
             role_events=[];role_done=False
             if role_revoke:
@@ -1341,6 +1370,20 @@ async def main():
                 @callback
                 def role_changed(event):role_events.append(event)
                 hass.bus.async_listen(EVENT_USER_UPDATED,role_changed)
+            hue_role_events=[];hue_role_done=False
+            if hue_revoke:
+                from homeassistant.auth import EVENT_USER_UPDATED
+                from homeassistant.auth.const import GROUP_ID_READ_ONLY
+                from homeassistant.core import callback
+                @callback
+                def hue_role_changed(event):hue_role_events.append(event)
+                hass.bus.async_listen(EVENT_USER_UPDATED,hue_role_changed)
+            if hue_check:
+                from hashlib import sha256
+                def hue_state_digest():
+                    state=hass.states.get('light.direct_fixture_hue_leaf')
+                    assert state is not None and state.state=='on'
+                    return sha256(state.as_dict_json).hexdigest()
             def service_seen(_):audit['services']+=1
             def registry_seen(event):
                 audit['registry']+=1
@@ -1373,7 +1416,7 @@ async def main():
                 hass.bus.async_listen('state_changed',observe)
             reply({'port':port,'owner':owner.id,'token':token,'browser':{'username':username,'password':password},
                    **({'role_fixture':{'actor':owner.id,'initial_admin':owner.is_admin,'is_owner':owner.is_owner,'group':GROUP_ID_ADMIN}} if role_revoke else {}),
-                   'anchor':anchor,'light':light,'temperature':temperature,'area':area.id,'start':start,'end':end,'native_absent':True,**brain_receipt,**({'editor':editor} if editor_mode is not None else {}),**({'rules_current':rules_current_proof} if rules_current else {}),**({'zone_label':label_proof} if label_mode else {}),**({'zone_journey':journey_proof} if zone_journey else {}),**({'zone_journey_condition':journey_condition_proof} if zone_condition else {}),**({'zone_observation':observation_receipt} if observation_mode else {}),**({'styx_fixture':styx_receipt} if direct_styx else {}),**({'house_order':house_order_receipt} if house_overview else {}),**({'direct_afterrun':afterrun_receipt} if afterrun else {}),**({'daily_fan':fan_proof} if daily_fan else {}),**({'daily_climate':climate_proof} if daily_climate else {}),**({'daily_media':media_proof} if daily_media else {}),**({'daily_vacuum':vacuum_proof} if daily_vacuum else {}),**({'house_shared':house_receipt} if house_shared else {})})
+                   'anchor':anchor,'light':light,'temperature':temperature,'area':area.id,'start':start,'end':end,'native_absent':True,**({'scene_hue':hue_proof} if scene_hue else {}),**({'device_hue':hue_proof} if device_hue else {}),**({'hue_check_actor':{'actor':owner.id,'is_admin':owner.is_admin,'is_owner':owner.is_owner}} if hue_check else {}),**brain_receipt,**({'editor':editor} if editor_mode is not None else {}),**({'rules_current':rules_current_proof} if rules_current else {}),**({'zone_label':label_proof} if label_mode else {}),**({'zone_journey':journey_proof} if zone_journey else {}),**({'zone_journey_condition':journey_condition_proof} if zone_condition else {}),**({'zone_observation':observation_receipt} if observation_mode else {}),**({'styx_fixture':styx_receipt} if direct_styx else {}),**({'house_order':house_order_receipt} if house_overview else {}),**({'direct_afterrun':afterrun_receipt} if afterrun else {}),**({'daily_fan':fan_proof} if daily_fan else {}),**({'daily_climate':climate_proof} if daily_climate else {}),**({'daily_media':media_proof} if daily_media else {}),**({'daily_vacuum':vacuum_proof} if daily_vacuum else {}),**({'house_shared':house_receipt} if house_shared else {})})
             while line:=await asyncio.to_thread(sys.stdin.readline):
                 if role_revoke and json.loads(line)=={'operation':'role-revoke'}:
                     assert not role_done and not role_events and audit=={'services':0,'registry':0} and not changes and not invocations
@@ -1391,6 +1434,25 @@ async def main():
                     role_done=True
                     reply({'actor':owner.id,'is_admin':False,'is_owner':False,'group':GROUP_ID_READ_ONLY})
                     continue
+                if hue_revoke and json.loads(line)=={'operation':'hue-aftercheck-revoke'}:
+                    assert not hue_role_done and not hue_role_events and audit=={'services':2,'registry':0}
+                    assert Path(hass.config.config_dir)==Path(temp) and Path(temp).name.startswith('ps-direct-stock-core-')
+                    assert owner.name=='isolated-direct-admin' and not owner.is_owner and owner.is_admin and owner.is_active
+                    assert owner is await hass.auth.async_get_user(owner.id)
+                    assert [group.id for group in owner.groups]==[GROUP_ID_ADMIN]
+                    await hue_audit()
+                    state_digest=hue_state_digest()
+                    await hass.auth.async_update_user(owner,group_ids=[GROUP_ID_READ_ONLY])
+                    await hass.async_block_till_done()
+                    assert owner is await hass.auth.async_get_user(owner.id)
+                    assert owner.is_active and not owner.is_owner and not owner.is_admin
+                    assert [group.id for group in owner.groups]==[GROUP_ID_READ_ONLY]
+                    assert first_owner.is_owner and first_owner.is_admin and service.system_generated and service.is_admin
+                    assert len(hue_role_events)==1 and hue_role_events[0].data=={'user_id':owner.id}
+                    assert hue_state_digest()==state_digest and audit=={'services':2,'registry':0}
+                    hue_role_done=True
+                    reply({'actor':owner.id,'is_admin':False,'is_owner':False,'group':GROUP_ID_READ_ONLY,'state_sha256':state_digest})
+                    continue
                 if daily_fan and json.loads(line)!={'operation':'audit'}:
                     assert not changes and not invocations and audit=={'services':0,'registry':0}
                     reply(await fan_stimulus(json.loads(line)))
@@ -1405,7 +1467,24 @@ async def main():
                 assert current_light is not None
                 registry_same=(current_light.id,current_light.name,current_light.area_id,current_light.device_id,current_light.labels)==light_registry_basis
                 extra={}
-                if rules_scenes:
+                if device_hue:
+                    assert audit=={'services':0,'registry':0} and not changes and not invocations
+                    extra=await hue_audit()
+                elif scene_hue:
+                    assert audit=={'services':2,'registry':0}
+                    assert await asyncio.to_thread(editor_unchanged)
+                    extra=await hue_audit()
+                    assert len(changes)==1 and changes[0].data['entity_id']==scene
+                    if hue_check:
+                        extra['hue_aftercheck']={'state_sha256':hue_state_digest(),'peer_unchanged':True,
+                            'role_events':len(hue_role_events),'first_owner_unchanged':True}
+                        if hue_revoke:
+                            assert hue_role_done and len(hue_role_events)==1 and hue_role_events[0].data=={'user_id':owner.id}
+                            assert owner is await hass.auth.async_get_user(owner.id) and owner.is_active and not owner.is_admin and not owner.is_owner
+                            assert [g.id for g in owner.groups]==[GROUP_ID_READ_ONLY]
+                            assert first_owner.is_owner and first_owner.is_admin and service.is_admin
+                        else:assert owner is first_owner and owner.is_owner and owner.is_admin and not hue_role_events
+                elif rules_scenes:
                     assert audit=={'services':0,'registry':0}
                     assert all(a is c and b is d for (a,b),(c,d) in zip(before,listed(),strict=True))
                     extra={'rules_scenes_unchanged':True}
@@ -1461,7 +1540,7 @@ async def main():
                             assert ctx.id==live.context.id and ctx.user_id==owner.id and ctx.parent_id is None
                         extra={'light_context':live.context.id,'light_actor':live.context.user_id,'light_state':live.state}
                     else:
-                        assert not changes and not invocations and hass.states.get(light) is initial
+                        assert (scene_hue or not changes) and not invocations and hass.states.get(light) is initial
                     if daily_fan:
                         extra=await fan_audit()
                         assert audit=={'services':1,'registry':0} and not changes and not invocations
@@ -1522,6 +1601,11 @@ async def main():
                 reply({'audit':dict(audit),'registry_unchanged':registry_same,'native_absent':'pilotsuite_single_action' not in hass.config.components and not frontend.async_panel_exists(hass,'pilotsuite-zone'),
                        'light_unchanged':hass.states.get(light).state=='off','temperature_unchanged':hass.states.get(temperature).state=='18.75',**extra})
         finally:
-            await hass.async_stop()
+            try:
+                if hue_stop:await hue_stop()
+            finally:
+                try:await hass.async_stop()
+                finally:
+                    if hue_stack:hue_stack.close()
 
 if __name__=='__main__':asyncio.run(main())

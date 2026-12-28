@@ -323,3 +323,97 @@ test('B configured rule Original timeout retains every exact old predicate, fini
   const good=args();good[0].waitForFunction=async(fn,input)=>assert(fn(input));await run(...good);assert.equal(observed,null);assert.equal(local,2);
  }finally{if(prev===undefined)delete globalThis.document;else globalThis.document=prev;}
 });
+
+
+test('only eight actual Hue stage labels are emitted for exact isolated mode, width and body',()=>{
+ const expected={
+  '--scene-hue-activate':['scene-hue-config','scene-hue-start','scene-hue-return-rules'],
+  '--scene-hue-aftercheck':['scene-hue-config','scene-hue-start','scene-hue-aftercheck','scene-hue-return-rules'],
+  '--scene-hue-aftercheck-stale':['scene-hue-config','scene-hue-start','scene-hue-aftercheck','scene-hue-aftercheck-stale-return'],
+  '--scene-hue-aftercheck-malformed':['scene-hue-config','scene-hue-start','scene-hue-aftercheck','scene-hue-return-rules'],
+  '--scene-hue-aftercheck-revoked':['scene-hue-config','scene-hue-start','scene-hue-aftercheck'],
+  '--hue-original-device':['stock-main-hue-device-original','stock-main-hue-device-page','stock-main-hue-device-return']};
+ const alternatives=Object.keys(expected),stages=[...new Set(Object.values(expected).flat())];
+ assert.equal(stages.length,8);
+ const err={name:'TimeoutError',message:'raw-secret',stack:'private stack'};
+ for(const mode of alternatives)for(const width of [320,1280])for(const stage of stages){
+  const r=receipt(stage,err,'body',{hueMode:mode,hueWidth:width});
+  assert.equal(r.stage,expected[mode].includes(stage)?stage:'unknown');
+  assert.equal(r.category,'TIMEOUT');
+  assert(!Object.hasOwn(r,'hueMode')&&!Object.hasOwn(r,'hueWidth')&&!JSON.stringify(r).includes('secret')&&!JSON.stringify(r).includes('private'));
+  for(const phase of ['cleanup','outer','foreign'])assert.equal(receipt(stage,err,phase,{hueMode:mode,hueWidth:width}).stage,'unknown');
+ }
+ for(const stage of stages){
+  for(const hueMode of [null,'','--scene-hue-activate-extra','--daily-climate','__proto__', ['--hue-original-device']])
+   assert.equal(receipt(stage,err,'body',{hueMode,hueWidth:320}).stage,'unknown');
+  for(const hueWidth of [null,0,319,1281,'320',true,NaN])assert.equal(receipt(stage,err,'body',{hueMode:'--scene-hue-activate',hueWidth}).stage,'unknown');
+ }
+ for(const mode of alternatives)for(const stage of ['scene-hue-private','scene-hue-config?private','stock-main-hue-device-return/secret','stock-main-hue-device-'])
+  assert.equal(receipt(stage,err,'body',{hueMode:mode,hueWidth:320}).stage,'unknown');
+ const helper=require('./direct_fixture_failure_receipt.cjs');
+ assert.deepEqual(helper.HUE_STAGES_BY_MODE,expected);assert.deepEqual([...helper.HUE_STAGES].sort(),stages.sort());
+ assert(stages.every(stage=>helper.STAGES.has(stage)));
+ assert.equal(receipt('stock-main-selection',err,'body',{hueMode:'--hue-original-device',hueWidth:320}).stage,'stock-main-selection');
+});
+
+test('Device-return Mini failure only uses exact asset kind limit and returned-phase count, never Scene/cleanup',()=>{
+ const selected='--hue-original-device',stage='stock-main-hue-device-return',phase='device-return-mini';
+ const err={name:'Error',message:'secret raw'};
+ const make=(miniDenial,over={})=>receipt(over.stage??stage,err,over.phase??'body',{hueMode:over.mode===undefined?selected:over.mode,hueWidth:over.width===undefined?320:over.width,miniDenial});
+ const good=[];
+ for(const [kind,limit] of [['slots-module',2],['metadata',2],['module',1],['overview-vertices',1],['overview-indices',1],['overview-ranges',1]]){
+  for(let count=0;count<=limit;count++){
+   good.push({kind,reason:'retired',phase,count,limit});
+   if(count<limit)good.push({kind,reason:'scope',phase,count,limit});
+   if(count===limit)good.push({kind,reason:'count',phase,count,limit});
+   if(count>0)for(const reason of ['body-pin','body-custody'])good.push({kind,reason,phase,count,limit});
+  }
+ }
+ for(const row of good){for(const width of [320,1280])assert.deepEqual(make(row,{width}).miniDenial,row);
+  for(const mode of ['--scene-hue-activate','--scene-hue-aftercheck','--scene-hue-aftercheck-stale','--scene-hue-aftercheck-malformed','--scene-hue-aftercheck-revoked','--daily-climate',null])assert.equal(make(row,{mode}).miniDenial,null);
+  for(const bad of [{stage:'stock-main-hue-device-page'},{stage:'stock-main-hue-device-original'},{stage:'stock-main-audit'},{stage:'stock-main-current-mini'},{phase:'cleanup'},{phase:'outer'},{width:'320'},{width:321}])assert.equal(make(row,bad).miniDenial,null);
+ }
+ const row={kind:'slots-module',reason:'count',phase,count:2,limit:2};
+ for(const wrong of [{...row,kind:'other'},{...row,kind:'sensor-history-module',limit:1,count:1},{...row,kind:'private-path'}, {...row,limit:1},{...row,limit:3},
+  {...row,count:3},{...row,count:1},{...row,count:0},{...row,count:null},{...row,count:true},{...row,count:1.5},{...row,count:-1},{...row,count:1001},
+  {...row,reason:'scope'},{...row,reason:'request'},{...row,reason:'frame'},{...row,reason:'raw-secret'},{...row,reason:'body-pin',count:0},
+  {...row,kind:'module',limit:2},{...row,kind:'metadata',limit:1,count:1},{...row,url:'private'}, {...row,phase:'device-return-mini-secret'}])
+  assert.equal(make(wrong).miniDenial,null);
+ const old={kind:'slots-module',reason:'count',phase:'mini',count:1,limit:1};
+ assert.deepEqual(receipt('stock-main-current-mini',err,'body',{miniDenial:old}).miniDenial,old);
+ const temp={kind:'sensor-history-module',reason:'count',phase:'selection',count:1,limit:1};
+ assert.deepEqual(receipt('stock-main-selection',err,'body',{miniDenial:temp}).miniDenial,temp);
+});
+
+test('actual driver telemetry is read-only and counts the new returned Mini phase independently',()=>{
+ const fs=require('node:fs'),source=fs.readFileSync(path.join(__dirname,'test_app_direct_stock_cockpit_browser.cjs'),'utf8');
+ const start=source.indexOf('const noteMiniDenial='),end=source.indexOf('const noteTemperatureHistoryDenial=',start);
+ const limitsStart=source.indexOf('function currentMiniAssetLimit('),limitsEnd=source.indexOf('function currentMiniOffer(',limitsStart);
+ assert(start>=0&&end>start&&limitsStart>=0&&limitsEnd>limitsStart);
+ const slots='assets/app-panel/brain-anatomy-slots-v1.js',modulePath='assets/stock-brain.js',meta='assets/app-panel/brain-anatomy-segments-v1.json',
+  geom='assets/app-panel/brain-volume-r48-v1-overview.vertices.bin',phase='device-return-mini',mode='--hue-original-device',stage='stock-main-hue-device-return';
+ const mods=new Map([[slots,{}],[modulePath,{}]]),geometry=new Map([[geom,{}]]);
+ const classify=new Function('failureTelemetry','hueFailureMode','stage','width','currentMiniModules','currentMiniMeta','currentMiniGeometry','currentMiniSlots','currentMiniCounts','reason','path','phase','prior',
+  source.slice(limitsStart,limitsEnd)+'\nlet miniDenial=prior;'+source.slice(start,end)+';noteMiniDenial(reason,path,phase);return miniDenial;');
+ const actual=(p,n,over={})=>classify(over.enabled??true,over.mode===undefined?mode:over.mode,over.stage??stage,over.width===undefined?320:over.width,mods,meta,geometry,slots,
+  new Map([['mini|'+p,over.old??0],[phase+'|'+p,n]]),over.reason??'scope',p,over.phase??phase,over.prior??null);
+ assert.deepEqual(actual(slots,2,{old:0}),{kind:'slots-module',reason:'count',phase,count:2,limit:2});
+ assert.deepEqual(actual(slots,1,{old:2}),{kind:'slots-module',reason:'scope',phase,count:1,limit:2});
+ assert.deepEqual(actual(meta,2),{kind:'metadata',reason:'count',phase,count:2,limit:2});
+ assert.deepEqual(actual(modulePath,1),{kind:'module',reason:'count',phase,count:1,limit:1});
+ assert.deepEqual(actual(geom,0),{kind:'overview-vertices',reason:'scope',phase,count:0,limit:1});
+ const prior={kind:'slots-module',reason:'retired',phase:'mini',count:1,limit:2};
+ assert.deepEqual(actual(slots,2,{prior}),prior);
+ for(const over of [{enabled:false},{mode:'--scene-hue-activate'},{mode:null},{stage:'stock-main-hue-device-page'},{stage:'stock-main-audit'},{width:'320'},{width:321}])assert.equal(actual(slots,2,over),null);
+ for(const count of [3,-1,1.5,NaN,'2',true])assert.equal(actual(slots,count),null);
+ assert.equal(actual(modulePath,2),null);assert.equal(actual('assets/private',0),null);
+ assert.deepEqual(actual(slots,2,{phase:'mini',old:1,mode:null,stage:'ordinary'}),{kind:'slots-module',reason:'scope',phase:'mini',count:1,limit:2});
+ // The real existing gate still determines route authority; telemetry receives
+ // only a branch-derived constant and bounded mode/width, never packet/URL data.
+ const modeLine=source.match(/^const hueFailureMode=.*;$/m);assert(modeLine);
+ const get=new Function('hueDevice','hueScene','hueCheckMode',modeLine[0]+';return hueFailureMode');
+ assert.equal(get(true,false,null),mode);assert.equal(get(false,true,null),'--scene-hue-activate');
+ assert.equal(get(false,true,'--scene-hue-aftercheck-stale'),'--scene-hue-aftercheck-stale');assert.equal(get(false,false,null),null);
+ assert(source.includes('receipt(stage,error,phase,{...failureContext(),hueMode:hueFailureMode,hueWidth:width})'));
+ assert(source.includes("const offer=phase===deviceReturnMini?deviceMiniOffer(path,currentMiniCounts):currentMiniOffer(path,phase,currentMiniCounts)"));
+});
