@@ -58,7 +58,7 @@ test('M5 trace timeout uses only finite observed stage/body classifications and 
   ['historical-only',{dom:{...dom,historical:true}}],['unconfirmed',{dom:{...dom,unconfirmed:true}}],['pending',{dom:{...dom,pending:true}}],['other',{}]];
  const newCases=[['probe-input',{wires:4,probe:'sampled'}],['probe-setup',{dom:null,probe:'setup'}],['probe-evaluation',{dom:null,probe:'evaluation'}],
   ['probe-timeout',{dom:null,probe:'timeout'}],['probe-shape',{dom:null,probe:'sampled'}],['probe-capture',{dom:null,probe:'capture'}],['probe-classifier',{dom:null,probe:'classifier'}]];
- cases.push(...newCases);assert.equal(M5_TRACE_SUBSTEPS.size,cases.length+require('./direct_fixture_failure_receipt.cjs').M5_OBSERVER_SUBSTEPS.size);
+ cases.push(...newCases);assert.equal(M5_TRACE_SUBSTEPS.size,cases.length+require('./direct_fixture_failure_receipt.cjs').M5_OBSERVER_SUBSTEPS.size+require('./direct_fixture_failure_receipt.cjs').M5_PENDING_PHASE_SUBSTEPS.size);
  for(const [name,change] of cases){const substep=m5TraceSubstep({...baseline,...change});assert.equal(substep,'m5-trace-'+name);
   const failed=receipt('m5-trace',{name:'TimeoutError'},'body',{substep});assert.equal(failed.substep,substep);assert.equal(failed.category,'TIMEOUT');
   assert.equal(receipt('stock-main-selection',{name:'TimeoutError'},'body',{substep}).substep,null);
@@ -118,7 +118,7 @@ test('exact M5 observer emits bounded finite at-read changes without delayed RPC
  // and removed in finally on both success and failure.
  assert(source.includes("try{await note.waitFor({timeout:5000});}"));
  assert(!source.includes('captureTraceSample')&&!source.includes('bounded(gesture.evaluate(g=>g.traceSnapshot()),500)'));
- const add=source.indexOf("p.on('console',traceConsole)"),click=source.indexOf("await deliberate(pick,'m5-trace',traceTicket)"),wait=source.indexOf("try{await note.waitFor({timeout:5000});}",click),off=source.indexOf("}finally{if(traceLedger)p.off('console',traceConsole);}",wait);
+ const add=source.indexOf("p.on('console',traceConsole)"),click=source.indexOf("await deliberate(pick,'m5-trace',traceTicket)"),wait=source.indexOf("try{await note.waitFor({timeout:5000});}",click),off=source.indexOf("}finally{if(traceLedger)p.off('console',traceConsole);m5TraceProbe=null;}",wait);
  assert(add>=0&&click>add&&wait>click&&off>wait);
  assert(source.includes("assert.equal(m5.done,3);await release();")&&source.includes("await view('current')"));
 });
@@ -158,10 +158,11 @@ test('M5 event receipt is finite, correlated, ordered, capped and never override
 test('M5 console listener only consumes the exact current page/frame phase, no foreign message or extra read',()=>{
  const fs=require('node:fs'),source=fs.readFileSync(path.join(__dirname,'test_app_direct_stock_cockpit_browser.cjs'),'utf8');
  const a=source.indexOf('     const traceConsole=message=>{'),b=source.indexOf("     if(traceLedger)p.on('console',traceConsole);",a);assert(a>=0&&b>a);
- const fn=new Function('traceLedger','closing','stage','appFrame','traceFrame','p',source.slice(a,b)+'return traceConsole;');
+ const fn=new Function('traceLedger','closing','stage','appFrame','traceFrame','p','phaseLedger',source.slice(a,b)+'return traceConsole;');
  const page={},frame={},foreign={},receipts=[],ledger={accept(v){receipts.push(v);}};
  const message=(p=page,type='log')=>({page:()=>p,type:()=>type,text:()=>{assert.equal(p,page);assert.equal(type,'log');return 'finite synthetic';}});
- fn(ledger,false,'m5-trace',frame,frame,page)(message());assert.deepEqual(receipts,['finite synthetic']);
+ const phaseReceipts=[],phaseLedger={accept(v){phaseReceipts.push(v);}};
+ fn(ledger,false,'m5-trace',frame,frame,page,phaseLedger)(message());assert.deepEqual(receipts,['finite synthetic']);assert.deepEqual(phaseReceipts,['finite synthetic']);
  for(const args of [[ledger,true,'m5-trace',frame,frame,page],[ledger,false,'m5-current',frame,frame,page],[ledger,false,'m5-trace',foreign,frame,page],[null,false,'m5-trace',frame,frame,page]])fn(...args)(message());
  fn(ledger,false,'m5-trace',frame,frame,page)(message(foreign));
  fn(ledger,false,'m5-trace',frame,frame,page)(message(page,'error'));
@@ -258,6 +259,43 @@ test('actual frame-other can be separated into closed stock bootstrap/translatio
  // Reading the unknown packet cannot accidentally stringify, evaluate or grant it.
  const access=Object.create(null,{id:{value:5},entity_id:{get(){throw Error('must not evaluate')}}});assert.equal(call(unknown,access),'other-entity-shape');
  assert.equal(call('config/entity_registry/get',{id:5,entity_id:selected},{exactRegistry:true,priorOriginal:true}),'registry-repeat');
+});
+
+
+test('Afterrun compares only finite pre-click and actual at-failure progress in the exact comparison body',()=>{
+ const {afterrunFailureSubstep,AFTERRUN_PRECLICK_SUBSTEPS,AFTERRUN_SUBSTEPS,receipt}=require('./direct_fixture_failure_receipt.cjs');
+ const progress={denied:false,owner:true,wires:2,replies:2};
+ assert.equal(AFTERRUN_PRECLICK_SUBSTEPS.size,7);assert.equal(AFTERRUN_SUBSTEPS.size,17);
+ for(const label of AFTERRUN_PRECLICK_SUBSTEPS){
+  assert.equal(afterrunFailureSubstep(label,progress),label);
+  assert.equal(afterrunFailureSubstep(label,{...progress,wires:3}),'afterrun-action-wire-observed');
+  assert.equal(afterrunFailureSubstep(label,{...progress,wires:3,replies:3}),'afterrun-action-reply-observed');
+ }
+ for(const [want,switches] of [['denied',{denied:true}],['owner-unconfirmed',{owner:false}],['wire-not-observed',{}],
+  ['reply-not-observed',{wires:3}],['reply-observed',{wires:3,replies:3}]])assert.equal(afterrunFailureSubstep('afterrun-report-await',{...progress,...switches}),'afterrun-report-'+want);
+ for(const label of AFTERRUN_SUBSTEPS){const raw={name:'Error',message:'private-raw'};
+  assert.equal(receipt('afterrun-compare',raw,'body',{substep:label}).substep,label);
+  for(const [stage,phase] of [['afterrun-configured','body'],['afterrun-compare','cleanup'],['afterrun-compare','outer'],['m5-trace','body']])
+   assert.equal(receipt(stage,raw,phase,{substep:label}).substep,null);
+  assert(!JSON.stringify(receipt('afterrun-compare',raw,'body',{substep:label})).includes('private-raw'));
+ }
+ assert.equal(afterrunFailureSubstep('private-raw',progress),null);
+ assert.equal(afterrunFailureSubstep('afterrun-report-await',{...progress,replies:3}),'afterrun-report-await');
+ assert.equal(afterrunFailureSubstep('afterrun-report-await',{...progress,denied:'private-raw'}),'afterrun-report-await');
+});
+
+test('Afterrun diagnostic uses same held real click and strict proof, first body emission before cleanup',()=>{
+ const fs=require('node:fs'),source=fs.readFileSync(path.join(__dirname,'test_app_direct_stock_cockpit_browser.cjs'),'utf8');
+ const start=source.indexOf('   if(afterrunMode){\n    const fixture=afterrunFixture,k=fixture.identity;'),end=source.indexOf('   if(rulesScenes){',start);
+ assert(start>=0&&end>start);const body=source.slice(start,end);
+ assert(body.includes('await bounded(gesture.evaluate(g=>g.beforeCompare()),750)'));
+ assert(body.includes('await operate(target);')&&body.includes('assert(await clicked());'));
+ assert(body.includes('await fixture.withPreservedFailure(async()=>{'));
+ assert(body.includes("await report.waitFor({state:'visible'})")&&body.includes('afterrunReader.done===3&&afterrunReader.wires.size===3&&await afterrunClick()'));
+ assert(body.includes("finally{emitFailure(stage,error,'body');}")&&body.includes("error=>emitFailure(stage,error,'cleanup')"));
+ assert(body.includes('await owner.evaluate(v=>v.stop())'));
+ assert(!body.includes('force:true')&&!body.includes('dispatchEvent('));
+ assert(source.includes('if(!failureTelemetry||afterrunMode&&emittedAfterrunPhases.has(phase))return;'));
 });
 
 
@@ -416,4 +454,185 @@ test('actual driver telemetry is read-only and counts the new returned Mini phas
  assert.equal(get(false,true,'--scene-hue-aftercheck-stale'),'--scene-hue-aftercheck-stale');assert.equal(get(false,false,null),null);
  assert(source.includes('receipt(stage,error,phase,{...failureContext(),hueMode:hueFailureMode,hueWidth:width})'));
  assert(source.includes("const offer=phase===deviceReturnMini?deviceMiniOffer(path,currentMiniCounts):currentMiniOffer(path,phase,currentMiniCounts)"));
+});
+
+
+test('Label Original timeout has closed transport and exact current picker terms; never accepts a failed wait',async()=>{
+ const fs=require('node:fs'),source=fs.readFileSync(path.join(__dirname,'test_app_direct_stock_cockpit_browser.cjs'),'utf8'),
+  helper=require('./direct_fixture_failure_receipt.cjs'),{labelSettingsSubstep:classify,LABEL_SETTINGS_SUBSTEPS:labels,LABEL_SETTINGS_TERMS:terms}=helper;
+ assert.equal(terms.length,8);
+ const all=Object.fromEntries(terms.map(k=>[k,true])),clear={first:null,contextDenial:null,proof:true,list:'delivered',watch:'delivered',snapshot:all};
+ assert.equal(classify(clear),'label-settings-settled-after-timeout');
+ for(const k of terms)assert.equal(classify({...clear,snapshot:{...all,[k]:false}}),'label-settings-'+k);
+ for(const kind of ['list','watch']){
+  for(const state of ['missing','captured','forwarded','acknowledged'])assert.equal(classify({...clear,[kind]:state}),'label-settings-'+kind+'-'+state);
+  for(const first of ['frame','owner','result'])assert.equal(classify({...clear,first,contextDenial:kind+'-'+first}),'label-settings-'+kind+'-denied-'+first);
+ }
+ for(const first of ['frame','owner','result','socket','private'])assert.equal(classify({...clear,first}),'label-settings-denied-'+(first==='private'?'other':first));
+ assert.equal(classify({...clear,proof:false}),'label-settings-proof');assert.equal(classify({...clear,snapshot:null}),'label-settings-probe-unavailable');
+ const access=Object.create(null,Object.fromEntries(terms.map(k=>[k,k==='owner'?{enumerable:true,get(){throw Error('must not evaluate')}}:{enumerable:true,value:true}])));
+ for(const patch of [{list:'private'},{watch:null},{proof:1},{contextDenial:'list-owner',first:'frame'},{contextDenial:'private'},
+  {snapshot:{...all,extra:'private'}},{snapshot:{...all,'chip-visible':'true'}},{snapshot:access}])assert.equal(classify({...clear,...patch}),'label-settings-probe-shape');
+ for(const substep of labels){
+  const err={name:'TimeoutError',message:'private-secret'},r=receipt('stock-main-zone-label-settings',err,'body',{substep});
+  assert.equal(r.substep,substep);assert.equal(r.category,'TIMEOUT');assert(!JSON.stringify(r).includes('secret'));
+  assert.equal(receipt('stock-main-zone-label-settings',err,'cleanup',{substep}).substep,null);
+  assert.equal(receipt('stock-main-zone-label-save',err,'body',{substep}).substep,null);
+  assert.equal(receipt('stock-main-zone-label-settings',{name:'Error'},'body',{substep}).substep,null);
+ }
+ // Actual timeout block retains the old exact locator and wait, and continues
+ // to throw the same error even when every post-timeout term has settled.
+ const marker=source.indexOf("const chip=picker.locator('ha-input-chip#label-'+zoneLabelKeep);"),
+  a=source.indexOf('     try{await chip.waitFor();}catch(error){',marker),
+  b=source.indexOf('     assert.equal(await chip.count(),1);',a);
+ assert(marker>=0&&a>marker&&b>a);
+ const block=source.slice(a,b);
+ assert(block.includes('throw error;'));assert(!/waitFor\(\{/.test(block));
+ const snapshotStart=block.indexOf('owner.evaluate(')+'owner.evaluate('.length,
+  snapshotEnd=block.indexOf(',{actor:data.owner,slug,entity:labelProof.entity,registry:labelProof.registry,anchor:data.anchor}',snapshotStart);
+ assert(snapshotStart>0&&snapshotEnd>snapshotStart);
+ const callback=block.slice(snapshotStart,snapshotEnd);
+ function dom({value=['direct_fixture_keep'],labels=[{label_id:'direct_fixture_keep',name:'Direct Fixture Keep'},{label_id:'direct_fixture_zone'},{label_id:'habitus_zone'}],visible=true,foreign=false,duplicate=false,retired=false,badIdentity=false}={}){
+  const target={label_id:'direct_fixture_keep',name:'Direct Fixture Keep'};
+  const doc={defaultView:{getComputedStyle:()=>({display:'inline-flex',visibility:visible?'visible':'hidden'})}},scope=(selector,items)=>({querySelectorAll:s=>s===selector?items:[]});
+  const chip={isConnected:true,ownerDocument:doc,item:badIdentity?{...target,label_id:'foreign'}:target,label:target.name,selected:true,getBoundingClientRect:()=>({width:visible?100:0,height:24})};
+  const chips=scope('ha-input-chip#label-direct_fixture_keep',duplicate?[chip,{}]:[chip]);chip.parentElement=chips;
+  const labelPicker=scope('ha-chip-set',[chips]);chips.parentElement=labelPicker;
+  const picker={value,_labels:labels,isConnected:true,ownerDocument:doc,shadowRoot:scope('ha-label-picker',[labelPicker])};
+  const form={shadowRoot:scope('ha-labels-picker',[picker])},root={shadowRoot:scope('entity-registry-settings-editor',[form])},
+   settings={shadowRoot:scope('entity-registry-settings',[root])};
+  const modal={_currView:'settings',_entityId:'selected',_entry:{entity_id:'selected',id:foreign?'other':'reg'},shadowRoot:{querySelectorAll:s=>s==='ha-adaptive-dialog[open]'?[{}]:s==='ha-more-info-settings'?[settings]:[]}};
+  const socket={readyState:1},conn={socket,connected:true},frame={isConnected:!retired,ownerDocument:doc,contentWindow:{location:{hash:'#ps-native-editor'},history:{state:{psNativeEditor:{anchor:'zone'}}}}},
+   panel={localName:'ha-panel-app',panel:{url_path:'slug'},shadowRoot:{querySelector:s=>s==='iframe'?frame:null}};
+  frame.getRootNode=()=>({host:panel});
+  const h={isConnected:true,shadowRoot:scope('ha-more-info-dialog',[modal]),hass:{panels:{slug:{component_name:'app',url_path:'slug',config:{addon:'slug'},require_admin:true}},user:{id:'actor',is_admin:true},connection:conn,states:{selected:{state:'off'}}}};
+  doc.querySelector=s=>s==='home-assistant'?h:null;
+  const cb=new Function('document','location','return '+callback)(doc,{pathname:'/slug'});
+  return cb({doc,host:h,frame,panel,conn,socket,requests:[true]},{actor:'actor',slug:'slug',entity:'selected',registry:'reg',anchor:'zone'});
+ }
+ assert.deepEqual(dom(),all);
+ for(const [fixture,k] of [[{value:[]},'value-keep'],[{labels:[]},'context-labels'],[{duplicate:true},'chip-attached'],
+  [{badIdentity:true},'chip-identity'],[{visible:false},'chip-visible'],[{foreign:true},'modal'],[{retired:true},'owner']])
+  assert.equal(classify({...clear,snapshot:dom(fixture)}),'label-settings-'+k);
+ const run=new Function('chip','failureTelemetry','labelChipDiagnostic','denied','proofReady','labelContextStatus','labelContextDenial','owner','data','slug','labelProof','bounded','require','report',
+  'let brainSubstep=null;return (async()=>{try{'+block+'}finally{report(brainSubstep);}})();');
+ const failed=Object.assign(Error('private'),{name:'TimeoutError'});
+ for(const cfg of [{enabled:true,want:'label-settings-settled-after-timeout',reads:1},{enabled:false,want:null,reads:0},{enabled:true,first:'frame',want:'label-settings-denied-frame',reads:0},{enabled:true,list:'captured',want:'label-settings-list-captured',reads:0}]){
+  let reads=0,reported,waits=0;
+  await assert.rejects(run({waitFor(){waits++;return Promise.reject(failed);}},true,()=>cfg.enabled,cfg.first?[cfg.first]:[],()=>true,k=>k==='list'?cfg.list??'delivered':'delivered',null,
+   {evaluate(){reads++;return Promise.resolve(dom());}},{owner:'actor',anchor:'zone'},'slug',{entity:'selected',registry:'reg'},(p,ms)=>{assert.equal(ms,1000);return p;},()=>helper,v=>reported=v),err=>err===failed);
+  assert.equal(waits,1);assert.equal(reads,cfg.reads);assert.equal(reported,cfg.want);
+ }
+ // The existing operation lifecycle stays the authority, never the observer.
+ const hookStart=source.indexOf('  const labelChipDiagnostic=()=>'),hookEnd=source.indexOf('  const labelProof=data.zone_label;',hookStart);
+ assert(hookStart>=0&&hookEnd>hookStart);
+ const evaluateHooks=new Function('failureTelemetry','width','stage','labelPhase','zoneLabelMode','process','labelOps','labelResults','labelZoneSame','denied',
+  source.slice(hookStart,hookEnd).replace('zoneLabelSame(process.argv','labelZoneSame(process.argv')+'return {labelChipDiagnostic,labelContextStatus,noteLabelContextDenial,labelContextForwarded,labelContextDelivered,denial:()=>labelContextDenial};');
+ for(const [width,mode,argv,want] of [[1280,'--zone-label-original',['--main-app','--zone-label-original','--current-mini-stock'],true],
+  [1280,'--zone-label-save',['--main-app','--zone-label-save','--current-mini-stock'],false],[320,'--zone-label-original',['--main-app','--zone-label-original','--current-mini-stock'],false],
+  [1280,'--zone-label-original',['--main-app','--zone-label-original','--current-mini-stock','--foreign'],false]]){
+  const ops=new Map(),acks=new Set(),h=evaluateHooks(true,width,'stock-main-zone-label-settings','settings',mode,{argv:['node','fixture',...argv]},ops,acks,require('node:util').isDeepStrictEqual,[]);
+  assert.equal(h.labelChipDiagnostic(),want);
+  assert.equal(h.labelContextStatus('list'),'missing');ops.set(3,'context-list');assert.equal(h.labelContextStatus('list'),'captured');
+  h.labelContextForwarded.add(3);assert.equal(h.labelContextStatus('list'),'forwarded');acks.add(3);assert.equal(h.labelContextStatus('list'),'acknowledged');
+  h.labelContextDelivered.add(3);assert.equal(h.labelContextStatus('list'),'delivered');acks.delete(3);assert.equal(h.labelContextStatus('list'),null);acks.add(3);h.noteLabelContextDenial('list','private');assert.equal(h.denial(),null);h.noteLabelContextDenial('list','frame');h.noteLabelContextDenial('watch','result');assert.equal(h.denial(),want?'list-frame':null);
+  ops.set(4,'context-list');assert.equal(h.labelContextStatus('list'),null);
+ }
+});
+
+
+test('M5 passive stock result and resource witnesses are exact one-shot local observations, never a command or import',()=>{
+ const fs=require('node:fs'),source=fs.readFileSync(path.join(__dirname,'test_app_direct_stock_cockpit_browser.cjs'),'utf8');
+ const first='gesture=await target.evaluateHandle(',a=source.indexOf(first,source.indexOf('async function deliberate(target,phase,ticket=null)'))+first.length,b=source.indexOf(',{anchor:data.anchor,rule:ids.rule,trace:',a);
+ assert(a>=first.length&&b>a);
+ const ticket='a'.repeat(32),prefix='PSQA_M5_PHASE_V1:'+ticket+':',slug='fixture',url='https://fixture.invalid/fixture/assets/stock-brain-trace-projection.js';
+ function fixture({telemetry=true,clientDiagnostics=true}={}){
+  const events=[],doc={},location={hash:'#ps-native-brain',href:'https://fixture.invalid/fixture/#ps-native-brain'},history={state:{psNativeSensor:{anchor:'fixture'}}};let text='Regelspur wird gelesen …',clickListener,mutation,resource;
+  const region={hidden:false,getAttribute:()=> 'Direkt gelesene Regelspur',querySelector(q){return q==='h3'?{textContent:'Direct Effect'}:{textContent:text};},querySelectorAll:()=>[]};
+  const slot={closest:()=>region},el={ownerDocument:doc,isConnected:true,parentElement:slot,disabled:false,closest:()=>region,getClientRects:()=>[{}],addEventListener(k,fn){assert.equal(k,'click');clickListener=fn;},removeEventListener(k,fn){assert.equal(fn,clickListener);clickListener=null;}};
+  class Observer{constructor(fn){this.fn=fn;mutation=this;}observe(root,opts){assert.equal(root,region);assert(opts.attributeFilter.includes('hidden'));}takeRecords(){return [];}disconnect(){this.closed=true;}}
+  class ResourceObserver{constructor(fn){this.fn=fn;resource=this;}observe(opts){assert.deepEqual(opts,{type:'resource',buffered:false});}disconnect(){this.closed=true;}fire(entries){this.fn({getEntries:()=>entries});}}
+  class Socket{
+   constructor(){this.readyState=1;this.listeners=new Map();}
+   addEventListener(type,fn){assert(!this.listeners.has(type));this.listeners.set(type,fn);}
+   removeEventListener(type,fn){assert.equal(this.listeners.get(type),fn);this.listeners.delete(type);}
+   fire(raw,options={}){this.listeners.get('message')?.({isTrusted:true,currentTarget:this,data:raw,...options});}
+  }
+  const socket=new Socket(),entry={resolve(){throw Error('must never resolve stock command');},reject(){throw Error('must never reject stock command');}},commands=new Map([[7,entry]]),
+   conn={socket,commands,connected:true},host={isConnected:true,hass:{connection:conn,user:{id:'fixture-owner',is_admin:true},panels:{[slug]:{component_name:'app',url_path:slug,config:{addon:slug},require_admin:true}}}},
+   parentDoc={querySelector(q){assert.equal(q,'home-assistant');return host;}},parent={Map,document:parentDoc,location:{pathname:'/'+slug}},
+   panel={localName:'ha-panel-app',isConnected:true,panel:{url_path:slug}},appWindow={parent},frame={isConnected:true,ownerDocument:parentDoc,contentWindow:appWindow,getRootNode:()=>({host:panel})};
+  panel.shadowRoot={querySelector(q){assert.equal(q,'iframe');return frame;}};appWindow.frameElement=frame;
+  const gesture=new Function('document','location','history','MutationObserver','PerformanceObserver','performance','window','URL','console','return '+source.slice(a,b))(
+   doc,location,history,Observer,ResourceObserver,{now:()=>100},appWindow,URL,{log(v){events.push(v);}});
+  const g=gesture(el,{anchor:'fixture',rule:'fixture-rule',trace:true,telemetry,ticket,clientDiagnostics,actor:'fixture-owner',slug});
+  const click=(trusted=true)=>clickListener({isTrusted:trusted,currentTarget:el,composedPath:()=>[el]});
+  const change=(disabled=true,status=text)=>{el.disabled=disabled;text=status;mutation?.fn([{addedNodes:[],removedNodes:[]}]);};
+  const row=(id=7)=>JSON.stringify({type:'result',id,success:true,result:{opaque:'private-synthetic-payload'}});
+  const perf=(name=url,startTime=102,responseEnd=110)=>resource?.fire([{entryType:'resource',name,startTime,responseEnd}]);
+  return {g,el,events,socket,entry,commands,conn,host,frame,panel,location,click,change,row,perf,get resource(){return resource;},get mutation(){return mutation;},get clickListener(){return clickListener;},
+   get phases(){return events.filter(x=>x.startsWith(prefix)).map(x=>x.slice(prefix.length));}};
+ }
+ const h=fixture();assert.equal(typeof h.g.attachClientTrace,'function');assert(h.resource);
+ h.g.attachClientTrace({id:7,ticket});h.perf();assert.equal(h.socket.listeners.size,0);assert.deepEqual(h.phases,[]);
+ h.click();h.g.attachClientTrace({id:0,ticket});h.g.attachClientTrace({id:7,ticket:'b'.repeat(32)});h.g.attachClientTrace({id:7,ticket,extra:true});assert.equal(h.socket.listeners.size,0);
+ h.g.attachClientTrace({id:7,ticket});h.g.attachClientTrace({id:7,ticket});assert.equal(h.socket.listeners.size,2);assert.equal(h.commands.get(7),h.entry);assert.deepEqual(h.phases,['client-armed']);
+ h.socket.fire(h.row(8));h.socket.fire(h.row(),{isTrusted:false});h.socket.fire(h.row(),{currentTarget:{}});h.socket.fire(h.row()+' '.repeat(256001));h.socket.fire(h.row().slice(0,-2));h.socket.fire('['+Array(17).fill(h.row(8)).join(',')+']');
+ assert.equal(h.socket.listeners.size,2);assert.deepEqual(h.phases,['client-armed']);assert.equal(h.commands.get(7),h.entry);
+ h.perf('https://fixture.invalid/foreign.js');h.perf(url,90);h.perf(url,102,100);assert.deepEqual(h.phases,['client-armed']);
+ h.perf();h.perf();assert(h.resource.closed);assert.deepEqual(h.phases,['client-armed','resource-observed']);
+ // Synthetic test simulates the previously registered stock listener. The
+ // observed fixture listener must not call resolve/reject or mutate its Map.
+ h.commands.delete(7);h.socket.fire(h.row());h.socket.fire(h.row());assert.equal(h.socket.listeners.size,0);
+ assert.deepEqual(h.phases,['client-armed','resource-observed','client-consumed']);
+ h.change(true);h.change(true);h.change(false);assert.deepEqual(h.phases,['client-armed','resource-observed','client-consumed','button-disabled','button-enabled']);
+ h.g.stop();assert(h.mutation.closed&&h.resource.closed&&h.clickListener===null);h.perf();h.change(true);h.socket.fire(h.row());
+ assert.equal(h.phases.length,5);assert(!h.events.some(v=>v.includes('private-synthetic')||v.includes('fixture.invalid')||v.includes('fixture-owner')));
+ for(const mutate of [x=>{x.host.hass.user={id:'foreign',is_admin:true};},x=>{x.host.hass.user.is_admin=false;},x=>{x.conn.commands=new Map(x.commands);},x=>{x.conn.socket=new x.socket.constructor();},x=>{x.frame.isConnected=false;},x=>{x.panel.panel.url_path='foreign';},x=>{x.location.hash='#other';}]){
+  const x=fixture();x.click();x.g.attachClientTrace({id:7,ticket});mutate(x);x.socket.fire(x.row());assert.deepEqual(x.phases,['client-armed','client-retired']);assert.equal(x.socket.listeners.size,0);assert.equal(x.commands.get(7),x.entry);x.g.stop();
+ }
+ const present=fixture();present.click();present.g.attachClientTrace({id:7,ticket});present.socket.fire(present.row());assert.deepEqual(present.phases,['client-armed','client-present']);assert.equal(present.commands.get(7),present.entry);present.g.stop();
+ for(const bad of [x=>'['+x.row()+','+x.row()+']',x=>JSON.stringify({type:'result',id:7,success:false,result:null}),x=>JSON.stringify({type:'result',id:7,success:true,result:null,extra:true})]){
+  const x=fixture();x.click();x.g.attachClientTrace({id:7,ticket});x.socket.fire(bad(x));assert.deepEqual(x.phases,['client-armed','client-unavailable']);assert.equal(x.socket.listeners.size,0);x.g.stop();
+ }
+ for(const mutate of [x=>{x.host.hass.user.id='foreign';},x=>{x.conn.commands=new Map(x.commands);},x=>{x.conn.socket=new x.socket.constructor();}]){const x=fixture();x.click();mutate(x);x.g.attachClientTrace({id:7,ticket});assert.equal(x.socket.listeners.size,0);assert.deepEqual(x.phases,[]);x.g.stop();}
+ const malformed=fixture();malformed.click();malformed.commands.set(7,Object.create(null,{resolve:{get(){throw Error('must not evaluate command getter');}},reject:{value:()=>{}}}));malformed.g.attachClientTrace({id:7,ticket});assert.equal(malformed.socket.listeners.size,0);assert.deepEqual(malformed.phases,['client-unavailable']);malformed.g.stop();
+ const missing=fixture();missing.click();missing.g.attachClientTrace({id:8,ticket});assert.deepEqual(missing.phases,['client-unavailable']);assert.equal(missing.socket.listeners.size,0);missing.g.stop();
+ for(const state of [2,3]){
+  const closed=fixture();closed.click();closed.g.attachClientTrace({id:7,ticket});const onClose=closed.socket.listeners.get('close');
+  onClose();onClose({isTrusted:true,currentTarget:closed.socket}); // OPEN
+  closed.socket.readyState=state;onClose({isTrusted:false,currentTarget:closed.socket});onClose({isTrusted:true,currentTarget:{}});
+  assert.equal(closed.socket.listeners.size,2);assert.deepEqual(closed.phases,['client-armed']);
+  onClose({isTrusted:true,currentTarget:closed.socket});onClose({isTrusted:true,currentTarget:closed.socket});
+  assert.equal(closed.socket.listeners.size,0);assert.deepEqual(closed.phases,['client-armed','client-retired']);closed.g.stop();
+ }
+ const retired=fixture();retired.click();retired.g.attachClientTrace({id:7,ticket});retired.g.stop();assert.equal(retired.socket.listeners.size,0);retired.socket.fire(retired.row());assert.deepEqual(retired.phases,['client-armed']);assert(retired.resource.closed&&retired.mutation.closed);
+ const twice=fixture();twice.click();twice.click();twice.g.attachClientTrace({id:7,ticket});assert.equal(twice.socket.listeners.size,0);twice.g.stop();
+ const untrusted=fixture();untrusted.click(false);untrusted.g.attachClientTrace({id:7,ticket});assert.equal(untrusted.socket.listeners.size,0);assert.deepEqual(untrusted.phases,[]);untrusted.g.stop();
+ for(const options of [{telemetry:false},{clientDiagnostics:false}]){const x=fixture(options);x.click();x.g.attachClientTrace({id:7,ticket});assert.equal(x.socket.listeners.size,0);assert(!x.resource);assert.deepEqual(x.phases,[]);x.g.stop();}
+ // The optional probe rides only the already existing exact selected trace/get
+ // gesture check; no extra evaluate/read, no changed positive note wait.
+ assert(source.includes("stage==='m5-trace'&&r.type==='trace/get'&&m5.wires.get(r.id)===2&&m5TraceProbe?.frame===appFrame"));
+ assert(source.includes("try{await note.waitFor({timeout:5000});}"));assert(source.includes('assert.equal(m5.done,3);await release();'));
+});
+
+test('M5 correlated browser phase refines pending only after all existing transport/module guards, with finite failure-only labels',()=>{
+ const {m5BrowserPhaseLedger,m5TraceObserverSubstep,M5_PENDING_PHASE_SUBSTEPS,receipt}=require('./direct_fixture_failure_receipt.cjs');
+ const ticket='a'.repeat(32),tag=(event,witness=ticket)=>'PSQA_M5_PHASE_V1:'+witness+':'+event;
+ const base={denied:false,ownerProof:true,wires:3,replies:3,moduleRequested:true,moduleTerminal:true,observation:'m5-trace-observer-pending'};
+ assert.equal(m5TraceObserverSubstep({...base,browserPhase:{client:'consumed',resource:'observed',button:'disabled',invalid:false}}),'m5-trace-browser-consumed-resource-observed');
+ const ledger=(events=[])=>{const h=m5BrowserPhaseLedger(ticket);for(const e of events)assert(h.accept(tag(e)));return h;};
+ assert.throws(()=>m5BrowserPhaseLedger('private-token'));
+ const cases=[[[],'client-unobserved'],[['client-armed'],'client-unobserved'],[['client-unavailable'],'client-unobserved'],[['client-armed','client-retired'],'client-retired'],[['client-armed','client-present'],'command-present-at-read'],[['client-armed','client-consumed'],'consumed-resource-unobserved'],[['resource-observed','client-armed','client-consumed'],'consumed-resource-observed'],[['client-armed','client-consumed','resource-observed','button-disabled','button-enabled'],'pending-button-enabled']];
+ for(const [events,label] of cases){
+  const h=ledger(events),browserPhase=h.outcome(),substep='m5-trace-browser-'+label;assert.equal(m5TraceObserverSubstep({...base,browserPhase}),substep);
+  for(const [changes,kind] of [[{denied:true},'denied'],[{ownerProof:false},'owner-proof'],[{wires:2,replies:2},'wire-missing'],[{replies:2},'reply-missing'],[{moduleRequested:false,moduleTerminal:false},'module-missing'],[{moduleTerminal:false},'module-pending']])assert.equal(m5TraceObserverSubstep({...base,...changes,browserPhase}),'m5-trace-'+kind);
+  for(const old of ['effect-retired','surface-retired','effect-present','historical-only','unconfirmed','invalid','capture-only'])assert.equal(m5TraceObserverSubstep({...base,observation:'m5-trace-observer-'+old,browserPhase}),'m5-trace-observer-'+old);
+  assert(M5_PENDING_PHASE_SUBSTEPS.has(substep));assert.equal(receipt('m5-trace',{name:'TimeoutError',message:'private-data'},'body',{substep}).substep,substep);assert.equal(receipt('m5-trace',{name:'Error'},'cleanup',{substep}).substep,null);assert.equal(receipt('stock-main-selection',{name:'Error'},'body',{substep}).substep,null);
+ }
+ const clean=ledger();assert(!clean.accept(tag('client-armed','b'.repeat(32))));assert.equal(m5TraceObserverSubstep({...base,browserPhase:clean.outcome()}),'m5-trace-browser-client-unobserved');
+ const invalid=[['client-armed','client-armed'],['client-consumed'],['client-armed','client-consumed','client-consumed'],['resource-observed','resource-observed'],['button-enabled','button-disabled'],['private-truncated'.repeat(40)],['client-armed:private'],['resource-unknown']];
+ for(const events of invalid){const h=m5BrowserPhaseLedger(ticket);for(const e of events)h.accept(tag(e));assert(h.outcome().invalid);assert.equal(m5TraceObserverSubstep({...base,browserPhase:h.outcome()}),'m5-trace-browser-phase-invalid');assert(!h.accept(tag('client-armed')));}
+ for(const bad of [null,[],{...ledger().outcome(),extra:'raw'}, {...ledger().outcome(),invalid:1},{...ledger().outcome(),client:'not-a-label'}])assert.equal(m5TraceObserverSubstep({...base,browserPhase:bad}),'m5-trace-browser-phase-invalid');
+ assert.equal(m5TraceObserverSubstep(base),'m5-trace-observer-pending');
 });

@@ -77,3 +77,41 @@ test('actual result must use exact producer timestamps, scope, state and no extr
  }
  assert(!r.reply(codec(3,result(s)),f.configuredPhase));assert(r.reply(codec(3,result(s)),f.comparePhase));
 });
+
+
+test('finite pre-click frame observation samples the same held compare control without action',()=>{
+ const vm=require('node:vm');
+ function build(override={}){
+  const section={},parent={},rect={left:20,top:40,right:140,bottom:80},option={value:'20'},child={};
+  const box={querySelector:()=>option},row={querySelector:()=>({textContent:k.name}),closest:()=>section},listeners=[];
+  section.isConnected=true;
+  const win={innerWidth:320,innerHeight:900,getComputedStyle:()=>({visibility:'visible',display:'inline-block'})},doc={defaultView:win};
+  const el={ownerDocument:doc,parentNode:parent,isConnected:true,hidden:false,disabled:false,textContent:'Präsenz-Rückkehrabstände vergleichen (2 Std.)',
+   getBoundingClientRect:()=>rect,getClientRects:()=>[rect],getAttribute:()=>null,matches:()=>false,contains:node=>node===child,
+   closest:selector=>selector==='li'?row:selector==='[data-ps-stock-afterrun-comparison]'?box:null,
+   addEventListener:(...args)=>listeners.push(args),removeEventListener:()=>{}};
+  doc.elementFromPoint=()=>child;
+  const location={hash:'#ps-native-rules'},history={state:{psNativeRules:{anchor:k.anchor,section:'rules'}}};
+  override.edit?.({el,doc,win,rect,option,location,history,row,box});
+  const gesture=vm.runInNewContext('('+f.gesture.toString()+')',{location,history});
+  const g=gesture(el,{identity:k,step:override.step??2});assert.equal(listeners.length,1);
+  return g;
+ }
+ const examples=[['hit-target',()=>{}],['not-current',({el})=>el.isConnected=false],['not-current',({option})=>option.value='10'],
+  ['not-current',({location})=>location.hash='#other'],['not-visible',({el})=>el.hidden=true],['not-visible',({rect})=>rect.right=rect.left],
+  ['not-visible',({win})=>win.getComputedStyle=()=>({visibility:'hidden',display:'block'})],['disabled',({el})=>el.disabled=true],
+  ['disabled',({el})=>el.matches=()=>true],['offscreen',({rect})=>{rect.left=400;rect.right=500;}],
+  ['other-hit',({doc})=>doc.elementFromPoint=()=>({})],['unavailable',({doc})=>doc.elementFromPoint=()=>{throw Error('private raw');}]];
+ for(const [want,edit] of examples){const g=build({edit});assert.equal(g.beforeCompare(),'afterrun-preclick-'+want);assert.equal(g.hits,0);assert.equal(g.valid,false);}
+ assert.equal(build({step:1}).beforeCompare(),'afterrun-preclick-not-current');
+});
+
+test('first body failure survives strict cleanup failure; cleanup-only still fails',async()=>{
+ const b=Error('body-private'),c=Error('cleanup-private'),calls=[],body=e=>calls.push(['body',e]),cleanup=e=>calls.push(['cleanup',e]);
+ await assert.rejects(f.withPreservedFailure(async()=>{throw b;},async()=>{throw c;},body,cleanup),e=>e===b);
+ assert.deepEqual(calls,[['body',b],['cleanup',c]]);calls.length=0;
+ await assert.rejects(f.withPreservedFailure(async()=>true,async()=>{throw c;},body,cleanup),e=>e===c);assert.deepEqual(calls,[['cleanup',c]]);calls.length=0;
+ await assert.rejects(f.withPreservedFailure(async()=>{throw b;},async()=>{},body,cleanup),e=>e===b);assert.deepEqual(calls,[['body',b]]);calls.length=0;
+ assert.equal(await f.withPreservedFailure(async()=>true,async()=>{},body,cleanup),true);assert.deepEqual(calls,[]);
+ await assert.rejects(f.withPreservedFailure(async()=>{throw b;},async()=>{throw c;},()=>{throw Error('diagnostic');},()=>{throw Error('diagnostic');}),e=>e===b);
+});

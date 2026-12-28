@@ -1129,8 +1129,10 @@ async function stop(f){if(!f)return;f.child.stdin.end();await new Promise(ok=>f.
 const failureTelemetry=process.env.PILOTSUITE_QA_FAILURE_RECEIPT==='1';
 const hueFailureMode=hueDevice?'--hue-original-device':hueScene?hueCheckMode??'--scene-hue-activate':null;
 let emittedFailure=false,failureContext=()=>({});
+const emittedAfterrunPhases=new Set();
 function emitFailure(stage,error,phase){
- if(!failureTelemetry)return;
+ if(!failureTelemetry||afterrunMode&&emittedAfterrunPhases.has(phase))return;
+ if(afterrunMode)emittedAfterrunPhases.add(phase);
  try{const {receipt}=require('./direct_fixture_failure_receipt.cjs');console.error('DIRECT_FIXTURE_FAILURE '+JSON.stringify(receipt(stage,error,phase,{...failureContext(),hueMode:hueFailureMode,hueWidth:width})));emittedFailure=true;}
  catch{console.error('DIRECT_FIXTURE_FAILURE {"version":1,"stage":"unknown","phase":"outer","error":"OtherError","category":"PROGRAM_ERROR","location":null,"substep":null,"frameReason":null,"poseReason":null,"httpReason":null,"miniSubstep":null,"miniDenial":null}');emittedFailure=true;}
 }
@@ -1413,6 +1415,7 @@ function emitFailure(stage,error,phase){
   const traffic={host:{},frame:{}},offs=new Set();
   const denied=[],actorRequests=new Set(),sent=new Map(),acked=new Set(),seen=new Set();
   const effectAssets=new Map();
+  let m5TraceProbe=null; // private fixture correlation, never a transport grant
   if(m5){
    const settle=(req,finished)=>{
     const entry=[...effectAssets.values()].find(v=>v.req===req);
@@ -1523,6 +1526,26 @@ function emitFailure(stage,error,phase){
   const labelOps=new Map(),labelResults=new Set(),labelHostEvents=new Set(),labelHostAck=new Set(),labelOffs=new Map(),labelOffAck=new Set();
   let labelPhase='app',labelOriginal=null,labelWrite=null,labelWriteAck=false,labelPreviousEntry=null,labelRegistryEvent=null,
    labelAppEvent=false,labelHostEvent=false,labelRefresh=false,labelSettingsGesture=null,labelSaveGesture=null,labelRetryGesture=null;
+  // Exact one future read-only Label Original diagnostic, never Save.
+  // Record only existing operations; neither these counters nor the local
+  // timeout snapshot participates in any permission or success predicate.
+  const labelChipDiagnostic=()=>failureTelemetry&&width===1280&&stage==='stock-main-zone-label-settings'&&
+   labelPhase==='settings'&&zoneLabelMode==='--zone-label-original'&&
+   zoneLabelSame(process.argv.slice(2),['--main-app','--zone-label-original','--current-mini-stock']);
+  const labelContextForwarded=new Set(),labelContextDelivered=new Set();
+  let labelContextDenial=null;
+  const labelContextKind=id=>labelOps.get(id)==='context-list'?'list':labelOps.get(id)==='context-watch'?'watch':null;
+  const noteLabelContextDenial=(kind,phase)=>{
+   if(labelChipDiagnostic()&&!denied.length&&labelContextDenial===null&&['list','watch'].includes(kind)&&['frame','owner','result'].includes(phase))labelContextDenial=kind+'-'+phase;
+  };
+  const labelContextStatus=kind=>{
+   const ids=[...labelOps].filter(([,v])=>v==='context-'+kind).map(([id])=>id);
+   if(ids.length!==1)return ids.length===0?'missing':null;
+   const [id]=ids;
+   const forwarded=labelContextForwarded.has(id),acknowledged=labelResults.has(id),delivered=labelContextDelivered.has(id);
+   if(acknowledged&&!forwarded||delivered&&!acknowledged)return null;
+   return delivered?'delivered':acknowledged?'acknowledged':forwarded?'forwarded':'captured';
+  };
   const labelProof=data.zone_label;
   let finishLabel;const labelRetired=zoneLabelSave&&new Promise(ok=>{finishLabel=ok;});
   const settleLabel=()=>{if(labelWriteAck&&labelAppEvent&&labelHostEvent&&labelRefresh&&labelOffAck.size===4)finishLabel?.();};
@@ -1946,9 +1969,13 @@ function emitFailure(stage,error,phase){
      s[identity.timer]?.state==='idle'&&Number(s[identity.helper]?.state)===10&&s[identity.motion]?.state==='off'&&
      !v.requests.length&&location.href===v.url&&!history.state?.dialog&&!history.state?.dialogData;
    },afterrunFixture.identity);
-  const effectClick=async()=>!!m5&&!closing&&!denied.length&&!!gesture&&appFrame&&
+  const effectClick=async (probe=null)=>!!m5&&!closing&&!denied.length&&!!gesture&&appFrame&&
    (stage==='m5-rule'&&proofNumber===2||stage==='m5-trace'&&proofNumber===3)&&
-   await clicked()&&await physical(appFrame)&&await owner.evaluate((v,{k,s})=>{
+   (probe===null?await clicked():await gesture.evaluate((g,p)=>{
+    const valid=g.hits===1&&g.valid&&g.current();
+    if(valid)try{g.attachClientTrace?.(p);}catch{/* diagnostic unavailable, never grant */}
+    return valid;
+   },probe))&&await physical(appFrame)&&await owner.evaluate((v,{k,s})=>{
     const rows=v.host.hass.states;
     return !v.requests.length&&!history.state?.dialog&&!history.state?.dialogData&&
      rows[k.motion]?.context.id===s.parent&&rows[k.motion].state==='on'&&rows[k.rule]?.attributes.current===0&&
@@ -2160,7 +2187,7 @@ function emitFailure(stage,error,phase){
     if(observationHistoryReceipt||!observationHistoryResult(row,observation))return false;
     observationHistoryReceipt=true;return true;
    }
-   const labelResult=labelIncoming(row);if(labelResult!==null)return labelResult;
+   const labelResult=labelIncoming(row);if(labelResult!==null){if(labelResult===false)noteLabelContextDenial(labelContextKind(row?.id),'result');return labelResult;}
    if(m5&&m5.wires.has(row?.id))return m5.reply(row);
    if(conditionReader?.wires.has(row?.id))return !!appFrame&&!closing&&!denied.length&&proofReady()&&conditionReader.reply(row,stage);
    if(row?.type==='auth_required'||row?.type==='auth_ok'){
@@ -2331,6 +2358,7 @@ function emitFailure(stage,error,phase){
      observationReady();return;
     }
     socket.send(raw);
+    if(labelChipDiagnostic())for(const row of rows)if(row?.type==='result'&&row.success===true&&labelContextKind(row.id)&&labelResults.has(row.id))labelContextDelivered.add(row.id);
     if(observationMode&&observationHistoryId!==null&&rows.some(row=>row?.id===observationHistoryId))observationReady();
    });
    socket.onMessage(raw=>{
@@ -2375,6 +2403,10 @@ function emitFailure(stage,error,phase){
      // Classify only the first actual denied frame in this exact gesture.
      // No arbitrary command, entity, raw payload or ID is emitted; the old
      // denial and all transport gates below remain unchanged.
+     if(labelChipDiagnostic()&&labelSpecial===false&&Number.isSafeInteger(r?.id)&&r.id>0&&JSON.stringify(r)===raw){
+      if(r.type==='config/label_registry/list'&&editorExact(r,['id','type']))noteLabelContextDenial('list','frame');
+      if(r.type==='subscribe_events'&&r.event_type==='label_registry_updated'&&editorExact(r,['id','type','event_type']))noteLabelContextDenial('watch','frame');
+     }
      if(failureTelemetry&&conditionReader&&stage==='journey-condition-original'&&!denied.length&&conditionOriginalFirstFrameKind===null){
       try{conditionOriginalFirstFrameKind=require('./direct_fixture_failure_receipt.cjs').editorOriginalFrameKind({command:r?.type,
        exactRegistry:editorExact(r,['id','type','entity_id'])&&Number.isSafeInteger(r.id)&&r.id>0&&r.type==='config/entity_registry/get'&&r.entity_id===conditionSeed.entity&&JSON.stringify(r)===raw,
@@ -2420,7 +2452,9 @@ function emitFailure(stage,error,phase){
      }).catch(()=>{denied.push('owner');});return;
     }
     if(labelSpecial===true){
-     queue=queue.then(async()=>{await forwardLabel(r,raw);server.send(raw);sentToCore.afterFrame++;}).catch(()=>{denied.push('owner');});return;
+     queue=queue.then(async()=>{await forwardLabel(r,raw);server.send(raw);sentToCore.afterFrame++;
+      if(labelChipDiagnostic()&&labelContextKind(r.id))labelContextForwarded.add(r.id);
+     }).catch(()=>{noteLabelContextDenial(labelContextKind(r.id),'owner');denied.push('owner');});return;
     }
     if(special===true){
      queue=queue.then(async()=>{
@@ -2464,8 +2498,10 @@ function emitFailure(stage,error,phase){
        (!roleCore||stage!==rolePhase||!attested||roleRefusal||!await liveAction()||closing||denied.length))throw Error('Retired role gesture');
       if(observationMode&&(r.id===observationHistoryId||r.type==='auth/current_user'&&proofNumber>1)&&
          (!await observationClick()||closing||denied.length||r.id===observationHistoryId&&!proofReady()))throw Error('Retired observation gesture');
+      const traceProbe=m5&&failureTelemetry&&stage==='m5-trace'&&r.type==='trace/get'&&m5.wires.get(r.id)===2&&m5TraceProbe?.frame===appFrame?
+       {id:r.id,ticket:m5TraceProbe.ticket}:null;
       if(m5&&(m5.wires.has(r.id)||r.type==='auth/current_user'&&proofNumber>1)&&
-         (!await effectClick()||closing||denied.length||m5.wires.has(r.id)&&!proofReady()))throw Error('Retired effect gesture');
+         (!await effectClick(traceProbe)||closing||denied.length||m5.wires.has(r.id)&&!proofReady()))throw Error('Retired effect gesture');
       if(hueScene&&(r.id===hueServiceId||r.type==='auth/current_user'&&proofNumber>1)&&
        (!await hueCurrent()||closing||denied.length||!hueStage()||r.id===hueServiceId&&!hueReady()))throw Error('Retired isolated Hue scene gesture');
       if(zoneBOriginalRepeat&&r.type==='auth/current_user'&&proofNumber>1&&
@@ -3991,7 +4027,7 @@ function emitFailure(stage,error,phase){
     };
     async function deliberate(target,phase,ticket=null){
      await target.waitFor();assert.equal(await target.count(),1);await assertOwner();
-     gesture=await target.evaluateHandle((el,{anchor,rule,trace,telemetry,ticket})=>{
+     gesture=await target.evaluateHandle((el,{anchor,rule,trace,telemetry,ticket,clientDiagnostics,actor,slug})=>{
       const slot=el.parentElement,region=el.closest('section');
       const current=()=>el.isConnected&&el.ownerDocument===document&&el.parentElement===slot&&slot.closest('section')===region&&
        !region.hidden&&el.getClientRects().length>0&&location.hash==='#ps-native-brain'&&history.state?.psNativeSensor?.anchor===anchor&&
@@ -4013,6 +4049,83 @@ function emitFailure(stage,error,phase){
        // finite label from the active fixture; no raw DOM/state/ID is emitted.
        try{console.log('PSQA_M5_OBSERVER_V3:'+ticket+':'+count+':'+label);}catch{/* diagnostic unavailable, not a product failure */}
       };
+      // Only the already-owned selected gesture gets these passive local
+      // witnesses, and only under the existing failure telemetry switch.
+      // No stock send/resolve/delete, no module import or raw output.
+      const phaseEnabled=isTrace&&clientDiagnostics===true;
+      let phaseStart=null,resourceObserver=null,clientStop=null,clientStarted=false,buttonPhase=null,parentBasis=null;
+      const phaseEmit=label=>{
+       if(!phaseEnabled||!armed||stopped||g.hits!==1||!g.valid)return;
+       try{console.log('PSQA_M5_PHASE_V1:'+ticket+':'+label);}catch{/* diagnostic only */}
+      };
+      if(phaseEnabled){
+       try{
+        const parent=window.parent,doc=parent.document,host=doc.querySelector('home-assistant'),conn=host.hass.connection;
+        const frame=window.frameElement,panel=frame.getRootNode().host;
+        parentBasis={parent,doc,host,conn,socket:conn.socket,commands:conn.commands,frame,panel};
+       }catch{/* no usable parent witness */}
+       try{
+        const expected=new URL('assets/stock-brain-trace-projection.js',location.href).href;
+        resourceObserver=new PerformanceObserver(entries=>{
+         if(!resourceObserver||!armed||stopped||!exactParent())return;
+         try{
+          for(const entry of entries.getEntries()){
+           if(entry.entryType!=='resource'||entry.name!==expected||typeof phaseStart!=='number'||
+            !Number.isFinite(entry.startTime)||entry.startTime<phaseStart||!Number.isFinite(entry.responseEnd)||entry.responseEnd<entry.startTime)continue;
+           resourceObserver.disconnect();resourceObserver=null;phaseEmit('resource-observed');break;
+          }
+         }catch{try{resourceObserver?.disconnect();}catch{}resourceObserver=null;phaseEmit('resource-unavailable');}
+        });
+        resourceObserver.observe({type:'resource',buffered:false});
+       }catch{try{resourceObserver?.disconnect();}catch{}resourceObserver=null;}
+      }
+      const exactParent=()=>{
+       try{
+        const b=parentBasis,h=b.host.hass,d=h?.panels?.[slug];
+        return window.parent===b.parent&&b.parent.document===b.doc&&b.doc.querySelector('home-assistant')===b.host&&b.host.isConnected&&
+         h.user?.id===actor&&h.user.is_admin===true&&h.connection===b.conn&&b.conn.connected===true&&
+         d?.component_name==='app'&&d.url_path===slug&&d.config?.addon===slug&&d.require_admin===true&&
+         b.conn.socket===b.socket&&b.socket.readyState===1&&b.conn.commands===b.commands&&b.commands instanceof b.parent.Map&&
+         window.frameElement===b.frame&&b.frame.isConnected&&b.frame.ownerDocument===b.doc&&b.frame.contentWindow===window&&
+         b.frame.getRootNode().host===b.panel&&b.panel.isConnected===true&&b.panel.localName==='ha-panel-app'&&b.panel.panel?.url_path===slug&&b.panel.shadowRoot.querySelector('iframe')===b.frame&&
+         b.parent.location.pathname==='/'+slug&&current();
+       }catch{return false;}
+      };
+      function attachClientTrace(probe){
+       if(!phaseEnabled||!armed||stopped||g.hits!==1||!g.valid||clientStarted||!probe||Object.keys(probe).length!==2||probe.ticket!==ticket||
+        !Number.isSafeInteger(probe.id)||probe.id<=0||!exactParent())return;
+       clientStarted=true;
+       const b=parentBasis,id=probe.id,entry=b.commands.get(id);
+       if(!entry||Reflect.ownKeys(entry).length!==2||typeof Object.getOwnPropertyDescriptor(entry,'resolve')?.value!=='function'||
+        typeof Object.getOwnPropertyDescriptor(entry,'reject')?.value!=='function'){phaseEmit('client-unavailable');return;}
+       let stoppedClient=false;
+       const stop=()=>{if(stoppedClient)return;stoppedClient=true;try{b.socket.removeEventListener('message',onMessage);}catch{}try{b.socket.removeEventListener('close',onClose);}catch{}clientStop=null;};
+       const onClose=event=>{
+        if(stoppedClient||stopped||event?.isTrusted!==true||event.currentTarget!==b.socket||![2,3].includes(b.socket.readyState))return;
+        stop();phaseEmit('client-retired');
+       };
+       function onMessage(event){
+        if(stoppedClient||stopped)return;
+        if(g.hits!==1||!g.valid||!exactParent()){stop();phaseEmit('client-retired');return;}
+        if(event.isTrusted!==true||event.currentTarget!==b.socket||typeof event.data!=='string'||event.data.length>256000)return;
+        let rows;try{const raw=JSON.parse(event.data);rows=Array.isArray(raw)?raw:[raw];}catch{return;}
+        if(rows.length>16)return;
+        const matches=rows.filter(row=>row&&row.id===id);
+        if(!matches.length)return;
+        const row=matches[0];
+        if(matches.length!==1||!row||Object.keys(row).sort().join(',')!=='id,result,success,type'||row.type!=='result'||row.success!==true){
+         stop();phaseEmit('client-unavailable');return;
+        }
+        // The pinned stock websocket listener was registered first; the
+        // result resolves/deletes a non-subscription command synchronously.
+        // Removal on the same captured Map proves only stock reply handling.
+        const outcome=!exactParent()?'client-retired':!b.commands.has(id)?'client-consumed':
+         b.commands.get(id)===entry?'client-present':'client-unavailable';
+        stop();phaseEmit(outcome);
+       }
+       try{b.socket.addEventListener('message',onMessage);b.socket.addEventListener('close',onClose);clientStop=stop;phaseEmit('client-armed');}
+       catch{stop();phaseEmit('client-unavailable');}
+      }
       const track=records=>{
        for(const record of records)for(const item of [...record.addedNodes,...record.removedNodes])
         if(item.nodeType===1&&(item.matches(marker)||item.querySelector(marker)))noteSeen=true;
@@ -4027,22 +4140,30 @@ function emitFailure(stage,error,phase){
         ['Regelspur nicht bestätigt.','Regelspur nicht mehr aktuell.','Regelspurliste nicht mehr aktuell.'].includes(status)?'unconfirmed':
         status==='Regelspur wird gelesen …'?'pending':'other';
        emit('m5-trace-observer-'+label);
+       if(phaseEnabled&&present&&exactParent()&&status==='Regelspur wird gelesen …'&&typeof el.disabled==='boolean'){
+        const next=el.disabled?'button-disabled':'button-enabled';if(next!==buttonPhase){buttonPhase=next;phaseEmit(next);}
+       }
       };
       const observe=records=>{
        if(!armed||stopped||terminal)return;
        try{track(records);sample();}catch{emit('m5-trace-observer-capture-failed');}
       };
       if(isTrace){
-       try{traceObserver=new MutationObserver(observe);traceObserver.observe(region,{childList:true,subtree:true,characterData:true,attributes:true,attributeFilter:['hidden','role','aria-label','data-brain-current-stock-effect']});}
+       try{traceObserver=new MutationObserver(observe);traceObserver.observe(region,{childList:true,subtree:true,characterData:true,attributes:true,attributeFilter:phaseEnabled?['hidden','role','aria-label','data-brain-current-stock-effect','disabled']:['hidden','role','aria-label','data-brain-current-stock-effect']});}
        catch{traceObserver?.disconnect();traceObserver=null;}
       }
-      const g={current,hits:0,valid:false,stop:()=>{
-       stopped=true;traceObserver?.disconnect();el.removeEventListener('click',capture,true);
+      const g={current,hits:0,valid:false,attachClientTrace,stop:()=>{
+       stopped=true;traceObserver?.disconnect();try{resourceObserver?.disconnect();}catch{}resourceObserver=null;
+       clientStop?.();el.removeEventListener('click',capture,true);
       }};
       function capture(e){
        g.hits++;g.valid=e.isTrusted&&e.currentTarget===el&&e.composedPath().includes(el)&&!el.disabled&&current();
        if(!isTrace||g.hits!==1||!g.valid)return;
        armed=true;
+       if(phaseEnabled){
+        try{phaseStart=performance.now();}catch{}
+        if(!resourceObserver||!Number.isFinite(phaseStart)){try{resourceObserver?.disconnect();}catch{}resourceObserver=null;phaseEmit('resource-unavailable');}
+       }
        if(!traceObserver){emit('m5-trace-observer-setup-failed');return;}
        // Discard any pre-click observer records. Only the exact trusted
        // trace gesture and later current-region changes may report.
@@ -4054,7 +4175,7 @@ function emitFailure(stage,error,phase){
        }catch{emit('m5-trace-observer-capture-failed');}
       }
       el.addEventListener('click',capture,true);return g;
-     },{anchor:data.anchor,rule:ids.rule,trace:phase==='m5-trace',telemetry:failureTelemetry,ticket});
+     },{anchor:data.anchor,rule:ids.rule,trace:phase==='m5-trace',telemetry:failureTelemetry,ticket,clientDiagnostics:failureTelemetry&&phase==='m5-trace',actor:data.owner,slug});
      stage=phase;proofNumber++;postRequest=appActor=null;
      attested=actorConfirmed=postFulfilled=postResponse=postDone=false;
      await operate(target);
@@ -4110,14 +4231,15 @@ function emitFailure(stage,error,phase){
      await view('configured');
      const traceFrame=appFrame,traceTicket=failureTelemetry?require('node:crypto').randomBytes(16).toString('hex'):null;
      const traceHelper=failureTelemetry?require('./direct_fixture_failure_receipt.cjs'):null;
-     const traceLedger=traceHelper?.m5ObserverLedger(traceTicket);
+     const traceLedger=traceHelper?.m5ObserverLedger(traceTicket),phaseLedger=traceHelper?.m5BrowserPhaseLedger(traceTicket);
+     m5TraceProbe=traceLedger?{ticket:traceTicket,frame:traceFrame}:null;
      const traceConsole=message=>{
       // ConsoleMessage does not expose a frame. Correlate with the private
       // synthetic tag passed only into the exact gesture in traceFrame,
       // and accept only within this Page, current Frame and trace phase.
       // No raw message is copied to the child log or public telemetry.
       if(!traceLedger||closing||stage!=='m5-trace'||appFrame!==traceFrame)return;
-      try{if(message.page()===p&&message.type()==='log')traceLedger.accept(message.text());}catch{/* preserve the original failure */}
+      try{if(message.page()===p&&message.type()==='log'){const text=message.text();traceLedger.accept(text);phaseLedger?.accept(text);}}catch{/* preserve the original failure */}
      };
      if(traceLedger)p.on('console',traceConsole);
      try{
@@ -4132,14 +4254,14 @@ function emitFailure(stage,error,phase){
         // prove a current effect at the deadline.
         try{brainSubstep=traceHelper.m5TraceObserverSubstep({denied:denied.length>0,ownerProof:!!proofReady(),
          wires:m5.wires.size,replies:m5.done,moduleRequested:!!entry,moduleTerminal:!!entry?.terminal&&!!entry.delivery,
-         observation:traceLedger.outcome()});}
+         observation:traceLedger.outcome(),browserPhase:phaseLedger?.outcome()});}
         catch{brainSubstep='m5-trace-probe-classifier';}
        }
        // Never retry, extend the original wait, or turn missing active
        // evidence into a pass.
        throw error;
       }
-     }finally{if(traceLedger)p.off('console',traceConsole);}
+     }finally{if(traceLedger)p.off('console',traceConsole);m5TraceProbe=null;}
      assert.equal(m5.done,3);await release();
      stage='m5-current';await panel.locator('.brain-figure').scrollIntoViewIfNeeded();await view('current');
      let other=null;
@@ -4301,9 +4423,18 @@ function emitFailure(stage,error,phase){
      gesture=await target.evaluateHandle(fixture.gesture,{identity:k,step});
      stage=step===1?fixture.configuredPhase:fixture.comparePhase;
      proofNumber++;postRequest=appActor=null;attested=actorConfirmed=postFulfilled=postResponse=postDone=false;
-     await operate(target);assert(await clicked());
+     if(step===2&&failureTelemetry){
+      // Same held real control, sampled before the unchanged click/tap. A
+      // finite observation never excuses failure or changes the action.
+      brainSubstep='afterrun-preclick-unavailable';
+      try{const before=await bounded(gesture.evaluate(g=>g.beforeCompare()),750);
+       if(require('./direct_fixture_failure_receipt.cjs').AFTERRUN_PRECLICK_SUBSTEPS.has(before))brainSubstep=before;}catch{}
+     }
+     await operate(target);
+     if(step===2&&failureTelemetry)brainSubstep='afterrun-click-returned';
+     assert(await clicked());
     };
-    try{
+    await fixture.withPreservedFailure(async()=>{
      assert(await details.isEnabled()&&!afterrunReader.done&&!afterrunReader.wires.size&&!afterrunAssets.size&&proofNumber===1);
      // No trusted gesture: it must neither gain a new owner nor fetch data.
      await details.evaluate(el=>el.click());assert(!afterrunReader.wires.size&&proofNumber===1&&!afterrunAssets.size);
@@ -4323,7 +4454,10 @@ function emitFailure(stage,error,phase){
      await read.evaluate(el=>el.click());assert.equal(afterrunReader.wires.size,2);assert.equal(proofNumber,2);
      await deliberate(read,2);
      const report=box.getByRole('region',{name:'Aufgezeichnete Präsenz-Rückkehrabstände',exact:true});
-     await report.waitFor({state:'visible'});assert.equal(await report.count(),1);await bounded(queue);
+     if(failureTelemetry)brainSubstep='afterrun-report-await';
+     await report.waitFor({state:'visible'});assert.equal(await report.count(),1);
+     if(failureTelemetry)brainSubstep='afterrun-report-visible';
+     await bounded(queue);
      assert(proofReady()&&afterrunReader.done===3&&afterrunReader.wires.size===3&&await afterrunClick());
      for(const line of ['Geschlossene aufgezeichnete Intervalle: 1.',
       'Nur zeitliche Aus→Ein-Abstände am heutigen Originalregler. Kein Nachweis der damaligen Einstellung, eines Timerendes, von Lichtwirkung oder Energieersparnis. Keine Qualitätsbewertung.',
@@ -4341,7 +4475,11 @@ function emitFailure(stage,error,phase){
      afterrunTerminal=Object.freeze({width,oneExistingOwner:true,configurationRead:1,traceListRead:1,anchorRecorderRead:1,
       observedShortIntervals:1,baselineMinutes:10,comparisonMinutes:20,baselineCovered:1,comparisonCovered:1,
       thresholdDiscrimination:false,fullCoverage:false,loadedRuleProven:false,effectClaimed:false,selectionCleared:true});
-    }finally{try{await release();}finally{await owner.evaluate(v=>v.stop());}}
+    },async()=>{try{await release();}finally{await owner.evaluate(v=>v.stop());}},error=>{
+     try{if(failureTelemetry&&stage===fixture.comparePhase)brainSubstep=require('./direct_fixture_failure_receipt.cjs').afterrunFailureSubstep(brainSubstep,
+      {denied:denied.length>0,owner:!!proofReady(),wires:afterrunReader.wires.size,replies:afterrunReader.done});}
+     finally{emitFailure(stage,error,'body');}
+    },error=>emitFailure(stage,error,'cleanup'));
    }
    if(rulesScenes){
     try{
@@ -4619,7 +4757,53 @@ function emitFailure(stage,error,phase){
      const saveLabel=await p.evaluate(()=>document.querySelector('home-assistant').hass.localize('ui.dialogs.entity_registry.editor.update'));
      const save=settings.getByRole('button',{name:saveLabel,exact:true}).filter({visible:true});await save.waitFor();assert.equal(await save.count(),1);
      const chip=picker.locator('ha-input-chip#label-'+zoneLabelKeep);
-     await chip.waitFor();assert.equal(await chip.count(),1);assert.equal(await picker.locator('ha-input-chip#label-'+zoneLabelTag).count(),0);
+     try{await chip.waitFor();}catch(error){
+       if(failureTelemetry&&error?.name==='TimeoutError'&&labelChipDiagnostic()){
+        try{
+         const helper=require('./direct_fixture_failure_receipt.cjs'),first=denied[0]??null,proof=!!proofReady(),
+          list=labelContextStatus('list'),watch=labelContextStatus('watch');
+         let snapshot=null;
+         // Only one bounded post-failure local observation. No new queries,
+         // focus, mutation, extra acceptance wait, or success on later settle.
+         if(first===null&&proof&&list==='delivered'&&watch==='delivered')snapshot=await bounded(owner.evaluate((v,{actor,slug,entity,registry,anchor})=>{
+          const h=v.host,d=h?.hass?.panels?.[slug],el=v.frame,host=el?.getRootNode()?.host;
+          const sameOwner=v.doc===document&&h?.isConnected===true&&h===document.querySelector('home-assistant')&&
+           h.hass?.user?.id===actor&&h.hass.user.is_admin===true&&h.hass.connection===v.conn&&v.conn.connected===true&&
+           v.conn.socket===v.socket&&v.socket?.readyState===1&&d?.component_name==='app'&&d.url_path===slug&&d.config?.addon===slug&&d.require_admin===true&&
+           el?.isConnected===true&&el.ownerDocument===v.doc&&host===v.panel&&host?.localName==='ha-panel-app'&&
+           host.panel?.url_path===slug&&host.shadowRoot?.querySelector('iframe')===el&&location.pathname==='/'+slug&&el.contentWindow?.location.hash==='#ps-native-editor'&&
+           el.contentWindow.history.state?.psNativeEditor?.anchor===anchor&&
+           (!v.previousFrame||(!v.previousFrame.isConnected&&el!==v.previousFrame));
+          const retired=(owner,modal)=>({owner,modal,picker:false,'value-keep':false,'context-labels':false,'chip-attached':false,'chip-identity':false,'chip-visible':false});
+          if(!sameOwner)return retired(false,false);
+          const unique=(root,selector)=>{const nodes=root?.querySelectorAll(selector);return nodes?.length===1?nodes[0]:null;};
+          const m=unique(h?.shadowRoot,'ha-more-info-dialog'),sameModal=!!m&&m._currView==='settings'&&
+           m._entityId===entity&&m._entry?.entity_id===entity&&m._entry?.id===registry&&
+           !!unique(m.shadowRoot,'ha-adaptive-dialog[open]')&&h.hass.states[entity]?.state==='off'&&v.requests.length===1&&v.requests[0]===true;
+          if(!sameModal)return retired(true,false);
+          const settings=unique(m?.shadowRoot,'ha-more-info-settings'),root=unique(settings?.shadowRoot,'entity-registry-settings'),
+           form=unique(root?.shadowRoot,'entity-registry-settings-editor'),picker=unique(form?.shadowRoot,'ha-labels-picker');
+          const samePicker=!!picker&&picker.isConnected===true&&picker.ownerDocument===document;
+          const valueKeep=Array.isArray(picker?.value)&&picker.value.length===1&&picker.value[0]==='direct_fixture_keep';
+          const rows=picker?._labels,contextLabels=Array.isArray(rows)&&rows.length===3&&
+           ['direct_fixture_keep','direct_fixture_zone','habitus_zone'].every(k=>rows.filter(r=>r?.label_id===k).length===1)&&
+           rows.find(r=>r.label_id==='direct_fixture_keep')?.name==='Direct Fixture Keep';
+          const labelPicker=unique(picker?.shadowRoot,'ha-label-picker'),chips=unique(labelPicker,'ha-chip-set'),
+           chip=unique(chips,'ha-input-chip#label-direct_fixture_keep');
+          const attached=!!chip&&chip.isConnected===true&&chip.ownerDocument===document&&chip.parentElement===chips&&chips.parentElement===labelPicker;
+          const identity=attached&&chip.item?.label_id==='direct_fixture_keep'&&chip.item?.name==='Direct Fixture Keep'&&
+           chip.label==='Direct Fixture Keep'&&chip.selected===true;
+          const box=attached&&chip.getBoundingClientRect(),style=attached&&document.defaultView.getComputedStyle(chip),
+           visible=!!box&&box.width>0&&box.height>0&&style?.visibility==='visible'&&style.display!=='none';
+          return {owner:!!sameOwner,modal:!!sameModal,picker:samePicker,'value-keep':valueKeep,'context-labels':contextLabels,
+           'chip-attached':attached,'chip-identity':identity,'chip-visible':visible};
+         },{actor:data.owner,slug,entity:labelProof.entity,registry:labelProof.registry,anchor:data.anchor}),1000).catch(()=>null);
+         brainSubstep=helper.labelSettingsSubstep({first,contextDenial:labelContextDenial,proof,list,watch,snapshot});
+        }catch{brainSubstep='label-settings-probe-unavailable';}
+       }
+       throw error;
+     }
+     assert.equal(await chip.count(),1);assert.equal(await picker.locator('ha-input-chip#label-'+zoneLabelTag).count(),0);
      assert(await picker.evaluate(el=>Array.isArray(el.value)&&el.value.length===1&&el.value[0]==='direct_fixture_keep'));
      assert(!await save.isEnabled());
      const add=picker.locator('ha-button#picker');await add.waitFor();assert.equal(await add.count(),1);await operate(add);
@@ -5379,7 +5563,9 @@ function emitFailure(stage,error,phase){
   console.log('PASS direct stock App '+width+' marked; genuine one owner login; selected visible primary zone and exact original stock modal/editable settings/return; actual stock Registry and Recorder selected read; no native integration, no second login/popup/write; Supervisor boundary simulated; custom capability attempts '+custom.length);
   await c.close();
  }catch(error){
-  emitFailure(stage,error,'body');
+  // An Afterrun cleanup-only failure already has its own phase. A previous
+  // body failure was emitted before cleanup and must not be overwritten.
+  if(!afterrunMode||!emittedAfterrunPhases.has('cleanup')||emittedAfterrunPhases.has('body'))emitFailure(stage,error,'body');
   try{if(diagnose)await diagnose(error);}catch{console.error('M1 diagnostic unavailable');}
   console.error('Direct stock fixture failed at '+stage+': '+error.name);throw error;
  }

@@ -101,6 +101,7 @@ async def prepare(hass, registry, area, tag, owner, stack, *, revocable_actor=No
     from homeassistant.core import callback
     from homeassistant.helpers import device_registry
     from aiohue import v2
+    from aiohue.util import normalize_bridge_id
     from aiohue.v2.controllers.events import EventType
 
     # As in Core's pinned official Hue tests: real controller objects, but
@@ -140,14 +141,20 @@ async def prepare(hass, registry, area, tag, owner, stack, *, revocable_actor=No
                                      return_value=api))
     stack.enter_context(patch('homeassistant.components.hue.bridge.PLATFORMS_v2',
                               [Platform.LIGHT]))
+    # The real integration normalizes the bridge identifier and registers a
+    # reload listener during initial setup. Seed its already-canonical unique
+    # ID, otherwise Core schedules an unintended reload after the first setup.
+    bridge_entry_uid = normalize_bridge_id(BRIDGE_ID)
+    assert bridge_entry_uid == '001788000001'
     entry = ConfigEntry(domain='hue', title='Disposable Hue activation',
                        data={'host': HOST, 'api_key': KEY, 'api_version': 2},
                        options={}, version=1, minor_version=2, source=SOURCE_USER,
-                       unique_id=BRIDGE_ID, discovery_keys=MappingProxyType({}),
+                       unique_id=bridge_entry_uid, discovery_keys=MappingProxyType({}),
                        subentries_data=None)
     await hass.config_entries.async_add(entry)
     await hass.async_block_till_done()
     assert entry.state is ConfigEntryState.LOADED and entry.runtime_data.api is api
+    assert entry.unique_id == bridge_entry_uid
     ctor.assert_called_once_with(HOST, KEY)
     assert api.initialize.await_count == 1 and not attempts and not completed
     devices = device_registry.async_get(hass)

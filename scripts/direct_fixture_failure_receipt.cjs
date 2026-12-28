@@ -45,7 +45,46 @@ function m5ObserverLedger(ticket){
   return true;
  },outcome:()=>last});
 }
-const M5_TRACE_SUBSTEPS=new Set(["m5-trace-denied","m5-trace-owner-proof","m5-trace-wire-missing","m5-trace-reply-missing","m5-trace-module-missing","m5-trace-module-pending","m5-trace-probe-unavailable","m5-trace-probe-input","m5-trace-probe-setup","m5-trace-probe-evaluation","m5-trace-probe-timeout","m5-trace-probe-shape","m5-trace-probe-capture","m5-trace-probe-classifier","m5-trace-surface-retired","m5-trace-effect-retired","m5-trace-effect-present","m5-trace-historical-only","m5-trace-unconfirmed","m5-trace-pending","m5-trace-other",...M5_OBSERVER_SUBSTEPS]);
+// Separate one-shot, fixture-local browser phase observations. Neither
+// stock command consumption nor browser resource timing proves that the
+// selected read promise or dynamic import settled. Never emit raw IDs/URLs.
+const M5_BROWSER_PHASE_PREFIX='PSQA_M5_PHASE_V1:';
+const M5_PENDING_PHASE_SUBSTEPS=new Set(['m5-trace-browser-client-unobserved','m5-trace-browser-client-retired',
+ 'm5-trace-browser-command-present-at-read','m5-trace-browser-consumed-resource-unobserved',
+ 'm5-trace-browser-consumed-resource-observed','m5-trace-browser-pending-button-enabled','m5-trace-browser-phase-invalid']);
+function m5BrowserPhaseLedger(ticket){
+ if(typeof ticket!=='string'||!/^[a-f0-9]{32}$/.test(ticket))throw Error('Invalid synthetic trace phase correlation');
+ const prefix=M5_BROWSER_PHASE_PREFIX+ticket+':';
+ let client='unobserved',resource='unobserved',button='unobserved',invalid=false,count=0;
+ const reject=()=>{invalid=true;return false;};
+ return Object.freeze({accept(text){
+  if(typeof text!=='string'||!text.startsWith(prefix)||invalid)return false;
+  if(text.length>100||count>=6)return reject();
+  const event=text.slice(prefix.length);
+  if(event==='client-armed'&&client==='unobserved')client='armed';
+  else if(['client-unavailable','client-retired','client-present','client-consumed'].includes(event)&&
+   (client==='armed'||client==='unobserved'&&event==='client-unavailable'))client=event.slice(7);
+  else if(['resource-observed','resource-unavailable'].includes(event)&&resource==='unobserved')resource=event.slice(9);
+  else if(event==='button-disabled'&&button==='unobserved')button='disabled';
+  else if(event==='button-enabled'&&(button==='unobserved'||button==='disabled'))button='enabled';
+  else return reject();
+  count++;return true;
+ },outcome:()=>Object.freeze({client,resource,button,invalid})});
+}
+function m5PendingPhaseSubstep(value){
+ if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).length!==4||
+  !['client','resource','button','invalid'].every(k=>Object.hasOwn(value,k))||
+  !['unobserved','armed','unavailable','retired','present','consumed'].includes(value.client)||
+  !['unobserved','observed','unavailable'].includes(value.resource)||
+  !['unobserved','disabled','enabled'].includes(value.button)||typeof value.invalid!=='boolean'||value.invalid)
+  return 'm5-trace-browser-phase-invalid';
+ if(value.button==='enabled')return 'm5-trace-browser-pending-button-enabled';
+ if(value.client==='retired')return 'm5-trace-browser-client-retired';
+ if(value.client==='present')return 'm5-trace-browser-command-present-at-read';
+ if(value.client==='consumed')return value.resource==='observed'?'m5-trace-browser-consumed-resource-observed':'m5-trace-browser-consumed-resource-unobserved';
+ return 'm5-trace-browser-client-unobserved';
+}
+const M5_TRACE_SUBSTEPS=new Set(["m5-trace-denied","m5-trace-owner-proof","m5-trace-wire-missing","m5-trace-reply-missing","m5-trace-module-missing","m5-trace-module-pending","m5-trace-probe-unavailable","m5-trace-probe-input","m5-trace-probe-setup","m5-trace-probe-evaluation","m5-trace-probe-timeout","m5-trace-probe-shape","m5-trace-probe-capture","m5-trace-probe-classifier","m5-trace-surface-retired","m5-trace-effect-retired","m5-trace-effect-present","m5-trace-historical-only","m5-trace-unconfirmed","m5-trace-pending","m5-trace-other",...M5_OBSERVER_SUBSTEPS,...M5_PENDING_PHASE_SUBSTEPS]);
 // Finite first actual denial in the stock rule/scene Original test. The
 // closed categories do not grant any request or waive the denied[] assertion.
 // V9 both failed Originals witnessed frame-other. Separate only closed
@@ -128,7 +167,51 @@ function conditionOriginalSubstep({first=null,frameKind=null,httpReason=null,pro
  const firstFailed=CONDITION_ORIGINAL_TERMS.find(k=>Object.getOwnPropertyDescriptor(snapshot,k).value===false);
  return firstFailed?'condition-original-'+firstFailed:'condition-original-settled-after-timeout';
 }
-const SUBSTEPS=new Set(["detail-owner","focus-before-frame","focus-frame","focus-identity","focus-reset","hit-choice","member-click","member-focus","member-heading","member-reveal","member-values","member-visible","open-zone-a","partial-no-anatomy","selected-draw","selected-fit","selected-frame","selected-identity","selected-reset","selected-wheel","zone-heading","zone-history","zone-history-depth","zone-level","zone-no-path","zone-owner",...M5_TRACE_SUBSTEPS,...EDITOR_ORIGINAL_SUBSTEPS,...CONDITION_ORIGINAL_SUBSTEPS]);
+const AFTERRUN_PRECLICK_SUBSTEPS=new Set(['afterrun-preclick-unavailable','afterrun-preclick-not-current','afterrun-preclick-not-visible',
+ 'afterrun-preclick-disabled','afterrun-preclick-offscreen','afterrun-preclick-other-hit','afterrun-preclick-hit-target']);
+const AFTERRUN_SUBSTEPS=new Set([...AFTERRUN_PRECLICK_SUBSTEPS,'afterrun-click-returned','afterrun-action-wire-observed','afterrun-action-reply-observed',
+ 'afterrun-report-await','afterrun-report-denied','afterrun-report-owner-unconfirmed','afterrun-report-wire-not-observed',
+ 'afterrun-report-reply-not-observed','afterrun-report-reply-observed','afterrun-report-visible']);
+function afterrunFailureSubstep(substep,{denied,owner,wires,replies}={}){
+ if(!AFTERRUN_SUBSTEPS.has(substep))return null;
+ if(![denied,owner].every(v=>typeof v==='boolean')||![2,3].includes(wires)||![2,3].includes(replies)||replies>wires)return substep;
+ // A genuine wire/reply can be observed before Playwright's click promise
+ // returns. This does not imply a rendered report or successful terminal.
+ if(AFTERRUN_PRECLICK_SUBSTEPS.has(substep)&&wires===3)return replies===3?'afterrun-action-reply-observed':'afterrun-action-wire-observed';
+ if(substep!=='afterrun-report-await')return substep;
+ return denied?'afterrun-report-denied':!owner?'afterrun-report-owner-unconfirmed':wires!==3?'afterrun-report-wire-not-observed':
+  replies!==3?'afterrun-report-reply-not-observed':'afterrun-report-reply-observed';
+}
+// Label Original Settings: failure-only transport/DOM classification. No
+// command, registry data, identifier or private DOM values cross the receipt.
+const LABEL_SETTINGS_TERMS=Object.freeze(['owner','modal','picker','value-keep','context-labels','chip-attached','chip-identity','chip-visible']);
+const LABEL_SETTINGS_KINDS=Object.freeze(['list','watch']);
+const LABEL_SETTINGS_STATES=Object.freeze(['missing','captured','forwarded','acknowledged','delivered']);
+const LABEL_SETTINGS_SUBSTEPS=new Set([
+ ...LABEL_SETTINGS_TERMS.map(k=>'label-settings-'+k),
+ ...LABEL_SETTINGS_KINDS.flatMap(k=>['frame','owner','result'].map(v=>'label-settings-'+k+'-denied-'+v)),
+ ...LABEL_SETTINGS_KINDS.flatMap(k=>LABEL_SETTINGS_STATES.slice(0,-1).map(v=>'label-settings-'+k+'-'+v)),
+ ...['frame','owner','result','socket','other'].map(k=>'label-settings-denied-'+k),
+ 'label-settings-proof','label-settings-probe-unavailable','label-settings-probe-shape','label-settings-settled-after-timeout']);
+function labelSettingsSubstep({first=null,contextDenial=null,proof,list,watch,snapshot}={}){
+ const fail='label-settings-probe-shape';
+ if(typeof proof!=='boolean'||![list,watch].every(v=>LABEL_SETTINGS_STATES.includes(v)))return fail;
+ if(contextDenial!==null){
+  if(typeof contextDenial!=='string'||!LABEL_SETTINGS_KINDS.some(k=>['frame','owner','result'].some(v=>contextDenial===k+'-'+v))||
+   first!==contextDenial.split('-')[1])return fail;
+  return 'label-settings-'+contextDenial.replace('-','-denied-');
+ }
+ if(first!==null)return 'label-settings-denied-'+(['frame','owner','result','socket'].includes(first)?first:'other');
+ if(!proof)return 'label-settings-proof';
+ if(list!=='delivered')return 'label-settings-list-'+list;
+ if(watch!=='delivered')return 'label-settings-watch-'+watch;
+ if(snapshot===null)return 'label-settings-probe-unavailable';
+ if(!snapshot||typeof snapshot!=='object'||Array.isArray(snapshot)||Object.keys(snapshot).length!==LABEL_SETTINGS_TERMS.length||
+  !LABEL_SETTINGS_TERMS.every(k=>typeof Object.getOwnPropertyDescriptor(snapshot,k)?.value==='boolean'))return fail;
+ const firstFailed=LABEL_SETTINGS_TERMS.find(k=>Object.getOwnPropertyDescriptor(snapshot,k).value===false);
+ return firstFailed?'label-settings-'+firstFailed:'label-settings-settled-after-timeout';
+}
+const SUBSTEPS=new Set(["detail-owner","focus-before-frame","focus-frame","focus-identity","focus-reset","hit-choice","member-click","member-focus","member-heading","member-reveal","member-values","member-visible","open-zone-a","partial-no-anatomy","selected-draw","selected-fit","selected-frame","selected-identity","selected-reset","selected-wheel","zone-heading","zone-history","zone-history-depth","zone-level","zone-no-path","zone-owner",...M5_TRACE_SUBSTEPS,...EDITOR_ORIGINAL_SUBSTEPS,...CONDITION_ORIGINAL_SUBSTEPS,...AFTERRUN_SUBSTEPS,...LABEL_SETTINGS_SUBSTEPS]);
 const CLASSES=new Set(['Error','AssertionError','TimeoutError','TypeError','ReferenceError','RangeError','SyntaxError','AbortError','AggregateError','EvalError','URIError']);
 const PHASES=new Set(['body','cleanup','outer']);
 const FRAME_REASONS=new Set(['frame-record','draw-count','canvas-lifetime','stage-roster','paintability','dimensions','frame-size','frame-retired','pose-or-final-frame','exception']);
@@ -205,20 +288,21 @@ function m5TraceSubstep({denied,ownerProof,wires,replies,moduleRequested,moduleT
 // The prior transport checks remain independent and take precedence over
 // any asynchronous local observation. An event is evidence only at its read
 // moment, never a proof of presence/absence at the final wait deadline.
-function m5TraceObserverSubstep({observation,...scope}={}){
+function m5TraceObserverSubstep({observation,browserPhase,...scope}={}){
  const first=m5TraceSubstep({...scope,dom:null,probe:'timeout'});
  if(first!=='m5-trace-probe-timeout')return first;
- return M5_OBSERVER_SUBSTEPS.has(observation)?observation:'m5-trace-observer-invalid';
+ if(!M5_OBSERVER_SUBSTEPS.has(observation))return 'm5-trace-observer-invalid';
+ return observation==='m5-trace-observer-pending'&&browserPhase!==undefined?m5PendingPhaseSubstep(browserPhase):observation;
 }
 function receipt(stage,error,phase,context={},root=__dirname){
  const allowed=(set,v)=>typeof v==='string'&&set.has(v)?v:null;
  const name=allowed(CLASSES,error?.name)??'OtherError';
- const substep=allowed(SUBSTEPS,context.substep),m5Body=stage==='m5-trace'&&phase==='body',editorOriginalBody=stage==='stock-main-editor-original'&&phase==='body',conditionOriginalBody=stage==='journey-condition-original'&&phase==='body';
+ const substep=allowed(SUBSTEPS,context.substep),m5Body=stage==='m5-trace'&&phase==='body',editorOriginalBody=stage==='stock-main-editor-original'&&phase==='body',conditionOriginalBody=stage==='journey-condition-original'&&phase==='body',afterrunBody=stage==='afterrun-compare'&&phase==='body',labelSettingsBody=stage==='stock-main-zone-label-settings'&&phase==='body'&&name==='TimeoutError';
  const hueBody=phase==='body'&&[320,1280].includes(context.hueWidth)&&typeof context.hueMode==='string'&&Object.hasOwn(HUE_STAGES_BY_MODE,context.hueMode)&&HUE_STAGES_BY_MODE[context.hueMode].includes(stage);
  const hueDeviceBody=hueBody&&context.hueMode==='--hue-original-device'&&stage==='stock-main-hue-device-return';
  const category=Object.hasOwn(MESSAGE_CATEGORIES,error?.message)?MESSAGE_CATEGORIES[error.message]:name==='AssertionError'?'ASSERTION':name==='TimeoutError'?'TIMEOUT':'PROGRAM_ERROR';
  return {version:1,stage:HUE_STAGES.has(stage)?(hueBody?stage:'unknown'):(allowed(STAGES,stage)??'unknown'),phase:allowed(PHASES,phase)??'outer',error: name,category,
-  location:knownLocation(error?.stack,root),substep:(M5_TRACE_SUBSTEPS.has(substep)&&!m5Body||EDITOR_ORIGINAL_SUBSTEPS.has(substep)&&!editorOriginalBody||CONDITION_ORIGINAL_SUBSTEPS.has(substep)&&!conditionOriginalBody)?null:substep,frameReason:allowed(FRAME_REASONS,context.frameReason),
+  location:knownLocation(error?.stack,root),substep:(M5_TRACE_SUBSTEPS.has(substep)&&!m5Body||EDITOR_ORIGINAL_SUBSTEPS.has(substep)&&!editorOriginalBody||CONDITION_ORIGINAL_SUBSTEPS.has(substep)&&!conditionOriginalBody||AFTERRUN_SUBSTEPS.has(substep)&&!afterrunBody||LABEL_SETTINGS_SUBSTEPS.has(substep)&&!labelSettingsBody)?null:substep,frameReason:allowed(FRAME_REASONS,context.frameReason),
   poseReason:allowed(POSE_REASONS,context.poseReason),httpReason:allowed(HTTP_REASONS,context.httpReason),miniSubstep:allowed(MINI_SUBSTEPS,context.miniSubstep),miniDenial:miniDenial(context.miniDenial,hueDeviceBody)};
 }
-module.exports={receipt,knownLocation,conditionOriginalSubstep,CONDITION_ORIGINAL_TERMS,CONDITION_ORIGINAL_SUBSTEPS,m5TraceSubstep,m5TraceObserverSubstep,m5ObserverLedger,M5_OBSERVER_SUBSTEPS,editorOriginalFrameKind,editorOriginalDenialSubstep,EDITOR_ORIGINAL_SUBSTEPS,EDITOR_ORIGINAL_FRAME_KINDS,EDITOR_ORIGINAL_BOOTSTRAP_KINDS,EDITOR_ORIGINAL_TRANSLATION_KINDS,STAGES,SUBSTEPS,M5_TRACE_SUBSTEPS,CLASSES,PHASES,FRAME_REASONS,POSE_REASONS,HTTP_REASONS,MESSAGE_CATEGORIES,FILES,MINI_SUBSTEPS,MINI_KINDS,MINI_REASONS,MINI_PHASES,HUE_STAGES,HUE_STAGES_BY_MODE};
+module.exports={receipt,knownLocation,labelSettingsSubstep,LABEL_SETTINGS_SUBSTEPS,LABEL_SETTINGS_TERMS,afterrunFailureSubstep,AFTERRUN_PRECLICK_SUBSTEPS,AFTERRUN_SUBSTEPS,conditionOriginalSubstep,CONDITION_ORIGINAL_TERMS,CONDITION_ORIGINAL_SUBSTEPS,m5TraceSubstep,m5TraceObserverSubstep,m5ObserverLedger,M5_OBSERVER_SUBSTEPS,m5BrowserPhaseLedger,M5_PENDING_PHASE_SUBSTEPS,editorOriginalFrameKind,editorOriginalDenialSubstep,EDITOR_ORIGINAL_SUBSTEPS,EDITOR_ORIGINAL_FRAME_KINDS,EDITOR_ORIGINAL_BOOTSTRAP_KINDS,EDITOR_ORIGINAL_TRANSLATION_KINDS,STAGES,SUBSTEPS,M5_TRACE_SUBSTEPS,CLASSES,PHASES,FRAME_REASONS,POSE_REASONS,HTTP_REASONS,MESSAGE_CATEGORIES,FILES,MINI_SUBSTEPS,MINI_KINDS,MINI_REASONS,MINI_PHASES,HUE_STAGES,HUE_STAGES_BY_MODE};

@@ -1034,7 +1034,10 @@ async def main():
             if scene_hue or device_hue:
                 assert hass.config.skip_pip is True
                 if device_hue:
-                    assert 'search' in hass.config.components and not {'logbook','diagnostics'} & hass.config.components
+                    # The pinned stock frontend explicitly depends on search and
+                    # diagnostics. Their presence does not authorize either
+                    # diagnostics reads or additional native device commands.
+                    assert {'frontend','search','diagnostics'} <= hass.config.components and 'logbook' not in hass.config.components
                 if hue_revoke:
                     hue_proof,hue_arm,hue_stop=await prepare_hue(hass,registry,area,tag,first_owner,hue_stack,revocable_actor=owner)
                 else:

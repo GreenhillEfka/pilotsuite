@@ -124,8 +124,35 @@ function gesture(el,{identity,step}){
    box&&el.closest('[data-ps-stock-afterrun-comparison]')===box&&
     box.querySelector('select[aria-label="Nachlauf-Vergleichswert in Minuten"]')?.value==='20'&&
     el.textContent==='Präsenz-Rückkehrabstände vergleichen (2 Std.)');
- const g={el,current,hits:0,valid:false,stop:()=>el.removeEventListener('click',observe,true)};
+ // Read-only pre-click observation in the exact held synthetic target. It
+ // does not scroll, click, wait for a different control, or grant anything.
+ // A hit in this frame is not proof of actionability at actual dispatch.
+ const beforeCompare=()=>{
+  const prefix='afterrun-preclick-';
+  try{
+   if(step!==2||!el.isConnected||el.ownerDocument!==doc||el.parentNode!==parent)return prefix+'not-current';
+   const win=doc.defaultView,style=win.getComputedStyle(el),rect=el.getBoundingClientRect();
+   if(el.hidden||el.closest('[hidden],[inert],[aria-hidden="true"]')||style.visibility!=='visible'||style.display==='none'||
+      ![rect.left,rect.top,rect.right,rect.bottom].every(Number.isFinite)||rect.right<=rect.left||rect.bottom<=rect.top)return prefix+'not-visible';
+   if(!current())return prefix+'not-current';
+   if(el.disabled||el.matches(':disabled')||el.closest('[aria-disabled="true"]'))return prefix+'disabled';
+   const left=Math.max(0,rect.left),top=Math.max(0,rect.top),right=Math.min(win.innerWidth,rect.right),bottom=Math.min(win.innerHeight,rect.bottom);
+   if(![left,top,right,bottom].every(Number.isFinite))return prefix+'unavailable';
+   if(right<=left||bottom<=top)return prefix+'offscreen';
+   const hit=doc.elementFromPoint((left+right)/2,(top+bottom)/2);
+   return hit&&(hit===el||el.contains(hit))?prefix+'hit-target':prefix+'other-hit';
+  }catch{return prefix+'unavailable';}
+ };
+ const g={el,current,beforeCompare,hits:0,valid:false,stop:()=>el.removeEventListener('click',observe,true)};
  function observe(e){g.hits++;g.valid=e.isTrusted&&e.currentTarget===el&&e.composedPath().includes(el)&&!el.disabled&&current();}
  el.addEventListener('click',observe,true);return g;
 }
-module.exports={identity,assets,hash,base,choice,exact,expectedRule,validateSeed,registry,reader,validatePins,gesture,configuredPhase,comparePhase};
+// Preserve both failures before the existing asynchronous cleanup can mask
+// the primary error. A cleanup-only failure is still a failure.
+async function withPreservedFailure(body,cleanup,onBody,onCleanup){
+ let failed=false;
+ try{return await body();}
+ catch(error){failed=true;try{onBody(error);}catch{}throw error;}
+ finally{try{await cleanup();}catch(error){try{onCleanup(error);}catch{}if(!failed)throw error;}}
+}
+module.exports={identity,assets,hash,base,choice,exact,expectedRule,validateSeed,registry,reader,validatePins,gesture,configuredPhase,comparePhase,withPreservedFailure};
