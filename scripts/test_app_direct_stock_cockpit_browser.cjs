@@ -1367,7 +1367,7 @@ function emitFailure(stage,error,phase){
    return true;
   }
   const mount={attempts:0,current:0,last:'none'};
-  let editorOriginalFirstFrameKind=null;
+  let editorOriginalFirstFrameKind=null,conditionOriginalFirstFrameKind=null;
   let firstFrame=null,firstHTTP=null,firstBrainAssetDenial=null,brainSubstep=null,brainFocusFailure=null,brainMarkerReveal=null,brainRectFailure=null;
   let miniSubstep=null,miniDenial=null;
   const recordMiniSubstep=value=>{if(failureTelemetry)miniSubstep=value;};
@@ -1945,6 +1945,12 @@ function emitFailure(stage,error,phase){
      // Classify only the first actual denied frame in this exact gesture.
      // No arbitrary command, entity, raw payload or ID is emitted; the old
      // denial and all transport gates below remain unchanged.
+     if(failureTelemetry&&conditionReader&&stage==='journey-condition-original'&&!denied.length&&conditionOriginalFirstFrameKind===null){
+      try{conditionOriginalFirstFrameKind=require('./direct_fixture_failure_receipt.cjs').editorOriginalFrameKind({command:r?.type,
+       exactRegistry:editorExact(r,['id','type','entity_id'])&&Number.isSafeInteger(r.id)&&r.id>0&&r.type==='config/entity_registry/get'&&r.entity_id===conditionSeed.entity&&JSON.stringify(r)===raw,
+       priorOriginal:conditionReader.wires.size===3,duplicate,packet:r===undefined?null:r,selectedEntity:conditionSeed.entity});}
+      catch{conditionOriginalFirstFrameKind='other';}
+     }
      if(failureTelemetry&&editorCase&&stage==='stock-main-editor-original'&&!denied.length&&editorOriginalFirstFrameKind===null){
       try{editorOriginalFirstFrameKind=require('./direct_fixture_failure_receipt.cjs').editorOriginalFrameKind({command:r?.type,
        exactRegistry:editorSelectedRead(r,raw,editorCase,'original'),priorOriginal:[...editorWire.values()].some(v=>v.phase==='original'),duplicate,packet:r===undefined?null:r,selectedEntity:editorCase.entity});}
@@ -3088,11 +3094,33 @@ function emitFailure(stage,error,phase){
        await deliberateCondition(original,'journey-condition-original');
        const modal=p.locator('ha-more-info-dialog'),dialog=modal.locator('ha-adaptive-dialog[open]');
        await dialog.waitFor({state:'attached'});await modal.locator('ha-more-info-info').waitFor();
+       try{
        await p.waitForFunction(({entity,id,registry,actor})=>{
         const h=document.querySelector('home-assistant'),m=h.shadowRoot.querySelector('ha-more-info-dialog'),s=h.hass.states[entity];
         return (m?._entityId??m?.entityId)===entity&&m._entry?.entity_id===entity&&m._entry?.id===registry&&m._entry?.unique_id===id&&
          s?.attributes.id===id&&s.attributes.current===0&&s.attributes.last_triggered===null&&h.hass.user.id===actor&&h.hass.user.is_admin===true;
        },{entity:conditionSeed.entity,id:conditionSeed.id,registry:conditionSeed.registry,actor:data.owner});
+       }catch(error){
+        if(failureTelemetry&&stage==='journey-condition-original'){
+         try{
+          const helper=require('./direct_fixture_failure_receipt.cjs'),first=denied[0]??null,proof=!!proofReady(),
+           wires=conditionReader.wires.size,replies=conditionReader.done;
+          let snapshot=null;
+          // Only after every prior transport term passes: at most one local
+          // bounded read of the exact same native dialog/state predicates.
+          // No HA call, grant, observer, new acceptance wait or success path.
+          if(first===null&&proof&&wires===3&&replies===3)snapshot=await bounded(p.evaluate(({entity,id,registry,actor})=>{
+           const h=document.querySelector('home-assistant'),m=h?.shadowRoot?.querySelector('ha-more-info-dialog'),s=h?.hass?.states?.[entity];
+           return {host:!!h,modal:!!m,'modal-entity':(m?._entityId??m?.entityId)===entity,
+            'entry-entity':m?._entry?.entity_id===entity,'entry-registry':m?._entry?.id===registry,'entry-unique':m?._entry?.unique_id===id,
+            'state-id':s?.attributes?.id===id,'state-current':s?.attributes?.current===0,'state-last-triggered':s?.attributes?.last_triggered===null,
+            actor:h?.hass?.user?.id===actor,admin:h?.hass?.user?.is_admin===true};
+          },{entity:conditionSeed.entity,id:conditionSeed.id,registry:conditionSeed.registry,actor:data.owner}),1000).catch(()=>null);
+          brainSubstep=helper.conditionOriginalSubstep({first,frameKind:conditionOriginalFirstFrameKind,httpReason:firstHTTP,proof,wires,replies,snapshot});
+         }catch{brainSubstep='condition-original-probe-unavailable';}
+        }
+        throw error;
+       }
        assert(conditionReader.done===3&&conditionReader.wires.size===3&&proofReady()&&await journeyConditionClick(true));
        assert.equal(c.pages().length,1);assert.deepEqual(await historyReceipt(),listHistory);
        stage='journey-condition-close';

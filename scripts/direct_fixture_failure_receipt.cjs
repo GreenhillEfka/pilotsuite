@@ -96,7 +96,26 @@ function editorOriginalDenialSubstep(first,frameKind,httpReason){
  if(HTTP_REASONS.has(httpReason)||['origin','outside','http','document','proxy','fulfill'].includes(first))return 'editor-original-http';
  return 'editor-original-other';
 }
-const SUBSTEPS=new Set(["detail-owner","focus-before-frame","focus-frame","focus-identity","focus-reset","hit-choice","member-click","member-focus","member-heading","member-reveal","member-values","member-visible","open-zone-a","partial-no-anatomy","selected-draw","selected-fit","selected-frame","selected-identity","selected-reset","selected-wheel","zone-heading","zone-history","zone-history-depth","zone-level","zone-no-path","zone-owner",...M5_TRACE_SUBSTEPS,...EDITOR_ORIGINAL_SUBSTEPS]);
+// B configured-rule Original: only the first actual denied packet, or the
+// individual terms of the exact old wait. No packet/state/ID is emitted.
+// A post-timeout snapshot is diagnostic only, never a PASS.
+const CONDITION_ORIGINAL_TERMS=Object.freeze(['host','modal','modal-entity','entry-entity','entry-registry','entry-unique','state-id','state-current','state-last-triggered','actor','admin']);
+const CONDITION_ORIGINAL_SUBSTEPS=new Set([...Array.from(EDITOR_ORIGINAL_SUBSTEPS,k=>k.replace(/^editor-original-/,'condition-original-')),
+ ...CONDITION_ORIGINAL_TERMS.map(k=>'condition-original-'+k),'condition-original-proof','condition-original-wire-missing','condition-original-reply-missing',
+ 'condition-original-probe-unavailable','condition-original-probe-shape','condition-original-settled-after-timeout']);
+function conditionOriginalSubstep({first=null,frameKind=null,httpReason=null,proof,wires,replies,snapshot}={}){
+ if(first!==null)return editorOriginalDenialSubstep(first,frameKind,httpReason).replace(/^editor-original-/,'condition-original-');
+ if(typeof proof!=='boolean'||![wires,replies].every(x=>Number.isSafeInteger(x)&&x>=0&&x<=3)||replies>wires)return 'condition-original-probe-shape';
+ if(!proof)return 'condition-original-proof';
+ if(wires!==3)return 'condition-original-wire-missing';
+ if(replies!==3)return 'condition-original-reply-missing';
+ if(snapshot===null)return 'condition-original-probe-unavailable';
+ if(!snapshot||typeof snapshot!=='object'||Array.isArray(snapshot)||Object.keys(snapshot).length!==CONDITION_ORIGINAL_TERMS.length||
+  !CONDITION_ORIGINAL_TERMS.every(k=>typeof Object.getOwnPropertyDescriptor(snapshot,k)?.value==='boolean'))return 'condition-original-probe-shape';
+ const firstFailed=CONDITION_ORIGINAL_TERMS.find(k=>Object.getOwnPropertyDescriptor(snapshot,k).value===false);
+ return firstFailed?'condition-original-'+firstFailed:'condition-original-settled-after-timeout';
+}
+const SUBSTEPS=new Set(["detail-owner","focus-before-frame","focus-frame","focus-identity","focus-reset","hit-choice","member-click","member-focus","member-heading","member-reveal","member-values","member-visible","open-zone-a","partial-no-anatomy","selected-draw","selected-fit","selected-frame","selected-identity","selected-reset","selected-wheel","zone-heading","zone-history","zone-history-depth","zone-level","zone-no-path","zone-owner",...M5_TRACE_SUBSTEPS,...EDITOR_ORIGINAL_SUBSTEPS,...CONDITION_ORIGINAL_SUBSTEPS]);
 const CLASSES=new Set(['Error','AssertionError','TimeoutError','TypeError','ReferenceError','RangeError','SyntaxError','AbortError','AggregateError','EvalError','URIError']);
 const PHASES=new Set(['body','cleanup','outer']);
 const FRAME_REASONS=new Set(['frame-record','draw-count','canvas-lifetime','stage-roster','paintability','dimensions','frame-size','frame-retired','pose-or-final-frame','exception']);
@@ -169,10 +188,10 @@ function m5TraceObserverSubstep({observation,...scope}={}){
 function receipt(stage,error,phase,context={},root=__dirname){
  const allowed=(set,v)=>typeof v==='string'&&set.has(v)?v:null;
  const name=allowed(CLASSES,error?.name)??'OtherError';
- const substep=allowed(SUBSTEPS,context.substep),m5Body=stage==='m5-trace'&&phase==='body',editorOriginalBody=stage==='stock-main-editor-original'&&phase==='body';
+ const substep=allowed(SUBSTEPS,context.substep),m5Body=stage==='m5-trace'&&phase==='body',editorOriginalBody=stage==='stock-main-editor-original'&&phase==='body',conditionOriginalBody=stage==='journey-condition-original'&&phase==='body';
  const category=Object.hasOwn(MESSAGE_CATEGORIES,error?.message)?MESSAGE_CATEGORIES[error.message]:name==='AssertionError'?'ASSERTION':name==='TimeoutError'?'TIMEOUT':'PROGRAM_ERROR';
  return {version:1,stage:allowed(STAGES,stage)??'unknown',phase:allowed(PHASES,phase)??'outer',error: name,category,
-  location:knownLocation(error?.stack,root),substep:(M5_TRACE_SUBSTEPS.has(substep)&&!m5Body||EDITOR_ORIGINAL_SUBSTEPS.has(substep)&&!editorOriginalBody)?null:substep,frameReason:allowed(FRAME_REASONS,context.frameReason),
+  location:knownLocation(error?.stack,root),substep:(M5_TRACE_SUBSTEPS.has(substep)&&!m5Body||EDITOR_ORIGINAL_SUBSTEPS.has(substep)&&!editorOriginalBody||CONDITION_ORIGINAL_SUBSTEPS.has(substep)&&!conditionOriginalBody)?null:substep,frameReason:allowed(FRAME_REASONS,context.frameReason),
   poseReason:allowed(POSE_REASONS,context.poseReason),httpReason:allowed(HTTP_REASONS,context.httpReason),miniSubstep:allowed(MINI_SUBSTEPS,context.miniSubstep),miniDenial:miniDenial(context.miniDenial)};
 }
-module.exports={receipt,knownLocation,m5TraceSubstep,m5TraceObserverSubstep,m5ObserverLedger,M5_OBSERVER_SUBSTEPS,editorOriginalFrameKind,editorOriginalDenialSubstep,EDITOR_ORIGINAL_SUBSTEPS,EDITOR_ORIGINAL_FRAME_KINDS,EDITOR_ORIGINAL_BOOTSTRAP_KINDS,EDITOR_ORIGINAL_TRANSLATION_KINDS,STAGES,SUBSTEPS,M5_TRACE_SUBSTEPS,CLASSES,PHASES,FRAME_REASONS,POSE_REASONS,HTTP_REASONS,MESSAGE_CATEGORIES,FILES,MINI_SUBSTEPS,MINI_KINDS,MINI_REASONS,MINI_PHASES};
+module.exports={receipt,knownLocation,conditionOriginalSubstep,CONDITION_ORIGINAL_TERMS,CONDITION_ORIGINAL_SUBSTEPS,m5TraceSubstep,m5TraceObserverSubstep,m5ObserverLedger,M5_OBSERVER_SUBSTEPS,editorOriginalFrameKind,editorOriginalDenialSubstep,EDITOR_ORIGINAL_SUBSTEPS,EDITOR_ORIGINAL_FRAME_KINDS,EDITOR_ORIGINAL_BOOTSTRAP_KINDS,EDITOR_ORIGINAL_TRANSLATION_KINDS,STAGES,SUBSTEPS,M5_TRACE_SUBSTEPS,CLASSES,PHASES,FRAME_REASONS,POSE_REASONS,HTTP_REASONS,MESSAGE_CATEGORIES,FILES,MINI_SUBSTEPS,MINI_KINDS,MINI_REASONS,MINI_PHASES};

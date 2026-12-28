@@ -254,3 +254,67 @@ test('actual frame-other can be separated into closed stock bootstrap/translatio
  const access=Object.create(null,{id:{value:5},entity_id:{get(){throw Error('must not evaluate')}}});assert.equal(call(unknown,access),'other-entity-shape');
  assert.equal(call('config/entity_registry/get',{id:5,entity_id:selected},{exactRegistry:true,priorOriginal:true}),'registry-repeat');
 });
+
+
+test('B configured rule Original timeout retains every exact old predicate, finite diagnostic only and no grant',async()=>{
+ const fs=require('node:fs'),source=fs.readFileSync(path.join(__dirname,'test_app_direct_stock_cockpit_browser.cjs'),'utf8'),
+  helper=require('./direct_fixture_failure_receipt.cjs'),{conditionOriginalSubstep:classify,CONDITION_ORIGINAL_TERMS:terms,CONDITION_ORIGINAL_SUBSTEPS:labels,EDITOR_ORIGINAL_FRAME_KINDS:kinds}=helper;
+ assert.equal(terms.length,11);
+ const all=Object.fromEntries(terms.map(k=>[k,true])),clear={first:null,proof:true,wires:3,replies:3,snapshot:all};
+ assert.equal(classify(clear),'condition-original-settled-after-timeout');
+ for(const k of terms)assert.equal(classify({...clear,snapshot:{...all,[k]:false}}),'condition-original-'+k);
+ for(const [fields,want] of [[{proof:false},'proof'],[{wires:2,replies:2},'wire-missing'],[{replies:2},'reply-missing'],
+  [{first:'owner'},'owner'],[{first:'result'},'result'],[{first:'private-raw-secret'},'other'],
+  [{first:'actor response'},'actor-response'],[{first:'actor failed'},'actor-failed'],[{first:'socket'},'socket'],
+  [{first:'origin',httpReason:'stock-api'},'http'],[{first:'upstream'},'asset'],
+  [{snapshot:null},'probe-unavailable'],[{snapshot:{...all,extra:'private-secret'}},'probe-shape'],
+  [{snapshot:{...all,actor:'foreign-secret'}},'probe-shape'],[{proof:'true'},'probe-shape'],[{wires:2,replies:3},'probe-shape']])
+  assert.equal(classify({...clear,...fields}),'condition-original-'+want);
+ const bad=Object.create(null,Object.fromEntries(terms.map(k=>[k,k==='actor'?{enumerable:true,get(){throw Error('must not evaluate raw getter')}}:{enumerable:true,value:true}])));
+ assert.equal(classify({...clear,snapshot:bad}),'condition-original-probe-shape');
+ for(const kind of kinds)assert.equal(classify({...clear,first:'frame',frameKind:kind}),'condition-original-frame-'+kind);
+ assert.equal(classify({...clear,first:'frame',frameKind:'foreign-secret'}),'condition-original-frame-other');
+ for(const substep of labels){
+  const err={name:'TimeoutError',message:'raw-secret'},result=receipt('journey-condition-original',err,'body',{substep});
+  assert.equal(result.substep,substep);assert(!JSON.stringify(result).includes('secret'));
+  assert.equal(receipt('journey-condition-original',err,'cleanup',{substep}).substep,null);
+  assert.equal(receipt('stock-main-editor-original',err,'body',{substep}).substep,null);
+  assert.equal(receipt('journey-condition-read',err,'body',{substep}).substep,null);
+ }
+ // Execute the actual added timeout envelope, not a copied substitute.
+ const marker=source.indexOf("await deliberateCondition(original,'journey-condition-original');");
+ const a=source.indexOf('       try{\n       await p.waitForFunction',marker),b=source.indexOf('       assert(conditionReader.done===3',a);
+ assert(marker>=0&&a>marker&&b>a);
+ const block=source.slice(a,b);
+ const exactWait="return (m?._entityId??m?.entityId)===entity&&m._entry?.entity_id===entity&&m._entry?.id===registry&&m._entry?.unique_id===id&&\n         s?.attributes.id===id&&s.attributes.current===0&&s.attributes.last_triggered===null&&h.hass.user.id===actor&&h.hass.user.is_admin===true;";
+ assert(block.includes(exactWait));assert(block.includes('throw error;'));
+ const cmdMarker=source.indexOf("if(failureTelemetry&&conditionReader&&stage==='journey-condition-original'");
+ assert(cmdMarker>=0&&source.indexOf("denied.push('frame');return;",cmdMarker)>cmdMarker);
+ const captureEnd=source.indexOf("     if(failureTelemetry&&editorCase&&stage==='stock-main-editor-original'",cmdMarker);
+ assert(captureEnd>cmdMarker);
+ const frameCapture=new Function('failureTelemetry','conditionReader','stage','denied','require','r','raw','conditionSeed','duplicate','editorExact','let conditionOriginalFirstFrameKind=null;'+source.slice(cmdMarker,captureEnd)+'return conditionOriginalFirstFrameKind;');
+ const frame=(id,entity='automation.synthetic_selected',rawOverride=null)=>{const r={id,type:'config/entity_registry/get',entity_id:entity};
+  return frameCapture(true,{wires:{size:2}},'journey-condition-original',[],()=>helper,r,rawOverride??JSON.stringify(r),{entity:'automation.synthetic_selected'},false,
+   (v,keys)=>!!v&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k)));};
+ assert.equal(frame(7),'registry-selected');
+ for(const id of [0,-1,1.5,NaN,Number.MAX_SAFE_INTEGER+1,'7',null])assert.equal(frame(id),'registry-other');
+ assert.equal(frame(7,'automation.synthetic_foreign'),'registry-other');
+ assert.equal(frame(7,'automation.synthetic_selected','{}'),'registry-other');
+ const run=new Function('p','conditionSeed','data','failureTelemetry','stage','denied','proofReady','conditionReader','conditionOriginalFirstFrameKind','firstHTTP','bounded','require','report','let brainSubstep=null;return (async()=>{try{'+block+'}finally{report(brainSubstep);}})();');
+ const seed={entity:'automation.synthetic_selected',id:'fixture_rule',registry:'registry-test'},data={owner:'fixture-owner'},err=Error('raw-secret');
+ let observed=null,local=0;const actual={hass:{states:{[seed.entity]:{attributes:{id:seed.id,current:0,last_triggered:null}}},user:{id:data.owner,is_admin:true}}};
+ const modal={_entityId:seed.entity,_entry:{entity_id:seed.entity,id:seed.registry,unique_id:seed.id}};actual.shadowRoot={querySelector:()=>modal};
+ const prev=globalThis.document;globalThis.document={querySelector:()=>actual};
+ try{
+  const args=(denied=[],proof=true,wires=3,replies=3,telemetry=true,f='registry-selected')=>[
+   {waitForFunction:async(fn,input)=>{assert(fn(input)===true||fn(input)===false);throw err;},evaluate:async(fn,input)=>{local++;return fn(input);}},
+   seed,data,telemetry,'journey-condition-original',denied,()=>proof,{wires:{size:wires},done:replies},f,null,
+   async(work,ms)=>{assert.equal(ms,1000);return await work;},()=>helper,v=>observed=v];
+  for(const [input,label] of [[args(['frame']),'condition-original-frame-registry-selected'],[args([],false),'condition-original-proof'],[args([],true,2,2),'condition-original-wire-missing'],[args([],true,3,2),'condition-original-reply-missing'],[args([],true,3,3,false),null]]){
+   const before=local;await assert.rejects(run(...input),v=>v===err);assert.equal(observed,label);assert.equal(local,before);
+  }
+  modal._entry.unique_id='fixture-other';await assert.rejects(run(...args()),v=>v===err);assert.equal(observed,'condition-original-entry-unique');assert.equal(local,1);
+  modal._entry.unique_id=seed.id;await assert.rejects(run(...args()),v=>v===err);assert.equal(observed,'condition-original-settled-after-timeout');assert.equal(local,2);
+  const good=args();good[0].waitForFunction=async(fn,input)=>assert(fn(input));await run(...good);assert.equal(observed,null);assert.equal(local,2);
+ }finally{if(prev===undefined)delete globalThis.document;else globalThis.document=prev;}
+});
