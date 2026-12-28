@@ -88,4 +88,46 @@ test('new supplemental receipt exact both widths and both modes, old House/M3 an
  assert(source.includes("console.log('M6_HOUSE_OVERVIEW_PROOF '+JSON.stringify(houseTerminal));console.log('STOCK_DIRECT_ZONE_ORDER_PROOF '+JSON.stringify(houseOrderTerminal))"));
  assert(source.includes("console.log('M3_BRAIN_PROOF '+JSON.stringify(brainTerminal))"));
  assert(source.includes('actual.house_order_unchanged===true&&actual.audit.services===0&&actual.audit.registry===0&&actual.brain_roster_unchanged&&actual.brain_states_unchanged'));
+ // Exact fixture helper and real call order, with an inert model of the
+ // mobile drawer intercepting overview content. No browser/HA runs here.
+ const start=source.indexOf('async function closeHouseMobileDrawer('),end=source.indexOf('function houseMixedOrderWitness(',start);
+ assert(start>=0&&end>start,'missing mobile-only House overview close helper');
+ const closeDrawer=new Function('assert',source.slice(start,end)+';return closeHouseMobileDrawer;')(assert);
+ const begin=source.indexOf("const exactSummary=section.locator('details > summary')");
+ const stop=source.indexOf('const order=await exactSummary.evaluateHandle',begin),part=source.slice(begin,stop);
+ assert(begin>=0&&stop>begin&&part.includes('if(width===320){')&&part.includes('await closeHouseMobileDrawer({appFrame:drawerFrame,menu,sidebar,summary:exactSummary,operate,current:async()=>{'));
+ assert(part.indexOf('await closeHouseMobileDrawer(')<part.indexOf('await operate(exactSummary);')&&part.includes('appFrame===drawerFrame&&await currentOwner()&&await physical(drawerFrame)&&proofReady()'));
+ assert(part.includes('await check();')&&part.includes('await owner.evaluate(houseMixedOrderHostWitness,houseOrder)')&&part.includes('assert.deepEqual(traffic.frame,orderBaseline);assert(!readID&&!serviceID&&!contextID&&!denied.length&&proofNumber===1);'));
+ const fixture=(loss=null)=>{
+  let open=true,steps=[],guards=0,disposed=0;
+  const sidebarNode={},topbar={},doc={querySelector:s=>s==='aside#ps-sidebar'?sidebarNode:s==='.topbar'?topbar:null};
+  const location={hash:'#ps-native-zones'},history={length:3,state:{psNativeZone:{anchor:null,room:null}}};
+  let toggle={isConnected:true,ownerDocument:doc,parentElement:sidebarNode,classList:{contains:k=>k==='ps-menu-close'&&open}};
+  let summaryNode={isConnected:true,ownerDocument:doc,parentElement:{open:false,querySelector:()=>summaryNode}};
+  const make=pick=>({
+   elementHandle:async()=>({node:pick(),dispose:async()=>{disposed++;}}),
+   evaluate:async(fn,prior)=>new Function('document','node','arg','return ('+fn+')(node,arg)')(doc,pick(),prior?.node),
+   count:async()=>1
+  });
+  const menu={...make(()=>toggle),getAttribute:async k=>k==='aria-expanded'?String(open):null,innerText:async()=>open?'Menü schließen':'Menü öffnen'};
+  const summary=make(()=>summaryNode),sidebar={isVisible:async()=>open};
+  const appFrame={evaluate:async fn=>new Function('location','history','return ('+fn+')()')(location,history)};
+  const operate=async target=>{
+   if(target===summary){assert(!open,'mobile drawer intercepts overview tap');steps.push('summary');return;}
+   assert.equal(target,menu);assert(open);steps.push('close');open=false;toggle.parentElement=topbar;
+   if(loss==='toggle')toggle={...toggle};
+   if(loss==='summary')summaryNode={...summaryNode};
+   if(loss==='route')history.length++;
+  };
+  const current=async()=>{guards++;assert(loss!=='owner-before'||guards!==1);assert(loss!=='owner-after'||guards!==2);};
+  return {appFrame,menu,sidebar,summary,operate,current,state:()=>({steps,guards,disposed})};
+ };
+ return (async()=>{
+  const obscured=fixture();await assert.rejects(obscured.operate(obscured.summary),/drawer intercepts overview tap/);
+  const good=fixture();await closeDrawer(good);await good.operate(good.summary);
+  assert.deepEqual(good.state(),{steps:['close','summary'],guards:2,disposed:2});
+  for(const loss of ['owner-before','owner-after','toggle','summary','route']){
+   const bad=fixture(loss);await assert.rejects(closeDrawer(bad));assert.deepEqual(bad.state().steps,loss==='owner-before'?[]:['close']);assert.equal(bad.state().disposed,2);
+  }
+ })();
 });

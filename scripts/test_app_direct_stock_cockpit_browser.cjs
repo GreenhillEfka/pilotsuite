@@ -703,6 +703,33 @@ function houseMixedOrderHostWitness(v,seed){
    (attrs.device_class??null)===expected.device_class&&(attrs.unit_of_measurement??null)===expected.unit_of_measurement;
  });
 }
+// Mobile overview content sits beneath the App's open fixed navigation drawer.
+// Close it through its one existing physical toggle before the content gesture.
+// This fixture-only step never selects another view or requests new authority.
+async function closeHouseMobileDrawer({appFrame,menu,sidebar,summary,operate,current}){
+ const toggle=await menu.elementHandle();let selected=null;
+ const route=()=>appFrame.evaluate(()=>({hash:location.hash,length:history.length,
+  anchor:history.state?.psNativeZone?.anchor,room:history.state?.psNativeZone?.room}));
+ const sameSummary=()=>summary.evaluate((el,prior)=>el===prior&&el.isConnected&&el.ownerDocument===document&&
+   el.parentElement?.open===false&&el.parentElement.querySelector(':scope > summary')===el,selected);
+ try{
+  selected=await summary.elementHandle();assert(toggle&&selected&&typeof current==='function');
+  const before=await route();assert(before.hash==='#ps-native-zones'&&Number.isSafeInteger(before.length)&&before.length>0&&before.anchor===null&&before.room===null);
+  await current();
+  assert.equal(await menu.count(),1);assert.equal(await menu.getAttribute('aria-expanded'),'true');
+  assert.equal(await menu.innerText(),'Menü schließen');assert(await sidebar.isVisible());
+  assert(await menu.evaluate((el,prior)=>el===prior&&el.isConnected&&el.ownerDocument===document&&
+   el.parentElement===document.querySelector('aside#ps-sidebar')&&el.classList.contains('ps-menu-close'),toggle));
+  assert(await sameSummary());
+  await operate(menu);
+  assert.equal(await menu.count(),1);assert.equal(await menu.getAttribute('aria-expanded'),'false');
+  assert.equal(await menu.innerText(),'Menü öffnen');assert.equal(await sidebar.isVisible(),false);
+  assert(await menu.evaluate((el,prior)=>el===prior&&el.isConnected&&el.ownerDocument===document&&
+   el.parentElement===document.querySelector('.topbar')&&!el.classList.contains('ps-menu-close'),toggle));
+  assert(await sameSummary());
+  assert.deepEqual(await route(),before);await current();
+ }finally{await Promise.allSettled([toggle?.dispose(),selected?.dispose()]);}
+}
 function houseMixedOrderWitness(summary,{mode}){
  // A real overview summary (not the selected-zone navigation button) and
  // the exact physical DOM edges. No product plan lookup or synthetic state.
@@ -2799,6 +2826,14 @@ function emitFailure(stage,error,phase){
      const exactSummary=section.locator('details > summary').filter({has:frame.locator('[data-ps-stock-zone-title="true"]').filter({hasText:/^Direct Fixture Zone · Anwesend$/})});
      await exactSummary.waitFor();assert.equal(await exactSummary.count(),1);
      assert.equal(await exactSummary.evaluate(el=>el.parentElement.open),false);
+     if(width===320){
+      const drawerFrame=appFrame;
+      await closeHouseMobileDrawer({appFrame:drawerFrame,menu,sidebar,summary:exactSummary,operate,current:async()=>{
+       await check();
+       assert(appFrame===drawerFrame&&await currentOwner()&&await physical(drawerFrame)&&proofReady()&&await owner.evaluate(houseMixedOrderHostWitness,houseOrder));
+       assert.deepEqual(traffic.frame,orderBaseline);assert(!readID&&!serviceID&&!contextID&&!denied.length&&proofNumber===1);
+      }});
+     }
      await operate(exactSummary);
      const order=await exactSummary.evaluateHandle(houseMixedOrderWitness,{mode:houseOrder.mode});
      try{
