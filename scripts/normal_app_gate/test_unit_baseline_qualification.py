@@ -109,6 +109,94 @@ class ProjectionTests(unittest.TestCase):
         bad=deepcopy(rows);bad[0]['cases'][1]['ordinal']=3;h={**header,'rosterProjectionSHA256':v.digest(bad)}
         with self.assertRaises(ValueError):q.validate_public_projection(bad,h,self.manifest)
 
+    def test_qualifier_failure_stage_is_closed_and_never_grants_cleanup(self):
+        # Actual main() sequencing, inert mocked boundaries only. Never invoke
+        # real source preflight, baseline capture, projection or file cleanup.
+        import builtins
+        from contextlib import ExitStack,redirect_stdout,redirect_stderr
+        from io import StringIO
+        from unittest.mock import patch
+        private='synthetic confidential /tmp/never-echo-child-output actor=private'
+        args=['qualification','--qualify-roster','/tmp/inert-private','--cleanup-run-id','123','--cleanup-run-attempt','1']
+        summary=object();rows=[b'{"inert":1}',b'{"inert":2}',b'{"inert":3}'];header=b'{"inert":4}'
+        expected_phases=('RUN_IDENTITY','SOURCE_GUARD','BASELINE_CAPTURE','ROSTER_PROJECTION',
+                         'ROW_PRINT','HEADER_PRINT','STDOUT_FLUSH','CLEANUP_HANDOFF')
+        self.assertEqual(q.HOLD_PHASES,expected_phases)
+        cases=(('identity','RUN_IDENTITY',0,0,0),('contract','SOURCE_GUARD',0,0,0),('guard','SOURCE_GUARD',0,0,0),
+               ('capture','BASELINE_CAPTURE',0,0,0),('projection','ROSTER_PROJECTION',0,0,0),
+               ('row0','ROW_PRINT',0,0,0),('row2','ROW_PRINT',2,0,0),('header','HEADER_PRINT',3,0,0),
+               ('flush','STDOUT_FLUSH',3,1,0),('handoff','CLEANUP_HANDOFF',3,1,1))
+        actual_print=builtins.print
+        for fail,phase,completed,header_completed,flushed in cases:
+            with self.subTest(fail=fail):
+                class Output(StringIO):
+                    def flush(self):
+                        if fail=='flush':raise OSError(private)
+                        return super().flush()
+                stdout=Output();stderr=StringIO();calls=[];printed=[]
+                def boundary(name,value=None):
+                    def call(*args,**kwargs):
+                        calls.append(name)
+                        if fail==name:raise ValueError(private)
+                        return value
+                    return call
+                def printing(*args,**kwargs):
+                    if kwargs.get('file') is None and len(args)==1:
+                        text=args[0]
+                        if text.startswith(q.MARK):
+                            if fail=='row'+str(len(printed)):raise OSError(private)
+                            printed.append(text)
+                        elif text.startswith(q.END) and fail=='header':raise OSError(private)
+                    return actual_print(*args,**kwargs)
+                with ExitStack() as stack:
+                    for mod,name,fn in ((q,'cleanup_run_identity',boundary('identity')),
+                        (q.baseline.contract,'load',boundary('contract',object())),(q,'guard',boundary('guard')),
+                        (q.baseline,'capture_baselines',boundary('capture',summary)),
+                        (q,'project',boundary('projection',(rows,header))),
+                        (q,'write_cleanup_handoff',boundary('handoff'))):
+                        stack.enter_context(patch.object(mod,name,side_effect=fn))
+                    stack.enter_context(patch.object(sys,'argv',args))
+                    stack.enter_context(redirect_stdout(stdout));stack.enter_context(redirect_stderr(stderr))
+                    stack.enter_context(patch.object(builtins,'print',side_effect=printing))
+                    self.assertEqual(q.main(),1)
+                self.assertEqual(stderr.getvalue().splitlines(),['HOLD_UNIT_ROSTER_QUALIFICATION',
+                    f'UNIT_ROSTER_QUALIFICATION_HOLD_STAGE {phase} rowPrintCalls={completed} headerPrintCalls={header_completed} stdoutFlushReturned={flushed}'])
+                self.assertEqual(stdout.getvalue().splitlines(),[q.MARK+r.decode('ascii') for r in rows[:completed]]+
+                    ([q.END+header.decode('ascii')] if header_completed else []))
+                self.assertNotIn(private,stdout.getvalue()+stderr.getvalue());self.assertNotIn('/tmp/inert-private',stderr.getvalue())
+                self.assertEqual('handoff' in calls,fail=='handoff')
+                if fail in ('identity','contract','guard'):self.assertNotIn('capture',calls)
+                if fail=='capture':self.assertNotIn('projection',calls)
+
+    def test_qualifier_success_print_flush_and_existing_handoff_order_unchanged(self):
+        import builtins
+        from contextlib import ExitStack,redirect_stdout,redirect_stderr
+        from io import StringIO
+        from unittest.mock import patch
+        args=['qualification','--qualify-roster','/tmp/inert-private','--cleanup-run-id','123','--cleanup-run-attempt','1']
+        rows=[b'{"inert":1}',b'{"inert":2}'];header=b'{"inert":3}';summary=object();events=[]
+        class Output(StringIO):
+            def flush(self):
+                events.append('flush');return super().flush()
+        stdout=Output();stderr=StringIO();actual_print=builtins.print
+        def printing(*args,**kwargs):
+            if kwargs.get('file') is None:events.append('header' if args[0].startswith(q.END) else 'row')
+            return actual_print(*args,**kwargs)
+        def handoff(*args):
+            self.assertEqual(args,('/tmp/inert-private',summary,'123','1'));events.append('handoff')
+        with ExitStack() as stack:
+            for mod,name,kwargs in ((q,'cleanup_run_identity',{}),(q.baseline.contract,'load',{}),(q,'guard',{}),
+                (q.baseline,'capture_baselines',{'return_value':summary}),
+                (q,'project',{'return_value':(rows,header)}),(q,'write_cleanup_handoff',{'side_effect':handoff})):
+                stack.enter_context(patch.object(mod,name,**kwargs))
+            stack.enter_context(patch.object(sys,'argv',args))
+            stack.enter_context(redirect_stdout(stdout));stack.enter_context(redirect_stderr(stderr))
+            stack.enter_context(patch.object(builtins,'print',side_effect=printing))
+            self.assertEqual(q.main(),1)
+        self.assertEqual(events,['row','row','header','flush','handoff'])
+        self.assertEqual(stdout.getvalue().splitlines(),[q.MARK+r.decode('ascii') for r in rows]+[q.END+header.decode('ascii')])
+        self.assertEqual(stderr.getvalue(),'')
+
     def test_exact_outer_cleanup_handoff_missing_unsafe_or_changed_keeps_owned_scratch(self):
         # Entirely fabricated tiny private raw ledger for the *actual* inline
         # owned-cleanup code. No baseline owner, Core, GitHub or actual CI run.

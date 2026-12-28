@@ -5,7 +5,7 @@ from pathlib import Path
 ROOT=Path(__file__).resolve().parents[2]
 MANIFEST=Path(__file__).with_name('semantic-contract.json')
 ORDINARY=Path(__file__).with_name('ordinary-occurrences.json')
-SHA='66dfda454996432b309e02f87e8ffe8f120ce2fc61538c869fa2588995d49adc'
+SHA='7c63091e15fec02a6c5989793f89cf7f750bcea9cc8d7d52270696a675f9e1e7'
 JOB_IDS=['test','container','browser','mobile-webkit','source','protocol']
 CONTEXTS={'current-app','archived-native','mixed-comparator'}
 

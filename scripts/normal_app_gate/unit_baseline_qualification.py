@@ -26,6 +26,9 @@ DISCOVERY='DISCOVERED_NOT_EXECUTED'
 CHUNK_CASES=64
 MAX_LINE=64*1024
 MAX_PUBLIC_BYTES=8*1024*1024
+# Closed, source-defined failure boundaries only. No exception-derived label.
+HOLD_PHASES=('RUN_IDENTITY','SOURCE_GUARD','BASELINE_CAPTURE','ROSTER_PROJECTION',
+             'ROW_PRINT','HEADER_PRINT','STDOUT_FLUSH','CLEANUP_HANDOFF')
 
 
 def guard(p):
@@ -225,13 +228,26 @@ def write_cleanup_handoff(out,summary,run_id,run_attempt):
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--qualify-roster',required=True,metavar='PRIVATE_EMPTY_DIRECTORY');parser.add_argument('--cleanup-run-id',required=True);parser.add_argument('--cleanup-run-attempt',required=True);a=parser.parse_args()
+    phase=HOLD_PHASES[0];row_print_calls=header_print_calls=0;flush_returned=False
     try:
-        cleanup_run_identity(a.cleanup_run_id,a.cleanup_run_attempt);guard(baseline.contract.load());summary=baseline.capture_baselines(a.qualify_roster);rows,header=project(a.qualify_roster,summary)
-        for line in rows:print(MARK+line.decode('ascii'))
-        print(END+header.decode('ascii'))
-        sys.stdout.flush();write_cleanup_handoff(a.qualify_roster,summary,a.cleanup_run_id,a.cleanup_run_attempt)
+        cleanup_run_identity(a.cleanup_run_id,a.cleanup_run_attempt)
+        phase=HOLD_PHASES[1];guard(baseline.contract.load())
+        phase=HOLD_PHASES[2];summary=baseline.capture_baselines(a.qualify_roster)
+        phase=HOLD_PHASES[3];rows,header=project(a.qualify_roster,summary)
+        phase=HOLD_PHASES[4]
+        for line in rows:
+            print(MARK+line.decode('ascii'));row_print_calls+=1
+        phase=HOLD_PHASES[5];print(END+header.decode('ascii'));header_print_calls=1
+        phase=HOLD_PHASES[6];sys.stdout.flush();flush_returned=True
+        phase=HOLD_PHASES[7];write_cleanup_handoff(a.qualify_roster,summary,a.cleanup_run_id,a.cleanup_run_attempt)
         return 1  # Review-only qualification; no normal gate credit.
     except Exception:
-        print('HOLD_UNIT_ROSTER_QUALIFICATION',file=sys.stderr);return 1
+        print('HOLD_UNIT_ROSTER_QUALIFICATION',file=sys.stderr)
+        # These counters describe returned print calls, not delivery, custody
+        # or successful projection. checked_lines bounds the actual row list.
+        # This marker grants no cleanup, normal or release credit; the
+        # existing outer parent proof and owned scratch checks stay required.
+        print(f'UNIT_ROSTER_QUALIFICATION_HOLD_STAGE {phase} rowPrintCalls={row_print_calls} headerPrintCalls={header_print_calls} stdoutFlushReturned={int(flush_returned)}',file=sys.stderr)
+        return 1
 
 if __name__=='__main__':raise SystemExit(main())
