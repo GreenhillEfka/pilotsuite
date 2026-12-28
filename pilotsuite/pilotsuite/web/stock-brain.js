@@ -1714,7 +1714,21 @@ export function mountDirectStockBrain(host,{facade,active=()=>true,selectedAncho
       // the historical receipt; its original deadline remains independent.
       if(ruleTicket===ticket&&ticket.trace===snapshot)scheduleTraceExpiry(ticket,snapshot);
     }catch{if(pending()||snapshot&&ticket.trace===snapshot)clearTrace(ticket,'Regelspur nicht bestätigt.',true);}
-    finally{custody.finish();if(ticket.traceAttempt===attempt){ticket.traceAttempt=null;button.disabled=false;}}
+    finally{
+      custody.finish();
+      if(ticket.traceAttempt===attempt){
+        ticket.traceAttempt=null;
+        // A retired or rejected read cannot leave a visible pending report.
+        // Preserve the exact owned status and existing rule authority; never
+        // publish evidence or re-admit a lost trace flight here.
+        if(ruleTicket===ticket&&!ticket.retired&&!ticket.trace&&ticket.traceStatusProof?.text==='Regelspur wird gelesen …'){
+          if(!ruleCurrent(ticket)||!writeTraceStatus(ticket,'Regelspur nicht mehr aktuell.')){
+            if(ruleTicket===ticket&&!ticket.retired)retireRule(true);
+          }
+        }
+        if(ruleTicket===ticket&&!ticket.retired&&button.parentNode===ticket.traceControls)button.disabled=false;
+      }
+    }
   }
   // Existing renderer accepts a local State-shaped *presentation map* for
   // occupancy/reading updates. Only the producer's admitted normalized State

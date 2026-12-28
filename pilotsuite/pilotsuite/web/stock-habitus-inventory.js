@@ -1181,7 +1181,7 @@ export function readDirectStockStyxMeasurement(publication,anchor,kind,active,re
  const unavailable=()=>reply('measurement_unavailable','Kein eindeutiger aktueller Messwert bestätigt.');
  const denied=()=>reply('read_denied','Die aktuelle Home-Assistant-Zuordnung ist nicht bestätigt.');
  const anchorId=id=>typeof id==='string'&&/^binary_sensor\.[a-z0-9_]{1,128}$/.test(id);
- if(!['illuminance','temperature','presence'].includes(kind))return reply('type','Bitte wähle genau einen aktuellen Messwert oder das Präsenzsignal.');
+ if(!['illuminance','temperature','humidity','presence'].includes(kind))return reply('type','Bitte wähle genau einen aktuellen Messwert oder das Präsenzsignal.');
  if(!anchorId(anchor))return reply('unknown','Bitte wähle zuerst eine Habitus-Zone.');
  try{
   const lease=directPlanOwn(publication,'current');
@@ -1230,7 +1230,7 @@ export function readDirectStockStyxMeasurement(publication,anchor,kind,active,re
   if(last.value.status==='ambiguous')return reply('ambiguous',last.name+': Kein eindeutiger Messwert unter den aktuell lesbaren, direkt zugeordneten Sensoren.');
   if(last.value.status!=='known')return unavailable();
   const {numeric,unit}=last.value.sample;
-  return reply('measurement',last.name+': '+(kind==='illuminance'?'Beleuchtungsstärke':'Temperatur')+' '+numeric.replace('.',',')+' '+unit+
+  return reply('measurement',last.name+': '+(kind==='illuminance'?'Beleuchtungsstärke':kind==='humidity'?'Luftfeuchtigkeit':'Temperatur')+' '+numeric.replace('.',',')+' '+unit+
    '. Beim Lesen gemeldeter Einzelmesswert eines aktuell lesbaren, direkt zugeordneten Sensors.');
  }catch{return denied();}
 }
@@ -1328,8 +1328,20 @@ const directSearchKey=value=>String(value??'').toLocaleLowerCase('de-DE').normal
  export function mountDirectStockHabitusInventory(host,{facade,active=()=>true,selectedAnchor=null,onSelect,onHouseReview,mini=null,roomSource=null}={}){
   const doc=host.ownerDocument,element=(tag,text='')=>{const el=doc.createElement(tag);el.textContent=text;return el;};
   // Canonical App markup already loads this bundled presentation helper
-  // before workspace.js. Only labels, never admission or command identity.
-  const layout=directPlanOwn(doc.defaultView,'PilotSuiteNativeHabitusLayout'),memberLabels=directPlanOwn(layout,'memberLabels');
+  // before workspace.js. Only labels/order, never admission or command identity.
+  const layout=directPlanOwn(doc.defaultView,'PilotSuiteNativeHabitusLayout'),memberLabels=directPlanOwn(layout,'memberLabels'),
+   deviceEntryOrder=directPlanOwn(layout,'deviceEntryOrder');
+  const displayDeviceOrder=entries=>{
+   try{
+    if(!Object.isFrozen(layout)||typeof deviceEntryOrder!=='function'||directPlanOwn(doc.defaultView,'PilotSuiteNativeHabitusLayout')!==layout||
+       directPlanOwn(layout,'deviceEntryOrder')!==deviceEntryOrder)return entries;
+    const projected=Reflect.apply(deviceEntryOrder,layout,[Object.freeze(entries.map(entry=>entry.entities))]);
+    const indexes=directPlanArray(projected,2048);
+    if(!Object.isFrozen(projected)||!indexes||indexes.length!==entries.length||
+       indexes.some(i=>!Number.isSafeInteger(i)||i<0||i>=entries.length)||new Set(indexes).size!==entries.length)return entries;
+    return indexes.map(i=>entries[i]);
+   }catch{return entries;}
+  };
   const displayLabels=zone=>{
    try{
     if(typeof memberLabels!=='function'||directPlanOwn(doc.defaultView,'PilotSuiteNativeHabitusLayout')!==layout||
@@ -2045,12 +2057,20 @@ const directSearchKey=value=>String(value??'').toLocaleLowerCase('de-DE').normal
      const endId=selectedAnchor===zone.id?roleMember(zone,complete):null;
      const endCard=endId&&ungrouped.includes(endId)?byMember.get(endId):null;
      if(endCard){endCard.zoneEnd=true;endCard.roleRetired=false;endCard.card.open=true;append(endCard,list);}
-     for(const device of plan?.devices??[]){
+     // Rank physical groups together with singletons by their first known
+     // action domain, so a sensor-only group cannot bury light/media/climate.
+     // The first and only card parent is still chosen before binding actions;
+     // later State, search and favorites do not move or open these cards.
+     const entries=[
+      ...(plan?.devices??[]).map(device=>({device,entities:device.entities})),
+      ...ungrouped.filter(id=>!endCard||id!==endId).map(id=>({device:null,entities:Object.freeze([id])})),
+     ];
+     for(const {device,entities} of displayDeviceOrder(entries)){
+      if(!device){append(byMember.get(entities[0]),list);continue;}
       const node=element('li'),heading=element('h4',device.name),inner=element('ul');node.setAttribute('data-ps-stock-device-group','true');node.append(heading,inner);list.append(node);
       const group={node,heading,list:inner,name:device.name};groups.push(group);
-      for(const id of device.entities)append(byMember.get(id),inner,group);
+      for(const id of entities)append(byMember.get(id),inner,group);
      }
-     for(const id of ungrouped)if(!endCard||id!==endId)append(byMember.get(id),list);
      if(!zone.members.length)details.append(element('p','Keine direkt zugeordneten, lesbaren Entitäten.'));
      content.append(details);const item={id:zone.id,title,label,coverage,open,summaryKey:null,cards,byMember,details,list,groups,groupKey:directZoneLayoutKey(zone,plan),...(houseLine?{houseLine}:{})};mounted.push(item);byZone.set(zone.id,item);
     }

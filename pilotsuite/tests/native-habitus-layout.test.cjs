@@ -60,6 +60,32 @@ test('no group for incomplete, conflicting or duplicated claims', () => {
   assert.equal(devicePlan(ids,[{...a,id:'x',device:'x'},{...b,id:'x',device:'x'}]).devices.length,0);
 });
 
+const {deviceEntryOrder} = require('../pilotsuite/web/native-habitus-layout.js');
+test('direct zone device ordering combines physical groups and singleton entries without changing either', () => {
+  const entries = [
+    ['sensor.battery','sensor.temperature'], ['light.group','sensor.group'],
+    ['sensor.lux'], ['light.singleton'], ['media_player.room'], ['climate.room'],
+    ['camera.room'], ['switch.socket'], ['light.tie'], ['fan.room'], ['vacuum.room'],
+  ].map(row=>Object.freeze(row));
+  Object.freeze(entries);
+  const before=JSON.stringify(entries), actual=deviceEntryOrder(entries);
+  assert.deepEqual(actual,[1,3,8,4,5,7,9,10,0,2,6]);
+  assert(Object.isFrozen(actual));assert.equal(JSON.stringify(entries),before);
+  // Partial and device-less rosters preserve singleton identities and tie order.
+  assert.deepEqual(deviceEntryOrder([['sensor.one'],['light.a'],['light.b'],['camera.c'],['climate.r']]),[1,2,4,0,3]);
+  assert.deepEqual(deviceEntryOrder([]),[]);
+});
+test('direct zone device ordering rejects missing, duplicate and accessor members without invoking them',()=>{
+  let reads=0;
+  const getter=[];Object.defineProperty(getter,'0',{enumerable:true,get(){reads++;throw Error('not read');}});
+  const inherited=Array(1);Object.setPrototypeOf(inherited,Object.create(Array.prototype,{0:{get(){reads++;throw Error('not read');}}}));
+  const outer=Array(1);Object.defineProperty(outer,'0',{enumerable:true,get(){reads++;throw Error('not read');}});
+  for(const rows of [[['light.x'],['sensor.x','light.x']],[['light.x'],[]],[['light.x'],['foreign']],
+                    [getter],[inherited],outer,[Array(1)],Array(1),[[null]],Array.from({length:2049},(_,i)=>['light.x'+i])])
+    assert.equal(deviceEntryOrder(rows),null);
+  assert.equal(reads,0);
+});
+
 const {memberLabels} = require('../pilotsuite/web/native-habitus-layout.js');
 const member = (id,name,state='off') => Object.freeze({id,name,state});
 

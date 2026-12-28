@@ -52,7 +52,7 @@ function mountStyxLocalWorkspace(parent,{document=parent?.ownerDocument,draft=''
     input.id=label.htmlFor;input.type='text';input.required=true;input.maxLength=2500;input.value=draft;input.style.fontSize='max(16px,1em)';
     hint.id='ps-native-question-hint';
     hint.textContent='Verwende den vollständigen Namen des Home-Assistant-Bereichs. Die lokale Auskunft prüft Präsenzsignale, eindeutig zugeordnete aktuelle Messwerte (Temperatur, Luftfeuchtigkeit, Lux, Raumausleuchtung) und vorhandene Gerätefunktionen oder gemeldete Ein-/Aus-Zustände eindeutig zugeordneter Geräte. Die Beispiele setzen nur Text ein. Freier Chat und Anbietereinstellungen sind nicht Teil dieser Auskunft.';
-    if(typedMode)hint.textContent='Wähle für die ausgewählte Habitus-Zone Präsenzsignal, Temperatur oder Lux und prüfe die Auskunft. Geänderte Texte erfordern eine erneute Vorlagenauswahl. Kein Modell, keine Schaltung.';
+    if(typedMode)hint.textContent='Wähle für die ausgewählte Habitus-Zone Präsenzsignal, Temperatur, Luftfeuchtigkeit oder Lux und prüfe die Auskunft. Geänderte Texte erfordern eine erneute Vorlagenauswahl. Kein Modell, keine Schaltung.';
     input.setAttribute('aria-describedby',hint.id);
     submit.type='submit';submit.textContent='Auskunft prüfen';
     examples.setAttribute('role','group');examples.setAttribute('aria-label','Beispielfragen einsetzen');
@@ -66,7 +66,7 @@ function mountStyxLocalWorkspace(parent,{document=parent?.ownerDocument,draft=''
       ['Lux','Wie hoch ist der Lux-Messwert in [Bereich]?'],
       ['Raumausleuchtung','Wie ist die Raumausleuchtung in [Bereich]?'],
     ];
-    const typedKinds=new Map([['Präsenzsignal','presence'],['Temperatur','temperature'],['Lux','illuminance']]);
+    const typedKinds=new Map([['Präsenzsignal','presence'],['Temperatur','temperature'],['Luftfeuchtigkeit','humidity'],['Lux','illuminance']]);
     for(const [caption,question] of exampleQuestions){
       if(typedMode&&!typedKinds.has(caption))continue;
       const example=document.createElement('button');example.type='button';example.textContent=caption;

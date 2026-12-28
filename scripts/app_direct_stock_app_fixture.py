@@ -20,6 +20,30 @@ from product_evidence_shell_fixture import start_site
 
 PREFIX='/api/hassio_ingress/direct-stock-fixture'
 
+def observation_history_worker(service):
+    # Admit only the already running, exact production background worker.
+    # This task is never created, stopped or replaced by the fixture.
+    code=type(service)._zone_history_loop.__code__
+    workers=[task for task in service._tasks if isinstance(task,asyncio.Task)
+             and not task.done() and getattr(task.get_coro(),'cr_code',None) is code]
+    assert len(workers)==1
+    return workers[0]
+
+
+def observation_background_read(task,worker,allowed,args,kwargs):
+    # The production loop calls zone_data directly in its own task, and
+    # zone_data calls history with this exact 24-hour relevant-source scope.
+    # An unexpected task, target, window or argument is still charged to the
+    # strict forbidden service-history counter. No call is suppressed.
+    if task is not worker or kwargs or len(args)!=3:
+        return False
+    ids,start,end=args
+    return (type(ids) is list and 1<=len(ids)<=40 and
+            all(type(value) is str and value in allowed for value in ids) and len(ids)==len(set(ids)) and
+            type(start) in (float,int) and type(end) in (float,int) and 0<=start<end<=2**53-1
+            and abs(end-start-86400)<0.001)
+
+
 async def main():
     info=json.loads(await asyncio.to_thread(sys.stdin.readline))
     observation=info.get('zone_observation')
@@ -47,7 +71,7 @@ async def main():
                           golden_zone_area_ids=(info['area'],))
         app=create_app(settings);runner=web.AppRunner(app);gateway_runner=None;supervisor_runner=None
         counts={'attest':0,'inventory':0,'history':0,'owner_checks':0}
-        if observation is not None:counts.update(observation_inspect=0,service_history=0)
+        if observation is not None:counts.update(observation_inspect=0,service_history=0,background_history=0)
         history_probe=None
         def ingress_actor(request,current):
             # ONLY this disposable loopback boundary differs from production.
@@ -113,9 +137,14 @@ async def main():
                             return tuple((table,tuple(db.execute(f'SELECT * FROM "{table}" ORDER BY rowid'))) for table in tables)
                     local_before=await asyncio.to_thread(local_snapshot)
                     cfg=await service.context.get(zid);assert cfg['learning'] is False and cfg['context_learning'] is False
+                    worker=observation_history_worker(service)
+                    background_sources={info['temperature']}
+                    if observation['mode']!='--zone-observation-no-profile':
+                        background_sources.add(observation['relevant']['entity_id'])
                     original_history=service.client.history
                     async def observe_service_history(*args,**kwargs):
-                        counts['service_history']+=1
+                        key='background_history' if observation_background_read(asyncio.current_task(),worker,background_sources,args,kwargs) else 'service_history'
+                        counts[key]+=1
                         return await original_history(*args,**kwargs)
                     history_probe=patch.object(service.client,'history',side_effect=observe_service_history);history_probe.start()
                 async with ClientSession(auto_decompress=False,trust_env=False) as session:

@@ -166,6 +166,10 @@ test('one canonical Styx local mount is byte-identical across the two classic en
   assert.match(p,/Object\.defineProperty\(createStyxConversationWorkspace,'mountLocal',\{value:mountStyxLocalWorkspace\}\)/);
  }
 });
+test('current App Styx classic and module share the same local-only mount bytes',()=>{
+ const paths=['pilotsuite/pilotsuite/web/app-panel/zone-v27.js','pilotsuite/pilotsuite/web/app-panel/styx_conversation_workspace.js'];
+ const blocks=paths.map(p=>localBlock(fs.readFileSync(path.join(__dirname,'../..',p),'utf8')));assert(blocks[0]);assert.equal(blocks[1],blocks[0]);
+});
 function typedStyxDOM(){
  let document;
  class TypedNode extends Node{
@@ -190,7 +194,7 @@ async function typedStyxFixture(options={}){
  const result={code:'measurement',answer:'Laborbüro: 18,75 °C. Kein Geräteauftrag.',choices:[]};
  const typed={anchor:'binary_sensor.buero',name:'Laborbüro',read:(request,custody)=>{
   calls.push({request,custody,live:custody.isCurrent(),target:custody.event.currentTarget});
-  return options.reply?options.reply({calls,custody,leave:()=>{active=false;}}):request.kind==='presence'?{code:'presence',answer:'Laborbüro: Präsenzsignal aktiv beim Lesen. Kein sicherer Nachweis über Personen. Kein Geräteauftrag.',choices:[]}:request.kind==='illuminance'?{code:'measurement_unavailable',answer:'Kein aktueller Lux-Messwert bestätigt. Kein Geräteauftrag.',choices:[]}:result;
+  return options.reply?options.reply({calls,custody,leave:()=>{active=false;}}):request.kind==='presence'?{code:'presence',answer:'Laborbüro: Präsenzsignal aktiv beim Lesen. Kein sicherer Nachweis über Personen. Kein Geräteauftrag.',choices:[]}:request.kind==='illuminance'?{code:'measurement_unavailable',answer:'Kein aktueller Lux-Messwert bestätigt. Kein Geräteauftrag.',choices:[]}:request.kind==='humidity'?{code:'measurement',answer:'Laborbüro: Luftfeuchtigkeit 42,5 %. Kein Geräteauftrag.',choices:[]}:result;
  },...options.typed};
  const local=mount(dom.parent,{document:dom.document,isCurrent:()=>active,typed,
   legacy:{dialog(){legacyCalls.push('dialog');},example(){legacyCalls.push('example');}},exampleAnchor:'binary_sensor.foreign',allowSettings:true});
@@ -202,7 +206,7 @@ async function typedStyxFixture(options={}){
 }
 test('direct local intent is only one trusted explicit selected preset and exact real submit, no legacy or raw prompt callback',async()=>{
  const v=await typedStyxFixture();
- assert.deepEqual(list(v.parent,'button').map(b=>b.textContent),['Präsenzsignal','Temperatur','Lux','Auskunft prüfen']);
+ assert.deepEqual(list(v.parent,'button').map(b=>b.textContent),['Präsenzsignal','Temperatur','Luftfeuchtigkeit','Lux','Auskunft prüfen']);
  const preset=v.button('Temperatur');
  v.press(preset,{isTrusted:false});assert.equal(v.input.value,'');
  v.press(preset,{currentTarget:v.button('Lux')});assert.equal(v.input.value,'');
@@ -219,7 +223,18 @@ test('direct local intent is only one trusted explicit selected preset and exact
  v.press(v.button('Lux'));v.submit();assert.deepEqual(v.calls[1].request,{anchor:'binary_sensor.buero',kind:'illuminance'});assert(list(v.parent,'p').some(p=>p.dataset.verdict==='measurement_unavailable'));
  v.press(v.button('Neue Frage'));v.press(v.button('Präsenzsignal'));v.submit();assert.deepEqual(v.calls[2].request,{anchor:'binary_sensor.buero',kind:'presence'});assert(list(v.parent,'p').some(p=>p.dataset.verdict==='presence'&&p.textContent.includes('Kein sicherer Nachweis über Personen')));v.local.dispose();
 });
-for(const [caption,kind] of [['Temperatur','temperature'],['Lux','illuminance'],['Präsenzsignal','presence']]){
+test('direct humidity preset remains explicit, trusted and selected, with no free prompt or legacy call',async()=>{
+ const v=await typedStyxFixture(),preset=v.button('Luftfeuchtigkeit');assert(preset);
+ v.press(preset,{isTrusted:false});assert.equal(v.input.value,'');assert.equal(v.calls.length,0);
+ v.press(preset);assert.equal(v.input.value,'Wie ist die Luftfeuchtigkeit in „Laborbüro“?');assert.equal(v.calls.length,0);
+ v.input.value+=' ';v.input.oninput();v.submit();assert.equal(v.calls.length,0);
+ v.press(preset);v.submit({isTrusted:false});assert.equal(v.calls.length,0);
+ const event=v.submit();assert.equal(v.calls.length,1);const c=v.calls[0];assert.deepEqual(c.request,{anchor:'binary_sensor.buero',kind:'humidity'});
+ assert.equal(c.custody.preset,preset);assert.equal(c.custody.event,event);assert.equal(c.custody.isCurrent(),false);
+ assert(list(v.parent,'p').some(p=>p.dataset.verdict==='measurement'&&p.textContent==='Laborbüro: Luftfeuchtigkeit 42,5 %. Kein Geräteauftrag.'));
+ assert.deepEqual(v.legacyCalls,[]);v.local.dispose();
+});
+for(const [caption,kind] of [['Temperatur','temperature'],['Luftfeuchtigkeit','humidity'],['Lux','illuminance'],['Präsenzsignal','presence']]){
  test('typed reselect focuses the exact '+caption+' preset without reading or reusing intent',async()=>{
   const v=await typedStyxFixture(kind==='illuminance'?{reply:()=>({code:'measurement',answer:'0 lx. Kein Geräteauftrag.',choices:[]})}:{});
   const preset=v.button(caption);v.press(preset);v.submit();

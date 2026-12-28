@@ -24,6 +24,32 @@
       .map(id => ({id,kind:roles.get(id),collapsed:surface === 'overview' && foldedOverview.has(id)}));
   }
 
+  const deviceActionOrder=Object.freeze(['light','media_player','climate','switch','fan','vacuum']);
+  const deviceActionRank=entity=>{const i=deviceActionOrder.indexOf(entity.split('.')[0]);return i<0?deviceActionOrder.length:i;};
+
+  // Order existing display entries, never split or invent a device group.
+  // Each dense row is one already admitted group or one singleton. Return
+  // only its index; equal ranks retain the caller's original order.
+  function deviceEntryOrder(entries) {
+    try {
+      if(!Array.isArray(entries)||entries.length>2048||Reflect.ownKeys(entries).length!==entries.length+1)return null;
+      const own=(row,key)=>{const d=Object.getOwnPropertyDescriptor(row,String(key));return d?.enumerable&&Object.hasOwn(d,'value')?d.value:undefined;};
+      const found=new Set(),ranked=[];
+      for(let i=0;i<entries.length;i++){
+        const members=own(entries,i);
+        if(!Array.isArray(members)||!members.length||members.length>128||Reflect.ownKeys(members).length!==members.length+1)return null;
+        let rank=deviceActionOrder.length;
+        for(let j=0;j<members.length;j++){
+          const entity=own(members,j);
+          if(typeof entity!=='string'||!/^[a-z0-9_]{1,48}\.[a-z0-9_]{1,192}$/.test(entity)||found.has(entity)||found.size>=2048)return null;
+          found.add(entity);rank=Math.min(rank,deviceActionRank(entity));
+        }
+        ranked.push({index:i,rank});
+      }
+      return Object.freeze(ranked.sort((a,b)=>a.rank-b.rank||a.index-b.index).map(row=>row.index));
+    }catch{return null;}
+  }
+
   // One admitted zone in member order. Each link is null or an owner-checked
   // scalar projection: entity, recorded device, current Device Registry id, name.
   function devicePlan(ids,links) {
@@ -31,8 +57,6 @@
         new Set(ids).size!==ids.length) return null;
     const field=(o,k)=>{const d=o&&Object.getOwnPropertyDescriptor(o,k);return d?.enumerable?d.value:undefined;};
     const groups=new Map(), used=new Set(), devices=[];
-    const order=['light','media_player','climate','switch','fan','vacuum'];
-    const rank=e=>{const i=order.indexOf(e.split('.')[0]);return i<0?order.length:i;};
     for (const [i,entity] of ids.entries()) {
       if (typeof entity!=='string'||!/^[a-z0-9_]{1,48}\.[a-z0-9_]{1,192}$/.test(entity)) return null;
       const row=field(links,i),id=field(row,'id');
@@ -45,7 +69,7 @@
     }
     for (const group of groups.values()) {
       if (!group.name||group.entities.length<2||group.entities.length>128) continue;
-      group.entities.sort((a,b)=>rank(a)-rank(b));
+      group.entities.sort((a,b)=>deviceActionRank(a)-deviceActionRank(b));
       for (const id of group.entities) used.add(id);
       Object.freeze(group.entities);devices.push(Object.freeze(group));
     }
@@ -83,7 +107,7 @@
     }
     return labels;
   }
-  const api = Object.freeze({plan,devicePlan,memberLabels});
+  const api = Object.freeze({plan,devicePlan,memberLabels,deviceEntryOrder});
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.PilotSuiteNativeHabitusLayout = api;
 })(globalThis);

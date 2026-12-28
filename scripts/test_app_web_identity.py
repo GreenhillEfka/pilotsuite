@@ -200,5 +200,154 @@ class AppWebIdentityRaceTests(unittest.TestCase):
         self.assertEqual(fs.fd, {})
 
 
+class CurrentAppOwnedPanelTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.sync = runpy.run_path(str(Path(__file__).with_name("sync_app_panel_assets.py")))
+        cls.package = cls.sync["package"]
+        cls.records = HELPER["read_app_web_assets"](cls.package / "web")
+        cls.workspace = HELPER["read_regular_app_asset"](cls.package / "workspace_api.py")
+        cls.glyphs = HELPER["read_regular_app_asset"](cls.sync["root"] / "scripts/entity_glyphs_shared.js")
+        cls.metadata = HELPER["read_regular_app_asset"](cls.package / "app_asset_identity.json")
+        cls.version = cls.sync["app_panel_generation"](cls.records)["version"]
+
+    def prepare(self, records=None, workspace=None, glyphs=None, version=None):
+        # Pure current App source functions have no native filesystem input.
+        with patch.object(Path, "read_bytes", side_effect=AssertionError("Unexpected source read")), patch.object(
+                Path, "write_bytes", side_effect=AssertionError("Unexpected source mutation")):
+            return self.sync["prepare_app_owned_panel"](
+                self.records if records is None else records, self.workspace if workspace is None else workspace,
+                self.glyphs if glyphs is None else glyphs, self.version if version is None else version)
+
+    @staticmethod
+    def changed_pair(records, names, old, new):
+        result = dict(records)
+        for name in names:
+            assert result[name].count(old) == 1
+            result[name] = result[name].replace(old, new)
+        return result
+
+    def test_exact_frozen_app_current_pair_and_full_web_metadata(self):
+        proposed, metadata = self.prepare()
+        self.assertEqual(proposed, self.records)
+        self.assertEqual(metadata, self.metadata)
+        self.assertEqual(len(proposed), 137)
+        self.assertTrue(self.sync["verify_app_web_asset_metadata"](metadata, proposed, self.workspace))
+
+    def test_deliberate_app_pair_change_regenerates_only_two_own_markers_and_exact_metadata(self):
+        import json
+        marker = b"// BEGIN SHARED STYX LOCAL MOUNT\n"
+        changed = self.changed_pair(self.records, self.sync["APP_STYX_PAIR"], marker, marker + b"// App-only source witness\n")
+        # The old current digest verifier rightly rejects stale App stamps;
+        # no native quote or native source is consulted by the new producer.
+        with self.assertRaises(ValueError):
+            self.sync["app_web_asset_metadata"](changed, self.workspace)
+        proposed, metadata = self.prepare(records=changed)
+        self.assertEqual(set(name for name in proposed if proposed[name] != changed[name]), set(self.sync["APP_PANEL_BUILD_PATHS"]))
+        self.assertNotEqual(metadata, self.metadata)
+        self.assertEqual(len(json.loads(metadata)["files"]), 137)
+        self.assertTrue(self.sync["verify_app_web_asset_metadata"](metadata, proposed, self.workspace))
+        self.assertEqual(self.prepare(records=proposed), (proposed, metadata))
+        for name in self.sync["APP_PANEL_BUILD_PATHS"]:
+            import re
+            marker = re.compile(rb"^ *const PS_NATIVE_BUILD=.*?;$", re.M)
+            self.assertEqual(marker.findall(changed[name]), marker.findall(proposed[name]))
+        self.assertEqual(changed[self.sync["APP_STYX_PAIR"][1]], proposed[self.sync["APP_STYX_PAIR"][1]])
+
+    def test_divergent_app_pair_glyph_theme_alias_data_classic_and_workspace_fail_before_stamping(self):
+        s, r = self.sync, self.records
+        def one(name, old, new): return self.changed_pair(r, (name,), old, new)
+        styx = b"// BEGIN SHARED STYX LOCAL MOUNT\n"
+        glyph = b"// BEGIN SHARED ENTITY GLYPHS\n"
+        config = b"/* BEGIN GENERATED STANDALONE THEME "
+        examples = [
+            one(s["APP_STYX_PAIR"][0], styx, styx + b"// divergent\n"),
+            one(s["APP_STYX_PAIR"][1], styx, styx + styx),
+            one(s["APP_GLYPH_PAIR"][1], glyph, glyph + b"// divergent\n"),
+            one("styles.css", config, b"/* REMOVED GENERATED STANDALONE THEME "),
+            one("workspace.css", b"/* END PILOT_THEME_TOKENS */", b".unprojected{color:red}\n/* END PILOT_THEME_TOKENS */"),
+            one("app-panel/zone-v27.js", b"const PILOT_WORKSPACE_THEME=`", b"const PILOT_WORKSPACE_THEME=`/* wrong */"),
+            {**r, s["APP_SCENE_ALIAS"][0]: r[s["APP_SCENE_ALIAS"][0]] + b"\n// divergent"},
+            {**r, "app-panel/brain-anatomy-attribution-v1.txt": r["app-panel/brain-anatomy-attribution-v1.txt"] + b"x"},
+            {**r, "brain-scene.js": r["brain-scene.js"] + b"\n// divergent"},
+            {**r, "app-panel/unlisted.js": b"unlisted"},
+            {name: raw for name, raw in r.items() if name != "app-panel/zone-v27.js"},
+            {**r, "stock-unregistered.js": b"unlisted"}]
+        # Previously a rehashed divergent Styx pair could still satisfy the
+        # bare App metadata checksum. The current source contract is stronger.
+        old = HELPER["regenerate_app_panel_markers"](examples[0], self.version)
+        self.assertTrue(s["app_web_asset_metadata"](old, self.workspace))
+        for index, records in enumerate(examples):
+            with self.subTest(index=index), self.assertRaises((ValueError, KeyError)):
+                self.prepare(records=records)
+        with self.assertRaises(ValueError):
+            self.prepare(glyphs=self.glyphs + b"// divergent")
+        with self.assertRaises(ValueError):
+            self.prepare(workspace=self.workspace + b"\nASSETS = ()\n")
+
+    def test_own_marker_split_duplicate_and_fabricated_equal_legacy_reference_fail_closed(self):
+        import re
+        s, r = self.sync, self.records
+        name = s["APP_PANEL_BUILD_PATHS"][0]
+        marker = s["APP_PANEL_BUILD_MARKER"].search(r[name])
+        split = self.changed_pair(r, (name,), marker[0], marker[0].replace(marker[3], b"0"*64))
+        duplicate = self.changed_pair(r, (name,), marker[0], marker[0] + b"\n" + marker[0])
+        legacy = re.search(rb"^ *const PS_NATIVE_BUILD=.*?;$", r[name], re.M)[0].lstrip(b" ")
+        fake = legacy.replace(b'"version":"0.1.17"', b'"version":"0.1.18"')
+        self.assertNotEqual(legacy, fake)
+        wrong_single = self.changed_pair(r, (name,), legacy, fake)
+        wrong_both = self.changed_pair(r, s["APP_PANEL_BUILD_PATHS"], legacy, fake)
+        for case in (split, duplicate, wrong_single, wrong_both):
+            with self.assertRaises(ValueError):
+                self.prepare(records=case)
+        with self.assertRaises(ValueError):
+            self.prepare(version="not-a-version")
+        next_version = "0.1.0-alpha." + str(int(self.version.rsplit(".", 1)[1]) + 1)
+        proposed, metadata = self.prepare(version=next_version)
+        self.assertEqual(set(name for name in proposed if proposed[name] != r[name]), set(s["APP_PANEL_BUILD_PATHS"]))
+        self.assertEqual(s["app_panel_generation"](proposed)["version"], next_version)
+        self.assertTrue(s["verify_app_web_asset_metadata"](metadata, proposed, self.workspace))
+
+    def test_producer_rejects_non_marker_rewrite_even_if_both_mirror_bodies_agree(self):
+        real = HELPER["regenerate_app_panel_markers"]
+        def malicious(records, version):
+            changed = self.changed_pair(records, self.sync["APP_STYX_PAIR"], b"// BEGIN SHARED STYX LOCAL MOUNT\n",
+                b"// BEGIN SHARED STYX LOCAL MOUNT\n// unexpected rewrite\n")
+            return real(changed, version)
+        namespace = self.sync["prepare_app_owned_panel"].__globals__
+        with patch.dict(namespace["_app_identity"], {"regenerate_app_panel_markers": malicious}):
+            with self.assertRaisesRegex(ValueError, "non-marker byte"):
+                self.prepare()
+
+    def test_current_snapshot_requires_exact_store_version_and_stable_glyph_config_sources(self):
+        namespace = self.sync["app_owned_panel_snapshot"].__globals__
+        helper = namespace["_app_identity"]
+        actual_snapshot, actual_scan = helper["read_regular_app_asset_snapshot"], helper["stable_app_identity_snapshot"]
+        glyph_path = self.sync["root"] / "scripts/entity_glyphs_shared.js"
+        config_path = self.sync["root"] / "pilotsuite/config.yaml"
+        for target in (glyph_path, config_path):
+            hits = 0
+            def replaced(path):
+                nonlocal hits
+                raw, stamp = actual_snapshot(path)
+                if path == target:
+                    hits += 1
+                    if hits == 2:
+                        stamp = ("observed replacement",)
+                return raw, stamp
+            with patch.dict(helper, {"read_regular_app_asset_snapshot": replaced}):
+                with self.assertRaisesRegex(ValueError, "Replaced App glyph or Store version"):
+                    self.sync["app_owned_panel_snapshot"](check=True)
+            self.assertEqual(hits, 2)
+        def wrong_store(path):
+            raw, stamp = actual_snapshot(path)
+            if path == config_path:
+                raw = raw.replace(b"version: " + self.version.encode(), b"version: 0.1.0-alpha.999")
+            return raw, stamp
+        with patch.dict(helper, {"read_regular_app_asset_snapshot": wrong_store, "stable_app_identity_snapshot": actual_scan}):
+            with self.assertRaisesRegex(ValueError, "package/Store version mismatch"):
+                self.sync["app_owned_panel_snapshot"](check=False)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -28,7 +28,7 @@ function mountStyxLocalWorkspace(parent,{document=parent?.ownerDocument,draft=''
     input.id=label.htmlFor;input.type='text';input.required=true;input.maxLength=2500;input.value=draft;input.style.fontSize='max(16px,1em)';
     hint.id='ps-native-question-hint';
     hint.textContent='Verwende den vollständigen Namen des Home-Assistant-Bereichs. Die lokale Auskunft prüft Präsenzsignale, eindeutig zugeordnete aktuelle Messwerte (Temperatur, Luftfeuchtigkeit, Lux, Raumausleuchtung) und vorhandene Gerätefunktionen oder gemeldete Ein-/Aus-Zustände eindeutig zugeordneter Geräte. Die Beispiele setzen nur Text ein. Freier Chat und Anbietereinstellungen sind nicht Teil dieser Auskunft.';
-    if(typedMode)hint.textContent='Wähle für die ausgewählte Habitus-Zone Präsenzsignal, Temperatur oder Lux und prüfe die Auskunft. Geänderte Texte erfordern eine erneute Vorlagenauswahl. Kein Modell, keine Schaltung.';
+    if(typedMode)hint.textContent='Wähle für die ausgewählte Habitus-Zone Präsenzsignal, Temperatur, Luftfeuchtigkeit oder Lux und prüfe die Auskunft. Geänderte Texte erfordern eine erneute Vorlagenauswahl. Kein Modell, keine Schaltung.';
     input.setAttribute('aria-describedby',hint.id);
     submit.type='submit';submit.textContent='Auskunft prüfen';
     examples.setAttribute('role','group');examples.setAttribute('aria-label','Beispielfragen einsetzen');
@@ -42,7 +42,7 @@ function mountStyxLocalWorkspace(parent,{document=parent?.ownerDocument,draft=''
       ['Lux','Wie hoch ist der Lux-Messwert in [Bereich]?'],
       ['Raumausleuchtung','Wie ist die Raumausleuchtung in [Bereich]?'],
     ];
-    const typedKinds=new Map([['Präsenzsignal','presence'],['Temperatur','temperature'],['Lux','illuminance']]);
+    const typedKinds=new Map([['Präsenzsignal','presence'],['Temperatur','temperature'],['Luftfeuchtigkeit','humidity'],['Lux','illuminance']]);
     for(const [caption,question] of exampleQuestions){
       if(typedMode&&!typedKinds.has(caption))continue;
       const example=document.createElement('button');example.type='button';example.textContent=caption;
@@ -799,7 +799,7 @@ function psNativeMediaWitnessRead(panel,anchor){
 
 // Generated package expectation. The frontend field identifies this loaded zone entry module.
 const PS_NATIVE_BUILD=Object.freeze({"version":"0.1.17","protocol":3,"backend":"ea927c2aacd8561640e5df0f8865853c18fd37809c4dd1cc52289c89794d58be","frontend":"0be8d208d1a54155197365339bb0b2a08d16ba7244c149a43b6b3bac7758b54e"});
-const PS_APP_PANEL_BUILD=Object.freeze({"version":"0.1.0-alpha.145","generation":"28c9c1c6dce78c5545a7631adbffe92db9a9c97614c100172cdafc0bce42fb41"});
+const PS_APP_PANEL_BUILD=Object.freeze({"version":"0.1.0-alpha.145","generation":"da4567feee9b6c927e09d489219543760ad961b0518b3ab981e675d49aca2613"});
 // Generated from the workspace.css token blocks; parity tested. Scoped to PilotSuite, not HA dialogs.
 const PILOT_WORKSPACE_THEME=`:host([data-ps-native-theme]){--ps-bg:#F3F6FB;--ps-panel:#FFF;--ps-soft:#E9EFF9;--ps-line:#BAC8DF;--ps-text:#162238;--ps-muted:#4C5F7B;--ps-accent:#17617E;--ps-tint:#E2F3F8;--ps-brand-violet:#6747AE;--ps-warn:#82430b;--ps-warning-bg:#fff1dd;--ps-shadow:0 6px 28px #16223808;--ps-gap:20px;--ps-pad:24px;}:host([data-ps-native-theme="dark"]){--ps-bg:#0A152C;--ps-panel:#111D37;--ps-soft:#1A2946;--ps-line:#425574;--ps-text:#F6F8FF;--ps-muted:#B9C9E2;--ps-accent:#43E7FF;--ps-tint:#173B52;--ps-brand-violet:#D89AFF;--ps-warn:#ffcf8d;--ps-warning-bg:#443321;--ps-shadow:0 6px 28px #0002;}:host([data-ps-native-theme]){--ps-title:clamp(1.55rem,2.5vw,2.1rem);--ps-section-title:1.15rem;--ps-card-title:1rem;
  --ps-weight-heading:750;--ps-weight-action:650;--ps-line-height:1.55;

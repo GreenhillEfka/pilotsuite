@@ -16,6 +16,11 @@ test('finite actual known stage/class/substep and cleanup categories',()=>{
  assert.equal(receipt('stock-main-cleanup',{name:'Error',message:'Close deadline'},'cleanup').category,'CLEANUP_TIMEOUT');
 });
 
+test('observation audit distinguishes actual App and Core child exit without raw data',()=>{
+ for(const stage of ['observation-app-audit','observation-core-audit']){const r=receipt(stage,{name:'Error',message:'fixture exited'},'body');assert.equal(r.stage,stage);assert.equal(r.category,'CHILD_EXIT');}
+ for(const stage of ['observation-app-audit/private','observation-core-audit?id=private','observation-archive-audit'])assert.equal(receipt(stage,{name:'Error',message:'fixture exited'},'body').stage,'unknown');
+});
+
 test('current Mini finite denial telemetry includes exact slot count bound, no paths or arbitrary values',()=>{const good={kind:'slots-module',reason:'count',phase:'mini',count:1,limit:1};const value=receipt('stock-main-current-mini',{name:'TimeoutError'},'body',{miniSubstep:'mini-canvas-visible',miniDenial:good});assert.equal(value.miniSubstep,'mini-canvas-visible');assert.deepEqual(value.miniDenial,good);for(const wrong of [{...good,kind:'/raw/path'}, {...good,reason:'unknown'}, {...good,limit:0}, {...good,count:1001}, {...good,phase:'private'}, {...good,path:'/secret'}])assert.equal(receipt('stock-main-current-mini',{name:'Error'},'body',{miniSubstep:'private',miniDenial:wrong}).miniDenial,null);});
 
 test('selected temperature history module denial is finite and never a Mini count widening',()=>{

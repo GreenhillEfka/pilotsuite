@@ -1198,6 +1198,8 @@ function fixture({closed=false,callbacks=true,controlResult=null,pending=false}=
   const zone=()=>f.pub().zones.find(z=>z.id==='binary_sensor.office'),line=complete=>summary(zone(),complete).filter(s=>s.startsWith('Luftfeuchte:'));
   primary.state='42';primary.attributes.device_class='humidity';f.draw();
   assert.deepEqual(line(true),['Luftfeuchte: 42 %']);assert.deepEqual(line(false),['Luftfeuchte: Unbekannt']);
+  const reply=ask(f.pub(),'binary_sensor.office','humidity',()=>true,()=>f.pub());
+  assert.equal(reply.code,'measurement');assert.match(reply.answer,/Luftfeuchtigkeit 42 %.*Beim Lesen/);
   other.state='55';other.attributes.unit_of_measurement='%';other.attributes.device_class='humidity';f.draw();assert.deepEqual(line(true),['Luftfeuchte: Nicht eindeutig']);
   other.state='unavailable';f.draw();assert.deepEqual(line(true),['Luftfeuchte: Nicht eindeutig']);
   delete other.attributes.device_class;f.draw();assert.deepEqual(line(true),['Luftfeuchte: 42 %']);
@@ -1205,7 +1207,7 @@ function fixture({closed=false,callbacks=true,controlResult=null,pending=false}=
   assert.equal(invalid({deviceClass:'humidity',state:'120',numeric:'120',unit:'%'}),true);
   assert.equal(invalid({deviceClass:'humidity',state:'42',numeric:'43',unit:'%'}),true);
   assert.equal(invalid({deviceClass:'humidity',state:'42',numeric:'42',unit:'%'}),false);
-  assert.equal(ask(f.pub(),'binary_sensor.office','humidity',()=>true,()=>f.pub()).code,'type');
+  assert.equal(ask(f.pub(),'binary_sensor.office','humidity',()=>true,()=>f.pub()).code,'measurement_unavailable');
   assert.equal(f.counts().wire,3);f.dispose();
  });
 
@@ -1420,6 +1422,35 @@ test('direct local Styx typed exact selected current temperature, Lux zero and p
  r=answer('temperature');assert.match(r.answer,/20,5 °C/);assert(!r.answer.includes('18,75'));
  assert.deepEqual(Object.keys(r).sort(),['answer','choices','code']);assert.deepEqual(r.choices,[]);assert(Object.isFrozen(r));assert.match(r.answer,/Kein Geräteauftrag\.$/);
  assert(!r.answer.includes('sensor.room_temperature'));assert.equal(v.reads,12);assert.equal(v.f.calls.length,3);
+});
+test('direct local Styx humidity uses the identical admitted singleton report including exact decimal bounds and zero, no new HA request',async()=>{
+ const a='binary_sensor.office',v=await localStyxStockFixture((f,add)=>add('sensor.room_humidity',['office'],'42.5',{device_class:'humidity',unit_of_measurement:'%'}));
+ const sample=v.f.input.states.find(x=>x.entity_id==='sensor.room_humidity'),ask=()=>v.ask(v.publication(),a,'humidity',v.scope,v.reader);
+ for(const value of ['42.5','0','100','99.9999999999999999']){
+  sample.state=value;const reply=ask();assert.equal(reply.code,'measurement');assert(reply.answer.includes('Luftfeuchtigkeit '+value.replace('.',',')+' %'));assert.match(reply.answer,/Kein Geräteauftrag\.$/);assert.deepEqual(reply.choices,[]);
+ }
+ for(const value of ['100.000000000000001','-1','unknown','unavailable']){
+  sample.state=value;const reply=ask();assert.equal(reply.code,'measurement_unavailable');assert.doesNotMatch(reply.answer,/Luftfeuchtigkeit .* %/);
+ }
+ sample.state='42.5';
+ for(const key of ['restored','assumed_state']){sample.attributes[key]=true;assert.equal(ask().code,'measurement_unavailable');delete sample.attributes[key];}
+ for(const [kind,unit] of [['moisture','%'],['absolute_humidity','g/m³'],['humidity','g/m³']]){
+  sample.attributes.device_class=kind;sample.attributes.unit_of_measurement=unit;assert.equal(ask().code,'measurement_unavailable');
+ }
+ sample.attributes.device_class='humidity';sample.attributes.unit_of_measurement='%';assert.equal(ask().code,'measurement');
+ assert.equal(v.reads,28);assert.equal(v.f.calls.length,3);
+});
+test('direct local Styx humidity rejects shared or multiple sensors, partial and stale owner without guessing',async()=>{
+ const a='binary_sensor.office';
+ for(const mode of ['shared','multiple']){
+  const v=await localStyxStockFixture((f,add)=>{add('sensor.h',['office',...(mode==='shared'?['kitchen']:[])],'42',{device_class:'humidity',unit_of_measurement:'%'});
+   if(mode==='multiple')add('sensor.h2',['office'],'unknown',{device_class:'humidity',unit_of_measurement:'%'});});
+  const reply=v.ask(v.publication(),a,'humidity',v.scope,v.reader);assert.equal(reply.code,'ambiguous');assert.doesNotMatch(reply.answer,/42 %/);assert.equal(v.f.calls.length,3);
+ }
+ const v=await localStyxStockFixture((f,add)=>add('sensor.h',['office'],'42',{device_class:'humidity',unit_of_measurement:'%'})),p=v.publication();
+ assert.equal(v.ask({...p,completeRoster:false},a,'humidity',v.scope,v.reader).code,'read_denied');
+ assert.equal(v.ask(p,'binary_sensor.foreign','humidity',v.scope,v.reader).code,'read_denied');assert.equal(v.reads,0);
+ const reply=v.ask(p,a,'humidity',v.scope,()=>{v.retire();return v.publication();});assert.equal(reply.code,'read_denied');assert.equal(v.f.calls.length,3);
 });
 test('direct local Styx retains all prior report semantics and never turns ambiguous or unreliable present state into a measurement',async()=>{
  const anchor='binary_sensor.office';

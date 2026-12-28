@@ -1702,7 +1702,10 @@
     void physical.then(release,release);
     const receipt=await Promise.race([physical,stopped]);
     if(typed&&receipt?.status!=='submitted'||directScene&&!directStockSceneAcknowledged(receipt,born.actor))throw Error('Auftrag nicht bestätigt');
-    if(current())report(directScene?'Auftrag an Home Assistant gesendet. Wirkung nicht bestätigt.':'Befehl an Home Assistant gesendet.');
+    if(current()){
+     report(directScene?'Auftrag an Home Assistant gesendet. Wirkung nicht bestätigt.':'Befehl an Home Assistant gesendet.');
+     if(directScene)try{stockSceneOffer.acknowledge?.(basis,receipt);}catch{}
+    }
    }catch{if(current()||directScene&&directOriginalOperation===operation&&scope()&&exactOrigin())report(sent?'Auftrag unklar. Kein Befehl wiederholt.':'Gerätezustand oder Sitzung nicht bestätigt. Kein Auftrag gesendet.');}
    finally{const live=current();retire();if(live&&scope())draw();else{stablePending(false);for(const node of pendingNodes)if(node.isConnected)node.disabled=true;}}
   }
@@ -3638,7 +3641,7 @@
   const metadataId=/^[A-Za-z0-9_-]{1,128}$/,metadataRun=/^[a-f0-9]{32}$/;
   function retireSelectedMetadata(ticket=selectedMetadata){
    if(!ticket||ticket.retired)return;
-   ticket.retired=true;ticket.trace=null;ticket.facts=null;ticket.afterrun?.stop();ticket.afterrun=null;ticket.lifetime?.stop();ticket.lifetime=null;
+   ticket.retired=true;ticket.trace=null;ticket.facts=null;ticket.afterrun?.stop();ticket.afterrun=null;ticket.sceneAftercheck?.stop();ticket.sceneAftercheck=null;ticket.lifetime?.stop();ticket.lifetime=null;
    if(selectedMetadata===ticket)selectedMetadata=null;
   }
   const exactMetadataKeys=(object,keys)=>{try{return !!object&&typeof object==='object'&&!Array.isArray(object)&&Object.isFrozen(object)&&
@@ -5589,9 +5592,9 @@
     };
     if(!configured?.length||configured.length>5||!configured.every(lightId)||fixedConfig.id!==ticket.initial.key||
        JSON.stringify(exactLoaded(facts.state))!==JSON.stringify(configured))return null;
-    let retiredOffer=false,lost=false,spent=false,mounting=true,node=null,offered=null;
-    const withdraw=()=>{lost=true;return null;};
-    const retireOffer=()=>{retiredOffer=true;lost=true;return null;};
+    let retiredOffer=false,lost=false,spent=false,mounting=true,node=null,offered=null,stopAftercheck=null;
+    const withdraw=()=>{lost=true;stopAftercheck?.();return null;};
+    const retireOffer=()=>{retiredOffer=true;return withdraw();};
     const structural=()=>{
      if(retiredOffer)return false;
      try{
@@ -5616,8 +5619,8 @@
     const savedLightDevices=new Map();
     const countDevice=(map,id)=>map.set(id,(map.get(id)??0)+1);
     for(const row of initialSource.entities)if(/^light\.[a-z0-9_]{1,192}$/.test(row.entity_id)&&typeof row.device_id==='string'&&row.device_id)countDevice(savedLightDevices,row.device_id);
-    const targetRows=()=>{
-     if(!structural()||spent||lost)return null;
+    const targetRows=(post=false)=>{
+     if(!structural()||lost||spent!==post)return null;
      try{
       const data=publication(),zones=data?.zones,zone=zones?.find(row=>row.id===anchor),hass=basis.root.hass,scene=metadataRowIdentity(entity,'scene');
       if(data?.completeRoster!==true||!zone||data.current!==current||!scene||scene.saved!==ticket.initial.saved||scene.live!==ticket.initial.live||
@@ -5639,6 +5642,7 @@
       for(const id of configured){
        const members=zone.members.filter(row=>row.id===id),saved=source.entities.find(row=>row.entity_id===id);
        const p=directTypedStockSample(hass,id),device=saved&&ownData(registry[2],saved.device_id);
+       const reported=p&&ownData(p.sample,'state'),known=['on','off'].includes(reported);
        if(members.length!==1||!saved||saved.platform!=='hue'||saved.translation_key!=='hue_light'||
           !tagScope(saved,zone.tag,zones)||!metadataRun.test(saved.id??'')||!metadataRun.test(saved.device_id??'')||
           savedLightDevices.get(saved.device_id)!==1||liveLightDevices.get(saved.device_id)!==1||
@@ -5648,15 +5652,23 @@
           !optional(p.row,'id',saved.id)||!optional(p.row,'unique_id',saved.unique_id)||!optional(p.row,'translation_key',saved.translation_key)||
           ownData(p.row,'device_id')!==saved.device_id||!optional(p.row,'area_id',saved.area_id)||
           registryMarker(p.row,['labels'])!==registryMarker(saved,['labels'])||!device||ownData(device,'id')!==saved.device_id||
-          !!ownData(device,'disabled_by')||ownData(device,'entry_type')==='service'||!['on','off'].includes(ownData(p.sample,'state'))||
+          !!ownData(device,'disabled_by')||ownData(device,'entry_type')==='service'||!(post?['on','off','unknown','unavailable']:['on','off']).includes(reported)||
           ['entity_id','entity_ids','group','is_group','group_members'].some(key=>key in p.a)||
-          members[0].scenePreviewProof!==JSON.stringify([saved.id,saved.device_id,saved.platform,saved.translation_key,saved.modified_at,saved.area_id??null,[...saved.labels].sort()]))return withdraw();
+          // The current projector intentionally withdraws control proof for
+          // an unavailable State. Post-ACK read-only identity is still the
+          // captured, uniquely admitted target; it may report 'unknown'.
+          (known||!post?members[0].scenePreviewProof!==JSON.stringify([saved.id,saved.device_id,saved.platform,saved.translation_key,saved.modified_at,saved.area_id??null,[...saved.labels].sort()]):
+           members[0].scenePreviewProof!==undefined))return withdraw();
        rows.push({id,row:p.row,sample:p.sample,device,name:members[0].name,marker:JSON.stringify(stockMetadataJSON(p.sample,{nodes:512,chars:16000,depth:8}))});
       }
       const result={name:zone.members.find(row=>row.id===entity).name,sample:scene.state,row:scene.live,key:JSON.stringify([sceneMarker,configured,rows.map(row=>row.marker)]),rows};
-      if(offered&&(offered.sample!==result.sample||offered.row!==result.row||offered.key!==result.key||
-         rows.some((row,i)=>row.row!==offered.rows[i].row||row.sample!==offered.rows[i].sample||row.device!==offered.rows[i].device)))return withdraw();
-      return offered??result;
+      // The one-shot command still requires the exact immutable offer.
+      // After its ACK, only the previously admitted registry/device/zone
+      // relation may be reused; State changes are expected, not authority.
+      if(offered&&(offered.row!==result.row||!post&&(offered.sample!==result.sample||offered.key!==result.key)||
+         rows.some((row,i)=>row.row!==offered.rows[i].row||row.device!==offered.rows[i].device||
+          row.name!==offered.rows[i].name||!post&&row.sample!==offered.rows[i].sample)))return withdraw();
+      return post?result:offered??result;
      }catch{return withdraw();}
     };
     offered=targetRows();if(!offered)return null;
@@ -5664,8 +5676,123 @@
     // The control never changes the offer into a new scene or target roster.
     // Structural custody stays separate after submit: stock records the
     // scene timestamp before reproducing its states.
+    // No action confirmation beyond the already validated stock service
+    // acknowledgement. The deliberate result check uses only per-entity
+    // stock GETs for this offer, never a global State query or service.
+    const expected=(()=>{try{
+     const rows=configured.map(id=>({id,state:ownData(ownData(fixedConfig.entities,id),'state')}));
+     return rows.every(row=>['on','off'].includes(row.state))?rows:null;
+    }catch{return null;}})();
+    const acknowledge=(value,receipt)=>{
+     if(!expected||value!==offered||!spent||lost||retiredOffer||stopAftercheck||ticket.sceneAftercheck||
+        !directStockSceneAcknowledged(receipt,basis.actor)||!structural()||!targetRows(true))return;
+     const doc=basis.doc,Watch=doc.defaultView?.MutationObserver,api=ownData(basis.root.hass,'callApi');
+     if(typeof Watch!=='function'||typeof doc.createTextNode!=='function'||typeof api!=='function')return;
+     const box=E('section'),button=B('Ergebnis prüfen (Ein/Aus)',event=>void checkResult(event)),result=E('p');
+     const initialNotice='Ein/Aus nach dem Auftrag noch nicht geprüft.',message=doc.createTextNode(initialNotice);result.setAttribute('role','status');result.append(message);box.append(button,result);node.append(box);
+     button.disabled=true;
+     let closed=false,attempted=false,observer=null,lifetime=null,text=initialNotice;
+     const custodyEdges=[[message,result],[button,box],[result,box],[box,node],[node,host],...edges];
+     const moved=records=>Array.from(records).some(record=>record.type==='characterData'&&record.target===message||
+      record.type==='childList'&&(record.target===result||record.target===box||
+       custodyEdges.some(([child,parent])=>record.target===parent&&Array.from(record.removedNodes??[]).includes(child))));
+     const stop=()=>{
+      if(closed)return;closed=true;observer?.disconnect();observer=null;button.disabled=true;button.hidden=true;
+      // This exact Text is the only private result and may have moved
+      // independently of the result paragraph. Never clear a foreign host.
+      try{message.textContent='';message.remove();}catch{}box.hidden=true;
+      const handle=lifetime;lifetime=null;handle?.stop();
+     };
+     stopAftercheck=stop;ticket.sceneAftercheck=Object.freeze({stop});
+     const bind=()=>{
+      observer?.disconnect();const next=new Watch(records=>{if(observer===next&&moved(records))stop();});observer=next;
+      for(const parent of new Set(custodyEdges.map(([,parent])=>parent)))next.observe(parent,{childList:true});
+      next.observe(message,{characterData:true});
+     };
+     const physical=()=>{
+      try{
+       if(!closed&&observer&&structural()&&!doc.hidden&&doc.visibilityState!=='hidden'&&ownData(basis.root.hass,'callApi')===api&&
+          !moved(observer.takeRecords())&&box.children.length===2&&box.children[0]===button&&box.children[1]===result&&
+          result.childNodes.length===1&&result.childNodes[0]===message&&message.textContent===text&&
+          custodyEdges.every(([child,parent])=>child.ownerDocument===doc&&child.isConnected===true&&(child.parentNode??child.host)===parent&&
+           !child.hidden&&!child.inert&&child.getAttribute?.('aria-hidden')!=='true')&&button.textContent==='Ergebnis prüfen (Ein/Aus)'&&
+          [box,button,result].every(element=>{const style=doc.defaultView.getComputedStyle(element);return style.display!=='none'&&
+           !['hidden','collapse'].includes(style.visibility)&&Array.from(element.getClientRects()).some(r=>r.width>0&&r.height>0);})&&
+          !moved(observer.takeRecords()))return true;
+      }catch{}
+      stop();return false;
+     };
+     const currentCheck=()=>{
+      if(physical()&&targetRows(true)&&physical())return true;stop();return false;
+     };
+     const othersFree=()=>!directOriginalOperation&&!owningStockPhysicalFlight&&!borrowedDialogFlights.has(basis.socket)&&!borrowedRecorderFlights.has(basis.socket);
+     const sync=()=>{if(!currentCheck())return false;button.disabled=attempted||!othersFree()||borrowedSceneReadFlights.has(basis.socket);return true;};
+     const show=value=>{
+      if(!currentCheck())return false;
+      try{observer.disconnect();observer=null;message.textContent=text=value;bind();return currentCheck();}catch{stop();return false;}
+     };
+     const stateAtRead=(raw,id)=>{
+      try{
+       const row=stockMetadataJSON(raw,{nodes:512,chars:16000,depth:8});
+       if(!exactMetadataKeys(row,['entity_id','state','attributes','last_changed','last_updated','last_reported','context'])||
+          row.entity_id!==id||!metadataRecord(row.attributes)||!metadataRecord(row.context)||
+          ['restored','assumed_state'].some(key=>key in row.attributes&&row.attributes[key]!==false)||
+          ['entity_id','entity_ids','group','is_group','group_members'].some(key=>key in row.attributes))return null;
+       const times=[row.last_changed,row.last_updated,row.last_reported].map(metadataInstant);
+       if(times.some(v=>v===null)||times[0]>times[1]||times[1]>times[2])return null;
+       return ['on','off','unknown','unavailable'].includes(row.state)?row.state:null;
+      }catch{return null;}
+     };
+     async function checkResult(event){
+      if(event?.type!=='click'||event.isTrusted!==true||event.currentTarget!==button||event.defaultPrevented===true||
+         ![2,3].includes(event.eventPhase)||attempted||button.disabled||!currentCheck()||!othersFree()||borrowedSceneReadFlights.has(basis.socket))return;
+      try{const path=event.composedPath?.();if(![button,box,node,host].every(n=>path?.includes(n)))return;}catch{return;}
+      const proof=metadataCustody(Object.freeze({opener:button,event,isCurrent:currentCheck,receiptCurrent:currentCheck}));
+      if(!proof||!currentCheck()||!othersFree())return;
+      attempted=true;button.disabled=true;
+      if(!show('Ein/Aus-Zustände in Home Assistant werden gelesen …'))return;
+      const checked=await runSelectedMetadata(async(valid,signal)=>{
+       const pending=()=>valid()&&othersFree()&&currentCheck()&&proof.pending()&&valid();
+       const send=async request=>{
+        if(!pending()||request?.type!=='auth/current_user'||Object.keys(request).length!==1)throw Error('owner unavailable');
+        const answer=await Reflect.apply(basis.send,basis.conn,[request]);if(!pending())throw Error('owner unavailable');return answer;
+       };
+       if(!pending()||!await attestOwningActor(basis,pending,send,signal,retire)||!pending())return null;
+       // The native APIEntityStateView reads the State machine under the
+       // existing actor's per-entity policy. No physical poll or inferred
+       // scene effect; each read is independent, not an atomic group sample.
+       let matches=0,unknown=0;const differences=[];
+       for(const [i,target] of expected.entries()){
+        if(!pending())return null;
+        const raw=await Reflect.apply(api,basis.root.hass,['GET','states/'+encodeURIComponent(target.id),undefined,{'Cache-Control':'no-cache, no-store'}]);
+        if(!pending())return null;
+        const state=stateAtRead(raw,target.id);if(state===null)return null;
+        if(!['on','off'].includes(state))unknown++;
+        else if(state===target.state)matches++;
+        else differences.push(offered.rows[i].name);
+       }
+       // The REST endpoint itself is readable even for non-admins with
+       // permission. Confirm the same stock actor is still an admin before
+       // publishing this whole batch, not merely the cached frontend role.
+       if(!pending())return null;
+       const user=await send({type:'auth/current_user'});
+       if(!pending())return null;
+       const actorId=ownData(user,'id'),admin=ownData(user,'is_admin');
+       if(actorId===basis.actor&&admin===false){retire();return null;}
+       if(actorId!==basis.actor||admin!==true||!pending())return null;
+       const summary=matches+' von '+expected.length+' Ein/Aus-Zielen entsprechen den zuvor gelesenen gespeicherten Werten · '+differences.length+
+        ' abweichend · '+unknown+' nicht bestätigt.'+(differences.length?' Abweichend: '+differences.join(', ')+'.':'')+
+        ' Einzelne HA-Meldungen beim Lesen, Helligkeit und Farbe nicht geprüft. Kein Nachweis einer physischen Wirkung oder Ursache.';
+       return show(summary)&&pending()?true:null;
+      },stop);
+      if(checked!==true&&!closed&&currentCheck())show('Ein/Aus-Vergleich nicht bestätigt. Kein Befehl wiederholt.');
+     }
+     try{bind();if(!currentCheck())return;const handle=delivery?.join(currentCheck,sync,stop,true);
+      if(!handle||closed){handle?.stop();stop();return;}lifetime=handle;sync();
+     }catch{stop();}
+    };
     const offer=Object.freeze({
-     read:targetRows,withdraw:retireOffer,
+     read:()=>targetRows(),withdraw:retireOffer,acknowledge,
      spent:()=>spent,
      take:value=>{if(spent||lost||retiredOffer||value!==offered)return false;spent=true;return true;},
      targets:Object.freeze(offered.rows.map(row=>row.name+' ('+row.id+')'))
@@ -6732,7 +6859,7 @@
      if(typeof mount!=='function'||typeof measure!=='function')throw Error('Lokale Auskunft nicht verfügbar');
      // Only the same exact synchronous typed preset/form submission reaches
      // the existing local stock projection. No free prompt, model or RPC.
-     const usedEvents=new WeakSet(),labels={temperature:'Temperatur',illuminance:'Lux',presence:'Präsenzsignal'};
+     const usedEvents=new WeakSet(),labels={temperature:'Temperatur',humidity:'Luftfeuchtigkeit',illuminance:'Lux',presence:'Präsenzsignal'};
      const own=(object,key)=>{const d=Object.getOwnPropertyDescriptor(object,key);return d?.enumerable===true&&Object.hasOwn(d,'value')?d.value:undefined;};
      const exact=(object,keys)=>!!object&&typeof object==='object'&&Object.isFrozen(object)&&
       Reflect.ownKeys(object).length===keys.length&&keys.every(key=>Object.getOwnPropertyDescriptor(object,key)?.enumerable===true&&Object.hasOwn(Object.getOwnPropertyDescriptor(object,key),'value'));

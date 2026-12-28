@@ -780,6 +780,103 @@ async def prepare_direct_media(hass,registry,area,tag,owner,mode):
         'peer':peer,'peer_registry':entries[peer].id,'peer_uid':other.unique_id,'peer_features':int(opposite)},audit
 
 
+# Only the explicit disposable direct Styx mode. All four sensor States
+# exist before observers and the first browser reply; no runtime stimulus.
+async def prepare_direct_styx_humidity(hass,registry,area,tag,row):
+    specs=(('styx_humidity','Direct Fixture Humidity','humidity','%','42.5',True),
+           ('styx_moisture','Direct Fixture Moisture','moisture','%','91',True),
+           ('styx_absolute_humidity','Direct Fixture Absolute Humidity','absolute_humidity','g/m³','22',True),
+           ('styx_foreign_humidity','Direct Fixture Foreign Humidity','humidity','%','73.1',False))
+    entries={};states={};receipts=[]
+    for suffix,name,kind,unit,value,selected in specs:
+        uid='direct_fixture_'+suffix
+        if selected:key=row('sensor',suffix,name)
+        else:
+            key=registry.async_get_or_create('sensor','protocol_test',uid,suggested_object_id=uid).entity_id
+            registry.async_update_entity(key,name=name)
+        assert key=='sensor.'+uid
+        hass.states.async_set(key,value,{'device_class':kind,'unit_of_measurement':unit,'friendly_name':name})
+    await hass.async_block_till_done()
+    await get_instance(hass).async_block_till_done()
+    for suffix,name,kind,unit,value,selected in specs:
+        uid='direct_fixture_'+suffix;key='sensor.'+uid
+        e=registry.async_get(key);state=hass.states.get(key)
+        assert e and state and e.entity_id==key and e.platform=='protocol_test' and e.unique_id==uid
+        assert e.id and len(e.id)==32 and all(ch in '0123456789abcdef' for ch in e.id)
+        assert e.area_id==(area.id if selected else None) and e.labels==({tag} if selected else set())
+        assert e.hidden_by is e.disabled_by is None and e.name==name
+        assert state.entity_id==key and state.state==value and state.attributes=={'device_class':kind,'unit_of_measurement':unit,'friendly_name':name}
+        entries[key]=e;states[key]=state
+        receipts.append({'entity_id':key,'registry_id':e.id,'unique_id':uid,'platform':e.platform,'area_id':e.area_id,
+            'labels':sorted(e.labels),'hidden_by':None,'disabled_by':None,'name':name,'state':value,'device_class':kind,'unit_of_measurement':unit})
+    assert len({e.id for e in entries.values()})==len(entries)==len(states)==4
+    return {'rows':receipts},entries,states
+
+
+def direct_styx_humidity_unchanged(hass,registry,entries,states):
+    return len(entries)==len(states)==4 and entries.keys()==states.keys() and all(
+        registry.async_get(key) is entry and hass.states.get(key) is states[key] for key,entry in entries.items())
+
+
+# Only the explicit House overview mode. This is a genuine ignored stock
+# Registry entry/device relationship, not an installed vendor integration,
+# simulated compact frontend mapping or new native PilotSuite dependency.
+async def prepare_house_mixed_order(hass,registry,area,tag,row,light,temperature,mode,config_entries,device_registry):
+    from types import MappingProxyType
+    assert mode in ('complete','partial')
+    entry=config_entries.ConfigEntry(data={'kind':'direct-house-order-fixture'},domain='protocol_test',
+        source=config_entries.SOURCE_IGNORE,version=1,minor_version=1,options={},subentries_data=None,
+        discovery_keys=MappingProxyType({}),title='Direct House order fixture',unique_id='direct-house-order-fixture')
+    await hass.config_entries.async_add(entry)
+    assert hass.config_entries.async_get_entry(entry.entry_id) is entry and entry.source==config_entries.SOURCE_IGNORE
+    assert entry.state is config_entries.ConfigEntryState.NOT_LOADED and 'protocol_test' not in hass.config.components
+    devices=device_registry.async_get(hass);identifier=('protocol_test','direct-house-order-fixture')
+    device=devices.async_get_or_create(config_entry_id=entry.entry_id,identifiers={identifier},name='A Messgerät')
+    device=devices.async_update_device(device.id,area_id=area.id)
+    assert devices.async_get(device.id) is device and device.area_id==area.id and device.name=='A Messgerät'
+    assert device.name_by_user is None and device.disabled_by is device.entry_type is None
+    assert device.identifiers=={identifier} and device.config_entries=={entry.entry_id}
+    specs=(('sensor','order_battery','A Akku','100',{'device_class':'battery','unit_of_measurement':'%'},True),
+           ('sensor','order_temperature','Y Temperatur','21',{'device_class':'temperature','unit_of_measurement':'°C'},True),
+           ('media_player','order_media','Z Musik','paused',{},False),
+           ('climate','order_climate','Z Thermostat','heat',{'current_temperature':19,'temperature':20,'temperature_unit':'°C'},False),
+           ('camera','order_camera','B Kamera','idle',{},False))
+    for domain,suffix,name,value,attrs,grouped in specs:
+        uid='direct_fixture_'+suffix
+        if grouped:
+            item=registry.async_get_or_create(domain,'protocol_test',uid,suggested_object_id=uid,original_name=name,device_id=device.id,config_entry=entry)
+            registry.async_update_entity(item.entity_id,area_id=area.id,labels={tag},name=name);key=item.entity_id
+        else:key=row(domain,suffix,name)
+        assert key==domain+'.'+uid
+        hass.states.async_set(key,value,dict(attrs,friendly_name=name))
+    await hass.async_block_till_done()
+    await get_instance(hass).async_block_till_done()
+    entries={};states={};receipts=[]
+    all_specs=(('light','light','Direct Fixture Light','off',{},False),('sensor','temperature','Direct Fixture Temperature','18.75',{'device_class':'temperature','unit_of_measurement':'°C'},False),*specs)
+    assert (light,temperature)==('light.direct_fixture_light','sensor.direct_fixture_temperature')
+    for domain,suffix,name,value,attrs,grouped in all_specs:
+        uid='direct_fixture_'+suffix;key=domain+'.'+uid;e=registry.async_get(key);state=hass.states.get(key)
+        assert e and state and e.entity_id==key and e.platform==('light' if key==light else 'protocol_test') and e.unique_id==uid
+        assert e.id and len(e.id)==32 and all(ch in '0123456789abcdef' for ch in e.id)
+        assert e.area_id==area.id and e.labels=={tag} and e.hidden_by is e.disabled_by is None and e.name==name
+        assert e.device_id==(device.id if grouped else None) and e.config_entry_id==(entry.entry_id if grouped else None)
+        assert state.entity_id==key and state.state==value and state.attributes.get('friendly_name')==name
+        assert state.attributes.get('device_class')==attrs.get('device_class') and state.attributes.get('unit_of_measurement')==attrs.get('unit_of_measurement')
+        assert all(state.attributes.get(k)==v for k,v in attrs.items())
+        entries[key]=e;states[key]=state
+        receipts.append({'entity_id':key,'registry_id':e.id,'unique_id':uid,'platform':e.platform,'area_id':e.area_id,'labels':sorted(e.labels),
+            'device_id':e.device_id,'config_entry_id':e.config_entry_id,'name':name,'state':value,'device_class':attrs.get('device_class'),'unit_of_measurement':attrs.get('unit_of_measurement')})
+    assert len({e.id for e in entries.values()})==len(entries)==len(states)==7
+    proof={'mode':mode,'area':area.id,'tag':tag,'device':{'id':device.id,'name':device.name,'area_id':device.area_id,
+        'config_entry_id':entry.entry_id,'identifier':list(identifier)},'members':receipts}
+    def unchanged():
+        return (hass.config_entries.async_get_entry(entry.entry_id) is entry and entry.source==config_entries.SOURCE_IGNORE and
+            entry.state is config_entries.ConfigEntryState.NOT_LOADED and 'protocol_test' not in hass.config.components and
+            devices.async_get(device.id) is device and len(entries)==len(states)==7 and entries.keys()==states.keys() and
+            all(registry.async_get(key) is e and hass.states.get(key) is states[key] for key,e in entries.items()))
+    return proof,entries,unchanged
+
+
 async def main():
     logging.basicConfig(level=logging.WARNING,stream=sys.stderr)
     with tempfile.TemporaryDirectory(prefix='ps-direct-stock-core-') as temp:
@@ -801,11 +898,15 @@ async def main():
         daily_media=next((v for v in ('pause','play') if sys.argv[1:]==['--main-app','--daily-media-'+v]),None)
         if any(v.startswith('--daily-media') for v in sys.argv[1:]) and not daily_media:raise ValueError('Invalid daily media fixture mode')
         daily_vacuum=sys.argv[1:]==['--main-app','--daily-vacuum']
+        direct_styx=sys.argv[1:]==['--main-app','--direct-styx-menu']
+        if any(arg.startswith('--direct-styx-menu') for arg in sys.argv[1:]) and not direct_styx:raise ValueError('Invalid selected Styx fixture mode')
         house_shared=sys.argv[1:]==['--main-app','--house-shared-switches']
         if '--house-shared-switches' in sys.argv and not house_shared:raise ValueError('Invalid shared House fixture mode')
         if '--daily-fan' in sys.argv and not daily_fan:raise ValueError('Invalid daily fan fixture mode')
         if '--daily-vacuum' in sys.argv and not daily_vacuum:raise ValueError('Invalid daily vacuum fixture mode')
-        brain_mode=next((mode for mode in ('complete','partial') if sys.argv[1:]==['--main-app','--brain-'+mode]),None)
+        house_overview=next((mode for mode in ('complete','partial') if sys.argv[1:]==['--main-app','--brain-'+mode,'--house-overview']),None)
+        if any(arg.startswith('--house-overview') for arg in sys.argv[1:]) and house_overview is None:raise ValueError('Invalid House overview fixture mode')
+        brain_mode=house_overview or next((mode for mode in ('complete','partial') if sys.argv[1:]==['--main-app','--brain-'+mode]),None)
         editor_modes=('--rule-original','--scene-original','--rule-original-editor','--scene-original-editor')
         editor_mode=next((mode for mode in editor_modes if sys.argv[1:]==['--main-app',mode]),None)
         if any(mode in sys.argv for mode in editor_modes) and editor_mode is None:raise ValueError('Invalid Original editor fixture mode')
@@ -827,7 +928,7 @@ async def main():
         rules_scenes=sys.argv[1:]==['--main-app','--rules-scenes'] or rules_current or editor_mode is not None or zone_journey
         if '--rules-scenes' in sys.argv and sys.argv[1:]!=['--main-app','--rules-scenes']:raise ValueError('Invalid read-only fixture mode')
         effect=next((d for d in ('light','switch') if sys.argv[1:]==['--main-app','--brain-effect-'+d]),None)
-        main_app=daily_media is not None or one_light or daily_fan or daily_climate or daily_vacuum or house_shared or rules_scenes or brain_mode is not None or effect is not None or label_mode is not None or observation_mode is not None or afterrun or role_revoke or sys.argv[1:]==['--main-app']
+        main_app=daily_media is not None or one_light or daily_fan or daily_climate or daily_vacuum or house_shared or rules_scenes or brain_mode is not None or effect is not None or label_mode is not None or observation_mode is not None or afterrun or role_revoke or direct_styx or sys.argv[1:]==['--main-app']
         if '--light-on' in sys.argv and not one_light:raise ValueError('Invalid light fixture mode')
         if any(arg.startswith('--brain-') for arg in sys.argv[1:]) and brain_mode is None and effect is None:raise ValueError('Invalid Brain fixture mode')
         if main_app:
@@ -1036,6 +1137,13 @@ async def main():
                 await get_instance(hass).async_block_till_done()
             end=datetime.now(UTC).isoformat()
             assert hass.states.get(temperature).state=='18.75'
+            styx_receipt={};styx_entries={};styx_states={}
+            if direct_styx:styx_receipt,styx_entries,styx_states=await prepare_direct_styx_humidity(hass,registry,area,tag,row)
+            house_order_receipt={};house_order_entries={};house_order_unchanged=None
+            if house_overview:
+                from homeassistant import config_entries
+                from homeassistant.helpers import device_registry
+                house_order_receipt,house_order_entries,house_order_unchanged=await prepare_house_mixed_order(hass,registry,area,tag,row,light,temperature,house_overview,config_entries,device_registry)
             afterrun_receipt={}
             if afterrun:afterrun_receipt,afterrun_audit=await prepare_direct_afterrun(hass,temp,registry,area,tag,ancestor,anchor,row)
             observation_receipt={}
@@ -1247,6 +1355,8 @@ async def main():
                     if rules_scenes and event.data['entity_id'] in (rule,scene):changes.append(event)
                     if zone_journey and event.data['entity_id'] in (b_anchor,b_light,b_rule,b_scene):changes.append(event)
                     if observation_mode and event.data['entity_id'] in (selected,ignored):changes.append(event)
+                    if direct_styx and event.data['entity_id'] in styx_entries:changes.append(event)
+                    if house_overview and event.data['entity_id'] in house_order_entries and event.data['entity_id'] not in (light,temperature):changes.append(event)
                     if house_shared and event.data['entity_id'] in house_states and event.data['entity_id'] not in (anchor,light,temperature):changes.append(event)
                 if one_light:
                     calls=[]
@@ -1260,7 +1370,7 @@ async def main():
                 hass.bus.async_listen('state_changed',observe)
             reply({'port':port,'owner':owner.id,'token':token,'browser':{'username':username,'password':password},
                    **({'role_fixture':{'actor':owner.id,'initial_admin':owner.is_admin,'is_owner':owner.is_owner,'group':GROUP_ID_ADMIN}} if role_revoke else {}),
-                   'anchor':anchor,'light':light,'temperature':temperature,'area':area.id,'start':start,'end':end,'native_absent':True,**brain_receipt,**({'editor':editor} if editor_mode is not None else {}),**({'rules_current':rules_current_proof} if rules_current else {}),**({'zone_label':label_proof} if label_mode else {}),**({'zone_journey':journey_proof} if zone_journey else {}),**({'zone_journey_condition':journey_condition_proof} if zone_condition else {}),**({'zone_observation':observation_receipt} if observation_mode else {}),**({'direct_afterrun':afterrun_receipt} if afterrun else {}),**({'daily_fan':fan_proof} if daily_fan else {}),**({'daily_climate':climate_proof} if daily_climate else {}),**({'daily_media':media_proof} if daily_media else {}),**({'daily_vacuum':vacuum_proof} if daily_vacuum else {}),**({'house_shared':house_receipt} if house_shared else {})})
+                   'anchor':anchor,'light':light,'temperature':temperature,'area':area.id,'start':start,'end':end,'native_absent':True,**brain_receipt,**({'editor':editor} if editor_mode is not None else {}),**({'rules_current':rules_current_proof} if rules_current else {}),**({'zone_label':label_proof} if label_mode else {}),**({'zone_journey':journey_proof} if zone_journey else {}),**({'zone_journey_condition':journey_condition_proof} if zone_condition else {}),**({'zone_observation':observation_receipt} if observation_mode else {}),**({'styx_fixture':styx_receipt} if direct_styx else {}),**({'house_order':house_order_receipt} if house_overview else {}),**({'direct_afterrun':afterrun_receipt} if afterrun else {}),**({'daily_fan':fan_proof} if daily_fan else {}),**({'daily_climate':climate_proof} if daily_climate else {}),**({'daily_media':media_proof} if daily_media else {}),**({'daily_vacuum':vacuum_proof} if daily_vacuum else {}),**({'house_shared':house_receipt} if house_shared else {})})
             while line:=await asyncio.to_thread(sys.stdin.readline):
                 if role_revoke and json.loads(line)=={'operation':'role-revoke'}:
                     assert not role_done and not role_events and audit=={'services':0,'registry':0} and not changes and not invocations
@@ -1367,6 +1477,10 @@ async def main():
                     if afterrun:
                         extra=await afterrun_audit()
                         assert audit=={'services':0,'registry':0} and not changes and not invocations
+                    if direct_styx:
+                        assert audit=={'services':0,'registry':0} and not changes and not invocations
+                        assert direct_styx_humidity_unchanged(hass,registry,styx_entries,styx_states)
+                        extra={'styx_fixture_unchanged':True}
                     if observation_mode:
                         assert audit=={'services':0,'registry':0} and not changes and not invocations
                         assert all(registry.async_get(key) is entry and hass.states.get(key) is observation_states[key]
@@ -1395,6 +1509,9 @@ async def main():
                         assert all(hass.states.get(key) is value for key,value in brain_state_basis.items())
                         assert registry.async_get(b_temp) is b_entry
                         extra={'brain_roster_unchanged':True,'brain_states_unchanged':True}
+                    if house_overview:
+                        assert audit=={'services':0,'registry':0} and not changes and not invocations and house_order_unchanged is not None and house_order_unchanged()
+                        extra['house_order_unchanged']=True
                     assert registry_same and current_light is bulb.registry_entry and hass.states.get(anchor).state=='on'
                     assert 'pilotsuite_single_action' not in hass.config.components and 'pilotsuite_single_action' not in hass.data
                     assert not Path(temp,'custom_components').exists() and not frontend.async_panel_exists(hass,'pilotsuite-zone')
