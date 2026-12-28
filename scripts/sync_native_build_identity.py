@@ -83,18 +83,44 @@ def expected(root=ROOT):
     records=MEMBERS['collect_worktree'](root)
     native,stamp=source_stamps(records)
     zone=replace_once(records['zone.js'],SOURCE_TUPLE,stamp)
-    return {DOMAIN/'native.py':native,
-        DOMAIN/'zone.js':zone,APP_MODEL:replace_once((root/APP_MODEL).read_bytes(),TUPLE,stamp),
-        APP_ZONE:zone.replace(b"import('/pilotsuite-single-action/",b"import('./")}
+    app_model=(root/APP_MODEL).read_bytes()
+    app_zone=(root/APP_ZONE).read_bytes()
+    model=replace_once(app_model,TUPLE,stamp)
+    projected_zone=zone.replace(b"import('/pilotsuite-single-action/",b"import('./")
+    if (b"PS_APP_PANEL_BUILD" in app_model or b"PS_APP_PANEL_BUILD" in app_zone
+            or (root/APP_MODEL.parent.parent/'app_asset_identity.json').exists()):
+        helper=runpy.run_path(str(Path(__file__).with_name('app_panel_identity.py')))
+        web=helper['read_app_web_assets'](root/APP_MODEL.parent)
+        if web.get('workspace-model.js')!=app_model or web.get('app-panel/zone-v27.js')!=app_zone:
+            raise ValueError('App source changed during canonical projection')
+        if b"PS_APP_PANEL_BUILD" not in app_model or b"PS_APP_PANEL_BUILD" not in app_zone:
+            raise ValueError('Missing App panel generation marker')
+        package=root/APP_MODEL.parent.parent
+        reviewed=helper['reviewed_panel_manifest'](helper['read_regular_app_asset'](package/'panel_assets.py'))
+        panel={name.removeprefix('app-panel/'):value for name,value in web.items() if name.startswith('app-panel/')}
+        if set(panel)!=set(reviewed['PANEL_ASSETS'])|set(reviewed['PANEL_DATA_ASSETS']):
+            raise ValueError('Unexpected App panel asset inventory')
+        for name,expected_hash in reviewed['PANEL_DATA_SHA256'].items():
+            if sha256(panel[name]).hexdigest()!=expected_hash:
+                raise ValueError('Unexpected App static data asset checksum')
+        version=None
+        if (package/'__init__.py').exists():
+            versions=re.findall(rb'^VERSION = "([^"]+)"$',helper['read_regular_app_asset'](package/'__init__.py'),re.M)
+            if len(versions)!=1:raise ValueError('Missing App package version')
+            version=versions[0].decode('ascii')
+        model,projected_zone=helper['project_decorated_app_panel'](zone,model,app_zone,web,version)
+    return {DOMAIN/'native.py':native, DOMAIN/'zone.js':zone, APP_MODEL:model, APP_ZONE:projected_zone}
 
 
 def sync(check,root=ROOT):
-    for name,content in expected(root).items():
+    projection=expected(root)
+    for name,content in projection.items():
         path=root/name
         if path.read_bytes()==content:continue
         if check:raise SystemExit(f'Stale generated native build identity: {name}')
         path.write_bytes(content)
     print('Verified deterministic native backend and frontend ZIP source identities.')
+    return projection
 
 
 if __name__=='__main__':

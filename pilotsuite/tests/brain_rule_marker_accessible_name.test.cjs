@@ -27,7 +27,7 @@ function makeMarker(source,node,{whole=true,selected=null,embedded=false}={}){
  const pin=create(node,0);
  const caption=slice("        if(node.coverageGroup){\n          pin.dataset.brainCoverageGroup=", '        if(node.coveragePage){');
  new Function('pin','node','whole','denseBuilt','selected','embedded','elem',caption)(pin,node,whole,false,selected,embedded,makeElement);
- function addBadge(n){const badge=slice("      const badge=elem('span','brain-live-path-number',text);", '    }\n    const signature=JSON.stringify(rows);');
+ function addBadge(n){const badge=slice("      const badge=elem('span','brain-live-path-number',text);", '    }\n    const qualifiedSteps=new Map();');
   new Function('node','text','elem',badge)(pin,n,makeElement);}
  if(node.kind==='rule')assert.match(source,/data-node-glyph="rule"\]:after\{content:"↳"/);
  return {pin,calls,view,addBadge};

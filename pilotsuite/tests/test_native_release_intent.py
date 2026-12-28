@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 from dataclasses import replace
+from unittest.mock import patch
 
 SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
@@ -58,7 +59,7 @@ class IntentTests(unittest.TestCase):
         event = dict(repository={"full_name":release.REPOSITORY}, ref="refs/heads/main", forced=False,
                      created=False, deleted=False, before=before or self.before, after=candidate)
         event.update(changes)
-        return release.validate_intent(self.root, event, event_name=event_name, candidate=candidate,
+        return release.validate_historical_pair_intent(self.root, event, event_name=event_name, candidate=candidate,
             current_main=current_main or candidate, needs=self.needs if needs is None else needs)
 
     def test_normal_development_and_identical_marker_replay_do_nothing(self):
@@ -191,3 +192,57 @@ class DraftTests(unittest.TestCase):
         self.adapter.draft={"id":7,"draft":False,"tag":self.intent.native_version}
         with self.assertRaises(ValueError): self.publish()
         self.assertEqual(self.adapter.actions,[])
+
+class RetiredNativeIntentTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path("/fixture-only")
+        self.before, self.candidate = "b" * 40, "a" * 40
+        self.event = {"repository": {"full_name": release.REPOSITORY}, "ref": "refs/heads/main",
+                      "forced": False, "created": False, "deleted": False,
+                      "before": self.before, "after": self.candidate}
+        self.needs = {name: {"result": "success"} for name in release.JOBS}
+
+    def call(self, current, prior=None):
+        def read(root, *args):
+            self.assertEqual(root, self.root)
+            if args == ("merge-base", "--is-ancestor", self.before, self.candidate):
+                return ""
+            if args == ("rev-parse", "HEAD"):
+                return self.candidate
+            self.fail(f"unexpected read: {args}")
+        with patch.object(release, "git", side_effect=read), \
+                patch.object(release, "intent_at", side_effect=[current, prior]), \
+                patch.object(release, "paired_preflight") as paired:
+            try:
+                return release.validate_intent(self.root, self.event, event_name="push",
+                                               candidate=self.candidate, current_main=self.candidate,
+                                               needs=self.needs)
+            finally:
+                paired.assert_not_called()
+
+    def test_new_native_and_app_only_markers_cannot_enable_native_publication(self):
+        for marker in ({"schema": "pilotsuite-release-intent/1", "mode": "manual",
+                        "app_version": "0.1.0-alpha.145", "native_version": "0.1.17",
+                        "control_protocol": 3, "previous_app_source": self.before,
+                        "previous_native_source": self.before},
+                       {"schema": "pilotsuite-release-intent/2", "target": "app-only",
+                        "mode": "manual", "version": "0.1.0-alpha.145",
+                        "previous_app_source": self.before, "app_tree": "c" * 40},
+                       {"schema": "invalid"}):
+            with self.subTest(schema=marker["schema"]), self.assertRaisesRegex(ValueError, "publication retired"):
+                self.call(json.dumps(marker))
+
+    def test_ordinary_development_and_identical_marker_never_publish(self):
+        raw = json.dumps({"schema": "pilotsuite-release-intent/1"})
+        self.assertIsNone(self.call(None))
+        self.assertIsNone(self.call(raw, raw))
+
+    def test_app_evidence_not_a_native_asset_or_draft_intent(self):
+        evidence = {"target": "app-only", "publication_authorized": False}
+        with self.assertRaisesRegex(ValueError, "historical pair"):
+            release.verified_asset_pair(evidence, None, None)
+        adapter = FakeAdapter(self.candidate)
+        with self.assertRaisesRegex(ValueError, "no new native product"):
+            release.publish_verified_draft(evidence, {}, adapter=adapter, verify=lambda *_: self.fail())
+        self.assertEqual(adapter.actions, [])
+

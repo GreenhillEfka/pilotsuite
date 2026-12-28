@@ -56,3 +56,78 @@ test('power and cumulative energy require exact owned device sensor, class, unit
   }
   assert.equal(energy(device,states,[{entity:'switch.generic'}]).length,0,'fresh roster cannot keep previous membership');
 });
+
+const appSrc=fs.readFileSync(path.join(__dirname,'../pilotsuite/web/app-panel/brain-v7.js'),'utf8');
+for(const [surface,source] of [['Native',src],['App',appSrc]]){
+  const readEnergy=vm.runInNewContext(source.replace(/^import .*\n/,'').replaceAll('export function','function')+'\n;brainDeviceEnergyRows',{});
+  const device={id:'exact',entities:['light.lamp','sensor.power','sensor.energy']};
+  const members=[{entity:'light.lamp'}];
+  const metric=(id,state,device_class,unit,flags={})=>({entity_id:id,state,attributes:{device_class,unit_of_measurement:unit,...flags}});
+  const states={'sensor.power':metric('sensor.power','12.5','power','W',{state_class:'measurement'}),
+    'sensor.energy':metric('sensor.energy','24.7','energy','kWh',{state_class:'total_increasing'})};
+  const selectedPower={entity:'sensor.power',state:'12.5',unit:'W',device_class:'power',state_class:'measurement'};
+  const selectedEnergy={entity:'sensor.energy',state:'24.7',unit:'kWh',device_class:'energy',state_class:'total_increasing'};
+  const ids=(rows)=>Array.from(rows,r=>r.id);
+  test(surface+' exact selected producer conflicts suppress only the contradictory energy reading',()=>{
+    for(const evidence of [
+      {...selectedPower,energy_candidate_conflict:true},
+      {...selectedPower,energy_candidate_dimensions:['energy','power']},
+      {...selectedPower,energy_candidate_dimensions:['energy']},
+      {...selectedPower,energy_candidate_dimensions:['power','power']},
+      {...selectedPower,energy_candidate_dimensions:[]},
+      {...selectedPower,energy_candidate_dimensions:'power'},
+      {...selectedPower,device_class:'energy'},
+      {...selectedPower,unit:'kWh'}
+    ]){
+      assert.deepEqual(ids(readEnergy(device,states,members,[evidence,selectedEnergy])),['sensor.energy']);
+    }
+    assert.deepEqual(ids(readEnergy(device,states,members,[selectedPower,{...selectedEnergy,energy_candidate_dimensions:['power']} ])),['sensor.power']);
+    assert.deepEqual(ids(readEnergy(device,states,members,[selectedPower,selectedPower,selectedEnergy])),['sensor.energy'],'duplicate exact receipt is ambiguous');
+  });
+  test(surface+' matching or legacy metadata never adds a sensor, combines values, or denies unrelated identity',()=>{
+    const positive=[{...selectedPower,energy_candidate_dimensions:['power']},{...selectedEnergy,energy_candidate_dimensions:['energy']}];
+    const foreign={...selectedPower,entity:'sensor.foreign',energy_candidate_conflict:true};
+    for(const assigned of [undefined,[],positive,[...positive,foreign],[selectedPower,selectedEnergy]]){
+      const samples=readEnergy(device,states,members,assigned);
+      assert.deepEqual(Array.from(samples,r=>[r.id,r.kind,r.label,r.value,r.unit]),[
+        ['sensor.power','power','Aktuelle Leistung',12.5,'W'],['sensor.energy','energy','Energiezähler (kumuliert)',24.7,'kWh']]);
+      assert.equal(readEnergy(device,states,[],assigned).length,0);
+    }
+    assert.deepEqual(ids(readEnergy({entities:['light.lamp','sensor.energy']},states,members,positive)),['sensor.energy']);
+    const changed={...states,'sensor.power':metric('sensor.power','0.0125','power','kW',{state_class:'measurement'})};
+    assert.deepEqual(Array.from(readEnergy(device,changed,members,positive),r=>[r.value,r.unit]),[[0.0125,'kW'],[24.7,'kWh']]);
+  });
+  test(surface+' current HA State controls semantics, including absent or null state class',()=>{
+    for(const flags of [{},{state_class:null}]){
+      const changed={...states,'sensor.power':metric('sensor.power','12.5','power','W',flags)};
+      assert.deepEqual(Array.from(readEnergy(device,changed,members,[selectedPower,selectedEnergy]),r=>[r.label,r.value,r.unit]),[
+        ['Leistungswert gemeldet · Messsemantik nicht bestätigt',12.5,'W'],['Energiezähler (kumuliert)',24.7,'kWh']]);
+      changed['sensor.power'].state='-12.5';
+      assert.deepEqual(ids(readEnergy(device,changed,members,[selectedPower,selectedEnergy])),['sensor.energy']);
+    }
+    for(const raw of ['unknown','unavailable','']){
+      const changed={...states,'sensor.power':metric('sensor.power',raw,'power','W',{state_class:'measurement'})};
+      assert.deepEqual(ids(readEnergy(device,changed,members,[selectedPower,selectedEnergy])),['sensor.energy']);
+    }
+  });
+  test(surface+' actual energy render loop uses selected receipt and withdraws a conflicting row',()=>{
+    const start=source.indexOf("    // Index this render's fixed scoped roster once per update");
+    const end=source.indexOf('    for(const entry of deepMedia.values())',start);
+    assert.ok(start>=0&&end>start,'exact existing render block');
+    const render=vm.runInNewContext(source.replace(/^import .*\n/,'').replaceAll('export function','function')+
+      '\n;(states,lights,sensors,deviceEnergyReadings,elem,setHidden)=>{const memberName=()=>null,energyFormat=new Intl.NumberFormat("de",{maximumSignificantDigits:15});\n'+source.slice(start,end)+'\n}',{});
+    const nodeFactory=()=>({isConnected:true,hidden:false,children:[],dataset:{},
+      append(...items){this.children.push(...items);},replaceChildren(){this.children=[];}});
+    const node=nodeFactory(),entry={row:device,node,signature:null};
+    const draw=assigned=>render(states,members,assigned,new Map([[device.id,entry]]),nodeFactory,(target,hidden)=>{target.hidden=hidden;});
+    draw([selectedPower,selectedEnergy]);
+    assert.deepEqual(JSON.parse(entry.signature)[0].map(r=>r.kind),['power','energy']);
+    draw([{...selectedPower,energy_candidate_conflict:true},selectedEnergy]);
+    assert.deepEqual(JSON.parse(entry.signature)[0].map(r=>r.kind),['energy']);
+    draw([{...selectedPower,energy_candidate_conflict:true},{...selectedEnergy,energy_candidate_conflict:true}]);
+    assert.equal(node.hidden,true);assert.equal(node.children.length,0);
+    draw([selectedPower,selectedEnergy]);
+    assert.equal(node.hidden,false);
+    assert.deepEqual(JSON.parse(entry.signature)[0].map(r=>r.kind),['power','energy']);
+  });
+}

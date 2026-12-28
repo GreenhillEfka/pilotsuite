@@ -92,6 +92,69 @@ class Authority(IsolatedAsyncioTestCase):
             self.assertEqual(answer.status,403)
             self.assertEqual(await answer.json(),{'status':'authority_unavailable'})
 
+    async def test_configured_model_diagnostic_is_single_get_and_never_echoes_model_or_key(self):
+        app=web.Application();api.register_hermes_catalogue(app,self.settings)
+        client=TestClient(TestServer(app));await client.start_server();self.addAsyncCleanup(client.close)
+        endpoint='/api/v1/chat/hermes-models';headers={'X-PilotSuite-Chat':'1','Sec-Fetch-Site':'same-origin'}
+        selected='fixture-selected-agent';other='other-private-model'
+        provider=SimpleNamespace(read=AsyncMock(return_value=(200,{'object':'list','data':[{'id':selected},{'id':other}]})))
+        config={'styx_hermes_catalog_key':KEY,'styx_hermes_manual_enabled':False,'styx_hermes_manual_profile':selected}
+        with patch.object(api,'fixed_local_catalogue_transport',return_value=provider),patch.object(api,'ingress_actor',return_value=ACTOR),patch.object(api,'verify_admin',new=AsyncMock(return_value=True)) as verify:
+            for choice,wanted in ((selected,'matched'),('missing-model','missing'),(KEY,'invalid'),('https://else.invalid','invalid'),(True,'invalid')):
+                before=json.dumps(config|{'styx_hermes_manual_profile':choice});self.settings.options_path.write_text(before)
+                provider.read.reset_mock();verify.reset_mock()
+                reply=await client.post(endpoint,headers=headers)
+                self.assertEqual(await reply.json(),{'status':'connected','model_count':2,'configured_model':wanted})
+                self.assertEqual(reply.status,200)
+                self.assertNotIn(KEY,await reply.text());self.assertNotIn(selected,await reply.text());self.assertNotIn(other,await reply.text())
+                self.assertEqual(self.settings.options_path.read_text(),before)
+                provider.read.assert_awaited_once();self.assertEqual(verify.await_count,2)
+                request=provider.read.await_args.args[0]
+                self.assertEqual((request.origin,request.path,request.method,request.authorization),(DEFAULT_HERMES_BASE,'/v1/models','GET','Bearer '+KEY))
+            provider.read.return_value=(200,{'object':'list','data':[]})
+            self.settings.options_path.write_text(json.dumps(config))
+            response=await client.post(endpoint,headers=headers)
+            self.assertEqual(await response.json(),{'status':'connected','model_count':0,'configured_model':'missing'})
+
+    async def test_model_choice_or_other_config_change_during_probe_withdraws_result(self):
+        app=web.Application();api.register_hermes_catalogue(app,self.settings)
+        client=TestClient(TestServer(app));await client.start_server();self.addAsyncCleanup(client.close)
+        endpoint='/api/v1/chat/hermes-models';headers={'X-PilotSuite-Chat':'1'}
+        config={'styx_hermes_catalog_key':KEY,'styx_hermes_manual_profile':'fixture-agent'}
+        for change in ({'styx_hermes_manual_profile':'other-model'},{'styx_hermes_manual_enabled':True},{'styx_assist_key':'new-key-not-echoed'}):
+            self.settings.options_path.write_text(json.dumps(config))
+            async def changed(_):
+                self.settings.options_path.write_text(json.dumps(config|change))
+                return 200,{'object':'list','data':[{'id':'fixture-agent'}]}
+            provider=SimpleNamespace(read=AsyncMock(side_effect=changed))
+            with patch.object(api,'fixed_local_catalogue_transport',return_value=provider),patch.object(api,'ingress_actor',return_value=ACTOR),patch.object(api,'verify_admin',new=AsyncMock(return_value=True)):
+                answer=await client.post(endpoint,headers=headers)
+                self.assertEqual((answer.status,await answer.json()),(403,{'status':'authority_unavailable'}))
+                provider.read.assert_awaited_once()
+
+    async def test_duplicate_configuration_fields_never_admit_catalogue_request(self):
+        app=web.Application();api.register_hermes_catalogue(app,self.settings)
+        client=TestClient(TestServer(app));await client.start_server();self.addAsyncCleanup(client.close)
+        # Even duplicate equal options must not produce an exact configuration receipt.
+        self.settings.options_path.write_text('{"styx_hermes_catalog_key":'+json.dumps(KEY)+',"styx_hermes_manual_profile":"first","styx_hermes_manual_profile":"second"}')
+        with patch.object(api,'ingress_actor',return_value=ACTOR),patch.object(api,'verify_admin',new=AsyncMock(return_value=True)),patch.object(api,'fixed_local_catalogue_transport') as provider:
+            reply=await client.post('/api/v1/chat/hermes-models',headers={'X-PilotSuite-Chat':'1'})
+            self.assertEqual(await reply.json(),{'status':'not_configured'})
+            provider.assert_not_called()
+
+    async def test_manual_send_remains_default_denied_even_with_matched_configured_model(self):
+        from pilotsuite import hermes_manual_api as manual
+        self.assertIs(manual.MANUAL_CHAT_READY,False)
+        self.settings.options_path.write_text(json.dumps({'styx_hermes_catalog_key':KEY,
+            'styx_hermes_manual_enabled':True,'styx_hermes_manual_profile':'fixture-agent'}))
+        app=web.Application();manual.register_hermes_manual_chat(app,self.settings)
+        client=TestClient(TestServer(app));await client.start_server();self.addAsyncCleanup(client.close)
+        with patch.object(api,'ingress_actor',return_value=ACTOR),patch.object(manual,'fixed_manual_transport') as provider:
+            reply=await client.post(manual.PATH,headers={'X-PilotSuite-Chat':'1'},json={
+                'model':'fixture-agent','text':'fixture only','request_id':'b'*32,'confirmed_agent':True})
+            self.assertEqual((reply.status,await reply.json()),(403,{'status':'session_unverified'}))
+            provider.assert_not_called()
+
     async def test_real_bounded_supervisor_http_and_core_websocket_protocol(self):
         requests=[];version={'supervisor':'2026.12.4','homeassistant':'2026.12.3'}
         rows=[{'id':ACTOR,'is_active':True,'system_generated':False,'is_owner':False,'group_ids':['system-admin']},
@@ -112,6 +175,7 @@ class Authority(IsolatedAsyncioTestCase):
         with patch.object(api,'INFO',str(server.make_url('/info'))),patch.object(api,'CORE',str(server.make_url('/core/websocket')).replace('http:','ws:')):
             self.assertTrue(await api.verify_admin(TOKEN,ACTOR))
             self.assertEqual(requests,[('info','Bearer '+TOKEN),{'type':'auth','access_token':TOKEN},{'id':1,'type':'config/auth/list'}])
-            requests.clear();version['supervisor']='2026.12.5'
-            self.assertFalse(await api.verify_admin(TOKEN,ACTOR))
-            self.assertEqual(requests,[('info','Bearer '+TOKEN)])
+            for core_version,supervisor_version in [('2026.12.2','2026.12.4'),('2026.12.4','2026.12.4'),('2026.12.3','2026.12.5')]:
+                requests.clear();version.update(homeassistant=core_version,supervisor=supervisor_version)
+                self.assertFalse(await api.verify_admin(TOKEN,ACTOR))
+                self.assertEqual(requests,[('info','Bearer '+TOKEN)])

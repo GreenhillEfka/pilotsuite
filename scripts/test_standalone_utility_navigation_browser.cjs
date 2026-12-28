@@ -16,8 +16,21 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
    await page.goto(base.href);await page.locator('body.ps-workspace-ready').waitFor();
    const sidebar=page.locator('#ps-sidebar'),menu=page.locator('.ps-menu-toggle');
    const closeMenu=sidebar.getByRole('button',{name:'Menü schließen',exact:true});
+   await menu.evaluate(el=>{window.psMenuControlIdentity=el;});
+   const assertMenu=async open=>{
+    assert.equal(await menu.count(),1);
+    assert.deepEqual(await menu.evaluate(el=>({same:window.psMenuControlIdentity===el,inside:el.parentElement?.id==='ps-sidebar',
+      first:el.parentElement?.firstElementChild===el,header:!!el.closest('.topbar'),control:el.getAttribute('aria-controls'),
+      expanded:el.getAttribute('aria-expanded'),closeClass:el.classList.contains('ps-menu-close'),hit:el.getBoundingClientRect().height>=44})),
+      {same:true,inside:open,first:true,header:!open,control:'ps-sidebar',expanded:String(open),closeClass:open,hit:true});
+    assert.equal(await page.getByRole('button',{name:'Menü schließen',exact:true}).count(),open?1:0);
+    assert.equal(await page.getByRole('button',{name:'Menü öffnen',exact:true}).count(),open?0:1);
+   };
+   await assertMenu(await sidebar.isVisible());
    if(await sidebar.isVisible())await closeMenu.click();
+   await assertMenu(false);
    await menu.focus();await menu.press('Enter');await sidebar.waitFor();
+   await assertMenu(true);
    assert.equal(await closeMenu.evaluate(el=>el===document.activeElement),true,
     'opening the menu by keyboard enters the sidebar so Tab reaches its links');
    await page.keyboard.press('Tab');
@@ -27,6 +40,7 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
    await page.keyboard.press('Escape');
    assert.equal(await sidebar.isVisible(),false);
    assert.equal(await menu.evaluate(el=>el===document.activeElement),true);
+   await assertMenu(false);
    const showMenu=async()=>{if(!await sidebar.isVisible())await menu.click();};
    const original=page.url();
    for(const [caption,title,route] of [['Styx','Styx','chat'],['Diagnose','Diagnose','maintenance'],['Dokumentation','Dokumentation','dokumentation'],['Änderungsverlauf','Dokumentation','dokumentation#aenderungsverlauf'],['Swagger','Swagger','swagger']]){

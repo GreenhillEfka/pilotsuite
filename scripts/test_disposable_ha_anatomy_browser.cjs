@@ -63,10 +63,10 @@ function verifyActualFrame(f,view){
 }
 // Seal the observed frame to the still-attached current canvas after the
 // asynchronous digest from bufferData. No getContext/draw/input/HA call here.
-async function actualCurrentFrame(canvas,view){
+async function actualCurrentFrame(canvas,view,withPose=false){
  assert.equal(await canvas.count(),1);
  await canvas.waitFor({state:'visible'});
- const frame=await canvas.evaluate((el,count)=>new Promise((resolve,reject)=>{
+ const frame=await canvas.evaluate((el,{count,withPose})=>new Promise((resolve,reject)=>{
   const end=performance.now()+12000;const poll=async()=>{try{
    const r=await el.ownerDocument.defaultView.fixtureAtlasFrame(el),stage=el.closest('.brain-figure'),doc=el.ownerDocument;
    const box=el.getBoundingClientRect(),bounds=stage?.getBoundingClientRect(),style=getComputedStyle(el);
@@ -77,12 +77,15 @@ async function actualCurrentFrame(canvas,view){
       stage?.isConnected&&stage.querySelectorAll('canvas.brain-anatomy-underlay').length===1&&stage.querySelector('canvas.brain-anatomy-underlay')===el&&
       paintable(style)&&paintable(getComputedStyle(stage))&&box.width>0&&box.height>0&&
       box.width===r.cssWidth&&box.height===r.cssHeight&&bounds?.width>0&&bounds?.height>0&&
-      doc.defaultView.fixtureAtlasFrameCurrent(el,r)===true)
-    return resolve({...r,current:true,canvasBox:[box.left,box.top,box.width,box.height],stageBox:[bounds.left,bounds.top,bounds.width,bounds.height]});
+      doc.defaultView.fixtureAtlasFrameCurrent(el,r)===true){
+    const pose=withPose?doc.defaultView.fixtureMiniPoseProbe?.read(stage):null;
+    if(!withPose||pose&&doc.defaultView.fixtureAtlasFrameCurrent(el,r)===true)
+      return resolve({...r,current:true,canvasBox:[box.left,box.top,box.width,box.height],stageBox:[bounds.left,bounds.top,bounds.width,bounds.height],...(withPose?{pose}:{})});
+   }
    if(performance.now()>end)return reject(Error('current attached exact atlas frame unavailable'));
    requestAnimationFrame(poll);
   }catch(e){reject(e);}};poll();
- }),view.expected.length);
+ }),{count:view.expected.length,withPose});
  return verifyCurrentFrame(frame,view);
 }
 function verifyCurrentFrame(frame,view){
@@ -138,7 +141,235 @@ function exactSelectedBounds(view,frame){
  assert(minX>=-1-1e-6&&maxX<=1+1e-6&&minY>=-1-1e-6&&maxY<=1+1e-6,'full selected closed mesh fits its current stage');
  assert(maxX-minX>1e-6&&maxY-minY>1e-6,'actual selected mesh has positive projected extent on both axes');
 }
+// Opt-in only. Observe the already issued stock requests; never route,
+// modify, replay, or add a request. Retain only the fixture scope receipts.
+function observeMiniPoseWire(page,origin){
+ const moduleURL=origin+'/pilotsuite-single-action/brain-scene-v5.js',moduleRows=new Map(),rows=[],sockets=[];
+ let serial=0,fault=false;
+ page.on('request',req=>{if(req.url()===moduleURL)moduleRows.set(req,{req});});
+ page.on('response',resp=>{const r=moduleRows.get(resp.request());if(r){if(r.response)fault=true;r.response=resp;}});
+ page.on('requestfinished',req=>{const r=moduleRows.get(req);if(r){if(r.terminal)fault=true;r.terminal='finished';}});
+ page.on('requestfailed',req=>{const r=moduleRows.get(req);if(r){if(r.terminal)fault=true;r.terminal='failed';}});
+ const decode=frame=>{
+  try{const x=JSON.parse(typeof frame.payload==='string'?frame.payload:Buffer.from(frame.payload).toString('utf8'));
+   const list=Array.isArray(x)?x:[x];if(!list.length||list.some(r=>!r||typeof r!=='object'||Array.isArray(r)))throw Error('frame');return list;
+  }catch{fault=true;return [];}
+ };
+ const W='pilotsuite_single_action/workspace',T='pilotsuite_single_action/brain_topology',R='pilotsuite_single_action/brain_runs';
+ page.on('websocket',socket=>{
+  if(socket.url()!==origin.replace(/^http:/,'ws:')+'/api/websocket'){fault=true;return;}
+  const state={id:sockets.length+1,closed:false,pending:new Map(),seen:new Set()};sockets.push(state);
+  socket.on('close',()=>{state.closed=true;});
+  socket.on('framesent',frame=>{for(const r of decode(frame)){
+   const relevant=typeof r.type==='string'&&(r.type.startsWith('pilotsuite_single_action/')||r.type==='history/history_during_period'||
+    r.type==='call_service'||/^config\/(?:entity|device|area|label)_registry\/(?:create|update|delete|remove)$/.test(r.type));
+   if(!relevant)continue;
+   if(rows.length>=2048||!Number.isSafeInteger(r.id)||r.id<=0||state.seen.has(r.id)){fault=true;continue;}
+   state.seen.add(r.id);
+   const item={id:r.id,socket:state.id,type:r.type,anchor:r.anchor??null,keys:Object.keys(r).filter(k=>k!=='id').sort().join(','),order:++serial,
+    deep:r.include_device_scope===true&&r.include_rule_parameters===true,history:r.include_history_sources===true};
+   rows.push(item);state.pending.set(r.id,item);
+  }});
+  socket.on('framereceived',frame=>{for(const r of decode(frame)){
+   const q=state.pending.get(r.id);if(r.type!=='result')continue;
+   if(!q){if(state.seen.has(r.id))fault=true;continue;}
+   state.pending.delete(r.id);
+   const v=r.result;
+   q.reply={order:++serial,success:r.success===true};
+   if(q.type===W&&v&&typeof v==='object'){
+    q.reply.visual=Object.hasOwn(v,'visual_id')?v.visual_id:null;
+    q.reply.instance=Object.hasOwn(v,'visual_instance_id')?v.visual_instance_id:null;
+    q.reply.zones=Array.isArray(v.zones)?v.zones.map(x=>[x?.anchor,x?.visual_id]):null;
+    q.reply.selected=typeof v.zone==='string'&&v.zone.length>0;
+   }else if(q.type===T){
+    q.reply.rules=Array.isArray(v?.rules);
+    q.reply.hasTimer=q.reply.rules&&v.rules.slice(0,64).some(rule=>Array.isArray(rule?.timer_targets)&&rule.timer_targets.slice(0,64).some(id=>typeof id==='string'&&/^timer\.[a-z0-9_]{1,128}$/.test(id)));
+   }
+  }});
+ });
+ const current=()=>{assert.equal(fault,false,'passive Mini pose wire evidence incomplete');assert.equal(sockets.length,1);assert.equal(sockets[0].closed,false);};
+ const settled=async()=>{
+  const until=Date.now()+10000;
+  for(;;){current();if(!sockets[0].pending.size)return;if(Date.now()>=until)throw Error('existing Mini pose wire results incomplete');await new Promise(ok=>setTimeout(ok,20));}
+ };
+ const module=async expected=>{
+  assert.equal(moduleRows.size,1,'actual already loaded scene module only');
+  const r=[...moduleRows.values()][0],req=r.req,response=r.response;
+  assert.equal(r.terminal,'finished');assert(response&&response.request()===req&&response.url()===moduleURL&&response.status()===200);
+  assert.equal(req.method(),'GET');assert.equal(req.postData(),null);assert.equal(req.redirectedFrom(),null);assert.equal(req.redirectedTo(),null);
+  assert.equal(req.frame(),page.mainFrame());
+  assert.equal(sha(await response.body()),expected,'actual loaded scene bytes match fixture source');
+  return moduleURL;
+ };
+ return {rows,mark:()=>rows.length,current,settled,module,moduleCount:()=>moduleRows.size};
+}
+function verifyMiniPoseScope(rows,{anchor,visual,instance,roster,destination}){
+ const W='pilotsuite_single_action/workspace',T='pilotsuite_single_action/brain_topology',R='pilotsuite_single_action/brain_runs';
+ const scope=rows.filter(q=>destination?(q.type===W&&!q.history||q.type===T):q.anchor===anchor&&
+  (q.type===W&&['anchor,type','anchor,include_device_scope,include_rule_parameters,type'].includes(q.keys)||q.type===T&&q.keys==='anchor,type'));
+ const one=(type,keys,owner)=>{const a=scope.filter(q=>q.type===type&&q.keys===keys&&q.anchor===owner);assert.equal(a.length,1,'one exact existing Mini pose scope request');const q=a[0];assert(q.reply?.success===true&&q.socket===1&&q.reply.order>q.order);return q;};
+ assert.equal(scope.length,3);assert.equal(new Set(scope.map(q=>q.id)).size,3);
+ const base=destination?one(W,'type',null):one(W,'anchor,type',anchor),
+  deep=one(W,'anchor,include_device_scope,include_rule_parameters,type',anchor),graph=one(T,'anchor,type',anchor);
+ assert(deep.deep&&graph.reply.rules===true);
+ assert(base.reply.order<deep.order&&base.reply.order<graph.order,'fresh base receipt before deep pair');
+ const identity=q=>q.reply.selected===true&&q.reply.visual===visual&&q.reply.instance===instance;
+ assert(identity(deep));
+ if(destination){
+  assert.equal(base.reply.instance,instance);
+  assert.deepEqual(base.reply.zones?.slice().sort(),roster.slice().sort());
+  // One already existing startup activity read, only with actual admitted
+  // topology timer evidence. Nothing else can be attributed to the pose.
+  const optional=rows.filter(q=>q.type===R);assert(optional.length<=1);
+  if(optional.length){const q=optional[0];assert(graph.reply.hasTimer===true&&q.anchor===anchor&&q.keys==='anchor,type'&&q.socket===1&&q.order>graph.reply.order&&q.reply?.success===true);}
+  assert.equal(rows.length,scope.length+optional.length,'unexpected new business read or action in pose handoff');
+  assert.equal(new Set(rows.map(q=>q.id)).size,rows.length);
+ }else assert(identity(base));
+}
+// Run in the real already mounted Native document, after its exact module
+// request completed. The only patch is a pass-through observer of real draw.
+async function installMiniPoseProbe(panel,{moduleURL,anchor}){
+ const doc=panel.ownerDocument,win=doc.defaultView,root=doc.querySelector('home-assistant'),conn=panel.ha?.connection,socket=conn?.socket,
+  actor=panel.ha?.user?.id,parent=panel.parentNode,seq=panel.seq;
+ const owner=()=>panel.isConnected&&panel.parentNode===parent&&parent?.isConnected===true&&panel.ownerDocument===doc&&
+  !doc.hidden&&doc.visibilityState!=='hidden'&&!panel.offline&&root===doc.querySelector('home-assistant')&&
+  root?.hass?.connection===conn&&panel.ha?.connection===conn&&conn?.connected===true&&conn.socket===socket&&socket?.readyState===1&&
+  !!actor&&root.hass.user.id===actor&&root.hass.user.is_admin===true&&panel.ha.user.id===actor&&panel.ha.user.is_admin===true&&
+  panel.ha.panelContract?.legacy!==true&&panel.ha.panelContract?.borrowedOriginalOnly!==true;
+ if(!owner()||panel.nativeView||panel.anchor!==anchor||panel.room||!Number.isSafeInteger(seq)||win.fixtureMiniPoseProbe)throw Error('wrong current Native Mini owner');
+ const {BrainScene}=await import(moduleURL);
+ if(!owner()||panel.seq!==seq||typeof BrainScene?.prototype?.draw!=='function')throw Error('retired Native Mini owner/module');
+ const P=BrainScene.prototype,original=P.draw,records=new WeakMap(),scopeIDs=new WeakMap();let next=0,nextScope=0,serial=0,fault=false;
+ const visible=node=>{if(!node?.isConnected||node.ownerDocument!==doc||node.hidden)return false;
+  const r=node.getBoundingClientRect(),s=win.getComputedStyle(node);
+  return [r.left,r.top,r.right,r.bottom,r.width,r.height].every(Number.isFinite)&&r.width>0&&r.height>0&&
+   s.display!=='none'&&s.visibility==='visible'&&Number(s.opacity)>0&&s.contentVisibility!=='hidden';
+ };
+ const basis=scene=>{
+  const {view,stage,scope}=scene,host=view?.parentElement,layout=view?.dataset.brainLayout,level=view?.dataset.brainLevel;
+  if(!owner()||!visible(host)||!visible(view)||!visible(stage)||stage.parentElement!==view||view.parentElement!==host||
+   scene.lifetime?.signal.aborted!==false||!scope||scene.lastProjection?.scope!==scope||scene.lastSemanticDraw?.scope!==scope||
+   scene.flight||scene.zoomTransfer)return null;
+  if(layout==='mini'){
+   if(panel.nativeView||panel.anchor!==anchor||panel.seq!==seq||panel.room||level!=='zone'||scope.spatialOverview!==false||
+    host.parentElement?.parentNode!==panel.shadowRoot||!host.parentElement.matches('details[data-ps-mini-brain][open]'))return null;
+  }else if(layout==='primary'){
+   if(panel.nativeView!=='brain'||panel.seq!==seq+1||host.parentNode!==panel.shadowRoot||
+    !['overview','zone'].includes(level)||scope.spatialOverview!==(level==='overview')||
+    level==='zone'&&(panel.anchor!==anchor||panel.room||panel.brainNavigationReceipt?.anchor!==anchor))return null;
+  }else return null;
+  const c=scene.camera,pose=[c?.yaw,c?.pitch,c?.distance,c?.panX??0,c?.panY??0],revision=scene.manualCameraRevision??0;
+  if(!pose.every(Number.isFinite)||Math.abs(pose[0])>360||Math.abs(pose[1])>75||pose[2]<3.2||pose[2]>8||
+   Math.abs(pose[3])>.2||Math.abs(pose[4])>.2||!Number.isSafeInteger(revision)||revision<0)return null;
+  return {layout,level,pose,revision};
+ };
+ function wrapped(...args){
+  const result=Reflect.apply(original,this,args);
+  try{
+   const b=basis(this);if(b){
+    let r=records.get(this.stage);if(!r){r={id:++next,scene:this,overview:null};records.set(this.stage,r);}
+    if(r.scene!==this){fault=true;return result;}
+    if(!scopeIDs.has(this.scope))scopeIDs.set(this.scope,++nextScope);
+    const snap={...b,scene:r.id,scope:scopeIDs.get(this.scope),serial:++serial};r.latest=snap;
+    if(b.layout==='primary'&&b.level==='overview'&&!r.overview)r.overview=snap;
+   }
+  }catch{fault=true;}
+  return result;
+ }
+ P.draw=wrapped;
+ const read=stage=>{
+  const r=records.get(stage),b=r&&basis(r.scene),s=r?.latest;
+  if(fault||!r||!b||!s||r.scene.stage!==stage||scopeIDs.get(r.scene.scope)!==s.scope||
+   b.layout!==s.layout||b.level!==s.level||b.revision!==s.revision||b.pose.some((v,i)=>v!==s.pose[i]))return null;
+  return {current:true,...s,overview:r.overview};
+ };
+ const stop=()=>{if(P.draw!==wrapped)throw Error('scene observer replaced');P.draw=original;delete win.fixtureMiniPoseProbe;};
+ win.fixtureMiniPoseProbe=Object.freeze({read,owner,retired:stage=>{const r=records.get(stage);return !!r&&!stage.isConnected&&r.scene.lifetime.signal.aborted===true;},stop});
+}
+async function actualMiniPoseFrame(canvas,view){
+ // The existing GL receipt samples the same actual current draw and scene
+ // pose synchronously at its final emission boundary.
+ const frame=await actualCurrentFrame(canvas,view,true),pose=frame.pose;
+ const [yaw,pitch,distance,x,y]=pose.pose,rad=Math.PI/180;
+ const near=(a,b)=>Array.isArray(a)&&a.length===b.length&&a.every((v,i)=>Number.isFinite(v)&&Math.abs(v-b[i])<1e-6);
+ assert(near(frame.uniforms.rotation,[Math.cos(yaw*rad),Math.sin(yaw*rad),Math.cos(pitch*rad),Math.sin(pitch*rad)]));
+ assert(near([frame.uniforms.lens?.[0]],[distance])&&near(frame.uniforms.pan,[2*x,-2*y]));
+ return {frame,pose};
+}
+function verifyMiniPoseTransfer(initial,offered,arrived){
+ for(const sample of [initial,offered,arrived])assert(sample.current===true&&[sample.scene,sample.scope,sample.serial].every(n=>Number.isSafeInteger(n)&&n>0)&&Number.isSafeInteger(sample.revision)&&sample.revision>=0);
+ assert.equal(initial.layout,'mini');assert.equal(initial.level,'zone');
+ assert.deepEqual(initial.pose,[0,0,5,0,0],'real selected Mini reset baseline');
+ assert.equal(offered.layout,'mini');assert.equal(offered.level,'zone');
+ assert.equal(offered.scene,initial.scene);assert.equal(offered.scope,initial.scope);assert(offered.revision>initial.revision&&offered.serial>initial.serial);
+ assert.deepEqual(offered.pose,[30,15,5*(1/1.15),0,0],'actual two rotations, tilt, zoom; no synthetic pan');
+ assert.equal(arrived.layout,'primary');assert.equal(arrived.level,'zone');
+ assert.notEqual(arrived.scene,offered.scene);assert.notEqual(arrived.scope,offered.scope);
+ const overview=arrived.overview;
+ assert(overview&&overview.layout==='primary'&&overview.level==='overview'&&overview.scene===arrived.scene&&overview.scope!==arrived.scope&&overview.scope!==offered.scope&&overview.serial>offered.serial&&overview.serial<arrived.serial);
+ assert.equal(arrived.revision,overview.revision,'new Full retained its own unchanged manual revision');
+ assert.deepEqual(arrived.pose,offered.pose,'same exact normalized five coordinates');
+}
+async function runNativeMiniFullPose({page,host,mini,zoneCrumb,canvas,closedSlot,atlasDir,wire,sourceRows,sourceStage,sourceEnd,ws,row}){
+ const scope={anchor:row.anchor,visual:row.visual_id,instance:ws.visual_instance_id,roster:ws.zones.map(r=>[r.anchor,r.visual_id])};
+ verifyMiniPoseScope(sourceRows,scope);
+ assert(sourceStage&&await sourceStage.evaluate(el=>{const stages=el.getRootNode().querySelectorAll('details[data-ps-mini-brain] .brain-figure');return el.isConnected&&stages.length===1&&stages[0]===el;}),'same actual Mini source stage from its admitted receipt');
+ assert.deepEqual(wire.rows.slice(sourceEnd).filter(q=>q.type==='pilotsuite_single_action/brain_topology'||q.type==='pilotsuite_single_action/workspace'&&!q.history),[],'no replacement of the confirmed Mini scope');
+ const moduleURL=await wire.module(sha(fs.readFileSync(path.join(atlasDir,'shared_brain_scene.js'))));
+ await wire.settled();const setupStart=wire.mark();
+ await zoneCrumb.click();
+ await mini.locator('.brain-panel[data-brain-level="zone"]').waitFor();
+ await host.evaluate(installMiniPoseProbe,{moduleURL,anchor:row.anchor});
+ try{
+  assert.equal(wire.moduleCount(),1,'observe already loaded module without new request');
+  const stage=mini.locator('.brain-figure'),oldStage=await stage.elementHandle();
+  assert(oldStage);
+  try{
+   const camera=mini.getByRole('group',{name:'Kartenansicht bedienen',exact:true});
+   const reset=camera.getByRole('button',{name:'Ansicht zurücksetzen',exact:true});
+   await reset.scrollIntoViewIfNeeded();
+   await wire.settled();assert.deepEqual(wire.rows.slice(setupStart),[],'source setup did not read or act again');const gestureStart=wire.mark();
+   await reset.click();
+   const initial=(await actualMiniPoseFrame(canvas,closedSlot)).pose;
+   await camera.getByRole('button',{name:'Rechts drehen',exact:true}).click();
+   await camera.getByRole('button',{name:'Rechts drehen',exact:true}).click();
+   await camera.getByRole('button',{name:'Nach oben neigen',exact:true}).click();
+   await camera.getByRole('button',{name:'Heranzoomen',exact:true}).click();
+   const moved=await actualMiniPoseFrame(canvas,closedSlot);
+   assert.deepEqual(wire.rows.slice(gestureStart),[],'camera presentation makes no new product/history request or write');
+   const expand=mini.getByRole('button',{name:'Im großen Brain öffnen',exact:true});
+   await expand.scrollIntoViewIfNeeded();
+   assert.equal(await expand.count(),1);
+   assert(await expand.evaluate(el=>{const d=el.parentElement,r=el.getBoundingClientRect();return d?.matches('details[data-ps-mini-brain][open]')&&
+    d.parentNode===d.getRootNode().host?.shadowRoot&&el.isConnected&&!el.hidden&&!el.disabled&&r.width>0&&r.height>0;}));
+   await wire.settled();
+   const offered=await actualMiniPoseFrame(canvas,closedSlot);
+   assert.deepEqual(offered.pose.pose,moved.pose.pose);assert.equal(offered.pose.revision,moved.pose.revision);assert.equal(offered.pose.scene,moved.pose.scene);
+   assert.deepEqual(wire.rows.slice(gestureStart),[],'camera/expand source viewport preparation did not read or act again');
+   const start=wire.mark();
+   // Real trusted browser click on the physical owning disclosure only.
+   await expand.click();
+   const full=host.locator('.brain-panel[data-brain-layout="primary"][data-brain-level="zone"]');
+   await full.getByRole('heading',{name:'Zonenkarte: native presence 0',exact:true}).waitFor();
+   const targetCanvas=full.locator('canvas.brain-anatomy-underlay');
+   await wire.settled();
+   await actualMiniPoseFrame(targetCanvas,closedSlot);await wire.settled();
+   const arrived=await actualMiniPoseFrame(targetCanvas,closedSlot);
+   verifyMiniPoseTransfer(initial,offered.pose,arrived.pose);
+   assert.notEqual(arrived.frame.id,offered.frame.id,'fresh actual selected closed-slot canvas');
+   assert(await oldStage.evaluate(el=>el.ownerDocument.defaultView.fixtureMiniPoseProbe.retired(el)),'old Mini stage and scene retired');
+   verifyMiniPoseScope(wire.rows.slice(start),{...scope,destination:true});
+   wire.current();assert.equal(wire.moduleCount(),1);
+   assert.equal(await mini.count(),0);assert.equal(await full.count(),1);
+   assert.equal(new URL(page.url()).pathname,'/pilotsuite-zone');assert.equal(page.context().pages().length,1);
+   return {start,scope};
+  }finally{await oldStage.dispose();}
+ }finally{await page.evaluate(()=>window.fixtureMiniPoseProbe?.stop());}
+}
 (async()=>{
+ const poseOptIn=process.argv.includes('--mini-full-pose');
+ if(poseOptIn){assert.deepEqual(process.argv.slice(2),['--mini-full-pose']);assert(['320','1280'].includes(process.env.PS_ANATOMY_WIDTHS),'one explicit Native width for this separate case');}
+ let poseReceipt=null;
  const atlasDir=path.resolve(__dirname,'../custom_components/pilotsuite_single_action'),atlas=loadAtlasDirectory(atlasDir);
  const paletteRaw=fs.readFileSync(path.join(atlasDir,'brain-anatomy-segments-v1.json'));
  assert.equal(sha(paletteRaw),atlas.manifest.sourceAssetPins['brain-anatomy-segments-v1.json']);
@@ -158,6 +389,7 @@ function exactSelectedBounds(view,frame){
   browser=await webkit.launch({executablePath:process.env.PILOTSUITE_WEBKIT_PATH});
   const origin='http://127.0.0.1:'+data.port;
   const page=await browser.newPage({viewport:{width:1280,height:900},locale:'en-US'});page.setDefaultTimeout(20000);
+  const poseWire=poseOptIn?observeMiniPoseWire(page,origin):null;
   const scopedReads=[],chartProofs=[],serviceWrites=[];page.on('websocket',socket=>socket.on('framesent',frame=>{
    if(typeof frame.payload!=='string')return;const row=JSON.parse(frame.payload);
    // The independent visibility-driven inline sensor graphs may finish
@@ -215,6 +447,7 @@ function exactSelectedBounds(view,frame){
    assert.equal(await host.locator('[data-zone-volume="'+row.anchor+'"]').getAttribute('fill'),colors.get(row.anchor).hex);
    const {hex:fill,slot}=colors.get(row.anchor),closedSlot=atlas.views.get('slot-'+slot);
    assert(closedSlot.ranges.some(range=>range.kind==='interface'),'selected geometry includes the reviewed closed partition faces');
+   const miniPoseStart=poseWire?.mark();
    await nav.getByRole('button',{name:'Habitus-Zonen',exact:true}).click();
    await host.locator('[data-ps-zone-overview], [data-ps-mini-brain]').first().waitFor();
    const overview=host.locator('[data-ps-zone-overview]');
@@ -225,7 +458,8 @@ function exactSelectedBounds(view,frame){
     const root=el.getRootNode(),title=root.querySelector('h1'),presence=root.querySelector('.ps-zone-presence-first'),
       nav=root.querySelector('.ps-location-nav'),overview=root.querySelector('.ps-zone-summary');
     const before=(a,b)=>!!a&&!!b&&(a.compareDocumentPosition(b)&Node.DOCUMENT_POSITION_FOLLOWING)!==0;
-    return {priority:before(title,presence)&&before(presence,el)&&before(el,nav)&&before(nav,overview),
+    return {priority:before(title,nav)&&before(nav,presence)&&presence?.nextElementSibling===overview&&before(overview,el)&&
+        [...root.querySelectorAll('[data-ps-section]')].filter(n=>['quick','light','media','media-devices','climate','switch','fan'].includes(n.dataset.psSection)&&!n.hidden).every(n=>before(overview,n)&&before(n,el)),
       oneMini:root.querySelectorAll('[data-ps-mini-brain]').length,
       onePresence:root.querySelectorAll('[data-ps-presence-anchor]').length,
       width:el.getBoundingClientRect().right<=innerWidth};
@@ -236,10 +470,12 @@ function exactSelectedBounds(view,frame){
     assert.equal(await mini.locator('.brain-overview-swatch[data-zone-key="'+row.anchor+'"] circle').getAttribute('fill'),fill);
     const frame=await actualCurrentFrame(canvas,closedSlot);
     assert.notEqual(frame.id,fullFrame.id,'selected closed geometry owns a separate current canvas');
-    exactTint(frame.draws[0],fill,0);
+    exactTint(frame.draws[0],fill,1);
     exactSelectedBounds(closedSlot,frame);
     return frame;};
    const firstSegment=await assertSegment();
+   const sourcePoseEnd=poseWire?.mark(),sourcePoseRows=poseWire?.rows.slice(miniPoseStart,sourcePoseEnd);
+   const sourcePoseStage=poseOptIn?await mini.locator('.brain-figure').elementHandle():null;
    const layout=await mini.evaluate(el=>{
     const panel=el.querySelector('.brain-panel'),map=panel.querySelector('.brain-figure'),help=panel.querySelector('#ps-mini-brain-map-help'),
       attribution=panel.querySelector('.brain-mini-anatomy-status'),cue=panel.querySelector('.brain-active-path-cue');
@@ -278,9 +514,11 @@ function exactSelectedBounds(view,frame){
    assert(await original.evaluate(el=>el.getRootNode().activeElement===el));
    assert.equal(route(),'/pilotsuite-zone');assert.equal(page.context().pages().length,1);
    console.log(`PASS genuine Core ${data.version} ${width}px: exact 13 R48 overview GPU ranges/closed selected Mini buffers and color; current breadcrumb preserves canvas; rule return restores exact slot without scope read; original sensor dialog returns same focus, no second tab`);
+   if(poseOptIn)try{poseReceipt=await runNativeMiniFullPose({page,host,mini,zoneCrumb,canvas,closedSlot,atlasDir,wire:poseWire,sourceRows:sourcePoseRows,sourceStage:sourcePoseStage,sourceEnd:sourcePoseEnd,ws,row});}finally{await sourcePoseStage?.dispose();}
   }
   assert.deepEqual(serviceWrites,[],'no service commands during actual navigation');
   child.stdin.write('{"operation":"native_light_audit"}\n');const audit=await receive(row=>'native_light_calls'in row);assert.equal(audit.native_light_calls,0);
+  if(poseOptIn){assert(poseReceipt);await poseWire.settled();verifyMiniPoseScope(poseWire.rows.slice(poseReceipt.start),{...poseReceipt.scope,destination:true});poseWire.current();assert.equal(poseWire.moduleCount(),1);console.log(`PASS genuine Core ${data.version} Native ${process.env.PS_ANATOMY_WIDTHS}px: actual Mini-to-Full same-zone normalized five-coordinate pose and unchanged destination manual revision; exact fresh scope and closed-slot frame; pan observed zero; no extra business/action`);}
   await page.close();
  }finally{if(browser)await browser.close();try{child.stdin.write('{"operation":"stop"}\n');child.stdin.end();}catch{}lines.close();child.kill();}
 })().catch(err=>{console.error(err);process.exitCode=1;});

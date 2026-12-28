@@ -60,7 +60,38 @@ class ActivePathTests(unittest.TestCase):
                                      'light':self.light,'finishes_at':self.expiry.isoformat(),
                                      'timer_updated':self.states[self.timer]['last_updated'].isoformat(),
                                      'light_updated':self.states[self.light]['last_updated'].isoformat(),
-                                     'timer_context':'run-context','light_context':'run-context'})
+                                     'timer_context':'run-context','light_context':'run-context',
+                                     'step_number':2,'output_step':'action/1',
+                                     'timer_step_number':1,'timer_step':'action/0'})
+
+    def test_output_before_timer_has_exact_first_step(self):
+        self.config['actions'].reverse()
+        self.trace['config']=copy.deepcopy(self.config)
+        steps=self.trace['trace']
+        steps['action/0'],steps['action/1']=steps['action/1'],steps['action/0']
+        for key in ('action/0','action/1'):
+            steps[key][0]['path']=key
+        proof=self.proof()
+        self.assertEqual((proof['step_number'],proof['output_step']),(1,'action/0'))
+        self.assertEqual((proof['timer_step_number'],proof['timer_step']),(2,'action/1'))
+        self.assertEqual(proof['light'],self.light)
+        self.states[self.light]['context']['id']='manual'
+        self.assertIsNone(self.proof())
+
+    def test_single_direct_action_never_proves_timer_and_output_pair(self):
+        config,trace=copy.deepcopy(self.config),copy.deepcopy(self.trace)
+        for index in (0,1):
+            with self.subTest(index=index):
+                self.config=copy.deepcopy(config)
+                self.config['actions']=self.config['actions'][index:index+1]
+                self.trace=copy.deepcopy(trace)
+                self.trace['config']=copy.deepcopy(self.config)
+                step=self.trace['trace'][f'action/{index}']
+                step[0]['path']='action/0'
+                self.trace['trace']={'trigger/0':self.trace['trace']['trigger/0'],'action/0':step}
+                self.trace['last_step']='action/0'
+                self.assertEqual(module['configured_active_pairs'](self.config),())
+                self.assertIsNone(self.proof())
 
     def test_current_trigger_discrepancies_withhold_specific_edge(self):
         other='binary_sensor.other'
@@ -155,12 +186,18 @@ class ActivePathTests(unittest.TestCase):
         self.trace.update(state='running',script_execution=None,last_step='action/2')
         result={'delay':20.0,'done':False}
         self.trace['trace']['action/2']=[{'path':'action/2','result':result}]
-        self.assertTrue(self.proof()['waiting'])
+        waiting=self.proof()
+        self.assertTrue(waiting['waiting'])
+        self.assertEqual((waiting['step_number'],waiting['output_step']),(2,'action/1'))
+        self.assertEqual((waiting['timer_step_number'],waiting['timer_step']),(1,'action/0'))
         self.assertIsNone(project_trace(self.trace,self.binding,'a'*32))
         result['done']=True
         self.assertIsNone(self.proof())
         self.trace.update(state='stopped',script_execution='finished')
-        self.assertNotIn('waiting',self.proof())
+        completed=self.proof()
+        self.assertNotIn('waiting',completed)
+        self.assertEqual((completed['step_number'],completed['output_step']),(2,'action/1'))
+        self.assertEqual((completed['timer_step_number'],completed['timer_step']),(1,'action/0'))
         self.config['actions'][2]={'delay':'00:00:25'}
         self.assertIsNone(self.proof())
         self.config['actions'][2]=delay
@@ -180,6 +217,8 @@ class ActivePathTests(unittest.TestCase):
             return module['project_active_paths'](self.trace,self.binding,'a'*32,current_config=self.config,
                 get_state=self.states.get,can_use=self.allowed.__contains__,now=self.now,rule_enabled_since=self.enabled_since)
         self.assertEqual({row['light'] for row in paths()},set(targets))
+        self.assertEqual({(row['step_number'],row['output_step']) for row in paths()},{(2,'action/1')})
+        self.assertEqual({(row['timer_step_number'],row['timer_step']) for row in paths()},{(1,'action/0')})
         self.assertEqual(set(module['configured_active_pairs'](self.config)),{(self.timer,key) for key in targets})
         self.states[other]['context']={'id':'manual'}
         self.assertEqual([row['light'] for row in paths()],[self.light])
@@ -275,7 +314,9 @@ class ActivePathTests(unittest.TestCase):
         steps['action/0']=[{'path':'action/0','result':{'choice':'then'}}]
         steps['action/0/if']=[{'path':'action/0/if','result':{'result':True}}]
         self.trace['last_step']='action/0/then/1'
-        self.assertIsNotNone(self.proof())
+        proof=self.proof()
+        self.assertEqual((proof['step_number'],proof['output_step']),(2,'action/0/then/1'))
+        self.assertEqual((proof['timer_step_number'],proof['timer_step']),(1,'action/0/then/0'))
         steps['action/0/if'][0]['result']['result']=False
         self.assertIsNone(self.proof())
         steps['action/0/if'][0]['result']['result']=True
@@ -308,7 +349,10 @@ class ActivePathTests(unittest.TestCase):
             key=f'action/0/choose/{index}'
             steps[key]=[{'path':key,'result':{'result':outcome}}]
         self.trace['last_step']='action/0/choose/1/sequence/1'
-        self.assertEqual(self.proof()['light'],self.light)
+        proof=self.proof()
+        self.assertEqual(proof['light'],self.light)
+        self.assertEqual((proof['step_number'],proof['output_step']),(2,'action/0/choose/1/sequence/1'))
+        self.assertEqual((proof['timer_step_number'],proof['timer_step']),(1,'action/0/choose/1/sequence/0'))
         steps['action/0/choose/0'][0]['result']['result']=True
         self.assertIsNone(self.proof())
         steps['action/0/choose/0'][0]['result']['result']=False
@@ -329,7 +373,9 @@ class ActivePathTests(unittest.TestCase):
         params.update(domain='switch',target={'entity_id':[switch]})
         self.states[switch]=dict(self.states[self.light],entity_id=switch)
         self.allowed.add(switch)
-        self.assertEqual(self.proof()['switch'],switch)
-        self.assertNotIn('light',self.proof())
+        proof=self.proof()
+        self.assertEqual(proof['switch'],switch)
+        self.assertNotIn('light',proof)
+        self.assertEqual((proof['step_number'],proof['output_step']),(2,'action/1'))
         self.states[switch]['context']={'id':'manually-changed'}
         self.assertIsNone(self.proof())

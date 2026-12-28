@@ -17,7 +17,7 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
    const zones=(profile?Array.from({length:13},(_,i)=>['on','off','unknown'][i%3]):['on','off','off','unknown','on']).map((state,i)=>({anchor:'binary_sensor.test_zone_'+i,name:'Testzone '+i,state}));
    const states=Object.fromEntries(zones.map(row=>[row.anchor,{entity_id:row.anchor,state:row.state,attributes:{device_class:'presence'}}]));
    if(windowIdentity){const id='binary_sensor.test_window',exact={entity_id:id,state:'on',attributes:{device_class:'window'}};zones[0].windows=[id];states[id]=exact;
-    window.windowIdentityCase=mode=>{const next={...states};switch(mode){case 'off':next[id]={...exact,state:'off'};break;case 'unknown':next[id]={...exact,state:'unknown'};break;case 'foreign':next[id]={...exact,entity_id:'binary_sensor.foreign_window'};break;case 'missing-id':next[id]={state:'on',attributes:{device_class:'window'}};break;case 'inherited-key':delete next[id];Object.setPrototypeOf(next,{[id]:exact});break;case 'inherited-id':next[id]=Object.assign(Object.create({entity_id:id}),{state:'on',attributes:{device_class:'window'}});break;case 'inherited-state':next[id]=Object.assign(Object.create({state:'on'}),{entity_id:id,attributes:{device_class:'window'}});break;case 'inherited-attributes':next[id]=Object.assign(Object.create({attributes:{device_class:'window'}}),{entity_id:id,state:'on'});break;case 'inherited-class':next[id]={...exact,attributes:Object.create({device_class:'window'})};break;case 'array-row':next[id]=Object.assign([],exact);break;case 'array-attrs':next[id]={...exact,attributes:Object.assign([],{device_class:'window'})};break;case 'restored':next[id]={...exact,attributes:{...exact.attributes,restored:true}};break;case 'assumed':next[id]={...exact,attributes:{...exact.attributes,assumed_state:true}};break;case 'malformed-flag':next[id]={...exact,attributes:{...exact.attributes,restored:0}};break;case 'inherited-flag':next[id]={...exact,attributes:Object.assign(Object.create({assumed_state:false}),exact.attributes)};break;case 'exact':break;default:throw Error('unknown fixture window case');}el.hass={...el.ha,states:next};};
+    window.windowIdentityCase=mode=>{const next={...states};switch(mode){case 'off':next[id]={...exact,state:'off'};break;case 'unknown':next[id]={...exact,state:'unknown'};break;case 'foreign':next[id]={...exact,entity_id:'binary_sensor.foreign_window'};break;case 'missing-id':next[id]={state:'on',attributes:{device_class:'window'}};break;case 'inherited-key':delete next[id];Object.setPrototypeOf(next,{[id]:exact});break;case 'inherited-id':next[id]=Object.assign(Object.create({entity_id:id}),{state:'on',attributes:{device_class:'window'}});break;case 'inherited-state':next[id]=Object.assign(Object.create({state:'on'}),{entity_id:id,attributes:{device_class:'window'}});break;case 'inherited-attributes':next[id]=Object.assign(Object.create({attributes:{device_class:'window'}}),{entity_id:id,state:'on'});break;case 'inherited-class':next[id]={...exact,attributes:Object.create({device_class:'window'})};break;case 'array-row':next[id]=Object.assign([],exact);break;case 'array-attrs':next[id]={...exact,attributes:Object.assign([],{device_class:'window'})};break;case 'restored':next[id]={...exact,attributes:{...exact.attributes,restored:true}};break;case 'assumed':next[id]={...exact,attributes:{...exact.attributes,assumed_state:true}};break;case 'malformed-flag':next[id]={...exact,attributes:{...exact.attributes,restored:0}};break;case 'inherited-flag':next[id]={...exact,attributes:Object.assign(Object.create({assumed_state:false}),exact.attributes)};break;case 'exact':break;default:throw Error('unknown fixture window case');}if(app){el.ha.states=next;el.hass=el.ha;}else el.hass={...el.ha,states:next};};
    }
 
    const presence_observation={basis:'authorized_workspace_presence_anchors_only',status:'partial',visible_anchors:5,present:2,absent:2,unknown:1};
@@ -31,7 +31,7 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
    window.houseEvent=()=>{for(const w of houseWatches.filter(w=>w.active))w.invalidate();};
    window.houseWatchStatus=()=>({joined:houseWatches.length,active:houseWatches.filter(w=>w.active).length,waiting:houseWatches.filter(w=>w.active&&w.resolve).length,reads:count,held:!!heldHouseRead});
    const hass={connection:Object.assign(new EventTarget(),{connected:true}),user:{id:'fixture',is_admin:app},states,entities:{},
-    ...(app?{panelContract:{legacy:false,mode:'native'},watchNativeBrainScope}:{}),callWS:async req=>{
+    ...(app?{panelContract:{legacy:false,mode:'native'},watchNativeBrainScope}:{areas:{},devices:{}}),callWS:async req=>{
     if(!req.type.endsWith('/workspace')||req.anchor)throw Error('unexpected query');
     count++;const result={zones,...(mode==='old'?{}:{presence_observation:mode==='wrong'?{...presence_observation,present:5}:presence_observation})};
     if(holdHouseRead){holdHouseRead=false;await new Promise(resolve=>{heldHouseRead=()=>{heldHouseRead=null;resolve();};});}
@@ -121,7 +121,7 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
    await checkCoverage(3,5);
    assert.deepEqual(await rows.allTextContents(),['1 ja','2 nein','2 unbekannt']);
    await filter.press('Enter');assert.equal(await anchorBadge.isVisible(),false,mode);
-   await host.getByText('1 anwesende Zone · 2 mit unbekannter Anwesenheit',{exact:true}).waitFor();
+   await host.getByText('Filter aktiv · 1 von 5 Zonen mit bestätigter Anwesenheit · 2 mit unbekannter Anwesenheit',{exact:true}).waitFor();
    await filter.press('Enter');await scope.waitFor();await checkCoverage(3,5);
    await page.evaluate(()=>restore());await checkCoverage(4,5);
    assert.equal(await anchorBadge.getAttribute('data-state'),'on');
@@ -130,7 +130,7 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
 
   await page.evaluate(()=>push());await checkCoverage(3,5);
   await filter.press('Enter');assert.equal(await scope.count(),0);assert.equal(await coverage.count(),0);
-  await host.getByText('1 anwesende Zone · 2 mit unbekannter Anwesenheit',{exact:true}).waitFor();
+  await host.getByText('Filter aktiv · 1 von 5 Zonen mit bestätigter Anwesenheit · 2 mit unbekannter Anwesenheit',{exact:true}).waitFor();
   await chipReports(1);
   await filter.press('Enter');await scope.waitFor();await checkCoverage(3,5);
   await page.evaluate(()=>revoke());assert.equal(await scope.count(),0);assert.equal(await coverage.count(),0);await chipHidden();

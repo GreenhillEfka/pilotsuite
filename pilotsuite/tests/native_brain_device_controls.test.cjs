@@ -17,15 +17,25 @@ test('device controls require exact visible zone membership and a supported doma
 // Exercise the exact selected-device render statements and the corresponding
 // ordinary state-feed update. No service, original, browser or HA transport.
 const mirror=fs.readFileSync(path.join(__dirname,'../pilotsuite/web/app-panel/brain-v7.js'),'utf8');
-function segment(text,start,end){
-  const a=text.indexOf(start),b=text.indexOf(end,a+start.length);
-  assert.ok(a>=0&&b>a&&text.indexOf(start,a+1)===-1,'exact renderer segment');
+// Source slices are intentionally bounded by unique literal owner markers.
+// A moved or ambiguous boundary is fixture drift, not permission to guess.
+function segment(text,start,end,name){
+  const unique=(marker,boundary)=>{
+    const at=text.indexOf(marker);
+    assert.ok(at>=0,name+': missing '+boundary+' boundary '+JSON.stringify(marker));
+    assert.equal(text.indexOf(marker,at+1),-1,name+': ambiguous '+boundary+' boundary '+JSON.stringify(marker));
+    return at;
+  };
+  const a=unique(start,'start'),b=unique(end,'end');
+  assert.ok(b>=a+start.length,name+': end boundary must follow start');
   return text.slice(a,b);
 }
 function passiveDeviceFixture(text){
-  const coverRender=segment(text,'      for(const row of scopedCovers.filter(item=>selectedDevice.entities.includes(item.entity))){','\n      const mediaKeys=');
-  const render=segment(text,'      const switchable=brainDeviceControlRows(selectedDevice,lights).slice(0,8);','\n    }\n    if(selected){\n      crumb(true,selected.name,');
-  const update=segment(text,'    for(const [key,value] of deviceStateRows){','\n    if(manual){');
+  const draw=segment(text,'\n  function drawLevel(focus,deferCameraPreview=false){\n','\n  }\n  regions.style.cssText=','drawLevel owner');
+  const feed=segment(text,'\n  const updateSensors=states=>{\n','\n  };\n  return {\n    showZone,showOverview,','updateSensors owner');
+  const coverRender=segment(draw,'      for(const row of scopedCovers.filter(item=>selectedDevice.entities.includes(item.entity))){','\n      const mediaKeys=','drawLevel cover reports');
+  const render=segment(draw,'      const switchable=brainDeviceControlRows(selectedDevice,lights).slice(0,8);','\n    }\n    if(selected){\n      crumb(true,selected.name,','drawLevel device controls');
+  const update=segment(feed,'    for(const [key,value] of deviceStateRows){','\n    // The marker and manual associations share the same exact current','updateSensors device state feed');
   return vm.runInNewContext(text.replace(/^import .*\n/,'').replaceAll('export function','function')+`\n;((embedded,lights,selectedDevice,createDeviceControl,scopedCovers=[])=>{
     const zone={key:'binary_sensor.fixture'},deviceStateRows=new Map();
     const elem=(tag,className,textContent='')=>({tag,className,textContent,children:[],attributes:{},dataset:{},
@@ -38,6 +48,26 @@ function passiveDeviceFixture(text){
     return {mapActions,controls,update(states){${update}\n},reports:()=>[...deviceStateRows].map(([entity,node])=>({entity,text:node.textContent}))};
   })`,{});
 }
+
+test('selected-device source extraction rejects moved or ambiguous boundaries inside their exact owner',()=>{
+  const start='    for(const [key,value] of deviceStateRows){';
+  const end='\n    // The marker and manual associations share the same exact current';
+  const ownerStart='\n  const updateSensors=states=>{\n';
+  const ownerEnd='\n  };\n  return {\n    showZone,showOverview,';
+  for(const text of [src,mirror]){
+    // These are inert string mutations of each actual mirror, not product edits.
+    assert.equal(typeof passiveDeviceFixture(text+end+'\n'),'function','the unrelated comment outside the owner is not its boundary');
+    assert.throws(()=>passiveDeviceFixture(text.replace(end,end+end)),/updateSensors device state feed: ambiguous end boundary/);
+    assert.throws(()=>passiveDeviceFixture(text.replace(ownerStart,ownerStart+end+'\n')),/updateSensors device state feed: ambiguous end boundary/);
+    assert.throws(()=>passiveDeviceFixture(text.replace(start,'    /*'+start+'*/\n'+start)),/updateSensors device state feed: ambiguous start boundary/);
+    assert.throws(()=>passiveDeviceFixture(text.replace(end,'\n    // relocated marker')+end+'\n'),/updateSensors device state feed: missing end boundary/);
+    assert.throws(()=>passiveDeviceFixture(text.replace(start,'    for (const [key,value] of deviceStateRows){')+'\n/*'+start+'*/\n'),/updateSensors device state feed: missing start boundary/);
+    assert.throws(()=>passiveDeviceFixture(text.replace(ownerStart,'\n/*'+ownerStart+'*/\n'+ownerStart)),/updateSensors owner: ambiguous start boundary/);
+    assert.throws(()=>passiveDeviceFixture(text.replace(ownerEnd,ownerEnd+'/*'+ownerEnd+'*/')),/updateSensors owner: ambiguous end boundary/);
+  }
+  assert.throws(()=>segment('end start','start','end','reversed test'),/reversed test: end boundary must follow start/);
+});
+
 const same=(actual,expected)=>assert.deepEqual(JSON.parse(JSON.stringify(actual)),expected);
 const deviceRows=[{entity:'light.local',name:'Licht'},{entity:'switch.generic',name:'Schalter'},
   {entity:'light.foreign',name:'Fremdes Licht'},{entity:'sensor.local',name:'Sensor'}];
@@ -94,6 +124,37 @@ test('same current selected-device reporting limit and identity in both layouts'
     same(view.reports().map(row=>row.entity),members.slice(0,8).map(row=>row.entity));
     const empty=mount(embedded,[{entity:'light.foreign',name:'Foreign'}],device,undefined);
     same(empty.reports(),[]);assert.equal(empty.mapActions.children.length,0);assert.equal(empty.controls.children.length,0);
+  }
+});
+
+test('selected-device controls follow exact Zone group ID order before the same eight-row cap, not names or denied-state reorder',()=>{
+  const ids=['switch.zz','light.zz','switch.cc','light.mm','light.e','switch.bb','light.d','switch.aa','light.c','light.b','switch.za','light.aa'];
+  const members=ids.map((entity,i)=>({entity,name:'Appliance '+String(i).padStart(2,'0')}));
+  const device={entities:[...ids].reverse().concat(['light.unassigned','sensor.local'])};
+  const outside=[{entity:'light.foreign',name:'A'},{entity:'sensor.local',name:'Sensor'}];
+  const known=[...members,...outside];
+  const paths=['../../custom_components/pilotsuite_single_action/zone.js','../pilotsuite/web/app-panel/zone-v27.js'];
+  const canonical=['light.aa','light.b','light.c','light.d','light.e','light.mm','light.zz','switch.aa'];
+  for(const file of paths){
+    const text=fs.readFileSync(path.resolve(__dirname,file),'utf8'),start=text.indexOf('function psCompactDeviceLayout('),end=text.indexOf('// One compact shell',start);
+    assert.ok(start>=0&&end>start);
+    const compact=new Function(text.slice(start,end)+';return psCompactDeviceLayout;')();
+    const admitted=new Map(members.map(row=>[row.entity,row]));
+    const group=compact(admitted,[{id:'a'.repeat(32),entities:[...ids].reverse(),current:()=>true}]);
+    same(group.primary.get('light.aa').entities.slice(0,8),canonical);
+  }
+  for(const text of [src,mirror])for(const embedded of [false,true]){
+    const attempted=[],adapter=(anchor,row)=>{attempted.push([anchor,row.entity]);return row.entity==='light.aa'?null:{entity:row.entity};};
+    const view=passiveDeviceFixture(text)(embedded,known,device,adapter);
+    const states=Object.fromEntries(known.map(row=>[row.entity,state(row.entity,row.entity==='light.aa'?'unknown':'off')]));
+    view.update(states);same(attempted,canonical.map(entity=>['binary_sensor.fixture',entity]));
+    same(view.reports().map(row=>row.entity),canonical);
+    same(view.reports().map(row=>row.text),['Nicht verfügbar',...Array(7).fill('Aus')]);
+    same(view.controls.children.flatMap(section=>section.children.flatMap(row=>row.children.map(control=>control.entity))),canonical.slice(1));
+    same(known.map(row=>row.entity),[...ids,'light.foreign','sensor.local']);
+    same(device.entities,[...ids].reverse().concat(['light.unassigned','sensor.local']));
+    const passive=passiveDeviceFixture(text)(embedded,known,device,()=>null);
+    same(passive.reports().map(row=>row.entity),canonical);assert.equal(passive.controls.children.length,0);
   }
 });
 

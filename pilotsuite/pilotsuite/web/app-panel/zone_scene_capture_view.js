@@ -1,27 +1,131 @@
+
+const directCaptureField=(record,key)=>{
+ const d=record&&typeof record==='object'&&Object.getOwnPropertyDescriptor(record,key);
+ return d?.enumerable===true&&Object.hasOwn(d,'value')?d.value:undefined;
+};
+const directCaptureArray=(array,min,max)=>{
+ if(!Array.isArray(array)||!Object.isFrozen(array)||array.length<min||array.length>max||
+    Reflect.ownKeys(array).length!==array.length+1)return null;
+ const result=[];
+ for(let i=0;i<array.length;i++){
+  const d=Object.getOwnPropertyDescriptor(array,String(i));
+  if(!d?.enumerable||!Object.hasOwn(d,'value'))return null;
+  result.push(d.value);
+ }
+ return result;
+};
+const directCaptureRecord=value=>value!==null&&typeof value==='object'&&!Array.isArray(value)&&Object.isFrozen(value)&&
+ Reflect.ownKeys(value).every(key=>typeof key==='string'&&Object.getOwnPropertyDescriptor(value,key)?.enumerable===true&&
+ Object.hasOwn(Object.getOwnPropertyDescriptor(value,key),'value'));
+const directCaptureMode=Object.freeze({
+ onoff:null,brightness:'brightness',white:'brightness',color_temp:'color_temp_kelvin',
+ hs:'hs_color',xy:'xy_color',rgb:'rgb_color',rgbw:'rgbw_color',rgbww:'rgbww_color'
+});
+const directCaptureColorLength=Object.freeze({hs_color:2,xy_color:2,rgb_color:3,rgbw_color:4,rgbww_color:5});
+function directCaptureState(state){
+ if(!directCaptureRecord(state)||!['on','off'].includes(directCaptureField(state,'state')))return null;
+ if(state.state==='off')return Reflect.ownKeys(state).length===1?{state:'off'}:null;
+ const mode=directCaptureField(state,'color_mode'),target={state:'on'};
+ if(mode!==undefined&&(typeof mode!=='string'||!Object.hasOwn(directCaptureMode,mode)))return null;
+ const attr=mode===undefined?null:directCaptureMode[mode],expected=new Set(['state']);
+ if(mode!==undefined){target.color_mode=mode;expected.add('color_mode');}
+ const level=directCaptureField(state,'brightness');
+ if(level!==undefined){
+  if(mode==='onoff'||!Number.isInteger(level)||level<1||level>255)return null;
+  target.brightness=level;expected.add('brightness');
+ }
+ if(attr&&attr!=='brightness'){
+  const value=directCaptureField(state,attr);
+  if(attr==='color_temp_kelvin'){
+   if(!Number.isSafeInteger(value)||value<1||value>100000)return null;
+   target[attr]=value;
+  }else{
+   const n=directCaptureColorLength[attr],values=directCaptureArray(value,n,n);
+   if(!values||!values.every((v,i)=>typeof v==='number'&&Number.isFinite(v)&&v>=0&&
+      (attr==='xy_color'?v<=1:attr==='hs_color'?v<=(i===0?360:100):Number.isInteger(v)&&v<=255)))return null;
+   target[attr]=values;
+  }
+  expected.add(attr);
+ }
+ if(attr==='brightness'&&level===undefined)return null;
+ if(Reflect.ownKeys(state).some(key=>!expected.has(key)))return null;
+ return target;
+}
+function directCaptureRows(capture){
+ if(!directCaptureRecord(capture)||directCaptureField(capture,'status')!=='captured-at-read'||
+    typeof directCaptureField(capture,'scopeCurrent')!=='function')return null;
+ const rows=directCaptureArray(directCaptureField(capture,'rows'),1,128),result=[],seen=new Set();
+ if(!rows)return null;
+ for(const row of rows){
+  if(!directCaptureRecord(row))return null;
+  const entity=directCaptureField(row,'entity'),name=directCaptureField(row,'name'),state=directCaptureState(directCaptureField(row,'state'));
+  if(typeof entity!=='string'||!/^light\.[a-z0-9_]{1,192}$/.test(entity)||seen.has(entity)||
+     typeof name!=='string'||!name.trim()||name.length>160||!state)return null;
+  seen.add(entity);result.push({entity,name,state});
+ }
+ return result;
+}
+function directCaptureCurrent(capture,isCurrent){
+ try{
+  return typeof isCurrent==='function'&&isCurrent()===true&&
+   typeof directCaptureField(capture,'scopeCurrent')==='function'&&
+   Reflect.apply(directCaptureField(capture,'scopeCurrent'),capture,[])===true&&isCurrent()===true;
+ }catch{return false;}
+}
+const directCaptureName=name=>typeof name==='string'&&name.trim()&&name.trim().length<=120&&!/[\u0000-\u001f\u007f\ud800-\udfff]/u.test(name.trim())?name.trim():null;
+// A presentation-only draft for the official new Scene editor. JSON syntax
+// is valid YAML. Never include a persistent ID, device/area target, action,
+// arbitrary State attributes or any of the unselected entities.
+export function prepareDirectStockSceneDraft(capture,selection,name,isCurrent){
+ try{
+  const title=directCaptureName(name);
+  if(!title||!directCaptureCurrent(capture,isCurrent))return null;
+  const rows=directCaptureRows(capture),selected=directCaptureArray(selection,1,128);
+  if(!rows||!selected||selected.some(id=>typeof id!=='string')||new Set(selected).size!==selected.length)return null;
+  const chosen=rows.filter(row=>selected.includes(row.entity));if(chosen.length!==selected.length)return null;
+  const entities=Object.fromEntries(chosen.map(row=>[row.entity,row.state])),
+   metadata=Object.fromEntries(chosen.map(row=>[row.entity,{entity_only:true}]));
+  const yaml=JSON.stringify({name:title,entities,metadata},null,2);
+  return directCaptureCurrent(capture,isCurrent)?yaml:null;
+ }catch{return null;}
+}
+
 /** Snapshot chooser. With no authorized callback this is a read-only export. */
-export function drawZoneSceneCapture(host,{rows=[],excluded=0}={}, {selectionChanged}={}){
+export function drawZoneSceneCapture(host,capture={}, {selectionChanged,directCurrent}={}){
+  const direct=directCurrent!==undefined;
+  const {rows=[],excluded=0}=direct?{}:capture;
   const doc=host.ownerDocument;
   const make=(tag,text)=>{const el=doc.createElement(tag);el.textContent=text;return el;};
+  let initial=null;
+  if(direct)try{if(typeof selectionChanged!=='function'&&directCaptureCurrent(capture,directCurrent))initial=directCaptureRows(capture);}catch{}
+  if(direct&&!initial){host.replaceChildren(make('p','Keine aktuelle Licht-Momentaufnahme bestätigt.'));return null;}
   const form=doc.createElement('fieldset');
   form.append(make('legend','Lichtzustände für die Vorschau auswählen'));
   const managed=typeof selectionChanged==='function';
-  const info=make('p',managed
+  const info=make('p',direct
+    ?'So gefällt’s mir: Wähle Leuchten aus der gelesenen Momentaufnahme. PilotSuite speichert oder schaltet hier nichts.'
+    :managed
     ?'Wähle die Leuchten aus. Das Speichern der Szene schaltet nichts.'
     :'PilotSuite speichert oder startet hier keine Szene. Du kannst einen Entwurf für den YAML-Editor in Home Assistant übernehmen.');
   const result=make('p','');result.setAttribute('role','status');
   const draft=doc.createElement('details');
   draft.append(make('summary','YAML-Entwurf anzeigen'));
   const name=doc.createElement('input');
-  name.type='text';name.maxLength=120;name.value='Lichtszene';
+  const initialName='Lichtszene';
+  name.type='text';name.maxLength=120;name.value=initialName;
   const nameLabel=make('label','Szenenname ');nameLabel.append(name);
   const output=doc.createElement('textarea');
   output.readOnly=true;output.rows=8;output.style.width='100%';output.style.boxSizing='border-box';
   output.setAttribute('aria-label','Szenenentwurf für Home Assistant');
-  const help=make('p','Für eine neue Szene im YAML-Editor. „Live Edit“ brauchst du dafür nicht.');
-  draft.append(...(managed?[]:[nameLabel]),help,output);
+  const help=make('p',direct?'Für eine neue Szene: Entwurf kopieren, „Szene in Home Assistant erstellen“ wählen, dort zunächst im Menü auf YAML wechseln. Vollständigen Entwurf einfügen, Name und Zonenlabel prüfen und in Home Assistant selbst speichern. Der neue HA-Editor startet im Live-Modus; nicht Geräte hinzufügen oder schalten. Kein automatisches Speichern und keine automatische Rückkehr.':'Für eine neue Szene im YAML-Editor. „Live Edit“ brauchst du dafür nicht.');
+  const selectCopy=direct?make('button','YAML-Entwurf zum Kopieren markieren'):null;
+  if(selectCopy){selectCopy.type='button';selectCopy.disabled=true;}
+  const resetDraft=direct?make('button','Entwurf zurücksetzen'):null;
+  if(resetDraft){resetDraft.type='button';resetDraft.disabled=true;}
+  draft.append(...(managed?[]:[nameLabel]),help,output,...(selectCopy?[selectCopy]:[]));
   const controls=[],seen=new Set(),lights=[],nameCounts=new Map();
   const keys=['color_mode','brightness','color_temp_kelvin','hs_color','xy_color','rgb_color','rgbw_color','rgbww_color'];
-  for(const row of rows.slice(0,128)){
+  for(const row of (direct?initial:rows.slice(0,128))){
     if(!/^light\.[a-z0-9_]+$/.test(row?.entity)||seen.has(row.entity)||
         !['on','off'].includes(row.state?.state)||typeof row.name!=='string')continue;
     seen.add(row.entity);
@@ -31,8 +135,8 @@ export function drawZoneSceneCapture(host,{rows=[],excluded=0}={}, {selectionCha
     lights.push({row,key});
   }
   for(const {row,key} of lights){
-    const input=doc.createElement('input');input.type='checkbox';input.checked=true;
-    const percent=Number.isInteger(row.state.brightness)?' · '+Math.round(row.state.brightness*100/255)+' %':'';
+    const input=doc.createElement('input');input.type='checkbox';input.checked=!direct;
+    const percent=Number.isInteger(row.state.brightness)?' · '+(direct&&row.state.brightness>0&&row.state.brightness*100/255<1?'<1':Math.round(row.state.brightness*100/255))+' %':'';
     const label=make('label',''),duplicate=nameCounts.get(key)>1;
     const caption=duplicate?row.name+' ('+row.entity+')':row.name;
     if(duplicate){label.style.whiteSpace='normal';label.style.overflowWrap='anywhere';}
@@ -44,9 +148,47 @@ export function drawZoneSceneCapture(host,{rows=[],excluded=0}={}, {selectionCha
       if(typeof value==='number'&&Number.isFinite(value)||key==='color_mode'&&typeof value==='string'||
          Array.isArray(value)&&value.length>=2&&value.length<=5&&value.every(Number.isFinite))state[key]=value;
     }
-    controls.push({input,entity:row.entity,state});
+    controls.push({input,entity:row.entity,state,label,item});
   }
-  const update=()=>{result.textContent=controls.length?
+  let directRetired=false;
+  const directNodes=()=>host.ownerDocument===doc&&host.isConnected===true&&form.parentNode===host&&
+    draft.parentNode===host&&info.parentNode===host&&result.parentNode===host&&resetDraft.parentNode===host&&output.parentNode===draft&&
+    selectCopy.parentNode===draft&&nameLabel.parentNode===draft&&name.parentNode===nameLabel&&
+    controls.every(entry=>entry.input.parentNode===entry.label&&entry.label.parentNode===entry.item&&entry.item.parentNode===form&&
+      entry.input.ownerDocument===doc&&entry.label.ownerDocument===doc&&entry.item.ownerDocument===doc);
+  const stillDirect=()=>{
+    if(directRetired)return false;
+    try{if(directNodes()&&typeof directCurrent==='function'&&directCurrent()===true)return true;}catch{}
+    directRetired=true;return false;
+  };
+  const withdrawDirect=()=>{
+    directRetired=true;output.value='';selectCopy.disabled=true;resetDraft.disabled=true;name.disabled=true;name.value=initialName;
+    for(const entry of controls){entry.input.disabled=true;entry.input.checked=false;}
+    result.textContent='Aktuelle Zuordnung nicht mehr bestätigt. Momentaufnahme neu prüfen.';
+    return false;
+  };
+  // The actual current controls are the only local draft. Collapsing the
+  // YAML disclosure or copying the text does not reset this edit.
+  const locallyEdited=()=>name.value!==initialName||controls.some(row=>row.input.checked===true);
+  const hasUnsavedChanges=()=>{
+    if(!stillDirect()||!directCaptureCurrent(capture,stillDirect))return withdrawDirect();
+    return locallyEdited();
+  };
+  let copyRevision=0;
+  const updateDirect=()=>{
+    copyRevision++;
+    if(!stillDirect())return withdrawDirect();
+    const chosen=controls.filter(row=>row.input.checked),title=directCaptureName(name.value);
+    const yaml=chosen.length&&title?prepareDirectStockSceneDraft(capture,Object.freeze(chosen.map(row=>row.entity)),title,stillDirect):null;
+    if(chosen.length&&title?!yaml:!directCaptureCurrent(capture,stillDirect))return withdrawDirect();
+    result.textContent=chosen.length+' von '+controls.length+' Leuchten ausgewählt · Stand der Momentaufnahme.'+
+      (!title?' Bitte einen gültigen Szenennamen eingeben.':'');
+    const next=draft.open===true?yaml??'':'';
+    if(output.value!==next)output.value=next;
+    selectCopy.disabled=!output.value;resetDraft.disabled=!locallyEdited();
+    return true;
+  };
+  const update=()=>{if(direct)return updateDirect();result.textContent=controls.length?
     controls.filter(row=>row.input.checked).length+' von '+controls.length+' Leuchten ausgewählt.':
     'Keine zuverlässig wiederherstellbaren Leuchten verfügbar.';
     const selected=controls.filter(row=>row.input.checked);
@@ -55,10 +197,70 @@ export function drawZoneSceneCapture(host,{rows=[],excluded=0}={}, {selectionCha
       name:title,entities:Object.fromEntries(selected.map(row=>[row.entity,row.state]))
     },null,2):'';
     if(managed)selectionChanged({name:title,selected:selected.map(row=>row.entity)});};
-  form.addEventListener('change',update);update();
+  form.addEventListener('change',update);if(!direct)update();
   if(Number.isSafeInteger(excluded)&&excluded>0)form.append(make('p',excluded+' Leuchte(n) nicht sicher wiederherstellbar.'));
   name.addEventListener('input',update);
-  host.replaceChildren(info,...(managed?[nameLabel]:[]),form,result,draft);
+  host.replaceChildren(info,...(managed?[nameLabel]:[]),form,result,...(resetDraft?[resetDraft]:[]),draft);
+  if(direct){
+    const resetVisible=()=>{
+      try{return !doc.hidden&&!resetDraft.hidden&&resetDraft.checkVisibility?.({visibilityProperty:true})!==false&&
+        Array.from(resetDraft.getClientRects()).some(rect=>Number.isFinite(rect.width)&&Number.isFinite(rect.height)&&rect.width>0&&rect.height>0);}catch{return false;}
+    };
+    resetDraft.onclick=event=>{
+      if(event?.isTrusted!==true||event.type!=='click'||event.currentTarget!==resetDraft||
+         ![2,3].includes(event.eventPhase)||typeof event.composedPath!=='function'||
+         !event.composedPath().includes(resetDraft)||!event.composedPath().includes(host)||resetDraft.disabled||
+         !resetVisible()||!hasUnsavedChanges())return;
+      for(const row of controls)row.input.checked=false;name.value=initialName;
+      updateDirect();
+    };
+    draft.addEventListener('toggle',updateDirect);
+    const copyCurrent=()=>draft.open===true&&updateDirect()&&!!output.value;
+    const view=doc.defaultView;
+    let browser=null,pending=false;
+    try{
+      const nav=view?.navigator;
+      if(view?.isSecureContext===true&&nav?.userActivation&&typeof nav.permissions?.query==='function'&&'clipboard' in nav){
+        browser=nav;selectCopy.textContent='YAML kopieren';
+      }
+    }catch{}
+    selectCopy.onclick=async event=>{
+      if(event?.isTrusted!==true||event.type!=='click'||event.currentTarget!==selectCopy||
+         ![2,3].includes(event.eventPhase)||typeof event.composedPath!=='function'||
+         !event.composedPath().includes(selectCopy)||pending||selectCopy.disabled||!copyCurrent())return;
+      const revision=copyRevision,text=output.value,focus=doc.activeElement;
+      const current=()=>revision===copyRevision&&draft.open===true&&!selectCopy.disabled&&output.value===text&&
+        doc.defaultView===view&&!doc.hidden&&doc.hasFocus?.()!==false&&
+        [draft,selectCopy,output].every(el=>!el.hidden&&el.checkVisibility?.({visibilityProperty:true})!==false&&el.getClientRects?.().length!==0)&&
+        prepareDirectStockSceneDraft(capture,Object.freeze(controls.filter(c=>c.input.checked).map(c=>c.entity)),name.value,stillDirect)===text;
+      if(!current())return;
+      if(browser?.userActivation.isActive===true){
+        pending=true;
+        try{
+          // Inspect the local grant only. Never request permission or read the clipboard.
+          const grant=await browser.permissions.query({name:'clipboard-write'});
+          if(grant.state==='granted'&&browser.userActivation.isActive===true){
+            if(!current()||doc.activeElement!==focus)return;
+            const written=browser.clipboard.writeText(text);
+            if(written instanceof view.Promise){
+              await written;
+              if(current())result.textContent+=' YAML kopiert.';
+              return;
+            }
+          }
+        }catch{}finally{pending=false;}
+      }
+      if(!current()||doc.activeElement!==focus)return;
+      output.focus();if(!current())return;
+      output.select();if(current())result.textContent+=' Bitte den YAML-Entwurf manuell kopieren.';
+    };
+    output.addEventListener('copy',event=>{if(!copyCurrent())event.preventDefault();});
+    updateDirect();
+    return Object.freeze({sync:updateDirect,hasUnsavedChanges,destroy(){
+      const owned=directNodes();withdrawDirect();
+      if(owned)host.replaceChildren();
+    }});
+  }
 }
 
 const DRAFT_LIGHT=/^light\.[a-z0-9_]{1,128}$/;
@@ -164,15 +366,21 @@ export function mountZoneSceneDraft(host,{initialRows,liveStates={},copy=false,r
     for(let node=details.parentNode;node;node=node.parentNode??node.host)overlapObserver.observe(node,{childList:true});};
   const clear=()=>{generation++;clearLive();results.replaceChildren();stopOverlapWatch();overlapSlot?.replaceChildren();status.textContent='';if(!submitted){saveStatus?.close();if(saveSlot)saveSlot.hidden=true;}};
   if(overlapSlot)overlapSlot.syncDryComparison=()=>{if(!draftOverlap.current())invalidateOverlap();};
+  const initialName=saveName?.value;
   const update=()=>{
+    // Local edits only. Submission and storage confirmation are separate.
+    let changed=saveName?.value.trim()!==initialName;
     for(const entry of controls){
       const on=entry.state.value==='on',selected=entry.include.checked;
+      const value=desired(entry),target=entry.row.target;
+      if(!selected||value.state!==target.state||value.brightness!==target.brightness)changed=true;
       entry.include.disabled=submitted||liveExecuting;entry.state.disabled=submitted||liveExecuting||!selected;
       entry.levelSet.disabled=submitted||liveExecuting||!selected||!on||!entry.row.canDim;
       entry.level.disabled=entry.levelSet.disabled||!entry.levelSet.checked;
       entry.levelText.textContent=Math.round(Number(entry.level.value)*100/255)+' %';
       entry.level.setAttribute('aria-valuetext',entry.levelText.textContent);
     }
+    details.toggleAttribute('data-ps-scene-dirty',changed);
     // A read temporarily blocks activation, but must not remove focus from
     // the comparison button or push the keyboard back to the page start.
     compare.disabled=submitted||!comparing&&(pending||!controls.some(entry=>entry.include.checked));
@@ -208,7 +416,8 @@ export function mountZoneSceneDraft(host,{initialRows,liveStates={},copy=false,r
   form.addEventListener('input',()=>{clear();update();});
   reset.onclick=()=>{
     if(!current()||submitted||liveExecuting)return;
-    clear();for(const e of controls){
+    clear();if(saveName)saveName.value=initialName;
+    for(const e of controls){
       e.include.checked=true;e.state.value=e.row.target.state;e.levelSet.checked=brightness(e.row.target.brightness);
       e.level.value=String(e.row.target.brightness??128);
     }update();

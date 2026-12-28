@@ -89,10 +89,15 @@ function start(exe,script,args,prefix){
   assert.deepEqual(appIdentity,{actor:currentActor,connected:true,borrowed:true,nativeEntry:false,rawHost:false});
   const sameHost=async()=>{assert(await p.evaluate(()=>{const root=document.querySelector('home-assistant'),w=borrowedHostWitness,app=w.panel;return app.isConnected&&root===w.root&&document===w.document&&root.hass.connection===w.connection&&w.connection.socket===w.socket&&w.socket.readyState===WebSocket.OPEN&&root.hass.user.id===w.actor&&app.shadowRoot.querySelector('iframe')===w.frame&&borrowedNavEvents.length===0;}));assert(await frame.locator('body').evaluate(el=>el.ownerDocument===el.ownerDocument.defaultView.borrowedAppWitness.document));assert.equal(new URL(p.url()).pathname,'/'+slug);assert.equal(popups,0);assert.equal(c.pages().length,1);assert.equal(auth.length,appAuthBaseline.sockets);assert.equal(oauthHTTP.length,appAuthBaseline.http);assert.deepEqual(childAuthHTTP,[]);assert.deepEqual(writes,[]);};
   const menu=frame.getByRole('link',{name:'3D-Brain',exact:true});if(!await menu.isVisible())await frame.getByRole('button',{name:'Menü öffnen',exact:true}).click();assert.equal(await menu.count(),1);await menu.click();
-  const blocked=frame.getByText('Diese PilotSuite-Funktion ist über die bestehende Home-Assistant-Sitzung noch nicht bestätigt.',{exact:true}),brain=frame.locator('#ps-native-workspace .brain-panel');
+  const blocked=frame.locator('#ps-native-workspace [data-ps-native-unavailable]'),brain=frame.locator('#ps-native-workspace .brain-panel');
   const outcome=await Promise.race([blocked.waitFor({state:'visible',timeout:20000}).then(()=> 'neutral'),brain.getByRole('heading',{name:'Karte aller Habituszonen',exact:true}).waitFor({state:'visible',timeout:20000}).then(()=> 'brain')]);
   await sameHost();
   if(outcome==='neutral'){
+   assert.equal(await blocked.count(),1);assert.equal(await blocked.getAttribute('role'),'status');
+   assert.equal(await blocked.textContent(),'Die native PilotSuite-Anbindung für diese Ansicht ist derzeit nicht bestätigt. Ob die Home-Assistant-Sitzung oder die Integration die Ursache ist, lässt sich hier nicht feststellen.');
+   const support=frame.locator('#ps-native-workspace [data-ps-native-unavailable-actions]');
+   assert.equal(await support.getByRole('link',{name:'PilotSuite & Verbindung',exact:true}).getAttribute('href'),'#ps-config');
+   assert.equal(await support.getByRole('link',{name:'Version und Update',exact:true}).getAttribute('href'),'maintenance#maintenance-updates');
    assert.equal(await brain.count(),0);assert.equal(brainAssets.length,0);assert.equal(await frame.locator('body').evaluate(el=>el.ownerDocument.defaultView.location.hash),'#ps-native-brain');
    console.log('ACTUAL owning App Brain route neutral (same existing stock host, zero Brain-module requests, no new login/popup/write)');
    assert.fail('User-visible 3D-Brain route must display the actual map, not an unavailable receipt');

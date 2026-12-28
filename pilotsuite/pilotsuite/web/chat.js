@@ -207,6 +207,13 @@ function populateStyxModels(field, saved = '') {
   field.model.value = saved;
 }
 
+// A withheld reference is still saved. Only a fresh choice in that slot can replace it.
+const styxPendingChoice = 'withheld';
+function incompleteStyxChoice({name, provider, model, chosen}) {
+  return (styxSettings?.withheld?.[name] && (provider.value === styxPendingChoice || provider.value !== chosen))
+    || (provider.value && !model.value);
+}
+
 function renderStyxSettings() {
   const list = (id, lines) => byId(id).replaceChildren(...lines.map(text => {
     const item = document.createElement('li');
@@ -237,13 +244,15 @@ function renderStyxSettings() {
     ? recommendations.map(({model, reason}) => `${model} – ${reason}`) : ['Keine Empfehlungen verfügbar.']);
   for (const field of styxFields) {
     const saved = styxSettings[field.name];
+    field.chosen = null;
     field.provider.replaceChildren(new Option(field.name === 'primary' ? 'Keiner · lokale Modellauswahl' : 'Keiner', ''),
-      ...Object.entries(styxProviders).map(([id, label]) => {
-        const option = new Option(label, id);
-        option.disabled = saved?.provider !== id && (providers[id].status !== 'ready' || !providers[id].models.length);
-        return option;
-      }));
-    field.provider.value = saved?.provider ?? '';
+      ...Object.entries(styxProviders).map(([id, label]) => new Option(label, id)));
+    if (styxSettings.withheld?.[field.name]) {
+      const pending = new Option('Gespeicherte Auswahl nicht verfügbar', styxPendingChoice);
+      pending.disabled = true;
+      field.provider.add(pending);
+      field.provider.value = styxPendingChoice;
+    } else field.provider.value = saved?.provider ?? '';
     populateStyxModels(field, saved?.model);
   }
   styxSettingsData.hidden = false;
@@ -252,13 +261,20 @@ function renderStyxSettings() {
 function updateStyxSettingsControls() {
   const pending = styxSettingsBusy || styxConnectionWriting;
   const locked = !styxSettings || pending || busy;
+  const primary = styxFields[0].provider.value;
   for (const {name, model, provider} of styxFields) {
     const catalog = styxSettings?.providers[provider.value];
-    provider.disabled = locked || (name === 'fallback' && !styxFields[0].provider.value);
+    const resetOnly = name === 'fallback' && (!primary || primary === styxPendingChoice);
+    provider.disabled = locked || (resetOnly && provider.value !== styxPendingChoice);
+    for (const option of provider.options) {
+      const entry = styxSettings?.providers[option.value];
+      if (entry) option.disabled = resetOnly || (styxSettings[name]?.provider !== option.value
+        && (entry.status !== 'ready' || !entry.models.length));
+    }
     model.disabled = provider.disabled || catalog?.status !== 'ready';
   }
   styxSettingsRetry.disabled = busy || pending;
-  styxSettingsSave.disabled = locked || styxFields.some(field => field.provider.value && !field.model.value);
+  styxSettingsSave.disabled = locked || styxFields.some(incompleteStyxChoice);
   styxSettingsForm.setAttribute('aria-busy', String(styxSettingsBusy));
 }
 
@@ -323,6 +339,11 @@ async function requestStyxSettings(payload, {afterConnectionWrite = false} = {})
     };
     styxSettingsStatus.textContent = (saving ? 'Einstellungen gespeichert.' : 'Einstellungen geladen.')
       + (Object.hasOwn(assistNotice, value.assist_text) ? assistNotice[value.assist_text] : '');
+    const missing = [value.withheld?.primary && 'Primärmodell', value.withheld?.fallback && 'Fallback'].filter(Boolean);
+    if (missing.length) {
+      styxSettingsStatus.textContent += ` Die gespeicherte Auswahl für ${missing.join(' und ')} ist derzeit nicht verfügbar. Einstellungen neu laden, neu wählen oder mit „Keiner“ zurücksetzen.`;
+      styxSettingsRetry.hidden = false;
+    }
     status.textContent = value.withheld?.primary ? styxWithheldPrimary
       : !styxAppModel(value.primary) ? styxAppPrimaryBlocked
       : value.primary || value.default_local_model
@@ -465,10 +486,12 @@ if (productChat) {
   byId('styx-connections-https').hidden = window.isSecureContext;
   for (const field of styxFields) {
     field.provider.addEventListener('change', () => {
+      field.chosen = field.provider.value;
       populateStyxModels(field);
       if (field.name === 'primary' && !field.provider.value) {
-        styxFields[1].provider.value = '';
-        populateStyxModels(styxFields[1]);
+        const fallback = styxFields[1];
+        fallback.provider.value = styxSettings.withheld?.fallback && fallback.chosen !== '' ? styxPendingChoice : '';
+        populateStyxModels(fallback);
       }
       updateStyxSettingsControls();
     });
@@ -476,7 +499,7 @@ if (productChat) {
   }
   styxSettingsForm.addEventListener('submit', event => {
     event.preventDefault();
-    if (styxSettingsSave.disabled) return;
+    if (styxSettingsSave.disabled || styxFields.some(incompleteStyxChoice)) return;
     const payload = Object.fromEntries(styxFields.map(({name, provider, model}) =>
       [name, provider.value ? {provider:provider.value, model:model.value} : null]));
     if (styxSettings.assist_text === 'legacy_conflict') payload.settings_revision = styxSettings.revision;
@@ -491,27 +514,48 @@ if (productChat) {
   const hermesViewCurrent=()=>hermesTest?.isConnected&&hermesStatus?.isConnected&&
     location.hash==='#styx-settings'&&!styxSettingsView.hidden&&!document.hidden&&document.visibilityState!=='hidden';
   const cancelHermesTest=()=>{
-    const old=hermesTestRun;hermesTestRun=null;old?.abort();
+    const old=hermesTestRun;hermesTestRun=null;
+    if(old){clearTimeout(old.timer);old.controller.abort();}
     if(hermesTest&&hermesStatus){hermesTest.disabled=false;hermesStatus.textContent=hermesInitialStatus;}
   };
   if(hermesTest&&hermesStatus&&!document.body?.dataset?.styxNativeHermes){
     hermesTest.hidden=false;
-    hermesTest.addEventListener('click',async()=>{
-      if(hermesTest.disabled||hermesTestRun||!hermesViewCurrent())return;
-      const run=hermesTestRun=new AbortController();
+    hermesTest.addEventListener('click',async event=>{
+      if(event.isTrusted!==true||hermesTest.hidden||hermesTest.disabled||hermesTestRun||!hermesViewCurrent())return;
+      const run=hermesTestRun={controller:new AbortController(),timer:null,deadline:performance.now()+20000};
       const current=()=>hermesTestRun===run&&hermesViewCurrent();
       const unconfirmed='Verbindung nicht bestätigt. HTTPS-Zertifikat und Anschluss prüfen.';
       hermesTest.disabled=true;hermesStatus.textContent='Administrator und Hermes-Modellliste werden geprüft …';
+      // Bound the visible wait for headers and JSON, not the server's receipt.
+      // No automatic repeat; a submitted read may already have reached Hermes.
+      const expireCurrent=()=>{
+        if(hermesTestRun!==run)return;
+        const visible=current();cancelHermesTest();
+        if(visible)hermesStatus.textContent='Zeitlimit beim Prüfen. Modellliste nicht bestätigt. Keine automatische Wiederholung.';
+      };
+      // A settled transport continuation may run before a delayed timer task.
+      const currentBeforeDeadline=()=>{
+        if(!current())return false;
+        if(performance.now()>=run.deadline){expireCurrent();return false;}
+        return true;
+      };
+      run.timer=setTimeout(expireCurrent,20000);
       try{
-        const reply=await fetch('api/v1/chat/hermes-models',{method:'POST',headers:{'X-PilotSuite-Chat':'1'},cache:'no-store',redirect:'error',signal:run.signal});
+        const reply=await fetch('api/v1/chat/hermes-models',{method:'POST',headers:{'X-PilotSuite-Chat':'1'},cache:'no-store',redirect:'error',signal:run.controller.signal});
+        if(!currentBeforeDeadline())return;
         const data=await reply.json();
-        if(!current())return;
-        if(!reply.redirected&&reply.ok===true&&data&&typeof data==='object'&&!Array.isArray(data)&&
-           Object.keys(data).sort().join(',')==='model_count,status'&&data.status==='connected'&&
-           Number.isInteger(data.model_count)&&data.model_count>=0&&data.model_count<=64)
-          hermesStatus.textContent=data.model_count===0
-            ?'Modellliste erreichbar, aber kein Modell verfügbar. Kein Chat getestet.'
-            :'Modellliste bestätigt: '+data.model_count+' Modelle. Kein Chat getestet.';
+        if(!currentBeforeDeadline())return;
+        const configuredNotes={matched:'Konfigurierte Modell-ID gemeldet.',missing:'Konfigurierte Modell-ID nicht gemeldet.',invalid:'Konfigurierte Modell-ID ungültig.'};
+        const connected=!!data&&typeof data==='object'&&!Array.isArray(data)&&data.status==='connected'&&
+          Number.isInteger(data.model_count)&&data.model_count>=0&&data.model_count<=64;
+        const fields=connected?Object.keys(data).sort().join(','):'';
+        const configured=fields==='configured_model,model_count,status'&&typeof data.configured_model==='string'&&
+          Object.hasOwn(configuredNotes,data.configured_model)&&(data.configured_model!=='matched'||data.model_count>0);
+        if(!reply.redirected&&reply.ok===true&&connected&&(fields==='model_count,status'||configured)){
+          const countNote=data.model_count===0?'Modellliste erreichbar, aber kein Modell verfügbar. Kein Chat getestet.':
+            'Modellliste bestätigt: '+data.model_count+' Modelle. Kein Chat getestet.';
+          hermesStatus.textContent=countNote+(configured?' '+configuredNotes[data.configured_model]:'');
+        }
         else{
           const messages={not_configured:'Separater Hermes-Anschluss nicht bestätigt. In der PilotSuite-App-Konfiguration https://homeassistant.local:8443 und das eigene Hermes Access Password (16–512 druckbare ASCII-Zeichen, ohne Leerzeichen) prüfen. Nicht den Assist-Schlüssel verwenden; ein unverändertes Passwort nicht ersetzen.',
             authority_unavailable:'Aktuelle Administratorberechtigung oder geprüfte Home-Assistant-Version nicht bestätigt.',
@@ -525,8 +569,8 @@ if (productChat) {
             reply.status===403&&['denied','authority_unavailable'].includes(status)||reply.status===429&&status==='busy');
           hermesStatus.textContent=negativeAllowed&&Object.hasOwn(messages,status)?messages[status]:unconfirmed;
         }
-      }catch{if(current())hermesStatus.textContent='Verbindung nicht bestätigt.';}
-      finally{if(hermesTestRun===run){if(!current())cancelHermesTest();else{hermesTestRun=null;hermesTest.disabled=false;}}}
+      }catch{if(currentBeforeDeadline())hermesStatus.textContent='Verbindung nicht bestätigt.';}
+      finally{clearTimeout(run.timer);if(hermesTestRun===run){if(!current())cancelHermesTest();else{hermesTestRun=null;hermesTest.disabled=false;}}}
     });
     document.addEventListener('visibilitychange',()=>{if(document.hidden||document.visibilityState==='hidden')cancelHermesTest();});
     addEventListener('pagehide',cancelHermesTest);

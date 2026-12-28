@@ -92,7 +92,7 @@ for(const [surface,dir,brainName,zoneName,slotName,prefName] of [
   assert.equal(await swapped.call(host,selectedData,()=>live),null,'selected producer must match its immutable canonical slot hue');
  });
  const state=cut(brain,'  let anatomyPreparation=null,','  const tagDisplays=[];');
- const mini=cut(brain,'  function restoreMiniAnatomy(){','  const denseScopeCurrentForInventory=');
+ const mini=cut(brain,'  function restoreMiniAnatomy(deviceReturn=null){','  const denseScopeCurrentForInventory=');
  const methods=cut(brain,'    showMiniAnatomy(presentation,current){','    dispose(){');
  const match=cut(brain,'export function brainSelectedAnatomyMatches(','function brainCurrentPathPairs(').replace('export function','function');
  const build=(presentation,{embedded=false}={})=>{

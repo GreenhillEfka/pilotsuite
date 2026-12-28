@@ -40,8 +40,16 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
     };
     const connection=Object.assign(new EventTarget(),{connected:true,subscribeEvents:subscribe});
     panel.ha={watchCameraRegistry:callback=>{
-      const stops=[];let stopped=false;const ready=Promise.all(['entity_registry_updated','label_registry_updated','area_registry_updated','device_registry_updated'].map(type=>subscribe(event=>callback(type,event.data),type).then(stop=>{if(stopped)stop();else stops.push(stop);}))).then(()=>true,()=>false);
-      return {ready,stop(){stopped=true;stops.splice(0).forEach(stop=>stop());}};
+      const actor=panel.ha?.user?.id,watchConnection=panel.ha?.connection,stops=[];let stopped=false,confirmed=false;
+      const ownerCurrent=()=>panel.isConnected&&typeof actor==='string'&&!!actor&&panel.ha?.user?.id===actor&&
+        panel.ha.user.is_admin===true&&panel.ha.connection===watchConnection&&watchConnection===connection&&
+        connection.connected===true&&panel.ha.panelContract?.legacy!==true&&!document.hidden;
+      const stop=()=>{if(stopped)return;stopped=true;stops.splice(0).forEach(stop=>stop());};
+      const current=()=>{if(stopped)return false;if(!ownerCurrent()){stop();return false;}return confirmed;};
+      const ready=Promise.all(['entity_registry_updated','label_registry_updated','area_registry_updated','device_registry_updated'].map(type=>subscribe(event=>callback(type,event.data),type).then(stop=>{if(stopped)stop();else stops.push(stop);}))).then(()=>{
+        if(stopped||!ownerCurrent()){stop();return false;}confirmed=true;return true;
+      },()=>{stop();return false;});
+      return {ready,current,stop};
     },user:{id:'fixture-actor',is_admin:true},connection,states,panelContract:{legacy:false}};
     const raw=(message,resolve,reject)=>{
       const {type,id,...args}=message,op=type.replace('pilotsuite_single_action/','');
@@ -131,7 +139,7 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
     else if(kind==='inherited'){delete base[key];Object.setPrototypeOf(base,{[key]:row});}
     else if(kind==='restored')base[key]={...row,attributes:{restored:true}};
     else base[key]=row;
-    fixture.brainSensorFeed(base);
+    fixture.hass={...fixture.ha,states:base};
   },kind);
   const presence=async()=>({
     pin:await presencePin.getAttribute('data-zone-presence'),

@@ -16,14 +16,14 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
     const anchor='binary_sensor.test_zone';
     const thermostat='climate.fixture',vacuum='vacuum.fixture',speaker='media_player.mapped',coordinator='media_player.neighbor';
     const toggle='switch.soundcloud';
-    const state=(value,attributes={})=>({state:value,attributes,last_changed:'fixture'});
+    const state=(entity_id,value,attributes={})=>({entity_id,state:value,attributes,last_changed:'fixture'});
     const groups=[coordinator,speaker];
     const states={
-     [thermostat]:state('heat',{friendly_name:'Test-Thermostat',temperature:21,supported_features:1}),
-     [vacuum]:state('docked',{friendly_name:'Test-Sauger'}),
-     [speaker]:state('playing',{friendly_name:'Zonen-Sonos',group_members:groups,media_title:'Aktueller Titel'}),
-     [coordinator]:state('playing',{friendly_name:'Nachbarlautsprecher',group_members:groups}),
-     [toggle]:state('off')
+     [thermostat]:state(thermostat,'heat',{friendly_name:'Test-Thermostat',temperature:21,supported_features:1}),
+     [vacuum]:state(vacuum,'docked',{friendly_name:'Test-Sauger'}),
+     [speaker]:state(speaker,'playing',{friendly_name:'Zonen-Sonos',group_members:groups,media_title:'Aktueller Titel'}),
+     [coordinator]:state(coordinator,'playing',{friendly_name:'Nachbarlautsprecher',group_members:groups}),
+     [toggle]:state(toggle,'off')
     };
     window.fixture={calls:[],originals:[],requestsAtMount:0};
     host.ha={user:{id:'fixture'},config:{unit_system:{temperature:'°C'}},states:{...states}};host.anchor=anchor;
@@ -47,7 +47,7 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
      else if(variant==='renamed')next[entity]={...states[entity],attributes:{...states[entity].attributes,friendly_name:'Sonos im Raum'}};
      else if(variant==='restored')next[entity]={...states[entity],attributes:{...states[entity].attributes,restored:true}};
      else if(variant==='unavailable')next[entity]={...states[entity],state:'unavailable'};
-     else if(['dual','range','invalid','dual_assumed'].includes(variant))next[entity]=state('heat_cool',{
+     else if(['dual','range','invalid','dual_assumed'].includes(variant))next[entity]=state(entity,'heat_cool',{
       current_temperature:20.5,temperature:variant==='range'?null:21,supported_features:variant==='range'?2:3,
       target_temp_low:18,target_temp_high:variant==='invalid'?17:24,hvac_action:'idle',assumed_state:variant==='dual_assumed'});
 

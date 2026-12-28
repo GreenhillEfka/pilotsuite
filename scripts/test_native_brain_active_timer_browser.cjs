@@ -66,18 +66,18 @@ const source=path.resolve(__dirname,usePackagedApp?'../pilotsuite/pilotsuite/web
     const ruleEnabledAt=new Date(Date.now()-60000).toISOString();
     const timers=Object.fromEntries([running,another,second].map(row=>[row.entity,{entity_id:row.entity,state:'on',last_changed:ruleEnabledAt,attributes:{id:row.entity.split('.')[1]}}]));
     window.testLight=(state,attributes={},context='fixture_manual')=>{
-      timers['light.unlinked']={state,attributes,context:{id:context}};brain.updateSensors({...timers});
+      timers['light.unlinked']={entity_id:'light.unlinked',state,attributes,context:{id:context}};brain.updateSensors({...timers});
     };
     window.testSwitch=(state,attributes={})=>{
       timers['switch.manual_only']={state,attributes,context:{id:'manual_switch_fixture'}};brain.updateSensors({...timers});
     };
     window.testActivePaths=(age=60000,distinct=false,waiting=false,steps=[])=>{
       const ends=new Date(Date.now()+age).toISOString(),reported=new Date().toISOString();
-      timers['timer.running']={state:'active',last_updated:reported,attributes:{finishes_at:ends}};
-      timers['light.unlinked']={state:'on',attributes:{},context:{id:'fixture_rule'}};
+      timers['timer.running']={entity_id:'timer.running',state:'active',last_updated:reported,attributes:{finishes_at:ends}};
+      timers['light.unlinked']={entity_id:'light.unlinked',state:'on',attributes:{},context:{id:'fixture_rule'}};
       const current={input:'sensor.fixture_lux',rule:running.entity,timer:'timer.running',light:'light.unlinked',finishes_at:ends,timer_updated:reported,...(waiting!==false?{waiting}:{}),step_number:steps[0]};
-      timers['timer.other_running']={state:'active',last_updated:reported,attributes:{finishes_at:ends}};
-      timers['light.other_light']={state:'on',attributes:{}};
+      timers['timer.other_running']={entity_id:'timer.other_running',state:'active',last_updated:reported,attributes:{finishes_at:ends}};
+      timers['light.other_light']={entity_id:'light.other_light',state:'on',attributes:{}};
       const next=distinct==='shared'?{...current,light:'light.other_light',step_number:steps[1]}:distinct?{input:'binary_sensor.other_input',rule:another.entity,timer:'timer.other_running',
         light:'light.other_light',finishes_at:ends,timer_updated:reported}:{...current,rule:second.entity};
       brain.updateSensors({...timers});
@@ -481,8 +481,10 @@ const source=path.resolve(__dirname,usePackagedApp?'../pilotsuite/pilotsuite/web
     for(const colorScheme of ['light','dark']){
       await page.emulateMedia({colorScheme});
       await page.evaluate(()=>window.testBranchContext('action/0/then/1','action/0/choose/3/sequence/2'));
-      assert.deepEqual(await branchCues.allTextContents(),['im Regelzweig','im Regelzweig']);
+      assert.deepEqual(await branchCues.allTextContents(),['Aktion 1 · Dann 2','Aktion 1 · Auswahl 4 · Schritt 3']);
+      assert.equal(await activePaths.locator('.brain-active-path-exact-step').count(),0,'no timer-step caption without exact timer receipt');
       const jump=activePaths.getByRole('button',{name:'Zu Schritt 2: light.unlinked',exact:true});
+      assert.equal(await jump.getAttribute('aria-description'),'Aktion 1 · Dann 2');
       await jump.press('Shift+Tab');
       await page.keyboard.press('Tab');
       const marker=await jump.evaluate(el=>{
@@ -494,7 +496,8 @@ const source=path.resolve(__dirname,usePackagedApp?'../pilotsuite/pilotsuite/web
     }
     await page.emulateMedia({colorScheme:'light'});
     await page.evaluate(()=>window.testBranchContext('action/1','action/0/else/2'));
-    assert.equal(await branchCues.count(),0,'flat and unsupported branches do not get a cue');
+    assert.equal(await branchCues.count(),0,'flat and unsupported branches do not get a branch cue');
+    assert.deepEqual(await activePaths.locator('.brain-active-path-exact-step').allTextContents(),['Aktion 2']);
     assert.equal(await activePaths.getByRole('button',{name:'Zu Schritt 2: light.unlinked',exact:true}).count(),1);
     await page.evaluate(()=>window.clearActivePaths());
     await page.evaluate(()=>window.testActivePaths(60000,true));

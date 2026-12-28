@@ -89,6 +89,23 @@ class WorkspaceTests(unittest.IsolatedAsyncioTestCase):
         html=await self.client.get('/')
         self.assertIn("style-src 'self';",html.headers['Content-Security-Policy'])
         self.assertEqual(405,(await self.client.post('/assets/stock-brain.js')).status)
+    async def test_direct_brain_projection_assets_are_exact_and_read_only(self):
+        from pilotsuite.workspace_api import ASSETS
+        web_dir = Path(__file__).resolve().parents[1] / "pilotsuite" / "web"
+        for name in ("stock-brain-rule-projection.js", "stock-brain-trace-projection.js"):
+            self.assertEqual(1, ASSETS.count(name))
+            path = "/assets/" + name
+            response = await self.client.get(path)
+            self.assertEqual(200, response.status, name)
+            self.assertEqual("no-cache", response.headers["Cache-Control"])
+            self.assertIn(response.content_type, ("text/javascript", "application/javascript"))
+            self.assertEqual((web_dir / name).read_bytes(), await response.read())
+            self.assertEqual(405, (await self.client.post(path)).status)
+            self.assertEqual(404, (await self.client.get('/assets/app-panel/' + name)).status)
+        for name in ("stock-brain-unlisted.js", "stock-brain-rule-projection-v2.js",
+                     "stock-brain-trace-projection-v2.js"):
+            self.assertEqual(404, (await self.client.get("/assets/" + name)).status)
+
     async def test_habitus_inventory_without_source_is_not_an_empty_house(self):
         path = '/api/v1/habitus-inventory'
         response = await self.client.get(path)

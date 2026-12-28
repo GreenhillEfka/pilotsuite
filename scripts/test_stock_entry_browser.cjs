@@ -8,6 +8,115 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const {chromium, webkit, devices} = require(process.env.PILOTSUITE_PLAYWRIGHT || 'playwright');
 
+// Legacy evidence projection and actual owning App are distinct surfaces.
+// This tokenless fixture can exercise only the root diagnostic comparator and
+// the denied canonical Ingress. The authorized owning-HA browser fixture
+// remains the independent positive test of direct App inventory and actions.
+async function assertNavigation(page, ingress) {
+  assert.equal(ingress,/^\/api\/hassio_ingress\/[A-Za-z0-9_-]+\/$/.test(new URL(page.url()).pathname));
+  if (await page.locator('.ps-menu-toggle[aria-expanded=false]').isVisible()) await page.locator('.ps-menu-toggle').click();
+  const mainNav=page.getByRole('navigation',{name:'Arbeitsbereiche'});
+  assert.equal(await mainNav.count(),1);
+  const mainLinks=mainNav.locator(':scope > a:visible');
+  const mainBranches=mainNav.locator(':scope > details > summary:visible');
+  assert.deepEqual((await mainLinks.allTextContents()).map(text=>text.trim()),ingress
+    ? ['3D-Brain','Automationen','Szenen','Diagnose'] : ['Habituszonen','3D-Brain','Zonendokumentation','Styx','Diagnose']);
+  const diagnosis=mainNav.getByRole('link',{name:'Diagnose',exact:true});
+  assert.equal(await diagnosis.count(),1);
+  assert.equal(await diagnosis.getAttribute('href'),'maintenance');
+  assert.equal(await diagnosis.getAttribute('target'),null);
+  assert.deepEqual(await mainBranches.allTextContents(),ingress?['Habitus-Zonen','Zonen-Editor','Styx','Einstellungen']:['Einstellungen']);
+  const rows=await mainLinks.evaluateAll(links=>links.map(link=>{
+    const style=getComputedStyle(link), box=link.getBoundingClientRect();
+    return {direction:style.flexDirection,height:box.height,align:style.alignItems};
+  }));
+  assert.ok(rows.every(row=>row.direction==='row'&&row.height>=44&&row.align==='center'),
+    'the navigation drawer keeps labels centered vertically in touch-sized rows');
+  if(ingress){
+    // Preserve the canonical rule-route identity independently of its label.
+    const automation=mainNav.getByRole('link',{name:'Automationen',exact:true});
+    assert.equal(await automation.count(),1);
+    assert.equal(await automation.getAttribute('href'),'#ps-native-rules');
+    const scenes=mainNav.getByRole('link',{name:'Szenen',exact:true});
+    assert.equal(await scenes.count(),1);
+    assert.equal(await scenes.getAttribute('href'),'#ps-native-scenes');
+    assert.ok(await mainBranches.evaluateAll(rows=>rows.every(row=>row.getBoundingClientRect().height>=44)));
+    const styxGroup=mainNav.locator('.ps-sidebar-styx');
+    assert.equal(await styxGroup.count(),1);
+    await styxGroup.locator('summary').press('Enter');
+    await styxGroup.getByRole('link',{name:'Chat',exact:true}).waitFor();
+    await styxGroup.getByRole('link',{name:'Zonenauskunft',exact:true}).waitFor();
+    await styxGroup.locator('summary').press('Enter');
+    const zones=mainNav.locator('.ps-sidebar-zones');
+    const zoneEditor=mainNav.locator('.ps-sidebar-zone-editor');
+    assert.equal(await zones.getByRole('link',{name:'Zonenübersicht',exact:true}).isVisible(),false);
+    await zones.locator('summary').press('Enter');
+    await zones.getByRole('link',{name:'Zonenübersicht',exact:true}).waitFor();
+    await zoneEditor.locator('summary').press('Enter');
+    await zoneEditor.getByRole('link',{name:'Habitus-Zonen öffnen',exact:true}).waitFor();
+    // This synthetic inventory fixture has not authenticated a Home Assistant admin.
+    // Positive native label navigation is covered by the authenticated App Ingress fixture.
+    const labels=zoneEditor.locator('a').filter({hasText:'Labels verwalten'});
+    assert.equal(await labels.count(),1);
+    assert.equal(await labels.isVisible(),false);
+    assert.equal(await labels.getAttribute('href'),null);
+  }
+  const side=page.getByRole('complementary',{name:'PilotSuite Navigation'});
+  assert.equal(await side.count(),1);
+  for(const [name,href] of [['Dokumentation','dokumentation'],['Swagger','swagger']]){
+    const link=side.getByRole('link',{name,exact:true});
+    await link.waitFor();
+    assert.equal(await link.getAttribute('href'),href);
+  }
+  if (await page.locator('.ps-menu-close').isVisible()) await page.locator('.ps-menu-close').click();
+}
+
+async function assertOwnerlessIngress(page, base, paths, errors, transport) {
+  const host=page.locator('#ps-native-workspace');
+  const cockpit=page.locator('#ps-cockpit');
+  const note='Die bestehende Home-Assistant-Sitzung oder der aktuelle Zonenbestand konnte nicht bestätigt werden. Es wird keine zweite Anmeldung geöffnet.';
+  const retry=host.getByRole('button',{name:'Bestehende HA-Sitzung erneut prüfen',exact:true});
+  const settings=host.getByRole('link',{name:'PilotSuite & Verbindung',exact:true});
+  const neutral=async()=>{
+    await page.waitForURL(base+'#ps-native-zones');
+    await host.getByText(note,{exact:true}).waitFor();
+    await retry.waitFor();
+    assert.deepEqual(await host.getByRole('button').allTextContents(),['Bestehende HA-Sitzung erneut prüfen']);
+    assert.deepEqual(await host.getByRole('link').allTextContents(),['PilotSuite & Verbindung']);
+    assert.equal(await settings.getAttribute('href'),'#ps-config');
+    assert.equal(await page.getByRole('button',{name:'Mit Home Assistant verbinden',exact:true}).count(),0);
+    assert.equal(await page.locator('a[href="/pilotsuite-zone"]').count(),0);
+    assert.equal(await cockpit.isVisible(),false);
+    assert.equal(await page.locator('ps-zone-action').count(),0);
+    assert.equal(new URL(page.url()).hash,'#ps-native-zones');
+  };
+  await neutral();
+  await assertNavigation(page,true);
+  // Deliberate retry must retire the old status and return to the same neutral
+  // route, not invent authority, open OAuth, or mount the root projection.
+  const previous=await retry.elementHandle();
+  await retry.click();
+  await previous.waitForElementState('hidden');
+  await neutral();
+  await settings.click();
+  const connection=page.locator('#ps-connection-settings');
+  await connection.getByRole('heading',{name:'Verbindung und Freigaben',exact:true}).waitFor();
+  assert.equal(new URL(page.url()).hash,'#ps-config');
+  assert.equal(await page.getByRole('link',{name:'Gespeicherte PilotSuite-Profile',exact:true}).count(),0);
+  assert.equal(await cockpit.isVisible(),false);
+  await connection.getByRole('link',{name:'Habituszonen öffnen',exact:true}).click();
+  await neutral();
+  // Old hash is an alias for the denied canonical App, not a bypass to local
+  // profiles. The root comparator below retains those read-only assertions.
+  await page.goto(base+'#ps-cockpit');
+  await neutral();
+  assert.deepEqual(transport,{popups:0,sockets:0});
+  assert(paths.every(row=>row.method==='GET'&&row.url.startsWith(base)));
+  assert(!paths.some(row=>/\/(?:auth\/(?:authorize|token)|api\/websocket|api\/v1\/(?:habitus-inventory|native-session-handoff))(?:[/?#]|$)/.test(new URL(row.url).pathname)),
+    'Ownerless Ingress cannot issue OAuth, HA inventory or session-handoff requests');
+  assert.deepEqual(errors,[]);
+}
+
 async function exercise(directory, phase) {
   const seeded=['seeded','fraction','mismatch'].includes(phase);
   const py = spawn(process.env.PYTHON || 'python3', [path.join(__dirname, 'stock_entry_browser_fixture.py'), directory, phase], {
@@ -30,14 +139,18 @@ async function exercise(directory, phase) {
     const isWebKit=process.env.PILOTSUITE_BROWSER_ENGINE==='webkit';
     browser = await (isWebKit?webkit:chromium).launch({executablePath:isWebKit?process.env.PILOTSUITE_WEBKIT_PATH:process.env.PILOTSUITE_CHROMIUM});
     const viewports = [['Desktop', {viewport:{width:1440,height:960}}], ['iPhone 13', devices['iPhone 13']]];
-    const bases = ['attention','status-list','control-read-only','routine-review'].includes(phase) || process.argv.includes('--zone-doc') ? [workspace,root] : [workspace];
+    // Always retain both canonical denied Ingress and root comparator; do not
+    // route the authorized read-only synthetic projection through a fake HA owner.
+    const bases = process.argv.includes('--menu-help') ? [workspace] : [workspace,root];
     const ruleCounts=async()=>{
       const reply=once(lines,'line');py.stdin.write('rule-counts\n');return JSON.parse((await reply)[0]);
     };
     for (const base of bases) for (const [label, opts] of viewports) {
       const page = await browser.newPage({...opts, serviceWorkers:'block'});
       page.setDefaultTimeout(5000);
-      const paths = [], errors = [];
+      const paths = [], errors = [], transport={popups:0,sockets:0};
+      page.on('popup',()=>transport.popups++);
+      page.on('websocket',()=>transport.sockets++);
       await page.route('**/*', route => {
         const req = route.request();
         paths.push({method:req.method(),url:req.url()});
@@ -100,12 +213,14 @@ async function exercise(directory, phase) {
           console.log(label+': Wiki and Swagger visible in one named App menu; both return to same document and control');
           continue;
         }
-        if (await page.locator('#ps-native-workspace').isVisible()) {
-          await page.getByRole('button',{name:'Mit Home Assistant verbinden',exact:true}).waitFor();
-          assert.equal(await page.locator('a[href="/pilotsuite-zone"]').count(),0);
-          // This fixture has no HA credentials; keep testing the retained read-only cockpit explicitly.
-          await page.goto(base+'#ps-cockpit');
+        if(base===workspace){
+          await assertOwnerlessIngress(page,base,paths,errors,transport);
+          console.log(`ownerless Ingress / ${label} / ${phase}: retry, settings, old hash stay on one denied App; zero OAuth, HA inventory reads, popups, sockets or writes`);
+          continue;
         }
+        assert.equal(base,root);
+        await page.locator('#ps-cockpit').waitFor();
+        assert.equal(await page.locator('#ps-native-workspace').isVisible(),false);
         if(process.argv.includes('--counterexample')) {
           const card=page.locator('#ps-zone-grid article').filter({has:page.getByRole('heading',{name:'Manuelles Laborprofil',exact:true})});
           const open=card.getByRole('button',{name:'Zone öffnen',exact:true});
@@ -390,53 +505,7 @@ async function exercise(directory, phase) {
           assert.equal(await page.getByRole('link', {name:'Styx', exact:true}).count(), 0);
           console.log(`${label}: one detected HA zone only after explicit inventory click; no saved zones and no clickable Styx choice on evidence page`);
         } else {
-          if (await page.locator('.ps-menu-toggle[aria-expanded=false]').isVisible()) await page.locator('.ps-menu-toggle').click();
-          const mainNav=page.getByRole('navigation',{name:'Arbeitsbereiche'});
-          const mainLinks=mainNav.locator(':scope > a:visible');
-          const mainBranches=mainNav.locator(':scope > details > summary:visible');
-          const ingress=/^\/api\/hassio_ingress\/[A-Za-z0-9_-]+\/$/.test(new URL(page.url()).pathname);
-          assert.deepEqual((await mainLinks.allTextContents()).map(text=>text.trim()),ingress
-            ? ['3D-Brain','Automationen','Szenen','Diagnose'] : ['Habituszonen','3D-Brain','Zonendokumentation','Styx','Diagnose']);
-          const diagnosis=mainNav.getByRole('link',{name:'Diagnose',exact:true});
-          assert.equal(await diagnosis.count(),1);
-          assert.equal(await diagnosis.getAttribute('href'),'maintenance');
-          assert.equal(await diagnosis.getAttribute('target'),null);
-          assert.deepEqual(await mainBranches.allTextContents(),ingress?['Habitus-Zonen','Zonen-Editor','Styx','Einstellungen']:['Einstellungen']);
-          const rows=await mainLinks.evaluateAll(links=>links.map(link=>{
-            const style=getComputedStyle(link), box=link.getBoundingClientRect();
-            return {direction:style.flexDirection,height:box.height,align:style.alignItems};
-          }));
-          assert.ok(rows.every(row=>row.direction==='row'&&row.height>=44&&row.align==='center'),
-            'the navigation drawer keeps labels centered vertically in touch-sized rows');
-          if(ingress){
-            assert.ok(await mainBranches.evaluateAll(rows=>rows.every(row=>row.getBoundingClientRect().height>=44)));
-            const styxGroup=mainNav.locator('.ps-sidebar-styx');
-            assert.equal(await styxGroup.count(),1);
-            await styxGroup.locator('summary').press('Enter');
-            await styxGroup.getByRole('link',{name:'Chat',exact:true}).waitFor();
-            await styxGroup.getByRole('link',{name:'Zonenauskunft',exact:true}).waitFor();
-            await styxGroup.locator('summary').press('Enter');
-            const zones=mainNav.locator('.ps-sidebar-zones');
-            const zoneEditor=mainNav.locator('.ps-sidebar-zone-editor');
-            assert.equal(await zones.getByRole('link',{name:'Zonenübersicht',exact:true}).isVisible(),false);
-            await zones.locator('summary').press('Enter');
-            await zones.getByRole('link',{name:'Zonenübersicht',exact:true}).waitFor();
-            await zoneEditor.locator('summary').press('Enter');
-            await zoneEditor.getByRole('link',{name:'Habitus-Zonen öffnen',exact:true}).waitFor();
-            // This synthetic inventory fixture has not authenticated a Home Assistant admin.
-            // Positive native label navigation is covered by the authenticated App Ingress fixture.
-            const labels=zoneEditor.locator('a').filter({hasText:'Labels verwalten'});
-            assert.equal(await labels.count(),1);
-            assert.equal(await labels.isVisible(),false);
-            assert.equal(await labels.getAttribute('href'),null);
-          }
-          const side=page.getByRole('complementary',{name:'PilotSuite Navigation'});
-          for(const [name,href] of [['Dokumentation','dokumentation'],['Swagger','swagger']]){
-            const link=side.getByRole('link',{name,exact:true});
-            await link.waitFor();
-            assert.equal(await link.getAttribute('href'),href);
-          }
-          if (await page.locator('.ps-menu-close').isVisible()) await page.locator('.ps-menu-close').click();
+          await assertNavigation(page,false);
           await page.getByRole('heading', {name:'In Home Assistant erkannte Habituszonen'}).waitFor();
           assert.equal(await page.locator('#ps-cockpit > [data-ps-native-module="atlas"] #ps-habitus-inventory').count(),1);
           if(process.argv.includes('--native-zone-entry')&&['fresh','seeded'].includes(phase)){
@@ -661,16 +730,11 @@ async function exercise(directory, phase) {
           await checkGap('Läufe für diese Zone laden');
           await page.getByRole('link',{name:'Zu den Habituszonen'}).click();
           await page.getByRole('heading',{name:'Habituszonen',exact:true}).waitFor();
-          if (inIngress) {
-            await page.getByRole('button',{name:'Mit Home Assistant verbinden',exact:true}).waitFor();
-            if (await page.locator('.ps-menu-toggle[aria-expanded=false]').isVisible()) await page.locator('.ps-menu-toggle').click();
-            const settings = page.locator('.ps-sidebar-settings');
-            const connection = settings.getByRole('link',{name:'PilotSuite & Verbindung',exact:true});
-            if (!await connection.isVisible()) await settings.locator('summary').click();
-            await connection.click();
-            await page.getByRole('link',{name:'Gespeicherte PilotSuite-Profile',exact:true}).click();
-            await page.locator('#ps-cockpit').waitFor();
-          }
+          // The inspector returns to the same root comparator; canonical
+          // Ingress has its own no-owner denial and no legacy profile link.
+          assert.equal(inIngress,false);
+          await page.locator('#ps-cockpit').waitFor();
+          assert.equal(await page.locator('#ps-native-workspace').isVisible(),false);
           await revealDiagnostics();
           await open.click();
           await styx.click();

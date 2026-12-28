@@ -36,6 +36,20 @@ class Proof(unittest.IsolatedAsyncioTestCase):
   routes={};app=types.SimpleNamespace(router=types.SimpleNamespace(add_post=lambda path,fn:routes.setdefault(path,fn)))
   M.register_app_host_session(app,types.SimpleNamespace(canonical_build=False));self.assertEqual(routes,{})
 
+class SupportedDirectHostContract(unittest.TestCase):
+ def test_manifest_documentation_and_direct_session_use_same_admitted_pair(self):
+  from pathlib import Path
+  import re
+  root=Path(__file__).resolve().parents[2]
+  source=(root/'pilotsuite/pilotsuite/web/workspace.js').read_text(encoding='utf-8')
+  manifest=(root/'pilotsuite/config.yaml').read_text(encoding='utf-8')
+  docs=(root/'pilotsuite/DOCS.md').read_text(encoding='utf-8')
+  self.assertEqual(re.findall(r"directStockCoreVersion='([^']+)'",source),[authority.CORE_VERSION])
+  self.assertEqual(re.findall(r"directStockSupervisorVersion='([^']+)'",source),[authority.SUPERVISOR_VERSION])
+  self.assertEqual(re.findall(r'^homeassistant: ([^\s]+)$',manifest,re.M),[authority.CORE_VERSION])
+  self.assertIn('Core '+authority.CORE_VERSION,docs);self.assertIn('Supervisor '+authority.SUPERVISOR_VERSION,docs)
+  self.assertIn('** zugelassen. Die tatsächliche durchgängige HAOS-/Ingress-Abnahme ist noch offen',docs)
+
 class Registration(unittest.IsolatedAsyncioTestCase):
  async def test_exact_product_route_registration(self):
   import tempfile

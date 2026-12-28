@@ -42,10 +42,13 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
        const manual=['rain_atmosphere','work'].includes(req.include_intent_preview);
        if(manual&&Object.hasOwn(req,'include_atmosphere_preview'))throw Error('manual intent requested weather');
        if(mode==='old')return {};
+       if(mode==='transport')throw Error('fixture preview unavailable');
        const basis=manual?'explicit_selected_zone_intent':'explicit_zone_rain_scene_reference';
        const intent=manual?{intent:mode==='wrong_intent'?'rain_atmosphere':req.include_intent_preview}:{};
        const key=manual?'intent_preview':'atmosphere_preview';
        if(mode==='none')return {[key]:{basis,...intent,status:'no_suggestion'}};
+       if(mode==='invalid_none')return {[key]:{basis,...intent,status:'no_suggestion',preview:{}}};
+       if(mode==='invalid_outer')return {[key]:{basis,...intent,status:'no_suggestion'},anchor:'binary_sensor.foreign'};
        const preview={type:'pilotsuite_single_action/scene_difference',anchor,entity:id,revision};
        if(mode==='foreign')preview.anchor='binary_sensor.foreign';
        if(mode==='changed')preview.revision='b'.repeat(64);
@@ -134,9 +137,9 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
   assert.deepEqual((await reads()).slice(start),['intent','difference']);
   assert.equal(await card.locator('[data-ps-scene-draft]').count(),0);
   assert.equal(await card.getByRole('button',{name:'Wer steuert dieses Ziel noch?',exact:true}).count(),0);
-  for(const mode of ['none','foreign','changed','token','duplicate','old']){
+  for(const mode of ['none','foreign','changed','token','duplicate','old','transport','invalid_none','invalid_outer']){
    await page.evaluate(mode=>openCase(mode),mode);await intent.waitFor();const before=(await reads()).length;
-   await intent.press('Enter');await scope.getByText(/Keine eindeutig zugeordnete Regen-Atmosphäre verfügbar/).waitFor();
+   await intent.press('Enter');await scope.getByText(mode==='none'?'Keine eindeutig zugeordnete Regen-Atmosphäre verfügbar. Prüfe, ob in dieser Zone genau eine passende Originalszene mit dem Label „PilotSuite Atmosphäre Regen“ zugeordnet ist. Bitte erneut prüfen. Es wird nichts gestartet.':'Absichtszuordnung derzeit nicht bestätigt. Bitte erneut prüfen. Es wird nichts gestartet.',{exact:true}).waitFor();
    assert.deepEqual((await reads()).slice(before),['intent']);
    assert.equal(await card.getByText(/Fixture light:/).count(),0);
   }
@@ -151,9 +154,9 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
   assert.deepEqual((await reads()).slice(workStart),['intent','difference']);
   assert.equal(await card.locator('[data-ps-scene-draft]').count(),0);
   assert.equal(await card.getByRole('button',{name:'Wer steuert dieses Ziel noch?',exact:true}).count(),0);
-  for(const mode of ['none','foreign','changed','token','duplicate','old','wrong_intent']){
+  for(const mode of ['none','foreign','changed','token','duplicate','old','wrong_intent','transport','invalid_none','invalid_outer']){
    await page.evaluate(mode=>openCase(mode),mode);await work.waitFor();const before=(await reads()).length;
-   await work.press('Enter');await scope.getByText(/Keine eindeutig zugeordnete Arbeits-Szene verfügbar/).waitFor();
+   await work.press('Enter');await scope.getByText(mode==='none'?'Keine eindeutig zugeordnete Arbeits-Szene verfügbar. Prüfe, ob in dieser Zone genau eine passende Originalszene mit dem Label „PilotSuite Absicht Arbeit“ zugeordnet ist. Bitte erneut prüfen. Es wird nichts gestartet.':'Absichtszuordnung derzeit nicht bestätigt. Bitte erneut prüfen. Es wird nichts gestartet.',{exact:true}).waitFor();
    assert.deepEqual((await reads()).slice(before),['intent']);
    assert.equal(await card.getByText(/Fixture light:/).count(),0);
   }

@@ -120,7 +120,7 @@ function start(exe,script,args,prefix){
   const change=async raw=>{const a=await audit('humidity-change',raw);await panel.evaluate((el,{id,raw})=>{if(el.ha.states[id]?.state===raw)return;return new Promise((ok,fail)=>{const start=performance.now(),timer=setInterval(()=>{if(el.ha.states[id]?.state===raw){clearInterval(timer);ok();}else if(performance.now()-start>10000){clearInterval(timer);fail(Error('actual stock State not observed'));}},25);});},{id,raw});await checkLiveState(a);return a;};
   const verifyOverview=async raw=>{
     await overviewValue.filter({hasText:(raw==='unknown'?/^Unbekannt \(HA\)$/:new RegExp('^'+text(raw)+'$'))}).waitFor({state:'attached'});
-    assert.equal(await overviewValue.textContent(),text(raw));assert.equal(await overviewItem.isVisible(),known(raw));
+    assert.equal(await overviewValue.textContent(),text(raw));assert.equal(await overviewItem.isVisible(),raw==='unknown'||known(raw));
   };
   const baseline=scoped().length;
   for(const raw of ['-1','0','101','100','999','unknown','57']){await change(raw);await verifyOverview(raw);assert.equal(scoped().length,baseline);await sameHost();}

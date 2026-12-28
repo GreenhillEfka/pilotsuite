@@ -4,12 +4,15 @@ No generic HA admin proxy, no model invocation, no provider choice. The only
 stock Core user-list response is reduced immediately to the exact ingress actor.
 """
 import asyncio
+from dataclasses import dataclass,field
+from hashlib import sha256
 import json
 import re
 from aiohttp import ClientError, ClientSession, ClientTimeout, DummyCookieJar, TraceConfig, web
 
 from .core.hermes_catalog_tls import fixed_local_catalogue_transport
 from .core.hermes_models_contract import DEFAULT_HERMES_BASE, catalog_options_status, probe_models
+from .core.hermes_manual_chat import MODEL, catalogue_contains, parse_json
 
 PEER = "172.30.32.2"
 INFO = f"http://{PEER}/info"
@@ -116,20 +119,52 @@ async def verify_admin(token, actor, *, native_panel=False):
         return False
 
 
-def configured_credentials(settings):
+def _configured_record(settings):
     try:
         with settings.options_path.open("rb") as source:
             raw=source.read(LIMIT+1)
         if len(raw)>LIMIT:return None
-        options=json.loads(raw)
+        options=parse_json(raw)
         if catalog_options_status(options)!="configured":return None
         key=options["styx_hermes_catalog_key"]
         # Never route a different service's key to Hermes.
         if key in (settings.supervisor_token,options.get("styx_assist_key"),options.get("styx_assist_hermes_key"),
                    options.get("styx_litellm_key")):return None
-        return key,options.get("styx_hermes_catalog_ca","")
+        return raw,options,(key,options.get("styx_hermes_catalog_ca",""))
     except (ValueError,TypeError,AttributeError,KeyError,OSError,RecursionError):
         return None
+
+
+def configured_credentials(settings):
+    record=_configured_record(settings)
+    return record[2] if record is not None else None
+
+
+@dataclass(frozen=True)
+class CatalogueSnapshot:
+    credentials:tuple=field(repr=False)
+    revision:str=field(repr=False)
+    selection_state:str
+    model:str|None=field(repr=False)
+
+
+def _catalogue_snapshot(settings):
+    """One read of the only App options; no provider IDs or secrets projected."""
+    record=_configured_record(settings)
+    if record is None:return None
+    raw,options,credentials=record
+    alias=options.get('styx_hermes_manual_profile','')
+    state='unselected' if alias=='' else 'invalid'
+    model=None
+    # The existing configured alias is checked internally against the one
+    # deliberate catalogue response. Never publish an alias or infer a default.
+    passwords=(credentials[0],settings.supervisor_token,options.get('styx_assist_key'),
+               options.get('styx_assist_hermes_key'),options.get('styx_litellm_key'))
+    if (type(alias) is str and MODEL.fullmatch(alias) and '://' not in alias and
+            not re.fullmatch(r'eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+',alias) and
+            not any(type(secret) is str and secret and secret in alias for secret in passwords)):
+        state='configured';model=alias
+    return CatalogueSnapshot(credentials,sha256(raw).hexdigest(),state,model)
 
 
 def register_hermes_catalogue(app,settings):
@@ -147,21 +182,38 @@ def register_hermes_catalogue(app,settings):
         async with gate:
             if not await verify_admin(settings.supervisor_token,actor):
                 return web.json_response({"status":"authority_unavailable"},status=403,headers=NO_STORE)
-            credentials=configured_credentials(settings)
-            if credentials is None:
+            snapshot=_catalogue_snapshot(settings)
+            if snapshot is None:
                 return web.json_response({"status":"not_configured"},headers=NO_STORE)
-            if request.transport is None or request.transport.is_closing():
+            ingress_transport=request.transport
+            if ingress_transport is None or ingress_transport.is_closing():
                 return web.json_response({"status":"unavailable"},headers=NO_STORE)
-            key,operator_ca=credentials
+            key,operator_ca=snapshot.credentials
             try:
                 transport=fixed_local_catalogue_transport(operator_ca)
             except ValueError:
                 return web.json_response({"status":"invalid_ca"},headers=NO_STORE)
+            matched=None
+            async def read_once(model_request):
+                nonlocal matched
+                status,payload=await transport.read(model_request)
+                if status==200 and snapshot.model is not None:
+                    matched=catalogue_contains(payload,snapshot.model,key)
+                return status,payload
             result=await probe_models(configured_origin=DEFAULT_HERMES_BASE,requested_origin=DEFAULT_HERMES_BASE,
-                                     key=key,read_models=transport.read)
-            if (not await verify_admin(settings.supervisor_token,actor) or configured_credentials(settings)!=credentials
-                    or ingress_actor(request,settings)!=actor):
+                                     key=key,read_models=read_once)
+            # Bind a positive return to the same exact configuration bytes,
+            # not merely the password and CA. A changed model or other option
+            # while the catalogue is held cannot receive a stale confirmation.
+            if (not await verify_admin(settings.supervisor_token,actor) or _catalogue_snapshot(settings)!=snapshot
+                    or ingress_actor(request,settings)!=actor or request.transport is not ingress_transport
+                    or ingress_transport.is_closing()):
                 return web.json_response({"status":"authority_unavailable"},status=403,headers=NO_STORE)
+            if result.get('status')=='connected':
+                if snapshot.selection_state=='invalid':result={**result,'configured_model':'invalid'}
+                elif snapshot.selection_state=='configured':
+                    if type(matched) is not bool:return web.json_response({'status':'unavailable'},headers=NO_STORE)
+                    result={**result,'configured_model':'matched' if matched else 'missing'}
             return web.json_response(result,headers=NO_STORE)
 
     app.router.add_post("/api/v1/chat/hermes-models",probe)

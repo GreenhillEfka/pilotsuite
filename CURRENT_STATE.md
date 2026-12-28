@@ -1,6 +1,12 @@
 # Current state — public baseline and a separate candidate
 
-**2026-12-26.** The current public source baseline is **Alpha 143**:
+The verified public baseline is [Alpha 144](https://github.com/GreenhillEfka/pilotsuite/commit/3a072b114738e74d46cd29054014f649753a8b06).
+The separately published [native integration 0.1.16](https://github.com/GreenhillEfka/pilotsuite/releases/tag/0.1.16)
+and its tag point to that commit.
+The `published_source` entry in the [receipt at that commit](https://github.com/GreenhillEfka/pilotsuite/blob/3a072b114738e74d46cd29054014f649753a8b06/docs/RELEASE_STATE.json)
+records the previous release, Alpha 143.
+
+**Historical evidence for Alpha 143 (2026-12-26).** The
 [merged PR #206](https://github.com/GreenhillEfka/pilotsuite/pull/206),
 [published main commit](https://github.com/GreenhillEfka/pilotsuite/commit/22b3ae8b1fcd6093b3708f36371c073f1d2d5af8),
 [successful candidate run 51778530948](https://github.com/GreenhillEfka/pilotsuite/actions/runs/51778530948)
@@ -22,16 +28,18 @@ receipt does not establish an accepted one-panel journey on any target Home
 Assistant. Target acceptance and current installation observations remain
 separate in authorized private operational records.
 
-Alpha 143 / native 0.1.15 uses control protocol 3 and the reviewed owning stock
+Alpha 143 / native 0.1.15 used control protocol 3 and the reviewed owning stock
 HA App host with bounded native zone reads or the existing App inventory read.
 Original entity dialogs remain HA-owned; their ordinary native permissions
 still apply. No host token or generic command authority is granted to the App.
-Further development after this published commit is a separate unpublished
-candidate with no new version or release request implied. The full native
-feature set, actual Supervisor coupling, one accepted target surface and
-physical-phone acceptance remain open. Dormant discovery and management gates
-remain disabled. Any new publication requires a new exact candidate and all
-six official checks. The remaining detailed evidence below includes historical
+Alpha 145 is an explicitly requested App-only **test candidate** for the
+existing Home Assistant App Store, not a fully accepted product release.
+Publication, installation and the complete direct-App acceptance remain
+separate. The retained native source and compatibility tests are not a
+request for a new native release asset or installation; the legacy source
+retirement itself remains open. Dormant discovery and management gates
+remain disabled. Even a test publication requires the exact candidate and
+all six official checks. The remaining detailed evidence below includes historical
 local candidate observations and must not be mistaken for current deployment status.
 
 ## Release cadence
@@ -48,7 +56,8 @@ its scope and artifact remain valid. A failed gate does not imply publication.
 ## Working order
 
 1. Close the [P0 user journey](docs/NEXT_COMBINED_RELEASE_ACCEPTANCE.md):
-   one native entry/session; Browser first, 320/393 px and real phone separately;
+   one direct PilotSuite App on Home Assistant, without the additional native
+   integration; Browser first, 320/393 px and real phone separately;
    same-surface navigation; original HA entities and labels; no routine popups.
 2. Keep the five old strands together. Close feature gaps and verify controlled
    native writes only in specifically authorized test cases; view activation

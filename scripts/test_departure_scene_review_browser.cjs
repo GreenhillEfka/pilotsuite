@@ -96,13 +96,19 @@ try{
   assert.equal(await compare.isDisabled(),true);
   assert.equal(await group('Szenenlicht').getByLabel(/Bewusst ausgenommen/).isDisabled(),true);
   assert.equal(await group('Gruppenkandidat').count(),0);assert.equal(await group('Nicht hier').count(),0);
+  const reset=review.getByRole('button',{name:'Auswahl zurücksetzen und neu prüfen',exact:true});
+  const exempt=group('Dauerbetrieb').getByLabel('Bewusst ausgenommen',{exact:true});
+  await exempt.check();assert.equal(await reset.isVisible(),true);
+  await exempt.uncheck();assert.equal(await open.isVisible(),true);assert.equal(await compare.isDisabled(),true);
   await choose();assert.equal(await compare.isEnabled(),true);
+  assert.equal(await reset.isVisible(),true);
   // Mutual exclusion must be explicit, not a pre-selected exemption.
   await group('Ladegerät').getByLabel('Bewusst ausgenommen',{exact:true}).check();
   assert.equal(await group('Ladegerät').getByLabel('Prüfen',{exact:true}).isChecked(),false);
   await group('Ladegerät').getByLabel('Prüfen',{exact:true}).check();
   await submit();
   await review.getByText('Außerhalb der Szene · noch an · HA-Zustand: Ein',{exact:true}).waitFor();
+  assert.equal(await open.isVisible(),true);
   assert.equal(await review.getByText('Bewusst ausgenommen · HA-Zustand: Ein',{exact:true}).count(),1);
   assert.equal(await review.getByText('Außerhalb der Szene · Zustand unbekannt · HA-Zustand: Nicht bestätigt',{exact:true}).count(),1);
   assert.equal(await review.getByText('Gespeichertes Ziel',{exact:true}).count(),0);
@@ -238,10 +244,18 @@ try{
     assert.equal(await load.isDisabled(),true);
     await review.getByLabel('Ladegerät',{exact:true}).check();
     await review.getByLabel('Zusatz 29',{exact:true}).check();
+    const resetList=review.getByRole('button',{name:'Auswahl zurücksetzen',exact:true});
+    assert.equal(await resetList.isVisible(),true);
     await load.click();await page.waitForFunction(n=>reads.length===n+1,n);
     assert.deepEqual(await page.evaluate(n=>reads[n].args.departure_choices.candidates,n),['switch.charger','light.extra_29']);
     await page.evaluate(n=>{const v=choiceResponse();v.departure_choices.choices=[{entity:'switch.charger',proof:'a'.repeat(64)},{entity:'light.extra_29',proof:'b'.repeat(64)}];reads[n].resolve(v);},n);
     await compare.waitFor();assert.equal(await review.locator('input:checked').count(),0);
+    assert.equal(await resetList.isVisible(),true);
+    const exception=group('Ladegerät').getByLabel('Bewusst ausgenommen',{exact:true});
+    await exception.check();await exception.uncheck();
+    assert.equal(await compare.isDisabled(),true);assert.equal(await resetList.isVisible(),true);
+    await resetList.click();assert.equal(await open.isVisible(),true);assert.equal(await load.isDisabled(),true);
+    assert.equal(await page.evaluate(()=>reads.length),n+1);
   }
   console.log((app?'App actual-shaped (no registry)':'Native')+' '+width+': two deliberate scoped coverage reads, unchecked roles, exact selected/exempt result, no out-of-scope disclosure/action/window/retry, stale state/actor/registry and absent authority withdraw');
   await page.close();

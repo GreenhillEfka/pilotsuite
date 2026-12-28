@@ -27,21 +27,45 @@ async def run(expected_core):
         await asyncio.wait_for(recorder.async_recorder_ready.wait(),10)
         anchor='binary_sensor.fixture_presence';foreign='binary_sensor.foreign_presence'
         try:
-            for value in ('on','off','on','off','unknown','on','off'):
-                for entity in (anchor,foreign):hass.states.async_set(entity,value,{'device_class':'presence'})
+            # The actual StateMachine preserves last_changed for attributes-only
+            # updates; force_update creates a new last_changed even on the same
+            # text. Test that Recorder returns both facts, not an inferred switch.
+            # Stock Recorder excludes the restored attribute. Restored-present
+            # rows are covered by the separate synthetic Recorder-return fixtures,
+            # not by a claim that the actual database preserves this marker.
+            samples=(('on','initial',False),('off','before-attributes',False),
+                ('off','attributes-only',False),('on','closed',False),
+                ('off','before-force',False),('off','forced-same',True),
+                ('on','after-force',False),('off','before-unknown',False),
+                ('unknown','unknown',False),('on','after-unknown',False),
+                ('off','open-tail',False))
+            for value,tag,force in samples:
+                for entity in (anchor,foreign):
+                    hass.states.async_set(entity,value,{'device_class':'presence','fixture_afterrun_sample':tag},
+                        force_update=force)
                 await hass.async_block_till_done();await asyncio.sleep(.025)
             await recorder.async_block_till_done()
             rows,start,end=await read_significant_zone_window(hass,{anchor},hours=2)
             assert set(rows)=={anchor},set(rows)
+            recorded=rows[anchor]
+            assert [(r.state,r.attributes.get('fixture_afterrun_sample')) for r in recorded]==[(v,t) for v,t,_ in samples]
+            by_tag={r.attributes['fixture_afterrun_sample']:r for r in recorded}
+            before,attrs=by_tag['before-attributes'],by_tag['attributes-only']
+            assert before.state==attrs.state=='off' and before.last_changed==attrs.last_changed<attrs.last_updated
+            assert before.last_updated<attrs.last_updated
+            before,forced=by_tag['before-force'],by_tag['forced-same']
+            assert before.state==forced.state=='off' and before.last_changed<forced.last_changed==forced.last_updated
+            assert before.last_updated<forced.last_updated
             report=recorded_return_gaps(anchor,rows,start,end,baseline=10,grid=(5,30,1),candidate=11)
-            # One closed on→off→on interval; unknown interrupts the second,
-            # and the last off is open. No synthesized historical seed.
-            assert report is not None and report['observed']==1 and report['gaps']>=1,report
+            # Exactly one closed continuous interval. Same-state changed
+            # last_changed and unknown rows interrupt comparisons; the final
+            # off is open. No synthesized historical seed.
+            assert report is not None and report['observed']==1 and report['gaps']==2,report
             assert all(row['covered']==1 for row in report['variants']) and report['selected']['covered']==1
             assert not report['initial_sample'] and report['source']=='ha_recorder'
             assert 'score' not in report and 'timer' not in report
         finally:await hass.async_stop()
-    print(f'PASS genuine Core {expected_core} one-anchor Recorder observed closed gap and unknown exclusion; no timer, recommendation or commands')
+    print(f'PASS genuine Core {expected_core} one-anchor Recorder observed closed gap, attributes-only repeat, changed-last_changed/unknown/open exclusions; no timer, recommendation or commands')
 
 
 if __name__=='__main__':

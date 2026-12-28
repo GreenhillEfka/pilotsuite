@@ -1,9 +1,8 @@
 {
-  "schema": "pilotsuite-release-intent/1",
-  "mode": "daily",
-  "app_version": "0.1.0-alpha.144",
-  "native_version": "0.1.16",
-  "control_protocol": 3,
-  "previous_app_source": "22b3ae8b1fcd6093b3708f36371c073f1d2d5af8",
-  "previous_native_source": "22b3ae8b1fcd6093b3708f36371c073f1d2d5af8"
+  "schema": "pilotsuite-release-intent/2",
+  "target": "app-only",
+  "mode": "manual",
+  "version": "0.1.0-alpha.145",
+  "previous_app_source": "3a072b114738e74d46cd29054014f649753a8b06",
+  "app_tree": "45e17324435bc697cc81e6d904a75adf76970b8e"
 }

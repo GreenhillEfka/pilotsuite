@@ -19,7 +19,8 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
    const rows=[{entity:'sensor.temp',name:'Temperatur Referenz',unit:'°C',state:'21.5',kind:'temperature',value:21.5},
     {entity:'sensor.humidity',name:'Feuchte Sensor',unit:'%',state:'48',kind:'humidity',value:48},
     {entity:'binary_sensor.window',name:'Fenster',unit:'',state:'unknown'}];
-   const registry=Object.fromEntries([[anchor,{entity_id:anchor,id:owner,labels:['habitus_zone','zone']}],...rows.map((row,i)=>[row.entity,{entity_id:row.entity,id:String(i+1).repeat(32),labels:['zone']}])]);
+   const registry=Object.fromEntries([[anchor,{entity_id:anchor,id:owner,area_id:'office_area',labels:['habitus_zone','zone']}],...rows.map((row,i)=>[row.entity,{entity_id:row.entity,id:String(i+1).repeat(32),labels:['zone']}])]);
+   const areas={office_area:{area_id:'office_area',labels:['zone']}};
    const stamp=(n)=>'2026-12-24T05:10:0'+n+'.123456+00:00',stateStamp=(n)=>app?stamp(n):'2026-12-24T05:10:0'+n+'.123Z';
    const states=Object.fromEntries(rows.map(row=>[row.entity,{entity_id:row.entity,state:row.state,attributes:{unit_of_measurement:row.unit,device_class:row.kind},last_changed:stateStamp(1),last_updated:stateStamp(2),...(app?{last_reported:stateStamp(3)}:{})}]));
    states[anchor]={entity_id:anchor,state:'unknown',attributes:{}};states[bath]={entity_id:bath,state:'unknown',attributes:{}};
@@ -31,7 +32,7 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
    const watch=invalidate=>{const ticket={invalidate,live:true};reportWatchers.add(ticket);return {ready:reportWatchMode==='held'?new Promise(r=>reportWatchHeld.push(r)):Promise.resolve(reportWatchMode==='ready'),current:()=>ticket.live&&reportWatchers.has(ticket),stop:()=>{ticket.live=false;reportWatchers.delete(ticket);}};};
    window.invalidateReports=()=>{for(const t of [...reportWatchers])t.invalidate();};
    window.updateReportHass=(changes)=>{if(app){Object.assign(el.ha,changes);el.hass=el.ha;}else el.hass={...el.ha,...changes};};
-   el.hass={connection,user:{id:'fixture',is_admin:app},...(app?{watchNativeBrainScope:watch}:{entities:registry}),states,panels:{'pilotsuite-zone':{title:'PilotSuite',url_path:'pilotsuite-zone'}},...(app?{panelContract:{legacy:false,mode:'native'}}:{}),
+   el.hass={connection,user:{id:'fixture',is_admin:app},...(app?{watchNativeBrainScope:watch}:{entities:registry,areas}),states,panels:{'pilotsuite-zone':{title:'PilotSuite',url_path:'pilotsuite-zone'}},...(app?{panelContract:{legacy:false,mode:'native'}}:{}),
     callWS:async req=>{
      fixtureCalls.push({type:req.type,anchor:req.anchor,keys:Object.keys(req)});
      if(req.type.endsWith('/workspace')){

@@ -72,4 +72,69 @@ for(const [surface,file] of [['Native','../../custom_components/pilotsuite_singl
   const unknown={...row,state_status:'unknown',time_status:'unknown',last_changed:null,last_updated:null,last_reported:null};
   assert(value({...data.sensor_report_times,items:[unknown]},registry,{sensors:{...data.sensors,items:[{entity,unit:'°C',state:'unknown'}]}}));
  });
+ async function withdrawMetric(change){
+  Object.assign(context,{setTimeout,clearTimeout});
+  const proto=vm.runInNewContext('PilotSuiteAction.prototype',context),calls=[],actor={id:'actor',is_admin:true};
+  const doc={hidden:false,visibilityState:'visible',hasFocus:()=>true,createElement:element,addEventListener(){},removeEventListener(){}};
+  function element(localName){return {localName,dataset:{},children:[],isConnected:true,offsetWidth:120,offsetHeight:44,ownerDocument:doc,
+   append(...items){this.children=this.children.filter(x=>!items.includes(x));this.children.push(...items);for(const x of items)x.parentElement=this;},
+   setAttribute(k,v){this[k]=v;},contains(x){return this.children.includes(x);},
+   remove(){this.isConnected=false;if(this.contains(root.activeElement))root.activeElement=null;},
+   closest(s){return this.hidden||this.blocked&&s.includes('aria-disabled')?this:null;},matches(){return !!this.disabled;},checkVisibility(){return !this.obscured;},
+   getRootNode:()=>root,focus(){calls.push(this);root.activeElement=this;}};}
+  const root=element('shadow-root');
+  let live=true;const panel={anchor,seq:1,ownerDocument:doc,shadowRoot:root,isConnected:true,closest(){return this.hidden?this:null;},
+   dataset:surface==='App'?{pilotAppShell:'true'}:{},workspaceSensorSample:proto.workspaceSensorSample,
+   ha:{user:actor,connection:{connected:true},states:{},panelContract:{mode:'native'},
+    watchNativeBrainScope:()=>({current:()=>live,ready:true,stop(){}})}};
+  context.document=doc;proto.mountWorkspaceLocationNav.call(panel,anchor,data,null);
+  const nav=root.children[0],holder=nav.children[0],back=holder.children[0];
+  assert.equal(holder.children.length,1);assert.equal(back.textContent,'Alle Zonen');
+  const selector='.'+nav.className+' > .'+holder.className+' > '+back.localName+':only-child';
+  root.back=back;root.querySelector=s=>s===selector?root.back:s==='dialog[open]'?root.modal:null;
+  const readings=[{entity,kind:'temperature',unit:'°C',value:21.5},{entity:'sensor.rh',kind:'humidity',unit:'%',value:48}];
+  const input=structuredClone(data),entries=structuredClone(registry),second=readings[1].entity,otherId='c'.repeat(32);
+  input.sensors.items.push({entity:second,state:'48',unit:'%'});
+  input.label_membership.items.push({...input.label_membership.items[0],entity:second});
+  input.sensor_report_times.items.push({...row,entity:second,registry_id:otherId});
+  entries[second]={entity_id:second,id:otherId,labels:['z']};
+  for(const r of readings)panel.ha.states[r.entity]={...row,entity_id:r.entity,state:String(r.value),attributes:{unit_of_measurement:r.unit}};
+  const auth=proto.workspaceHistoryAuthority.call(panel,1),request={current:auth.current,entities:entries};
+  if(surface==='App'){
+   request.entities=null;request.appReport=proto.captureAppWorkspaceStateScope.call(panel,anchor,1,request,'report');
+   assert.equal(await request.appReport.ready,true);
+  }
+  const scope=proto.mountWorkspaceReportTimes.call(panel,anchor,input,1,request,()=>{});
+  const grid=element('dl');grid.before=note=>{grid.note=note;note.nextElementSibling=grid;};
+  const cards=readings.map(r=>{
+   const c=element('div');c.dataset.psMetricKind=r.kind;scope.append(c,r,{reference:true});
+   const report=c.children[0];assert(report);c.querySelectorAll=s=>s==='*'?c.children:report.isConnected?[report]:[];
+   c.querySelector=s=>s==='[data-ps-sensor-reading]'?{dataset:{psSensorReading:r.entity}}:s==='dt'?null:c.querySelectorAll(s)[0];return c;
+  });
+  grid.append(...cards);proto.mountWorkspaceMetricOrder.call(panel,grid,readings,scope);
+  const pin=cards[1].children[1].children[0],reset=grid.note.children[0];pin.onclick();assert.equal(grid.children[0],cards[1]);
+  root.activeElement=reset;change?.({panel,doc,root,back,grid,actor,reset,loseZone(){live=false;entries[anchor].labels=[];}});
+  const sample=panel.ha.states[second];sample.state='unknown';panel.syncSensorReportTimes();
+  assert.equal(grid.note.isConnected,false);const expected=grid.isConnected?cards:[cards[1],cards[0]];
+  assert.deepEqual(grid.children,expected);
+  sample.state='48';panel.syncSensorReportTimes?.();pin.onclick();assert.deepEqual(grid.children,expected);
+  return {calls,back,root};
+ }
+ test(surface+' metric reset hands focus to the current zone return control on passive withdrawal once',async()=>{
+  const {calls,back,root}=await withdrawMetric();assert.equal(calls.length,1);assert.equal(calls[0],back);assert.equal(root.activeElement,back);
+ });
+ test(surface+' metric withdrawal never borrows another focus, scope or unavailable return control',async()=>{
+  for(const change of [f=>f.root.activeElement={},f=>f.panel.anchor='binary_sensor.other',f=>f.actor.id='other',
+   f=>f.actor.is_admin=false,f=>f.panel.ha.connection.connected=false,f=>f.panel.seq++,f=>f.panel.room='part',
+   f=>f.doc.hidden=true,f=>f.doc.hasFocus=()=>false,f=>f.panel.ownerDocument={},f=>f.loseZone(),
+   f=>f.doc.visibilityState='hidden',f=>f.panel.nativeView='brain',f=>f.panel.offline=true,
+   f=>f.panel.ha.connection={connected:true},f=>f.panel.historyScopeGeneration=1,f=>f.reset.isConnected=false,
+   f=>f.panel.hidden=true,f=>f.reset.parentElement={},f=>f.back.blocked=true,f=>f.root.modal={},f=>f.grid.isConnected=false,
+   f=>f.back.isConnected=false,f=>f.back.disabled=true,f=>f.back.hidden=true,f=>f.reset.obscured=true,f=>f.back.offsetWidth=0,
+   f=>f.panel.nativeWorkspaceRetired=true,f=>f.panel.ha.panelContract.legacy=true,f=>f.panel.ha.panelContract.borrowedOriginalOnly=true,
+   f=>f.grid.note.nextElementSibling=null,f=>f.back.checkVisibility=undefined,
+   f=>f.back.obscured=true,f=>f.root.back={...f.back},f=>f.root.back=null]){
+   assert.equal((await withdrawMetric(change)).calls.length,0,String(change));
+  }
+ });
 }

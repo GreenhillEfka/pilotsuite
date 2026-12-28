@@ -9,7 +9,12 @@ _DIRECT = re.compile(r'\b(?:schalt\w*|dimm\w*|mach\w*|stell\w*|steuer\w*|kannst|
 
 def zone_turn(text):
     normalized=unicodedata.normalize('NFKC',text).casefold()
-    if not ((_SUBJECT.search(normalized) and (_LOCATION.search(normalized) or _DIRECT.search(normalized)))
+    phrase=' '.join(normalized.split())
+    if re.fullmatch(r'präsenzsignal (?:erklären|definition|bedeutung|interpretieren|verstehen)\??',phrase):
+        return None
+    if not (re.fullmatch(r'ist (?:die präsenz|das präsenzsignal)(?: (?:in|im) .+)? aktiv\??',phrase)
+            or re.fullmatch(r'präsenzsignal (?:(?:in|im) )?(?:[\w.-]+|„[^“]+“)\??',phrase)
+            or (_SUBJECT.search(normalized) and (_LOCATION.search(normalized) or _DIRECT.search(normalized)))
             or (re.search(r'\b(?:schalt\w*|dimm\w*|mach\w*|stell\w*)\b',normalized)
                 and re.search(r'\b(?:licht|lampe|leuchte|heizung|steckdose|rollladen)\w*\b',normalized))
             or re.search(r'\b(?:anwesend|abwesend|anwesenheit|präsenz|habituszone[n]?)\b',normalized)):

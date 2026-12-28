@@ -42,23 +42,31 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
    };
    function assertZone(v){if(v!==anchor)throw Error('wrong zone');}
    el.hass={connection,user:{id:'fixture',is_admin:false},config:{time_zone:'UTC'},states,entities:{},...(app?{panelContract:{legacy:false,mode:'native'}}:{}),callWS};
-   window.humidity=(raw,stamp=null)=>{const sample={entity_id:id,state:String(raw),last_updated:stamp??new Date().toISOString(),attributes:{device_class:'humidity',unit_of_measurement:'%'}};el.hass={...el.ha,states:{...el.ha.states,[id]:sample}};};
+   window.humidity=(raw,stamp=null,restored=false)=>{const sample={entity_id:id,state:String(raw),last_updated:stamp??new Date().toISOString(),attributes:{device_class:'humidity',unit_of_measurement:'%',...(restored?{restored:true}:{})}};el.hass={...el.ha,states:{...el.ha.states,[id]:sample}};};
    el.openView('zones');
   },{app:bundled,metricGrid});
   if(metricGrid){
     const grid=host.locator('.ps-zone-climate-summary');await grid.waitFor();const before=await page.evaluate(()=>ops.length);
     const snapshot=()=>grid.evaluate(g=>({width:g.getBoundingClientRect().width,items:[...g.children].filter(n=>!n.hidden).map(n=>{const b=n.getBoundingClientRect(),s=getComputedStyle(n),v=n.querySelector('[data-ps-sensor-reading]');return {id:v.dataset.psSensorReading,x:b.x,y:b.y,w:b.width,right:b.right,border:parseFloat(s.borderInlineStartWidth),value:v.textContent};})}));
     const verify=(r,ids,values)=>{assert.deepEqual(r.items.map(n=>n.id),ids);assert.deepEqual(r.items.map(n=>n.value),values);assert(r.items.every(n=>n.w>0&&n.x>=0&&n.right<=width+.5));for(let i=0;i<r.items.length;i++){assert.equal(r.items[i].border,i%2?1:0);if(i%2){assert(Math.abs(r.items[i].y-r.items[i-1].y)<1);assert(r.items[i].x>r.items[i-1].x);}else if(i>0){assert(r.items[i].y>r.items[i-2].y);assert(Math.abs(r.items[i].x-r.items[i-2].x)<1);}}if(r.items.length===1)assert(Math.abs(r.items[0].w-r.width)<1);};
-    const t='sensor.fixture_temp',h='sensor.fixture_humidity',l='sensor.fixture_lux',c='sensor.fixture_coverage';verify(await snapshot(),[t,h,l,c],['21,5 °C','57 %','150 lx','55 %']);
-    await page.evaluate(()=>humidity('999'));verify(await snapshot(),[t,l,c],['21,5 °C','150 lx','55 %']);assert.equal(await page.evaluate(()=>ops.length),before);
-    await page.evaluate(()=>overviewMetricSources(1));await host.locator('[data-ps-sensor-reading="sensor.fixture_coverage"]').waitFor({state:'detached'});verify(await snapshot(),[t,l],['21,5 °C','150 lx']);assert.equal(await page.evaluate(()=>ops.length),before+1);
+    const t='sensor.fixture_temp',h='sensor.fixture_humidity',l='sensor.fixture_lux',c='sensor.fixture_coverage';verify(await snapshot(),[l,t,h,c],['150 lx','21,5 °C','57 %','55 %']);
+    for(const [raw,text] of [['unknown','Unbekannt (HA)'],['unavailable','Nicht verfügbar']]){
+     await page.evaluate(raw=>humidity(raw),raw);verify(await snapshot(),[l,t,h,c],['150 lx','21,5 °C',text,'55 %']);
+     assert.equal(await page.evaluate(()=>ops.length),before);
+     await page.evaluate(raw=>humidity(raw,null,true),raw);verify(await snapshot(),[l,t,c],['150 lx','21,5 °C','55 %']);
+     const hidden=grid.locator('[data-ps-sensor-reading="'+h+'"]');
+     assert.equal(await hidden.textContent(),'Nicht bestätigt');assert.equal(await hidden.locator('..').isVisible(),false);
+     assert.equal(await page.evaluate(()=>ops.length),before);
+    }
+    await page.evaluate(()=>humidity('999'));verify(await snapshot(),[l,t,c],['150 lx','21,5 °C','55 %']);assert.equal(await page.evaluate(()=>ops.length),before);
+    await page.evaluate(()=>overviewMetricSources(1));await host.locator('[data-ps-sensor-reading="sensor.fixture_coverage"]').waitFor({state:'detached'});verify(await snapshot(),[l,t],['150 lx','21,5 °C']);assert.equal(await page.evaluate(()=>ops.length),before+1);
     await page.evaluate(()=>overviewMetricSources(0));await host.locator('[data-ps-sensor-reading="sensor.fixture_lux"]').waitFor({state:'detached'});verify(await snapshot(),[t],['21,5 °C']);assert.equal(await page.evaluate(()=>ops.length),before+2);assert(await page.evaluate(()=>ops.every(r=>r.type==='pilotsuite_single_action/workspace')));
     console.log('PASS overview metric visible grid',bundled?'App packed':'Native',width,'4/3/2 nonadjacent/1, right-column divider only, no live read');await page.close();continue;
   }
   const zone=host.getByRole('button',{name:/^Laborbüro(?:\s|$)/}).first(),overviewValue=host.locator('.ps-zone-climate-item [data-ps-sensor-reading="sensor.fixture_humidity"]'),overviewItem=overviewValue.locator('..');
   await overviewValue.filter({hasText:/^57 %$/}).waitFor();await zone.waitFor();const overviewReads=await page.evaluate(()=>ops.length);
-  for(const [raw,text,known] of [['-1','Nicht bestätigt',false],['0','0 %',true],['101','Nicht bestätigt',false],['100','100 %',true],['999','Nicht bestätigt',false],['unknown','Unbekannt (HA)',false],['57','57 %',true]]){
-   await page.evaluate(raw=>humidity(raw),raw);assert.equal(await overviewValue.textContent(),text,'overview '+raw);assert.equal(await overviewItem.isVisible(),known,'overview visibility '+raw);assert.equal(await page.evaluate(()=>ops.length),overviewReads);
+  for(const [raw,text,visible,restored=false] of [['-1','Nicht bestätigt',false],['0','0 %',true],['101','Nicht bestätigt',false],['100','100 %',true],['999','Nicht bestätigt',false],['unknown','Unbekannt (HA)',true],['unknown','Nicht bestätigt',false,true],['unavailable','Nicht verfügbar',true],['unavailable','Nicht bestätigt',false,true],['57','57 %',true]]){
+   await page.evaluate(({raw,restored})=>humidity(raw,null,restored),{raw,restored});assert.equal(await overviewValue.textContent(),text,'overview '+raw);assert.equal(await overviewItem.isVisible(),visible,'overview visibility '+raw);assert.equal(await page.evaluate(()=>ops.length),overviewReads);
   }
   await zone.click();await host.getByRole('heading',{name:'Laborbüro',exact:true}).waitFor();
   const card=host.locator('.metric-grid [data-ps-metric-kind="humidity"]'),metric=card.locator('[data-ps-sensor-reading="sensor.fixture_humidity"]');await metric.waitFor();assert.equal(await metric.textContent(),'57 %');

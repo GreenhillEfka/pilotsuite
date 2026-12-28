@@ -279,13 +279,39 @@ async function main() {
         await activate(sensorFromDevice);
         await page.waitForURL(sensorURL);
         await heading('Laborhelligkeit').waitFor();
-        await link('Zum Gerät').press('Enter');
+        const office = zones.find(zone => zone.name === 'Laborbüro');
+        const laboratory = office?.devices.find(device => device.name === 'Laborgerät');
+        assert(office && laboratory?.confirmed_device);
+        const deviceHash = `#habitus/${office.key}/${laboratory.key}`;
+        const deviceURL = new URL(deviceHash,page.url()).href;
+        const toDevice = link('Zum Gerät');
+        assert.equal(await toDevice.getAttribute('href'),deviceHash);
+        await toDevice.press('Enter');
+        await page.waitForURL(deviceURL);
+        // The entity view already includes the same device heading and links.
+        // Wait for this exact device-only render, not the old heading: the
+        // hashchange handler replaces the detail tree before focusing it.
+        await page.waitForFunction(({url,name})=>{
+          const sections=[...document.querySelectorAll('#brain-detail > section')],device=sections[0],
+            heading=device?.querySelector(':scope > h3');
+          return location.href===url&&sections.length===1&&device?.getAttribute('aria-label')==='Gerätedetail'&&
+            heading?.isConnected===true&&heading.textContent===name&&document.activeElement===heading;
+        },{url:deviceURL,name:'Laborgerät'});
         await deviceDetail.getByRole('heading',{name:'Laborgerät',exact:true}).waitFor();
         for (const [entity, state] of [['Laborbüro','Aus'],['Laborfeuchte','Nicht verfügbar'],['Direkt markierte Leuchte','Unbekannt'],['Laborhelligkeit','0 lx']]) {
           if (entity === 'Laborbüro') {
-            const member = page.locator('#brain-detail').getByRole('link',{name:entity,exact:true});
+            const anchor=laboratory.entities.find(row=>row.entity_id===office.anchor);
+            assert(anchor && anchor.name===entity && anchor.reading?.state==='off');
+            const member = deviceDetail.getByRole('link',{name:entity,exact:true});
+            const memberHash = `${deviceHash}/${anchor.key}`;
+            assert.equal(await member.count(),1);
+            assert.equal(await member.getAttribute('href'),memberHash);
             await member.press('Enter');
-            await text(state).waitFor();
+            await page.waitForURL(new URL(memberHash,page.url()).href);
+            const card=page.locator('#brain-detail > section').filter({has:text(anchor.entity_id)});
+            await card.getByText(state,{exact:true}).waitFor();
+            assert.equal(await card.count(),1);
+            assert.equal(await card.getByRole('heading',{name:entity,exact:true}).evaluate(el=>el===document.activeElement),true);
             continue;
           }
           await link(entity).press('Enter');

@@ -110,7 +110,7 @@ function start(exe,script,args,prefix){
    const ha=w.metricProof.panel.ha;w.metricProof.connection=ha.connection;
    return {kinds:cards.map(c=>c.dataset.psMetricKind),rows:cards.map(c=>c.querySelector('[data-ps-sensor-reading]')?.dataset.psSensorReading),registry:!!ha.entities,actor:ha.user.id};
   });
-  assert.deepEqual(initialNodes.kinds,['humidity','illuminance']);assert.deepEqual(initialNodes.rows,[scope.humidity,scope.lux]);assert.equal(initialNodes.actor,actor);assert.equal(initialNodes.registry,false);await sameSocket();
+  assert.deepEqual(initialNodes.kinds,['illuminance','humidity']);assert.deepEqual(initialNodes.rows,[scope.lux,scope.humidity]);assert.equal(initialNodes.actor,actor);assert.equal(initialNodes.registry,false);await sameSocket();
   // Wait actual existing viewport chart load/terminal fallback before measuring
   // pinning. Never inject Recorder data or assume a chart SVG exists.
   await grid.scrollIntoViewIfNeeded();const deadline=Date.now()+15000;
@@ -120,7 +120,7 @@ function start(exe,script,args,prefix){
   assert.equal(chartShape.plots,2);
   const baseline=allWS.length,ordinary=selected.length;assert.equal(ordinary,1);
   const order=()=>grid.evaluate(g=>[...g.children].map(c=>c.dataset.psMetricKind));
-  await pin('illuminance').focus();await page.keyboard.press('Space');assert.deepEqual(await order(),['illuminance','humidity']);
+  await pin('illuminance').focus();await page.keyboard.press('Space');assert.deepEqual(await order(),['illuminance','humidity']);assert.equal(await pin('illuminance').getAttribute('aria-pressed'),'true');
   assert(await pin('illuminance').evaluate(b=>b===b.getRootNode().activeElement));
   await pin('humidity').focus();await page.keyboard.press('Space');await grid.getByRole('button',{name:'Luftfeuchte nach oben'}).focus();await page.keyboard.press('Space');assert.deepEqual(await order(),['humidity','illuminance']);
   assert(await grid.getByRole('button',{name:'Luftfeuchte nach oben'}).evaluate(b=>b===b.getRootNode().activeElement));

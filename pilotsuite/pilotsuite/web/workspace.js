@@ -32,7 +32,7 @@
  let nativeSession=null,nativeRecovery=null; // Own OAuth grant, current document only. Never persisted or sent to the App server.
  const nativeSocketClosers=new WeakMap();
  let nativeCloseDetail=null; // Local to the current document; never log peer text or credentials.
- let stockView=null,nativeOpenSerial=0,appUtility=null;
+ let stockView=null,nativeOpenSerial=0,appRulesChooser=null;
  let deferredNativeRender=null;
  function syncNativeRender(facade,{defer=false}={}){
   if(!facade||facade!==nativeFacade||!facade.connection.connected||facade.panelContract.mode!=='native')return;
@@ -62,16 +62,17 @@
   }catch{if(!tab.closed)tab.close();return 'unavailable';}
  }
  function clearStockView(){
-  const current=stockView;stockView=null;current?.dispose?.();
+  const current=stockView;stockView=null;current?.nameWatch?.stop();current?.dispose?.();
   current?.section.remove();
  }
  let zoneNav,zoneNavOverview,zoneNavList,zoneNavStatus,zoneNavPending,zoneNavFacade;
+ let appUtility=null;
  let zoneNavRows=new Map();
  function markNativeZoneSidebar(){
   if(!zoneNavList)return;
-  const anchor=view==='native-zones'?nativePanel?.workspaceLocation?.()?.anchor:null;
+  const anchor=view==='native-zones'&&!appUtility?.inFlow?(stockView?.appDirect===true?stockView.anchor:nativePanel?.workspaceLocation?.()?.anchor):null;
   if(view==='native-zones'&&zoneNavOverview){
-   if(anchor)zoneNavOverview.removeAttribute('aria-current');
+   if(anchor||appUtility?.inFlow)zoneNavOverview.removeAttribute('aria-current');
    else zoneNavOverview.setAttribute('aria-current','page');
   }
   for(const item of zoneNavList.querySelectorAll('button')){
@@ -85,7 +86,8 @@
   for(const row of Array.isArray(rows)?rows.slice(0,128):[]){
    if(typeof row?.anchor==='string'&&/^binary_sensor\.[a-z0-9_]{1,128}$/.test(row.anchor)&&
        typeof row.name==='string'&&row.name.trim()&&!clean.has(row.anchor)){
-    const name=M.zoneNavigationName(M.zoneNavigationName(row.name).slice(0,120));if(name)clean.set(row.anchor,name);
+    const name=facade.panelContract?.appDirect===true?row.name:M.zoneNavigationName(M.zoneNavigationName(row.name).slice(0,120));
+    if(name)clean.set(row.anchor,name);
    }
   }
   const changed=zoneNavFacade!==facade||JSON.stringify([...clean])!==JSON.stringify([...zoneNavRows]);
@@ -93,10 +95,10 @@
   zoneNavStatus.textContent=clean.size?'':'Keine bestätigten Habitus-Zonen.';
   if(changed){
    zoneNavList.replaceChildren();
+   const labels=facade.panelContract?.appDirect===true?M.zoneNavigationLabels([...clean].map(([id,name])=>({id,name}))):null;
    for(const [anchor,name] of clean){
-    // Legacy workspace names may come from the zone's presence helper.
-    const label=name;
-    const row=E('li'),item=B(label,()=>jumpNativeSidebarZone(facade,anchor));
+    const label=labels?.get(anchor)??name;
+    const row=E('li'),item=B(label,()=>jumpNativeSidebarZone(facade,anchor,item));
     item.dataset.zoneAnchor=anchor;row.append(item);zoneNavList.append(row);
    }
   }
@@ -110,6 +112,10 @@
  function loadNativeZoneSidebar(){
   const facade=nativeFacade;
   if(!zoneNav?.open||!facade?.connection?.connected||zoneNavFacade===facade||zoneNavPending===facade)return;
+  if(facade.panelContract?.appDirect===true){
+   const value=facade.readDirectStockPublication();if(value?.current()===true){updateNativeZoneSidebar(facade,value.zones.map(zone=>({anchor:zone.id,name:zone.name})));if(!value.completeRoster)zoneNavStatus.textContent='Aktuell lesbare Zonen; Bestand nicht vollständig bestätigt.';}
+   return;
+  }
   if(facade.panelContract.mode!=='native'){
    zoneNavStatus.textContent=facade.panelContract.mode==='stock'?'Nur lesen: Bestand in der Zonenansicht ausdrücklich laden.':
     facade.panelContract.mode==='pending'?'PilotSuite-Anbindung wird geprüft …':'PilotSuite-Anbindung nicht bestätigt.';
@@ -126,16 +132,57 @@
    if(zoneNavPending===facade&&nativeFacade===facade)zoneNavStatus.textContent='Zonen konnten nicht gelesen werden. Menü erneut öffnen.';
   }).finally(()=>{if(zoneNavPending===facade)zoneNavPending=null;});
  }
- function jumpNativeSidebarZone(facade,anchor){
-  if(facade!==nativeFacade||!facade?.connection?.connected||!nativePanel?.isConnected||!zoneNavRows.has(anchor))return;
+ function jumpNativeSidebarZone(facade,anchor,control){
+  const controlCurrent=()=>{
+   if(!control?.isConnected||zoneNavFacade!==facade||!zoneNavRows.has(anchor)||!zoneNavList)return false;
+   const matches=[...zoneNavList.querySelectorAll('button')].filter(item=>item.dataset.zoneAnchor===anchor);
+   return matches.length===1&&matches[0]===control;
+  };
+  if(facade?.panelContract?.appDirect===true){
+   const value=facade===nativeFacade&&controlCurrent()?facade.readDirectStockPublication():null;
+   if(!value||value.current()!==true||!value.zones.some(zone=>zone.id===anchor)||view==='native-zones'&&stockView?.appDirect===true&&stockView.anchor===anchor)return;
+   if(dirty()){say('Offene Änderungen zuerst speichern oder abbrechen.');return;}
+   if(!navigate('native-zones',{focus:true,hash:false,nativeZone:{anchor,room:null}}))return;
+   history.pushState(zoneHistory('native-zones',{anchor,room:null}),'','#ps-native-zones');markNativeZoneSidebar();if(smallScreen.matches)setMenu(false);return;
+  }
+  if(facade!==nativeFacade||!facade?.connection?.connected||!nativePanel?.isConnected||!controlCurrent())return;
   if(dirty()){say('Offene Änderungen zuerst speichern oder abbrechen.');return;}
-  if(view==='native-zones')nativePanel.selectWorkspaceLocation(anchor);
+  if(view==='native-rules'&&pendingRuleEditor(nativePanel))return leaveNativeRules(control,()=>{
+   if(controlCurrent())enterNativeSidebarZone(facade,anchor);
+  });
+  enterNativeSidebarZone(facade,anchor);
+ }
+ function enterNativeSidebarZone(facade,anchor){
+  // The new in-flow route bypasses selectWorkspaceLocation's offline guard.
+  // Resume only the same current direct Native panel retained under Diagnose.
+  if(view==='native-zones'&&appUtility?.inFlow&&(
+     facade.panelContract?.mode!=='native'||facade.panelContract.borrowedOriginalOnly===true||
+     nativePanel.ha!==facade||nativePanel.offline||!nativeHost||nativeHost.hidden||!nativeHost.contains(nativePanel)))return;
+  if(view==='native-zones'&&!appUtility?.inFlow)nativePanel.selectWorkspaceLocation(anchor);
   else{
    if(!navigate('native-zones',{focus:true,hash:false,nativeZone:{anchor,room:null}}))return;
    history.pushState(zoneHistory('native-zones',{anchor,room:null}),'','#ps-native-zones');
   }
   markNativeZoneSidebar();
   if(smallScreen.matches)setMenu(false);
+ }
+
+ function pendingRuleEditor(panel){return panel.shadowRoot.querySelector('[data-rule-saving],[data-rule-draft]');}
+ function leaveNativeRules(a,enter){
+  // Revalidate the mounted rule editor and actor after its leave decision.
+  const panel=nativePanel,facade=nativeFacade,connection=facade.connection,actor=facade.user?.id,admin=facade.user?.is_admin,
+    sequence=panel.seq,scope=panel.historyScopeGeneration??0,anchor=panel.rulesAnchor,section=panel.nativeSection,
+    guard=panel.nativeZoneJumpLeave,hash=location.hash;
+  const current=()=>a.isConnected&&panel.isConnected&&nativeHost.contains(panel)&&!nativeHost.hidden&&
+    nativePanel===panel&&nativeFacade===facade&&panel.ha===facade&&facade.panelContract?.mode==='native'&&
+    !!actor&&facade.user?.id===actor&&facade.user?.is_admin===admin&&facade.connection===connection&&connection?.connected===true&&
+    view==='native-rules'&&location.hash===hash&&panel.nativeView==='rules'&&panel.offline!==true&&panel.seq===sequence&&
+    (panel.historyScopeGeneration??0)===scope&&panel.rulesAnchor===anchor&&panel.nativeSection===section&&panel.nativeZoneJumpLeave===guard;
+  if(!current())return;
+  let entered=false;
+  const leave=()=>{if(!entered&&current()){entered=true;enter();}};
+  if(guard){const narrow=sidebar.contains(a)&&smallScreen.matches;if(narrow)setMenu(false);guard(narrow?toggle:a,leave);}
+  else if(!pendingRuleEditor(panel))leave();
  }
 
  let connectionStatusNode, connectionHintNode, backgroundStatusNode, connectionSection, connectionZonesLink, zoneEditorMenuLink, zoneLabelsMenuLink;
@@ -146,7 +193,7 @@
  const nativeLabelAdminAvailable=()=>nativeFacade?.connection?.connected===true&&nativeFacade.user?.is_admin===true;
  let sceneEditorHandoff,sceneEditorLink,nativeRulesSection=null;
  const sceneEditorHandoffAvailable=()=>((view==='native-rules'&&nativeRulesSection!=='rules')||view==='native-scenes')&&!nativeHost?.hidden&&nativeLabelAdminAvailable()&&
-  (nativeFacade.panelContract.mode==='stock'||
+  (nativeFacade.panelContract.mode==='stock'&&nativeFacade.panelContract.appDirect!==true||
    nativeFacade.panelContract.mode==='native'&&nativeFacade.panelContract.legacy===true);
  function updateSceneEditorHandoff(){
   if(!sceneEditorHandoff)return;
@@ -167,7 +214,10 @@
   if(!zoneEditorMenuLink)return;
   const mode=nativeFacade?.connection?.connected===true?nativeFacade.panelContract.mode:null;
   zoneEditorMenuLink.removeAttribute('target');zoneEditorMenuLink.removeAttribute('rel');
-  if(appScopedEditor()){
+  if(nativeFacade?.panelContract?.appDirect===true&&nativeFacade.connection.connected===true){
+   zoneEditorMenuLink.textContent='Geräte und Labels verwalten';
+   zoneEditorMenuLink.href='#ps-native-editor';
+  }else if(appScopedEditor()){
    zoneEditorMenuLink.textContent='Geräte verwalten';
    zoneEditorMenuLink.href='#ps-native-editor';
   }else if(mode==='native'){
@@ -177,7 +227,7 @@
   }else{
    zoneEditorMenuLink.removeAttribute('aria-current');
    zoneEditorMenuLink.textContent=mode==='stock'?'Zonenbestand lesen':'Habitus-Zonen öffnen';
-   zoneEditorMenuLink.href=directAppOverview&&!borrowedNativeConfirmed&&!borrowedNativeGuardExpected?'#ps-cockpit':'#ps-native-zones';
+   zoneEditorMenuLink.href=ingressNative?'#ps-native-zones':directAppOverview&&!borrowedNativeConfirmed&&!borrowedNativeGuardExpected?'#ps-cockpit':'#ps-native-zones';
   }
  }
  function updateMaintenanceAttestation(){
@@ -194,14 +244,59 @@
   else delete frame.dataset.psNativeBuild;
   if(typeof M.nativeBuild?.backend==='string'&&/^[a-f0-9]{64}$/.test(M.nativeBuild.backend))frame.dataset.psExpectedNativeBuild=M.nativeBuild.backend;
   else delete frame.dataset.psExpectedNativeBuild;
+  if(status&&typeof M.nativeBuild?.version==='string')frame.dataset.psExpectedNativeVersion=M.nativeBuild.version;
+  else delete frame.dataset.psExpectedNativeVersion;
   // Same-origin presentation only. No credentials, scope or request dispatch.
   try{frame.contentDocument?.dispatchEvent(new Event('ps-native-attestation'));}catch{}
+ }
+ function readDirectLegacyPanelNotice(prior,readCurrent){
+  const unknown='Alter PilotSuite-Einstieg beim Öffnen nicht bestätigt. Keine Aussage über die Installation oder eine Entfernung.';
+  const own=(row,key)=>{
+   if(!row||typeof row!=='object'||Array.isArray(row))throw Error('panel descriptor');
+   const d=Object.getOwnPropertyDescriptor(row,key);
+   if(!d){if(key in row)throw Error('panel descriptor');return undefined;}
+   if(!d.enumerable||!Object.hasOwn(d,'value'))throw Error('panel descriptor');return d.value;
+  };
+  const same=owner=>!!owner&&!!prior&&Object.keys(prior).every(key=>owner[key]===prior[key]);
+  try{
+   if(!prior||typeof readCurrent!=='function')return unknown;
+   const owner=readCurrent();if(!same(owner))return unknown;
+   const hass=owner.root.hass,panels=own(hass,'panels'),panel=own(panels,'pilotsuite-zone');
+   let result=unknown;
+   if(panel===undefined&&!Object.hasOwn(panels,'pilotsuite-zone')){
+    result='Beim Öffnen kein alter PilotSuite-Panel-Deskriptor in dieser HA-Ansicht beobachtet. Keine Aussage über eine Deinstallation.';
+   }else if(own(panel,'component_name')==='custom'&&own(panel,'url_path')==='pilotsuite-zone'){
+    const config=own(panel,'config'),custom=own(config,'_panel_custom'),marker=own(config,'pilotsuite_workspace_retired');
+    if(own(custom,'embed_iframe')===false&&own(custom,'trust_external')===false){
+     const name=own(custom,'name'),module=own(custom,'module_url');
+     if((marker===undefined&&!Object.hasOwn(config,'pilotsuite_workspace_retired')||marker===false)&&name==='ps-zone-action'&&module==='/pilotsuite-single-action/zone-v27.js')
+      result='Beim Öffnen einen alten PilotSuite-Panel-Deskriptor beobachtet. Das bestätigt weder die Installation noch eine Entfernung.';
+     else if(marker===true&&name==='ps-native-workspace-retired'&&module==='/pilotsuite-single-action/workspace-retired-v1.js')
+      result='Beim Öffnen einen alten Stilllegungs-Deskriptor beobachtet. Eine Deinstallation ist damit nicht bestätigt.';
+    }
+   }
+   return same(readCurrent())&&hass===owner.root.hass&&panels===own(hass,'panels')&&panel===own(panels,'pilotsuite-zone')?result:unknown;
+  }catch{return unknown;}
+ }
+ function mainStockConnectionSummary(){
+  const facade=nativeFacade;
+   try{
+    if(facade?.panelContract?.mode==='stock-setup'&&facade.connection.connected===true&&facade.readDirectStockSetup?.()?.current()===true)
+     return {session:'Diese PilotSuite-Ansicht (HA-Sitzung): verbunden',background:'Home Assistant verbunden · Habitus-Zonen noch nicht eingerichtet'};
+    const publication=facade?.panelContract?.appDirect===true?facade.readDirectStockPublication():null;
+   if(publication?.status==='current'&&publication.current()===true&&nativeFacade===facade){
+    return {session:'Diese PilotSuite-Ansicht (HA-Sitzung): verbunden',
+     background:'Direkter Home-Assistant-Bestand: '+publication.zones.length+' lesbare Habitus-Zonen'+(publication.completeRoster?'':' · Bestand nicht vollständig bestätigt')};
+   }
+  }catch{}
+  return {session:'Diese PilotSuite-Ansicht (HA-Sitzung): nicht verbunden',
+   background:'Direkter Home-Assistant-Bestand derzeit nicht bestätigt'};
  }
  function updateConnectionSettings(){
   updateZoneEditorMenu();updateSwaggerHandoff();updateSceneEditorHandoff();updateMaintenanceAttestation();
   if(!connectionStatusNode)return;
   const connected=nativeFacade?.connection?.connected===true;
-  const summary=M.appConnectionSummary(connected,dashboardStatus);
+  const summary=ingressNative?mainStockConnectionSummary():M.appConnectionSummary(connected,dashboardStatus);
   connectionStatusNode.textContent=summary.session;
   if(backgroundStatusNode.textContent!==summary.background)backgroundStatusNode.textContent=summary.background;
   const access=connected?nativeFacade.panelContract:null;
@@ -211,8 +306,10 @@
    connectionHintNode.textContent=access.borrowedOriginalOnly===true?'Bestehende Home-Assistant-Sitzung: Habituszonen, 3D-Brain, lokale Styx-Zonenauskunft und Habitus-Engine. Direktbedienung dort, wo sie verfügbar ist; weitere Gerätefunktionen im Home-Assistant-Originaldialog.':access.legacy===true
     ?'Ältere PilotSuite-Anbindung erkannt. Verfügbare Funktionen und Bedienelemente hängen von dieser Anbindung und den Rechten deines Home-Assistant-Kontos ab.'
     :'Neuere PilotSuite-Anbindung erkannt. Verfügbare Bedienelemente hängen von der jeweiligen Funktion und den Rechten deines Home-Assistant-Kontos ab.';
-  }else if(access.mode==='stock'){
-   connectionHintNode.textContent='Home Assistant ohne erkannte PilotSuite-Anbindung. Der Bestand bleibt lesbar; Steuerung in PilotSuite ist nicht verfügbar.';
+   }else if(access.mode==='stock-setup'){
+    connectionHintNode.textContent='Bestehende Home-Assistant-Sitzung: zuerst Habitus-Zonen einrichten. Noch keine Geräte- oder Zonensteuerung.';
+   }else if(access.mode==='stock'){
+    connectionHintNode.textContent=access.appDirect===true?'Bestehende Home-Assistant-Sitzung: lesbare Zonen, Bedienung und Originaldialog bei bestätigten, unterstützten Geräten.':'Home Assistant ohne erkannte PilotSuite-Anbindung. Der Bestand bleibt lesbar; Steuerung in PilotSuite ist nicht verfügbar.';
   }else{
    connectionHintNode.textContent=access.mode==='pending'?'Die PilotSuite-Anbindung wird geprüft …':
     'Die PilotSuite-Anbindung konnte nicht bestätigt werden. Keine Steuerung verfügbar.';
@@ -875,12 +972,14 @@
   next==='native-zones'&&location?{psNativeZone:location}:
   next==='native-editor'&&location?{psNativeEditor:{anchor:exactZone(location.anchor),...(location.section==='labels'?{section:'labels'}:{})}}:
   next==='native-settings'&&location?{psNativeSettings:{anchor:exactZone(location.anchor),...(location.section==='habitus'?{section:'habitus'}:{})}}:
+  next==='native-styx'&&ingressNative&&(nativeFacade?.panelContract?.appDirect===true||!nativeFacade&&!nativePanel)?{psNativeStyx:{anchor:exactZone(location?.anchor)}}:
   ['native-rules','native-scenes'].includes(next)&&location?{psNativeRules:{anchor:exactZone(location.anchor),
     ...(['rules','scenes'].includes(location.section)?{section:location.section}:{})}}:null;
  const nativeLocation=next=>next==='native-zones'?history.state?.psNativeZone??null:
   next==='native-brain'?history.state?.psNativeSensor??null:
   next==='native-editor'?history.state?.psNativeEditor??null:
   next==='native-settings'?history.state?.psNativeSettings??null:
+  next==='native-styx'&&ingressNative&&(nativeFacade?.panelContract?.appDirect===true||!nativeFacade&&!nativePanel)?{anchor:exactZone(history.state?.psNativeStyx?.anchor)}:
   next==='native-scenes'?{anchor:exactZone(history.state?.psNativeRules?.anchor),section:'scenes'}:
   next==='native-rules'?history.state?.psNativeRules??null:null;
  // Navigation only: restored data still goes through the normal scoped HA reads.
@@ -909,6 +1008,10 @@
  // Borrowed owning-host session: only the typed scoped reads and exact
  // HA-owned original dialog slice. The parent owns all transport and auth.
  const borrowedSlug='0d79c5e8_pilotsuite';
+ // The source admits only this current direct Ingress Core/Supervisor
+ // pair; actual HAOS/Ingress E2E is still open. Owner/frame, actor, registry and App generation
+ // checks remain mandatory; a future tested pair may extend this contract.
+ const directStockCoreVersion='2026.12.3',directStockSupervisorVersion='2026.12.4';
  const borrowedReadRoutes=new Set(['native-zones','native-brain','native-styx','native-settings','native-rules','native-scenes']);
  const borrowedRegistryLanes=new WeakMap(),borrowedRecorderFlights=new WeakMap(),borrowedDialogFlights=new WeakMap(),borrowedBrainActivityFlights=new WeakMap(),borrowedSceneReadFlights=new WeakMap(),borrowedMiniFlights=new WeakMap();
  function createBorrowedRegistryLane(){
@@ -947,7 +1050,12 @@
  function borrowedAppFrame(){
   try{return ingressNative&&window.parent!==window&&window.parent===window.top&&window.parent.location.origin===location.origin&&window.parent.location.pathname==='/'+borrowedSlug;}catch{return false;}
  }
- function retireBorrowedFacade(settingsReturn=null){
+ function retireBorrowedFacade(settingsReturn=null,directReturn=null){
+  if(ingressNative){
+   if(!directReturn&&(appStockAttempt||appStockSettingsReturn))appStockDenied=true;
+   appStockSettingsReturn=directReturn;
+   if(appStockAttempt)retireAppStockOwner(appStockDenied);
+  }
   borrowedSettingsReturn=settingsReturn;
   borrowedGeneration++;pendingDirectOverview=null;const pending=borrowedPending;borrowedPending=null;
   if(pending){pending.retire?.();if(nativeConnecting===pending.promise)nativeConnecting=null;}
@@ -963,10 +1071,17 @@
   void attempt.promise.finally(()=>{if(borrowedPending===attempt)borrowedPending=null;});
  }
  function borrowedHost(observeRetirementGuard=false,prior=null,comparison=null){
+  return appPhysicalHost(true,observeRetirementGuard,prior,comparison);
+ }
+ // Direct stock authority is independently attested by its actual owning
+ // App frame and existing HA actor/socket. Legacy panel retirement is not
+ // a stock grant, nor a dependency of this physical witness.
+ function directStockHost(){return appPhysicalHost(false,false,null,null);}
+ function appPhysicalHost(legacy,observeRetirementGuard,prior,comparison){
   try{
    // An interrupted report may compare its pinned owner despite visibility
    // loss. This path never returns a host or observes the retirement watch.
-   const compareOnly=comparison!==null;
+   const compareOnly=legacy===true&&comparison!==null;
    if(!ingressNative||window.parent===window||window.parent!==window.top||document.hidden&&!compareOnly)return null;
    const parent=window.parent,doc=document,source=window.frameElement,panel=source?.getRootNode()?.host;
    if(parent.location.origin!==location.origin||parent.location.pathname!=='/'+borrowedSlug||parent.document.hidden&&!compareOnly)return null;
@@ -974,7 +1089,7 @@
    const exact=d=>d?.component_name==='app'&&d.url_path===borrowedSlug&&d.config?.addon===borrowedSlug&&d.require_admin===true;
    // This is a denial for the actual native retirement transition, not a
    // requirement that ordinary App installations expose a native route.
-   const retired=hass?.panels?.['pilotsuite-zone'],guardConfig=retired?.config,retiredCustom=guardConfig?._panel_custom;
+   const retired=legacy?hass?.panels?.['pilotsuite-zone']:null,guardConfig=retired?.config,retiredCustom=guardConfig?._panel_custom;
    const retiredMarker=retired?.component_name==='custom'&&retired.url_path==='pilotsuite-zone'&&guardConfig?.pilotsuite_workspace_retired===true&&
       retiredCustom?.name==='ps-native-workspace-retired'&&retiredCustom.module_url==='/pilotsuite-single-action/workspace-retired-v1.js';
    if(source?.localName!=='iframe'||!source.isConnected||source.ownerDocument!==parent.document||source.contentDocument!==doc||source.contentWindow!==window||
@@ -982,25 +1097,37 @@
       !exact(panel.panel)||!Object.hasOwn(hass?.panels??{},borrowedSlug)||!exact(hass.panels[borrowedSlug])||
       !root?.isConnected||!root.shadowRoot||conn?.connected!==true||socket?.readyState!==1||typeof conn.sendMessagePromise!=='function'||
       hass.user?.is_admin!==true||typeof hass.user.id!=='string'||!/^[a-f0-9]{32}$/.test(hass.user.id)||
-      !['2026.12.2','2026.12.3'].includes(hass.config?.version))return null;
+      (legacy?!['2026.12.2',directStockCoreVersion].includes(hass.config?.version):hass.config?.version!==directStockCoreVersion))return null;
    // Own raw watch flag presence is denial-only even for malformed or mixed
    // versions/descriptors. Only borrowing observes this presentation latch;
    // an ordinary direct cockpit keeps its existing stock-session checks.
    const basis={parent,doc,parentDoc:parent.document,source,panel,root,conn,socket,send:conn.sendMessagePromise,
     actor:hass.user.id,version:hass.config.version,origin:location.origin,path:location.pathname};
+   if(!legacy)return basis;
    if(compareOnly)return !retiredMarker&&Object.keys(basis).every(key=>basis[key]===comparison.suspendedReport?.[key]);
    if(observeRetirementGuard&&(!prior||Object.keys(prior).every(key=>basis[key]===prior[key]))&&
       (retiredMarker||guardConfig&&typeof guardConfig==='object'&&Object.hasOwn(guardConfig,'pilotsuite_workspace_retirement_watch')))expectBorrowedRetirementGuard();
    return retiredMarker?null:basis;
   }catch{return null;}
  }
- async function attestOwningActor(basis,current,send,signal){
+ async function attestOwningActor(basis,current,send,signal,onConfirmedRoleLoss=null){
   if(!current()||signal?.aborted)return false;
   try{
    const response=await fetch(new URL('api/v1/app-host-session',nativeBase),{method:'POST',credentials:'same-origin',cache:'no-store',redirect:'error',headers:{'X-PilotSuite-Expected-Actor':basis.actor},signal});
    if(!current()||signal?.aborted||!response.ok||response.status!==200||!/^application\/json(?:;|$)/i.test(response.headers.get('content-type')??''))return false;
    const value=await response.json();if(!current()||signal?.aborted||!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).length!==1||!Object.hasOwn(value,'status')||value.status!=='available')return false;
-   const user=await send({type:'auth/current_user'});return current()&&!signal?.aborted&&user?.id===basis.actor&&user.is_admin===true;
+   const user=await send({type:'auth/current_user'});
+   if(!current()||signal?.aborted)return false;
+   // Only an explicit, same-actor stock role refusal from this still-current
+   // attestation retires an already admitted direct owner. Transport errors,
+   // malformed/foreign responses or a canceled local operation do not.
+   if(typeof onConfirmedRoleLoss==='function'&&user&&typeof user==='object'&&!Array.isArray(user)){
+    const id=Object.getOwnPropertyDescriptor(user,'id'),admin=Object.getOwnPropertyDescriptor(user,'is_admin');
+    if(id?.enumerable===true&&id.value===basis.actor&&admin?.enumerable===true&&admin.value===false){
+     onConfirmedRoleLoss();return false;
+    }
+   }
+   return user?.id===basis.actor&&user.is_admin===true;
   }catch{return false;}
  }
  function retireDirectOriginal(operation=directOriginalOperation){
@@ -1118,7 +1245,9 @@
  function directSwitchCommand(b,entity,kind,value){return b&&b.sample.entity_id===entity&&b.toggle===kind&&['on','off'].includes(kind)&&value===undefined?{service:'turn_'+kind,data:{entity_id:entity}}:null;}
  // HA FanEntityFeature TURN_ON=32 and TURN_OFF=16 on both supported pins.
  function directFanBasis(hass,entity){if(!/^fan[.][a-z0-9_]{1,128}$/.test(entity))return null;const p=directStockSample(hass,entity);if(!p||!['on','off'].includes(p.sample.state)||!Object.hasOwn(p.a,'supported_features'))return null;const mask=p.a.supported_features,toggle=p.sample.state==='on'?'off':'on';if(!Number.isSafeInteger(mask)||mask<0||mask>0x7fffffff||!(mask&(toggle==='on'?32:16)))return null;return {sample:p.sample,row:p.row,key:JSON.stringify([p.row.platform,p.sample.state,mask]),toggle};}
- function directClimateBasis(hass,entity){if(!/^climate[.][a-z0-9_]{1,128}$/.test(entity))return null;const p=directStockSample(hass,entity);if(!p||!['off','heat','cool','heat_cool','auto','dry','fan_only'].includes(p.sample.state))return null;const a=p.a,units=hass.config?.unit_system,unit=units&&typeof units==='object'&&!Array.isArray(units)&&Object.hasOwn(units,'temperature')?units.temperature:null,mask=a.supported_features,min=a.min_temp,max=a.max_temp,value=a.temperature;if(!['°C','°F'].includes(unit)||!Number.isSafeInteger(mask)||mask<0||mask>0x7fffffff||!(mask&1)||(mask&2)||![min,max,value].every(Number.isFinite)||min<(unit==='°C'?-273.15:-459.67)||min>=max||value<min||value>max)return null;const step=Object.hasOwn(a,'target_temp_step')?a.target_temp_step:unit==='°F'?1:.5;if(!Number.isFinite(step)||step<=0||step>max-min)return null;return {sample:p.sample,row:p.row,key:JSON.stringify([p.row.platform,p.sample.state,mask,unit,min,max,value,step]),min,max,value,unit,step};}
+ function directClimateBasis(hass,entity){if(!/^climate[.][a-z0-9_]{1,128}$/.test(entity))return null;const p=directStockSample(hass,entity);if(!p||!['off','heat','cool','heat_cool','auto','dry','fan_only'].includes(p.sample.state))return null;const a=p.a,units=hass.config?.unit_system,unit=units&&typeof units==='object'&&!Array.isArray(units)&&Object.hasOwn(units,'temperature')?units.temperature:null,mask=a.supported_features,min=a.min_temp,max=a.max_temp,value=a.temperature;
+  if('unit_of_measurement' in a&&directTypedOwn(a,'unit_of_measurement')!==unit)return null;
+  if(!['°C','°F'].includes(unit)||!Number.isSafeInteger(mask)||mask<0||mask>0x7fffffff||!(mask&1)||(mask&2)||![min,max,value].every(Number.isFinite)||min<(unit==='°C'?-273.15:-459.67)||min>=max||value<min||value>max)return null;const step=Object.hasOwn(a,'target_temp_step')?a.target_temp_step:unit==='°F'?1:.5;if(!Number.isFinite(step)||step<=0||step>max-min)return null;return {sample:p.sample,row:p.row,key:JSON.stringify([p.row.platform,p.sample.state,mask,unit,min,max,value,step]),min,max,value,unit,step};}
  function directClimateCommand(b,entity,kind,value){if(!b||b.sample.entity_id!==entity||!['plus','minus'].includes(kind)||value!==undefined)return null;const requested=Number(Math.min(b.max,Math.max(b.min,b.value+(kind==='plus'?1:-1)*b.step)).toFixed(12));return requested!==b.value?{service:'set_temperature',data:{entity_id:entity,temperature:requested}}:null;}
  function directAndroidMediaRow(hass,entity,row){if(!['androidtv','androidtv_remote'].includes(row.platform))return null;for(const id of Object.keys(hass.entities??{})){if(id===entity||!id.startsWith('media_player.')||hass.entities[id]?.entity_id!==id||!Object.hasOwn(hass.states??{},id))continue;const members=hass.states[id]?.attributes?.group_members;if(Array.isArray(members)&&members.includes(entity))return null;}return row;}
  function directSonosSingleton(hass,entity,row,a){
@@ -1156,24 +1285,211 @@
  function directDashboardSceneProof(row,anchor){const fields=['entity','name','revision','from_dashboard','view'],own=(o,k)=>{const d=o&&typeof o==='object'&&Object.getOwnPropertyDescriptor(o,k);return d?.enumerable===true&&Object.hasOwn(d,'value')?d.value:undefined;};if(!row||typeof row!=='object'||Array.isArray(row)||Reflect.ownKeys(row).length!==fields.length||fields.some(k=>!Object.hasOwn(row,k)))return null;const entity=own(row,'entity'),name=own(row,'name'),revision=own(row,'revision'),view=own(row,'view');if(own(row,'from_dashboard')!==true||typeof entity!=='string'||!/^scene[.][a-z0-9_]{1,128}$/.test(entity)||typeof name!=='string'||!name.trim()||name.length>160||typeof revision!=='string'||!/^[a-f0-9]{64}$/.test(revision)||typeof view!=='string'||!/^[a-z0-9][a-z0-9_-]{0,95}$/.test(view))return null;return Object.freeze({anchor,entity,revision,view});}
  function directDashboardSceneBasis(hass,entity,proof){if(!proof||proof.entity!==entity)return null;const row=directStockRegistry(hass,entity),sample=Object.hasOwn(hass?.states??{},entity)?hass.states[entity]:null,a=sample?.attributes;if(!row||!sample||typeof sample!=='object'||Array.isArray(sample)||!['entity_id','state','attributes'].every(k=>Object.hasOwn(sample,k))||sample.entity_id!==entity||typeof sample.state!=='string'||!sample.state.trim()||sample.state.length>160||sample.state==='unavailable'||!a||typeof a!=='object'||Array.isArray(a)||['restored','assumed_state'].some(k=>k in a&&(!Object.hasOwn(a,k)||a[k]!==false)))return null;return {sample,row,key:JSON.stringify([row.platform,sample.state,proof.revision,proof.view]),proof};}
  function directDashboardSceneCommand(basis,entity,kind,value){if(!basis||basis.sample.entity_id!==entity||kind!=='start'||value!==undefined)return null;return {native:{type:'pilotsuite_single_action/scene_existing',anchor:basis.proof.anchor,entity,revision:basis.proof.revision,view:basis.proof.view,execute:true}};}
+ // Additional typed stock presentation plans only. Existing direct selected
+ // scope, raw owning actor/registry/State, exact click and one-flight guards
+ // remain mandatory before the owner can submit a plan. No transport here.
+ const directTypedDescriptor=(o,k)=>{try{
+  const d=o&&typeof o==='object'&&Object.getOwnPropertyDescriptor(o,k);
+  return d?.enumerable===true&&Object.hasOwn(d,'value')?d:null;
+ }catch{return null;}};
+ const directTypedOwn=(o,k)=>directTypedDescriptor(o,k)?.value;
+ const directTypedObject=o=>!!o&&typeof o==='object'&&!Array.isArray(o);
+ function directTypedList(value,max){
+  try{
+   if(!Array.isArray(value)||value.length>max||Reflect.ownKeys(value).length!==value.length+1)return null;
+   const rows=[];for(let i=0;i<value.length;i++){const d=directTypedDescriptor(value,String(i));if(!d)return null;rows.push(d.value);}return rows;
+  }catch{return null;}
+ }
+ function directTypedStockSample(hass,entity){
+  // Preflight only the data fields the existing common stock helper uses.
+  // Never create another registry, reconstruct State or admit a device here.
+  try{
+   const entities=directTypedOwn(hass,'entities'),states=directTypedOwn(hass,'states');
+   if(!directTypedObject(entities)||!directTypedObject(states))return null;
+   const row=directTypedOwn(entities,entity),sample=directTypedOwn(states,entity),a=directTypedOwn(sample,'attributes');
+   if(!directTypedObject(row)||!directTypedObject(sample)||!directTypedObject(a)||
+      !['entity_id','platform'].every(k=>directTypedDescriptor(row,k))||
+      ['hidden','hidden_by','disabled','disabled_by','entity_category'].some(k=>k in row&&!directTypedDescriptor(row,k))||
+      !['entity_id','state','attributes'].every(k=>directTypedDescriptor(sample,k))||
+      ['restored','assumed_state'].some(k=>k in a&&!directTypedDescriptor(a,k)))return null;
+   const p=directStockSample(hass,entity);return p?.row===row&&p.sample===sample&&p.a===a?p:null;
+  }catch{return null;}
+ }
+ const directTypedFeatureMask=a=>{
+  const value=directTypedOwn(a,'supported_features');return Number.isSafeInteger(value)&&value>=0&&value<=0x7fffffff?value:null;
+ };
+ const directTypedColorModes=Object.freeze(['onoff','brightness','color_temp','hs','xy','rgb','rgbw','rgbww','white']);
+ const directTypedHS=value=>{const pair=directTypedList(value,2);return pair?.length===2&&Number.isFinite(pair[0])&&pair[0]>=0&&pair[0]<=360&&Number.isFinite(pair[1])&&pair[1]>=0&&pair[1]<=100?pair:null;};
+ function directStockLightColorBasis(hass,entity){
+  if(typeof entity!=='string'||!/^light[.][a-z0-9_]{1,128}$/.test(entity))return null;
+  const p=directTypedStockSample(hass,entity);if(!p||directTypedOwn(p.sample,'state')!=='on')return null;
+  const a=p.a,mode=directTypedOwn(a,'color_mode'),modes=directTypedList(directTypedOwn(a,'supported_color_modes'),directTypedColorModes.length);
+  if(!modes?.length||modes.some(v=>!directTypedColorModes.includes(v))||new Set(modes).size!==modes.length||
+     modes.includes('onoff')||modes.includes('brightness')||!modes.includes(mode)||!['color_temp','hs'].includes(mode))return null;
+  if(mode==='color_temp'){
+   const min=directTypedOwn(a,'min_color_temp_kelvin'),max=directTypedOwn(a,'max_color_temp_kelvin'),value=directTypedOwn(a,'color_temp_kelvin');
+   if(![min,max,value].every(Number.isSafeInteger)||min<1||max>20000||min>=max||value<min||value>max)return null;
+   return {sample:p.sample,row:p.row,mode,min,max,value,key:JSON.stringify([p.row.platform,'on',modes,mode,min,max,value])};
+  }
+  const value=directTypedHS(directTypedOwn(a,'hs_color'));if(!value)return null;
+  return {sample:p.sample,row:p.row,mode,value:Object.freeze(value),key:JSON.stringify([p.row.platform,'on',modes,mode,value])};
+ }
+ function directStockLightColorCommand(b,entity,kind,value){
+  if(!b||directTypedOwn(b.sample,'entity_id')!==entity)return null;
+  if(kind==='kelvin'&&b.mode==='color_temp'&&[b.min,b.max,b.value,value].every(Number.isSafeInteger)&&b.min>=1&&b.max<=20000&&b.min<b.max&&b.value>=b.min&&b.value<=b.max&&value>=b.min&&value<=b.max&&value!==b.value)
+   return {service:'turn_on',data:{entity_id:entity,color_temp_kelvin:value}};
+  if(kind==='hs'&&b.mode==='hs'){
+   const pair=directTypedHS(value),before=directTypedHS(b.value);if(pair&&before&&(pair[0]!==before[0]||pair[1]!==before[1]))return {service:'turn_on',data:{entity_id:entity,hs_color:pair}};
+  }
+  return null;
+ }
+ function directStockFanSpeedBasis(hass,entity){
+  if(typeof entity!=='string'||!/^fan[.][a-z0-9_]{1,128}$/.test(entity))return null;
+  const p=directTypedStockSample(hass,entity);if(!p||directTypedOwn(p.sample,'state')!=='on')return null;
+  const mask=directTypedFeatureMask(p.a),value=directTypedOwn(p.a,'percentage'),step=directTypedOwn(p.a,'percentage_step');
+  if(mask===null||(mask&1)===0||!Number.isInteger(value)||value<1||value>100||!Number.isFinite(step)||step<=0||step>100)return null;
+  // HA accepts integer requested percent; the reported step is a capability
+  // hint, not an invented exact physical speed. Actual State readback wins.
+  return {sample:p.sample,row:p.row,value,step,key:JSON.stringify([p.row.platform,'on',mask,value,step])};
+ }
+ function directStockFanSpeedCommand(b,entity,kind,value){
+  return b&&directTypedOwn(b.sample,'entity_id')===entity&&kind==='speed'&&Number.isInteger(b.value)&&b.value>=1&&b.value<=100&&Number.isInteger(value)&&value>=1&&value<=100&&value!==b.value?
+    {service:'set_percentage',data:{entity_id:entity,percentage:value}}:null;
+ }
+ function directTypedMediaGroup(a){
+  try{
+   if(!('group_members' in a))return {members:null,explicit:false};
+   const d=directTypedDescriptor(a,'group_members');if(!d)return null;
+   if(d.value===null)return {members:null,explicit:true};
+   const members=directTypedList(d.value,32);
+   if(!members||members.some(id=>typeof id!=='string'||!/^media_player[.][a-z0-9_]{1,248}$/.test(id))||new Set(members).size!==members.length)return null;
+   return {members,explicit:true};
+  }catch{return null;}
+ }
+ function directTypedMediaPeerVeto(hass,entity,sonosOnly){
+  // Observe both already-owned current maps. A State-only peer may still
+  // contradict a singleton; its absence from the compact registry cannot
+  // neutralize that evidence. No peer becomes a command target.
+  try{
+   const entities=directTypedOwn(hass,'entities'),states=directTypedOwn(hass,'states');
+   const peers=new Set([...Object.getOwnPropertyNames(entities),...Object.getOwnPropertyNames(states)]);
+   for(const id of peers){
+    if(id===entity||!id.startsWith('media_player.'))continue;
+    const known=Object.hasOwn(entities,id),row=known?directTypedOwn(entities,id):null,platform=directTypedOwn(row,'platform');
+    if(known&&(!directTypedObject(row)||directTypedOwn(row,'entity_id')!==id||typeof platform!=='string'||!platform))return false;
+    if(sonosOnly&&known&&platform!=='sonos')continue;
+    if(!Object.hasOwn(states,id))continue;
+    const sample=directTypedOwn(states,id),attrs=directTypedOwn(sample,'attributes');
+    if(!directTypedObject(sample)||directTypedOwn(sample,'entity_id')!==id||!directTypedObject(attrs))return false;
+    const group=directTypedMediaGroup(attrs);
+    if(!group||group.members?.includes(entity))return false;
+   }
+   return true;
+  }catch{return false;}
+ }
+ function directStockMediaExtraBasis(hass,entity){
+  if(typeof entity!=='string'||!/^media_player[.][a-z0-9_]{1,248}$/.test(entity))return null;
+  const p=directTypedStockSample(hass,entity);if(!p)return null;
+  const state=directTypedOwn(p.sample,'state'),mask=directTypedFeatureMask(p.a),group=directTypedMediaGroup(p.a),
+    awake=['playing','paused','idle','buffering','on'].includes(state),asleep=['off','standby'].includes(state),sonos=p.row.platform==='sonos',
+    // Both supported stock Android/Fire TV ADB versions expose one TV device
+    // per config entry. The Remote integration is assumed-state POWER toggle;
+    // Cast also uses this feature mask for audio groups. Missing group_members
+    // never establishes a singleton on another platform.
+    android=p.row.platform==='androidtv'&&directTypedOwn(p.a,'device_class')==='tv';
+  if(mask===null||!group||!awake&&!asleep||group.members!==null&&(group.members.length!==1||group.members[0]!==entity))return null;
+  if(!sonos&&!android)return null;
+  if(sonos&&(!group.explicit||group.members===null||!directTypedMediaPeerVeto(hass,entity,true)))return null;
+  if(android&&!directTypedMediaPeerVeto(hass,entity,false))return null;
+  const reported=directTypedOwn(p.a,'is_volume_muted'),
+    muted=sonos&&awake&&(mask&8)!==0&&typeof reported==='boolean'?reported:null,
+    // Both supported stock Sonos versions lack TURN_ON/TURN_OFF. A contradictory
+    // reported bit may not create a Sonos power shortcut; standby is display.
+    power=android?(asleep&&(mask&128)!==0?'turn_on':awake&&(mask&256)!==0?'turn_off':null):null;
+  if(muted===null&&power===null)return null;
+  return {sample:p.sample,row:p.row,muted,power,key:JSON.stringify([p.row.platform,state,mask,group.members,muted,power,android?'tv':null])};
+ }
+ function directStockMediaExtraCommand(b,entity,kind,value){
+  if(!b||directTypedOwn(b.sample,'entity_id')!==entity)return null;
+  if(kind==='mute'&&typeof b.muted==='boolean'&&typeof value==='boolean'&&value!==b.muted)return {service:'volume_mute',data:{entity_id:entity,is_volume_muted:value}};
+  if(['turn_on','turn_off'].includes(kind)&&b.power===kind&&value===undefined&&directTypedOwn(b.row,'platform')==='androidtv'&&directTypedOwn(directTypedOwn(b.sample,'attributes'),'device_class')==='tv')return {service:kind,data:{entity_id:entity}};
+  return null;
+ }
+ function directStockVacuumActionBasis(hass,entity){
+  if(typeof entity!=='string'||!/^vacuum[.][a-z0-9_]{1,128}$/.test(entity))return null;
+  const p=directTypedStockSample(hass,entity);if(!p)return null;
+  const state=directTypedOwn(p.sample,'state'),mask=directTypedFeatureMask(p.a);
+  if(mask===null||!['docked','idle','cleaning','paused','returning','error'].includes(state))return null;
+  const actions=[];
+  if((mask&8192)!==0&&['docked','idle','paused'].includes(state))actions.push('start');
+  if((mask&4)!==0&&state==='cleaning')actions.push('pause');
+  if((mask&16)!==0&&['idle','cleaning','paused','error'].includes(state))actions.push('return_to_base');
+  return actions.length?{sample:p.sample,row:p.row,actions:Object.freeze(actions),key:JSON.stringify([p.row.platform,state,mask,actions])}:null;
+ }
+ function directStockVacuumActionCommand(b,entity,kind,value){
+  return b&&directTypedOwn(b.sample,'entity_id')===entity&&value===undefined&&['start','pause','return_to_base'].includes(kind)&&directTypedList(b.actions,3)?.includes(kind)?
+    {service:kind,data:{entity_id:entity}}:null;
+ }
+ // Direct playback/volume/source is a stock single-player command only.
+ // A generic Cast/other player lacking membership evidence is Original-only.
+ function directStockMediaScope(hass,entity){
+  const p=directTypedStockSample(hass,entity);if(!p)return false;
+  const group=directTypedMediaGroup(p.a),sonos=p.row.platform==='sonos',android=p.row.platform==='androidtv';
+  if(!group||!sonos&&!android||group.members!==null&&(group.members.length!==1||group.members[0]!==entity))return false;
+  if(sonos&&(!group.explicit||group.members===null))return false;
+  return directTypedMediaPeerVeto(hass,entity,sonos);
+ }
+
+ function directStockSceneAcknowledged(receipt,actor){
+  try{
+   if(!directTypedObject(receipt)||Reflect.ownKeys(receipt).length!==1)return false;
+   const context=directTypedOwn(receipt,'context');
+   return directTypedObject(context)&&Reflect.ownKeys(context).length===3&&
+    typeof directTypedOwn(context,'id')==='string'&&/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(directTypedOwn(context,'id'))&&
+    directTypedOwn(context,'user_id')===actor&&directTypedOwn(context,'parent_id')===null;
+  }catch{return false;}
+ }
  // One physical service flight survives local timeout/retirement. Each
  // immutable sample fences only its exact command family, not unrelated media.
  let owningStockPhysicalFlight=null;
  const owningStockSentSamples=new WeakMap();
- function owningStockShortcuts(entity,name,born,scopeCurrent,domain,joinDelivery,nativeProof=null,revalidateWorkspace=null,onMediaState=null){
+ function owningStockShortcuts(entity,name,born,scopeCurrent,domain,joinDelivery,nativeProof=null,revalidateWorkspace=null,onMediaState=null,directOnly=false,retireDirectOwner=null,stockSceneOffer=null){
   if(!['light','switch','climate','media_player','fan','vacuum','scene'].includes(domain)||typeof entity!=='string'||!entity.startsWith(domain+'.'))return null;
-  const typed=domain==='vacuum'||domain==='scene';
-  const read=()=>domain==='media_player'?directMediaBasis(born.root.hass,entity):domain==='light'?directLightBasis(born.root.hass,entity):domain==='switch'?directSwitchBasis(born.root.hass,entity):domain==='fan'?directFanBasis(born.root.hass,entity):domain==='vacuum'?directVacuumBasis(born.root.hass,entity,nativeProof):domain==='scene'?directDashboardSceneBasis(born.root.hass,entity,nativeProof):directClimateBasis(born.root.hass,entity);
-  const command=(basis,kind,value)=>domain==='media_player'?directMediaCommand(basis,entity,kind,value):domain==='light'?directLightCommand(basis,entity,kind,value):['switch','fan'].includes(domain)?directSwitchCommand(basis,entity,kind,value):domain==='vacuum'?directVacuumCommand(basis,entity,kind,value):domain==='scene'?directDashboardSceneCommand(basis,entity,kind,value):directClimateCommand(basis,entity,kind,value);
+  const typed=!directOnly&&(domain==='vacuum'||domain==='scene'),directScene=directOnly&&domain==='scene';if(directScene&&!stockSceneOffer)return null;
+  const read=()=>{try{
+   const hass=born.root.hass;
+   if(directScene)return stockSceneOffer.read();
+   if(directOnly&&domain==='vacuum')return directStockVacuumActionBasis(hass,entity);
+   if(directOnly&&domain==='media_player'&&!directStockMediaScope(hass,entity))return null;
+   const base=domain==='media_player'?directMediaBasis(hass,entity):domain==='light'?directLightBasis(hass,entity):domain==='switch'?directSwitchBasis(hass,entity):domain==='fan'?directFanBasis(hass,entity):domain==='vacuum'?directVacuumBasis(hass,entity,nativeProof):domain==='scene'?directDashboardSceneBasis(hass,entity,nativeProof):directClimateBasis(hass,entity);
+   if(!directOnly)return base;
+   const color=domain==='light'?directStockLightColorBasis(hass,entity):null,
+    speed=domain==='fan'?directStockFanSpeedBasis(hass,entity):null,
+    mediaExtra=domain==='media_player'?directStockMediaExtraBasis(hass,entity):null;
+   const first=base??color??speed??mediaExtra;if(!first)return null;
+   return {...(base??{sample:first.sample,row:first.row,toggle:null,playback:null,stopRow:null,stepRow:null,volume:null,sourceChoices:null,source:null,sourceKey:null}),
+    key:JSON.stringify([base?.key??null,color?.key??null,speed?.key??null,mediaExtra?.key??null]),color,speed,mediaExtra};
+  }catch(error){if(directOnly)return null;throw error;}};
+  const command=(basis,kind,value)=>{
+   if(directOnly){
+    if(domain==='light'&&['kelvin','hs'].includes(kind))return directStockLightColorCommand(basis?.color,entity,kind,value);
+    if(domain==='fan'&&kind==='speed')return directStockFanSpeedCommand(basis?.speed,entity,kind,value);
+    if(domain==='media_player'&&['mute','turn_on','turn_off'].includes(kind))return directStockMediaExtraCommand(basis?.mediaExtra,entity,kind,value);
+    if(directScene)return basis?.sample?.entity_id===entity&&kind==='start'&&value===undefined?{service:'turn_on',data:{entity_id:entity}}:null;
+    if(domain==='vacuum')return directStockVacuumActionCommand(basis,entity,kind,value);
+   }
+   return domain==='media_player'?directMediaCommand(basis,entity,kind,value):domain==='light'?directLightCommand(basis,entity,kind,value):['switch','fan'].includes(domain)?directSwitchCommand(basis,entity,kind,value):domain==='vacuum'?directVacuumCommand(basis,entity,kind,value):domain==='scene'?directDashboardSceneCommand(basis,entity,kind,value):directClimateCommand(basis,entity,kind,value);
+  };
   const same=(a,b,kind)=>{if(!a||!b||a.sample!==b.sample||a.row!==b.row||a.key!==b.key)return false;if(domain!=='media_player')return true;if(kind==='source')return a.sourceKey===b.sourceKey;if(kind==='stop')return a.stopRow===b.stopRow;if(kind==='volume_up'||kind==='volume_down')return a.stepRow===b.stepRow;return true;};
-  const initial=read();if(!scopeCurrent()||typeof (typed?born.send:born.root.hass.callService)!=='function'||!initial||domain==='media_player'&&!initial.playback&&!initial.stopRow&&!initial.stepRow&&initial.volume===null&&!initial.sourceChoices)return null;
+  const initial=read(),available=b=>!!b&&(domain!=='media_player'||!!(b.playback||b.stopRow||b.stepRow||b.volume!==null||b.sourceChoices||directOnly&&b.mediaExtra));if(!scopeCurrent()||typeof (typed?born.send:born.root.hass.callService)!=='function'||(!directOnly||directScene)&&!available(initial))return null;
   const host=E('div','','ps-direct-media-controls'),controls=E('div'),status=E('p','','ps-muted');status.setAttribute('role','status');status.hidden=true;host.append(controls,status);
+  if(directScene)host.append(E('p','Gespeicherte und geladene Ziele beim Lesen: '+stockSceneOffer.targets.join(', ')+'. Die Zuordnung kann sich in Home Assistant ändern.','ps-muted'));
   const artworkPane=domain==='media_player'?E('div','','ps-owning-media-artwork'):null;
   if(artworkPane){artworkPane.setAttribute('data-ps-owning-media-presentation','');artworkPane.hidden=true;host.append(artworkPane);}
   host.setAttribute('role','group');host.setAttribute('aria-label',({light:'Lichtsteuerung',switch:'Schaltersteuerung',climate:'Temperatursteuerung',media_player:'Mediensteuerung',fan:'Lüftungssteuerung',vacuum:'Reinigungssteuerung',scene:'Szenensteuerung'})[domain]+': '+name);
-  const scope=()=>{const next=borrowedHost();return !controlsRetired&&scopeCurrent()&&host.isConnected&&host.getClientRects().length>0&&!!next&&Object.keys(born).every(k=>next[k]===born[k]);};
-  let nodes=[],rendered=null,controlsRetired=false,artwork=null,artworkKey=null;
-  let climateControls=null,lightToggle=null,lightRange=null,lightRangeInvalid=false,stableGesture=null;
+  const scope=()=>{const next=directOnly?directStockHost():borrowedHost();return !controlsRetired&&scopeCurrent()&&host.isConnected&&host.getClientRects().length>0&&!!next&&Object.keys(born).every(k=>next[k]===born[k]);};
+  let nodes=[],rendered=null,controlsRetired=false,artwork=null,artworkKey=null,sceneStartButton=null;
+  let climateControls=null,lightToggle=null,lightRange=null,lightRangeInvalid=false,stableGesture=null,lightColorPanel=null,colorRangeInvalid=false;
   const clearArtwork=()=>{if(artwork)artwork.onerror=null;artwork=null;artworkKey=null;if(artworkPane){artworkPane.replaceChildren();artworkPane.hidden=true;}};
   const syncArtwork=b=>{
    if(!artworkPane)return;
@@ -1190,18 +1506,20 @@
    artwork=image;artworkPane.append(image);if(!scope()){clearArtwork();return;}const url=new URL(picture,born.origin);if(url.origin!==born.origin){clearArtwork();return;}image.src=url.href;
   };
   const report=text=>{if(status.isConnected){status.textContent=text;status.hidden=!text;}};
+  const unavailableText='Bedienung derzeit nicht verfügbar.';
+  const reportAvailability=b=>{if(!directOnly||directScene&&stockSceneOffer.spent())return;if(!available(b))report(directScene?'Aktuelle Szenenziele nicht bestätigt. Original verwenden.':unavailableText);else if(status.textContent===unavailableText)report('');};
   const stableNode=node=>climateControls?nodes.includes(node):node===lightToggle;
   function stablePending(pending){
    if(!climateControls&&!lightToggle)return;for(const node of nodes)if(stableNode(node)){if(pending)node.setAttribute('aria-disabled','true');else node.removeAttribute('aria-disabled');}
   }
   const observeStableGesture=b=>{if(stableGesture&&!same(b,stableGesture.basis,stableGesture.kind))stableGesture={...stableGesture,basis:null};};
   function stableButton(caption,kindFor,label){
-   const node=B(caption,()=>{const press=stableGesture?.node===node?stableGesture:{basis:rendered,kind:kindFor(rendered)};stableGesture=null;void submit(press.kind,undefined,press.basis,node);});node.setAttribute('aria-label',label+': '+name);
+   const node=B(caption,event=>{if(directOnly&&(event?.isTrusted!==true||event.currentTarget!==node))return;const press=stableGesture?.node===node?stableGesture:{basis:rendered,kind:kindFor(rendered)};stableGesture=null;void submit(press.kind,undefined,press.basis,node,event);});node.setAttribute('aria-label',label+': '+name);
    // Focus alone is not activation. Bind the real held press to its exact
    // displayed sample AND direction; do not turn an old on click into off.
    const capture=()=>{stableGesture={node,kind:kindFor(rendered),basis:node.disabled||directOriginalOperation||owningStockPhysicalFlight?null:rendered};};
-   node.addEventListener('pointerdown',event=>{if(event.button===0&&event.isPrimary!==false)capture();});
-   node.addEventListener('keydown',event=>{if(!['Enter',' '].includes(event.key))return;if(event.repeat){event.preventDefault();return;}capture();});
+   node.addEventListener('pointerdown',event=>{if((!directOnly||event.isTrusted===true&&event.currentTarget===node)&&event.button===0&&event.isPrimary!==false)capture();});
+   node.addEventListener('keydown',event=>{if(directOnly&&(event.isTrusted!==true||event.currentTarget!==node)||!['Enter',' '].includes(event.key))return;if(event.repeat){event.preventDefault();return;}capture();});
    const cancel=()=>{if(stableGesture?.node===node)stableGesture={...stableGesture,basis:null};};node.addEventListener('pointercancel',cancel);node.addEventListener('blur',cancel);
    return node;
   }
@@ -1215,57 +1533,154 @@
    const text=b?'Soll '+String(b.value).replace('.',',')+' '+b.unit:'Sollwert nicht verfügbar';if(target.textContent!==text)target.textContent=text;
    minus.disabled=!command(b,'minus');plus.disabled=!command(b,'plus');
   }
-  const percent=(caption,min,value,kind)=>{const label=E('label',caption+' '),slider=E('input'),out=E('span');slider.type='range';slider.min=String(min);slider.max='100';slider.step='1';slider.value=String(value);slider.setAttribute('aria-label',caption+': '+name);const show=()=>{const v=slider.valueAsNumber;if(Number.isInteger(v)&&v>=min&&v<=100){out.textContent=v+' %';slider.setAttribute('aria-valuetext',v+' %');}};show();slider.addEventListener('input',show);slider.addEventListener('change',()=>{show();void submit(kind,slider.valueAsNumber,domain==='light'&&kind==='dim'&&lightRangeInvalid?null:rendered,slider);});label.append(slider,out);nodes.push(slider);controls.append(label);return label;};
+  const percent=(caption,min,value,kind)=>{const label=E('label',caption+' '),slider=E('input'),out=E('span');slider.type='range';slider.min=String(min);slider.max='100';slider.step='1';slider.value=String(value);slider.setAttribute('aria-label',caption+': '+name);const show=()=>{const v=slider.valueAsNumber;if(Number.isInteger(v)&&v>=min&&v<=100){out.textContent=v+' %';slider.setAttribute('aria-valuetext',v+' %');}};show();slider.addEventListener('input',show);slider.addEventListener('change',event=>{show();void submit(kind,slider.valueAsNumber,domain==='light'&&kind==='dim'&&lightRangeInvalid?null:rendered,slider,event);});label.append(slider,out);
+   mediaActions?.set(slider,now=>now.volume!==null&&now.volume===rendered.volume);
+   nodes.push(slider);controls.append(label);return label;};
   function drawLight(b){
    observeStableGesture(b);rendered=b;
    if(!lightToggle){lightToggle=stableButton('',sample=>sample?.toggle,'Licht');controls.append(lightToggle);}
-   stablePending(false);if(lightRange){for(const node of nodes)if(node!==lightToggle)node.disabled=true;lightRange.remove();}lightRange=null;lightRangeInvalid=false;nodes=[lightToggle];
+   stablePending(false);if(lightRange||lightColorPanel){for(const node of nodes)if(node!==lightToggle)node.disabled=true;lightRange?.remove();lightColorPanel?.remove();}lightRange=null;lightColorPanel=null;lightRangeInvalid=false;colorRangeInvalid=false;nodes=[lightToggle];
    const caption=b?(b.toggle==='on'?'Einschalten':'Ausschalten'):'Lichtzustand nicht verfügbar';if(lightToggle.textContent!==caption)lightToggle.textContent=caption;
    lightToggle.setAttribute('aria-label',(b?'Licht '+(b.toggle==='on'?'einschalten':'ausschalten'):caption)+': '+name);lightToggle.disabled=!b||!command(b,b.toggle);
    if(b&&b.brightness!==null)lightRange=percent('Helligkeit',1,Math.max(1,Math.round(b.brightness*100/255)),'dim');
+   if(directOnly&&b?.color){
+    lightColorPanel=E('div');
+    const range=(caption,min,max,step,value,unit)=>{
+     const label=E('label',caption+' '),input=E('input'),out=E('span');input.type='range';input.min=String(min);input.max=String(max);input.step=String(step);input.value=String(value);input.setAttribute('aria-label',caption+': '+name);
+     const show=()=>{const v=input.valueAsNumber;if(Number.isFinite(v)&&v>=min&&v<=max){out.textContent=v+' '+unit;input.setAttribute('aria-valuetext',out.textContent);}};
+     show();input.addEventListener('input',show);label.append(input,out);nodes.push(input);lightColorPanel.append(label);return input;
+    };
+    if(b.color.mode==='color_temp'){
+     const input=range('Farbtemperatur',b.color.min,b.color.max,1,b.color.value,'K');
+     input.addEventListener('change',event=>void submit('kelvin',input.valueAsNumber,colorRangeInvalid?null:rendered,input,event));
+    }else if(b.color.mode==='hs'){
+     // Stock HA reports HS components rounded to three decimal places.
+     // A change of one slider must never transmit a DOM-rounded or otherwise
+     // untouched sibling value: preserve that component from the exact
+     // current validated rendered stock State, not the second input field.
+     const hue=range('Farbton',0,360,0.001,b.color.value[0],'°'),saturation=range('Sättigung',0,100,0.001,b.color.value[1],'%');
+     for(const input of [hue,saturation])input.addEventListener('change',event=>{
+      const basis=colorRangeInvalid?null:rendered,before=basis?.color?.mode==='hs'?basis.color.value:null;
+      void submit('hs',before?(input===hue?[input.valueAsNumber,before[1]]:[before[0],input.valueAsNumber]):null,basis,input,event);
+     });
+    }
+    controls.append(lightColorPanel);
+   }
   }
-  function draw(){
-   const b=read();if(domain==='climate'){drawClimate(b);return;}if(domain==='light'){drawLight(b);return;}
+  // A selected scene receipt owns one exact physical Start button for its
+  // whole pre-send lifetime. Observe that inner edge even while focused
+  // or an unrelated operation keeps ordinary control redraw deferred.
+  const sceneControlCurrent=origin=>{
+   try{
+    if(!origin||origin!==sceneStartButton||nodes.length!==1||nodes[0]!==origin||
+       controls.children.length!==1||controls.children[0]!==origin||origin.parentNode!==controls||controls.parentNode!==host||
+       origin.ownerDocument!==born.doc||controls.ownerDocument!==born.doc||origin.getRootNode()!==born.doc||
+       origin.isConnected!==true||controls.isConnected!==true||origin.hidden||controls.hidden||
+       origin.getAttribute?.('aria-hidden')==='true'||controls.getAttribute?.('aria-hidden')==='true'||
+       !Array.from(origin.getClientRects()).some(rect=>Number.isFinite(rect.width)&&rect.width>0&&Number.isFinite(rect.height)&&rect.height>0))return false;
+    for(const node of [origin,controls]){const style=born.doc.defaultView.getComputedStyle(node);if(style.display==='none'||['hidden','collapse'].includes(style.visibility))return false;}
+    return true;
+   }catch{return false;}
+  };
+  const mediaActions=directOnly&&domain==='media_player'?new Map():null;
+  const directOrdinary=directOnly&&['switch','fan','vacuum'].includes(domain);
+  let mediaWithdrawn=false,ordinaryWithdrawn=false;
+  function draw(b=read()){
+   reportAvailability(b);
+   if(directScene&&sceneStartButton&&b){
+    if(!sceneControlCurrent(sceneStartButton)){retireControls();report('Aktuelle Szenenziele nicht bestätigt. Original verwenden.');return;}
+    rendered=b;sceneStartButton.disabled=!command(b,'start',undefined);return;
+   }
+   if(domain==='climate'){drawClimate(b);return;}if(domain==='light'){drawLight(b);return;}
+   mediaActions?.clear();mediaWithdrawn=false;ordinaryWithdrawn=false;
    controls.replaceChildren();nodes=[];rendered=b;if(!b)return;
-   const button=(caption,kind,label=caption)=>{const node=B(caption,()=>void submit(kind,undefined,rendered,node));node.setAttribute('aria-label',label+': '+name);node.disabled=!command(b,kind);nodes.push(node);controls.append(node);return node;};
-   if(['switch','fan'].includes(domain)){button(b.toggle==='on'?'Einschalten':'Ausschalten',b.toggle,({switch:'Schalter ',fan:'Lüftung '})[domain]+(b.toggle==='on'?'einschalten':'ausschalten'));}
-   else if(domain==='scene')button('Szene starten','start');
-   else if(domain==='vacuum'){const captions={start:'Reinigung starten',pause:'Pausieren',return_to_base:'Zur Ladestation'};for(const action of b.actions)button(captions[action],action);}
-   else{if(b.playback)button(b.playback==='pause'?'Pause':'Wiedergabe',b.playback);if(b.stopRow)button('Stoppen (HA-Funktion)','stop');if(b.volume!==null)percent('Lautstärke',0,Math.round(b.volume*100),'volume');if(b.stepRow){button('Leiser','volume_down');button('Lauter','volume_up');}if(b.sourceChoices){const label=E('label','Quelle '),select=E('select');select.setAttribute('aria-label','Quelle: '+name);for(const source of b.sourceChoices){const option=E('option',source);option.value=source;select.append(option);}select.value=b.source;select.disabled=b.sourceChoices.length<2;select.addEventListener('change',()=>void submit('source',select.value,rendered,select));label.append(select);nodes.push(select);controls.append(label);}}
+   const button=(caption,kind,label=caption,value)=>{const node=B(caption,event=>void submit(kind,value,rendered,node,event));node.setAttribute('aria-label',label+': '+name);node.disabled=!command(b,kind,value);mediaActions?.set(node,now=>command(now,kind,value));nodes.push(node);controls.append(node);return node;};
+   if(['switch','fan'].includes(domain)){if(b.toggle)button(b.toggle==='on'?'Einschalten':'Ausschalten',b.toggle,({switch:'Schalter ',fan:'Lüftung '})[domain]+(b.toggle==='on'?'einschalten':'ausschalten'));if(directOnly&&domain==='fan'&&b.speed)percent('Lüftergeschwindigkeit',1,b.speed.value,'speed');}
+   else if(domain==='scene'){const start=button(directScene?'HA-Szene starten':'Szene starten','start');if(directScene)sceneStartButton=start;}
+   else if(domain==='vacuum'){const captions={start:directOnly?'Gerätereinigung starten · ohne Raumauswahl':'Reinigung starten',pause:'Pausieren',return_to_base:'Zur Ladestation'};for(const action of b.actions)button(captions[action],action);}
+   else{if(b.playback)button(b.playback==='pause'?'Pause':'Wiedergabe',b.playback);if(b.stopRow)button('Stoppen (HA-Funktion)','stop');if(b.volume!==null)percent('Lautstärke',0,Math.round(b.volume*100),'volume');if(b.stepRow){button('Leiser','volume_down');button('Lauter','volume_up');}if(directOnly&&b.mediaExtra){if(typeof b.mediaExtra.muted==='boolean')button(b.mediaExtra.muted?'Ton an':'Stumm','mute',b.mediaExtra.muted?'Stummschaltung aufheben':'Stummschalten',!b.mediaExtra.muted);if(b.mediaExtra.power)button(b.mediaExtra.power==='turn_on'?'Einschalten':'Ausschalten',b.mediaExtra.power);}if(b.sourceChoices){const label=E('label','Quelle '),select=E('select');select.setAttribute('aria-label','Quelle: '+name);for(const source of b.sourceChoices){const option=E('option',source);option.value=source;select.append(option);}select.value=b.source;select.disabled=b.sourceChoices.length<2;select.addEventListener('change',event=>void submit('source',select.value,rendered,select,event));label.append(select);
+    // Compare the reported selection and ordered options, not the user's local edit.
+    mediaActions?.set(select,now=>now.sourceKey===b.sourceKey);
+    nodes.push(select);controls.append(label);}}
   }
   const sameDisplay=(a,b)=>!a&&!b||!!a&&!!b&&a.row===b.row&&a.key===b.key&&(domain!=='media_player'||a.sourceKey===b.sourceKey&&a.stopRow===b.stopRow&&a.stepRow===b.stepRow);
   function refreshControls(){
-   if(!scope())return true;
+   if(!scope()){if(directScene)retireControls();return true;}
+   let sceneObserved=null;
+   if(directScene){
+    const spent=stockSceneOffer.spent();
+    if((!spent||nodes.length>0)&&!sceneControlCurrent(sceneStartButton)||!spent&&!(sceneObserved=read())){
+     retireControls();report(spent?'Auftragsstatus nicht mehr bestätigt. Kein Befehl wiederholt.':'Aktuelle Szenenziele nicht bestätigt. Original verwenden.');return true;
+    }
+   }
+   const pending=directOriginalOperation;if(directOnly&&pending?.directStockControl===host)pending.verifyDirectStock?.();
    // The existing selected delivery owns artwork as well as direct controls.
    // Passive artwork never rebuilds controls or waits on an unrelated gesture.
    const media=domain==='media_player'?read():null;if(domain==='media_player'){syncArtwork(media);if(typeof onMediaState==='function')try{onMediaState(true);}catch{}}
    const stable=domain==='climate'||domain==='light'?read():null;if(domain==='climate'||domain==='light')observeStableGesture(stable);
    const focused=controls.getRootNode?.()?.activeElement??document.activeElement;
-   const focusedRange=domain==='light'&&lightRange&&focused&&controls.contains(focused)&&focused!==lightToggle;
+   const focusedRange=domain==='light'&&lightRange&&focused&&(directOnly?lightRange.contains(focused):controls.contains(focused)&&focused!==lightToggle);
+   const focusedColor=directOnly&&domain==='light'&&lightColorPanel&&focused&&lightColorPanel.contains(focused);
    // A valid range may retain its local focused edit, but an observed changed
    // exact sample cannot be rebound even if the old State later reappears.
    if(focusedRange&&!same(stable,rendered,'dim'))lightRangeInvalid=true;
+   if(focusedColor&&!same(stable,rendered,'dim'))colorRangeInvalid=true;
+   if(mediaActions&&(focused&&controls.contains(focused)||directOriginalOperation||owningStockPhysicalFlight)){
+    // Focus or any pending physical/actor flight can defer the redraw. Observe
+    // existing media controls before that deferral so a withdrawn callback
+    // cannot revive when its capability returns. Keep focused controls mounted.
+    for(const node of nodes){
+     const valid=mediaActions.get(node);
+     if(valid===null||available(media)&&valid?.(media))continue;
+     mediaActions.set(node,null);mediaWithdrawn=true;
+     if(node===focused)node.setAttribute('aria-disabled','true');else node.disabled=true;
+    }
+    if(mediaWithdrawn&&status.textContent!==unavailableText)report(unavailableText);
+    return false;
+   }
+   // Ordinary direct controls share one exact displayed State/capability
+   // witness. Observe it before the same focus/flight redraw deferral as
+   // media: a delivered loss must not rearm the old DOM after restoration.
+   const ordinary=directOrdinary?read():null;
+   if(directOrdinary&&(focused&&controls.contains(focused)||directOriginalOperation||owningStockPhysicalFlight)){
+    if(nodes.length&&(ordinaryWithdrawn||!same(ordinary,rendered))){
+     ordinaryWithdrawn=true;
+     for(const node of nodes){if(node===focused)node.setAttribute('aria-disabled','true');else node.disabled=true;}
+     if(status.textContent!==unavailableText)report(unavailableText);
+    }
+    return false;
+   }
    if(directOriginalOperation||owningStockPhysicalFlight)return false;
-   if(domain==='climate'){if(sameDisplay(rendered,stable))rendered=stable;else drawClimate(stable);return true;}
+   if(mediaWithdrawn){draw(media);return true;}
+   if(ordinaryWithdrawn){draw(ordinary);return true;}
+   if(domain==='climate'){reportAvailability(stable);if(sameDisplay(rendered,stable))rendered=stable;else drawClimate(stable);return true;}
    if(domain==='light'){
+    reportAvailability(stable);
     // Preserve the existing valid range edit; unavailable/withdrawn dim
     // capability is not an edit and must retire the old slider immediately.
-    if(focusedRange&&stable&&stable.brightness!==null)return false;
-    if(lightRangeInvalid||!sameDisplay(rendered,stable))drawLight(stable);else rendered=stable;return true;
+    if(focusedRange&&stable&&stable.brightness!==null||focusedColor&&stable?.color?.mode===rendered?.color?.mode&&!!stable?.color)return false;
+    if(lightRangeInvalid||colorRangeInvalid||!sameDisplay(rendered,stable))drawLight(stable);else rendered=stable;return true;
    }
    if(focused&&controls.contains(focused))return false;
-   const next=domain==='media_player'?media:read();if(sameDisplay(rendered,next)){rendered=next;return true;}draw();return true;
+   const next=domain==='media_player'?media:directScene?sceneObserved:directOrdinary?ordinary:read();reportAvailability(next);if(sameDisplay(rendered,next)){rendered=next;return true;}draw();return true;
   }
-  function retireControls(){if(controlsRetired)return;controlsRetired=true;clearArtwork();if(climateControls||lightToggle){stableGesture=null;rendered=null;stablePending(false);if(climateControls)climateControls.target.textContent='Sollwert nicht mehr bestätigt';else{lightToggle.textContent='Lichtzustand nicht mehr bestätigt';lightToggle.setAttribute('aria-label',lightToggle.textContent+': '+name);}}if(domain==='media_player'&&typeof onMediaState==='function')try{onMediaState(false);}catch{}const operation=directOriginalOperation;if(operation&&nodes.includes(operation.button))retireDirectOriginal(operation);for(const node of nodes)node.disabled=true;if(lightRange){lightRange.remove();lightRange=null;}}
-  async function submit(kind,value,displayed,origin){
+  function retireControls(){if(controlsRetired)return;controlsRetired=true;if(directScene)stockSceneOffer.withdraw();clearArtwork();if(climateControls||lightToggle){stableGesture=null;rendered=null;stablePending(false);if(climateControls)climateControls.target.textContent='Sollwert nicht mehr bestätigt';else{lightToggle.textContent='Lichtzustand nicht mehr bestätigt';lightToggle.setAttribute('aria-label',lightToggle.textContent+': '+name);}}if(domain==='media_player'&&typeof onMediaState==='function')try{onMediaState(false);}catch{}const operation=directOriginalOperation;if(operation&&(nodes.includes(operation.button)||directOnly&&operation.directStockControl===host))retireDirectOriginal(operation);for(const node of nodes)node.disabled=true;if(lightRange){lightRange.remove();lightRange=null;}if(lightColorPanel){lightColorPanel.remove();lightColorPanel=null;}}
+  async function submit(kind,value,displayed,origin,event){
+   const exactOrigin=()=>{try{return !!origin&&nodes.includes(origin)&&origin.isConnected&&controls.contains(origin)&&host.contains(origin)&&(!directScene||sceneControlCurrent(origin))&&Array.from(origin.getClientRects()).some(rect=>Number.isFinite(rect.width)&&rect.width>0&&Number.isFinite(rect.height)&&rect.height>0);}catch{return false;}};
+   if(directScene&&event?.isTrusted===true&&event.currentTarget===origin&&!exactOrigin()){retireControls();return;}
+   if(directOnly&&(event?.isTrusted!==true||event.currentTarget!==origin||!exactOrigin()))return;
+   if(mediaActions?.get(origin)===null||ordinaryWithdrawn)return;
+   if(directScene)try{const path=event.composedPath?.();if(event.type!=='click'||![2,3].includes(event.eventPhase)||!path?.includes(origin)||!path.includes(controls)||!path.includes(host))return;}catch{return;}
    if(!origin||!nodes.includes(origin)||!origin.isConnected||origin.disabled||directOriginalOperation||owningStockPhysicalFlight||!scope())return;
    const basis=read(),request=command(basis,kind,value),callService=typed?born.send:born.root.hass.callService;
    if(!same(basis,displayed,kind)||!request||typeof callService!=='function'){draw();report('Gerätezustand geändert. Bitte erneut prüfen.');return;}
    const family=domain==='media_player'?(kind==='pause'||kind==='play'?'playback':kind==='volume_up'||kind==='volume_down'?'step':kind):domain;
    if(owningStockSentSamples.get(basis.sample)?.has(family)){report('Noch kein neuer Gerätezustand. Kein weiterer Befehl gesendet.');return;}
-   const controller=new AbortController(),operation={origin,button:origin,controller};directOriginalOperation=operation;const pendingNodes=nodes.slice();stablePending(true);for(const n of pendingNodes)if(!stableNode(n))n.disabled=true;
-   const current=()=>directOriginalOperation===operation&&!controller.signal.aborted&&scope()&&(typed?born.conn.sendMessagePromise===callService:born.root.hass.callService===callService);
-   const before=()=>current()&&same(read(),basis,kind);
+   const controller=new AbortController(),operation={origin,button:origin,controller};if(directOnly)operation.directStockControl=host;directOriginalOperation=operation;const pendingNodes=nodes.slice();stablePending(true);for(const n of pendingNodes)if(!stableNode(n))n.disabled=true;
+   const current=()=>directOriginalOperation===operation&&!controller.signal.aborted&&scope()&&(!directOnly||exactOrigin())&&(typed?born.conn.sendMessagePromise===callService:born.root.hass.callService===callService);
+   let directSampleLost=false;
+   const before=()=>{const ok=current()&&same(read(),basis,kind);if(directOnly&&!ok)directSampleLost=true;return ok&&!directSampleLost;};
+   if(directOnly)operation.verifyDirectStock=before;
    const retire=()=>retireDirectOriginal(operation),visibility=()=>{if(!current())retire();};
    const timer=setTimeout(()=>controller.abort(),7000);born.conn.addEventListener('disconnected',retire);born.conn.addEventListener('ready',retire);document.addEventListener('visibilitychange',visibility);born.parentDoc.addEventListener('visibilitychange',visibility);born.parent.addEventListener('pagehide',retire);window.addEventListener('pagehide',retire);
    operation.cleanup=()=>{clearTimeout(timer);born.conn.removeEventListener('disconnected',retire);born.conn.removeEventListener('ready',retire);document.removeEventListener('visibilitychange',visibility);born.parentDoc.removeEventListener('visibilitychange',visibility);born.parent.removeEventListener('pagehide',retire);window.removeEventListener('pagehide',retire);};
@@ -1273,11 +1688,12 @@
    try{
     const send=request=>{if(!before()||request?.type!=='auth/current_user'||Object.keys(request).length!==1)throw Error('Sitzung nicht bestätigt');return Reflect.apply(born.send,born.conn,[request]);};
     report('Home-Assistant-Befehl wird geprüft …');
-    if(!await attestOwningActor(born,before,send,controller.signal)||!before())throw Error('Sitzung nicht bestätigt');
+    if(!await attestOwningActor(born,before,send,controller.signal,directOnly?retireDirectOwner:null)||!before())throw Error('Sitzung nicht bestätigt');
     // Stock call_service is not governed by the PilotSuite backend. A config-entry
     // workspace requires its existing narrow native liveness read immediately
     // before deliberate untyped stock dispatch, even if marker replacement failed.
     if(!typed&&revalidateWorkspace&&(!await revalidateWorkspace(before,controller.signal)||!before()))throw Error('PilotSuite-Zonenfreigabe nicht bestätigt');
+    if(directScene&&!stockSceneOffer.take(basis))throw Error('Szenenziele nicht bestätigt');
     const stopped=new Promise((_,reject)=>controller.signal.addEventListener('abort',()=>reject(Error('aborted')),{once:true}));
     const flight={};owningStockPhysicalFlight=flight;let sentFamilies=owningStockSentSamples.get(basis.sample);if(!sentFamilies){sentFamilies=new Set();owningStockSentSamples.set(basis.sample,sentFamilies);}sentFamilies.add(family);sent=true;
     const release=()=>{if(owningStockPhysicalFlight===flight)owningStockPhysicalFlight=null;};
@@ -1285,9 +1701,12 @@
     catch(error){release();throw error;}
     void physical.then(release,release);
     const receipt=await Promise.race([physical,stopped]);
-    if(typed&&receipt?.status!=='submitted')throw Error('Auftrag nicht bestätigt');
-    if(current())report('Befehl an Home Assistant gesendet.');
-   }catch{if(current())report(sent?'Auftrag unklar. Kein Befehl wiederholt.':'Gerätezustand oder Sitzung nicht bestätigt. Kein Auftrag gesendet.');}
+    if(typed&&receipt?.status!=='submitted'||directScene&&!directStockSceneAcknowledged(receipt,born.actor))throw Error('Auftrag nicht bestätigt');
+    if(current()){
+     report(directScene?'Auftrag an Home Assistant gesendet. Wirkung nicht bestätigt.':'Befehl an Home Assistant gesendet.');
+     if(directScene)try{stockSceneOffer.acknowledge?.(basis,receipt);}catch{}
+    }
+   }catch{if(current()||directScene&&directOriginalOperation===operation&&scope()&&exactOrigin())report(sent?'Auftrag unklar. Kein Befehl wiederholt.':'Gerätezustand oder Sitzung nicht bestätigt. Kein Auftrag gesendet.');}
    finally{const live=current();retire();if(live&&scope())draw();else{stablePending(false);for(const node of pendingNodes)if(node.isConnected)node.disabled=true;}}
   }
   draw();const delivery=joinDelivery?.(scope,refreshControls,retireControls);if(!delivery){retireControls();return null;}return host;
@@ -1967,7 +2386,7 @@
     if(!row||typeof row!=='object'||Array.isArray(row))return null;
     const output=Object.hasOwn(row,'light')&&!Object.hasOwn(row,'switch')?'light':Object.hasOwn(row,'switch')&&!Object.hasOwn(row,'light')?'switch':null;
     const base=['input','rule','timer','finishes_at','timer_updated','timer_context','timer_identity',output,output+'_updated',output+'_context'];
-    if(!output||!base.every(k=>Object.hasOwn(row,k))||Object.keys(row).some(k=>!base.includes(k)&&!['waiting','step_number','output_step'].includes(k))||
+    if(!output||!base.every(k=>Object.hasOwn(row,k))||Object.keys(row).some(k=>!base.includes(k)&&!['waiting','step_number','output_step','timer_step_number','timer_step'].includes(k))||
        typeof row.input!=='string'||!/^(binary_sensor|sensor)\.[a-z0-9_]{1,128}$/.test(row.input)||(!allowed.has(row.input)||t.miniActivity&&!t.miniActivity.entities.has(row.input))||
        typeof row.rule!=='string'||!/^automation\.[a-z0-9_]{1,128}$/.test(row.rule)||typeof row.timer!=='string'||
        typeof row[output]!=='string'||!new RegExp('^'+output+'\\.[a-z0-9_]{1,128}$').test(row[output])||(!allowed.has(row[output])||t.miniActivity&&!t.miniActivity.entities.has(row[output]))||
@@ -1983,6 +2402,15 @@
       if(!Number.isInteger(row.step_number)||row.step_number<1||row.step_number>5||typeof row.output_step!=='string'||
          !/^action\/(?:0\/(?:then|choose\/[0-7]\/sequence)\/)?[0-4]$/.test(row.output_step)||Number(row.output_step.at(-1))+1!==row.step_number||
          !Array.isArray(rule.steps)||rule.steps.filter(step=>step?.path===row.output_step&&Array.isArray(step.targets)&&step.targets.includes(row[output])).length!==1)return null;
+    }
+    if(Object.hasOwn(row,'timer_step')||Object.hasOwn(row,'timer_step_number')){
+      if(!Object.hasOwn(row,'timer_step')||!Object.hasOwn(row,'timer_step_number')||!Object.hasOwn(row,'output_step')||!Object.hasOwn(row,'step_number')||
+         !Number.isInteger(row.timer_step_number)||typeof row.timer_step!=='string'||
+         !/^action\/(?:0\/(?:then|choose\/[0-7]\/sequence)\/)?[0-4]$/.test(row.timer_step)||Number(row.timer_step.at(-1))+1!==row.timer_step_number||
+         row.timer_step===row.output_step||row.timer_step.slice(0,-1)!==row.output_step.slice(0,-1))return null;
+      const matches=rule.steps.filter(step=>step?.path===row.timer_step);
+      if(matches.length!==1||!Object.hasOwn(matches[0],'path')||'configured_operation' in matches[0]||!Object.hasOwn(matches[0],'targets')||
+         !Array.isArray(matches[0].targets)||matches[0].targets.length!==1||matches[0].targets[0]!==row.timer)return null;
     }
     const source=basis.root.hass.states,timer=activityState(source,row.timer,'active',row.timer_updated,row.timer_context),
       outputState=activityState(source,row[output],'on',row[output+'_updated'],row[output+'_context']),ruleState=activityState(source,row.rule,'on');
@@ -2599,6 +3027,3116 @@
    return facade;
   }catch{retire();return null;}
  }
+
+ // One App-owned HA stock session. Native capability is not requested: the
+ // placement is the existing authenticated App frame and existing stock
+ // actor/socket. This publication is read-only and exposes no parent maps,
+ // connection sender, token, or generic callWS.
+ // One private direct camera lane for this App document; no transport or
+ // cleanup confirmation is recreated merely by switching routes/owners.
+ let appDirectCameraOwner=null,appDirectCameraFlight=null,appDirectCameraPoisoned=false;
+ async function ownDirectStockHost(active,registerRetire=()=>{},loadStock=()=>import(new URL('assets/stock-habitus-inventory.js',nativeBase).href),
+   loadCamera=()=>import(new URL('assets/app-panel/zone-camera-detail-v1.js',nativeBase).href),
+   loadMotion=()=>import(new URL('assets/stock-brain-motion.js',nativeBase).href),
+   loadSensorHistory=()=>import(new URL('assets/legacy-zone-history.js',nativeBase).href),
+   loadSensorGraph=()=>import(new URL('assets/app-panel/brain-v7.js',nativeBase).href),
+   loadAfterrunRule=()=>import(new URL('assets/stock-brain-rule-projection.js',nativeBase).href),
+   loadAfterrunRenderer=()=>import(new URL('assets/app-panel/afterrun-review-v1.js',nativeBase).href)){
+  if(!active())return null;
+  const basis=directStockHost();if(!basis)return null;
+  const local=new EventTarget(),cleanup=[];let subscribe,registry;
+  let retired=false,watch=null,delivery=null,source=null,project=null,initialRoster=null,initialComplete=null,registryRows=null,registryDeclaration=null,originalOperation=null,devicePlans=null,houseWitness=null,selectedMetadata=null,ownedCamera=null,assignmentSlot=null,assignmentOffers=new WeakMap(),motionBatch=null,selectedMotion=null,motionFacade=null,selectedSceneCapture=null,relevanceBatch=null,selectedRelevance=null,selectedSensorHistory=null,selectedZoneObservation=null;
+  // Existing HA frontend registry references are observed where provided.
+  // Normal State-map replacement is not retirement. No State map is pinned.
+  const registryFields=['entities','areas','devices','labels'];
+  try{subscribe=basis.conn.subscribeMessage;registry=registryFields.map(key=>basis.root.hass[key]);}catch{return null;}
+  const retire=()=>{
+   if(retired)return;retired=true;assignmentSlot=null;assignmentOffers=new WeakMap();retireSelectedSceneCapture();ownedCamera?.dispose();retireSelectedMetadata();retireSelectedMotion();retireSelectedRelevance();retireSelectedSensorHistory();retireSelectedZoneObservation();source=null;devicePlans=null;houseWitness=null;if(originalOperation)retireDirectOriginal(originalOperation);delivery?.stop();watch?.stop();
+   for(const stop of cleanup.splice(0))try{stop();}catch{}
+   local.dispatchEvent(new Event('disconnected'));
+  };
+  const ownerCurrent=()=>{
+   if(retired)return false;
+   try{
+    const host=directStockHost();
+    if(!active()||!host||Object.keys(basis).some(key=>host[key]!==basis[key])||basis.conn.subscribeMessage!==subscribe||
+       registryFields.some((key,i)=>basis.root.hass[key]!==registry[i])){retire();return false;}
+    return true;
+   }catch{retire();return false;}
+  };
+  // Bind the immutable membership roster, not transient State values. A
+  // retained publication must never authorize a member filtered from a
+  // later snapshot. Existing parent registry maps may be partial; observe
+  // only relevant source identities, including declared/competing roots.
+  const rosterKey=zones=>JSON.stringify(zones.map(zone=>[zone.id,zone.tag,zone.visual_id??null,zone.members.map(row=>row.id).sort()]).sort((a,b)=>a[0].localeCompare(b[0])));
+  const ownData=(object,key)=>{
+   if(!object||typeof object!=='object')throw Error('invalid stock registry witness');
+   const field=Object.getOwnPropertyDescriptor(object,key);
+   if(!field){if(key in object)throw Error('inherited stock registry witness');return undefined;}
+   if(!field.enumerable||!Object.hasOwn(field,'value'))throw Error('non-data stock registry witness');
+   return field.value;
+  };
+  const registryMarker=(row,fields)=>{
+   const scalar=value=>value===undefined||value===null||typeof value==='boolean'||typeof value==='string'&&value.length<=512||typeof value==='number'&&Number.isFinite(value);
+   return JSON.stringify(fields.map(key=>{
+    const value=ownData(row,key);
+    // Only role-tagged script witnesses include this field. Compact absence
+    // is optional, but a supplied own category must be exact null.
+    if(key==='entity_category'&&Object.hasOwn(row,key)&&value!==null)throw Error('contradictory stock script category');
+    if(key==='labels'&&value!==undefined){
+     if(!Array.isArray(value)||value.length>2048)throw Error('invalid stock registry labels');
+     const labels=[];for(let i=0;i<value.length;i++){const tag=ownData(value,String(i));if(typeof tag!=='string'||!tag||tag.length>256)throw Error('invalid stock registry label');labels.push(tag);}
+     return [key,labels.sort()];
+    }
+    if(!scalar(value))throw Error('invalid stock registry field');
+    return value===undefined?[key]:[key,value];
+   }));
+  };
+  // The old stock list remains the scoped snapshot. A different currently
+  // observable local registry declaration may make a root ambiguous (even
+  // if hidden) or add a new member/area before its event arrives. Compare
+  // only declared zone-tag intersections, never resolve a winner or fetch
+  // another list. Absent compact labels are not positive evidence.
+  const captureRegistryDeclaration=()=>{
+   const zoneTags=new Set(source.entities.filter(row=>row.labels?.includes('habitus_zone')).flatMap(row=>row.labels));
+   zoneTags.add('habitus_zone');
+   const marker=tags=>JSON.stringify([...new Set((tags??[]).filter(tag=>zoneTags.has(tag)))].sort());
+   return {zoneTags,marker,entities:new Map(source.entities.map(row=>[row.entity_id,marker(row.labels)])),
+    areas:new Map(source.areas.map(row=>[row.area_id,marker(row.labels)]))};
+  };
+  const registryDeclarationsCurrent=()=>{
+   const witness=registryDeclaration;if(!witness)return true;
+   for(const [index,limit,recorded] of [[0,8192,witness.entities],[1,1024,witness.areas]]){
+    const map=registry[index];if(map===undefined||map===null)continue;
+    const ids=Object.getOwnPropertyNames(map);if(ids.length>limit)return false;
+    for(const id of ids){
+     if(index===0&&!/^[a-z0-9_]{1,48}\.[a-z0-9_]{1,192}$/.test(id))continue;
+     const row=ownData(map,id);if(!row||typeof row!=='object'||Array.isArray(row))return false;
+     const labels=ownData(row,'labels');if(labels===undefined)continue;
+     if(!Array.isArray(labels)||labels.length>2048)return false;
+     const tags=[];for(let i=0;i<labels.length;i++){const tag=ownData(labels,String(i));if(typeof tag!=='string'||!tag||tag.length>256)return false;tags.push(tag);}
+     if(new Set(tags).size!==tags.length||witness.marker(tags)!==(recorded.get(id)??'[]'))return false;
+    }
+   }
+   return true;
+  };
+  // One initial, read-free presentation partition per complete owner lease.
+  // The full existing registry response gives the unique internal entity ID;
+  // the current compact stock map need not expose that ID at all. It must
+  // still directly agree on the real entity/device relation. No device/name
+  // is a substitute for an admitted entity, and no new operation is granted.
+  const captureDevicePlans=(publication,records)=>{
+   if(publication.completeRoster!==true||!registry[0]||!registry[2])return null;
+   try{
+    const helper=window.PilotSuiteNativeHabitusLayout;
+    if(!Object.isFrozen(helper)||typeof helper?.devicePlan!=='function')return null;
+    const counts=new Map();
+    for(const row of records.values())if(typeof row.id==='string')counts.set(row.id,(counts.get(row.id)??0)+1);
+    const link=entity=>{
+     try{
+      const saved=records.get(entity),live=ownData(registry[0],entity),deviceId=saved?.device_id;
+      if(!saved||!live||typeof saved.id!=='string'||!/^[a-f0-9]{32}$/.test(saved.id)||counts.get(saved.id)!==1||
+         typeof deviceId!=='string'||!/^[a-f0-9]{32}$/.test(deviceId)||saved.hidden_by!==null||saved.disabled_by!==null||
+         ownData(live,'entity_id')!==entity||ownData(live,'device_id')!==deviceId||
+         typeof saved.platform!=='string'||!saved.platform||ownData(live,'platform')!==saved.platform||
+         !Array.isArray(ownData(live,'labels'))||registryMarker(live,['labels'])!==registryMarker(saved,['labels'])||
+         ['hidden','hidden_by','disabled','disabled_by'].some(field=>!!ownData(live,field)))return null;
+      const liveId=ownData(live,'id');if(liveId!==undefined&&liveId!==saved.id)return null;
+      const device=ownData(registry[2],deviceId);
+      if(!device||ownData(device,'id')!==deviceId||ownData(device,'disabled_by')!==null||ownData(device,'entry_type')!==null)return null;
+      const chosen=ownData(device,'name_by_user'),name=chosen===null||chosen===undefined?ownData(device,'name'):chosen;
+      return {entity,device:deviceId,id:deviceId,name};
+     }catch{return null;}
+    };
+    const controlled=/^(?:light|switch)\.[a-z0-9_]{1,192}$/,houseLinks=new Map();let consistent=true;
+    const plans=new Map();
+    for(const zone of publication.zones){
+     const ids=zone.members.map(member=>member.id),links=ids.map(link);
+     // Reuse the exact relation already resolved for the existing layout.
+     // Do not request metadata for omitted, hidden or foreign entities.
+     for(let i=0;i<ids.length;i++)if(controlled.test(ids[i])){
+      const device=links[i]?.id??null;
+      if(houseLinks.has(ids[i])&&houseLinks.get(ids[i])!==device)consistent=false;
+      houseLinks.set(ids[i],device);
+     }
+     const plan=Reflect.apply(helper.devicePlan,helper,[ids,links]);
+     if(plan&&Object.isFrozen(plan)&&Array.isArray(plan.devices)&&Array.isArray(plan.ungrouped)&&Object.isFrozen(plan.devices)&&Object.isFrozen(plan.ungrouped))plans.set(zone.id,plan);
+    }
+    // Read-only, bounded presentation witness. The complete flag is about
+    // declared roots, not all readable control points. Only count omitted
+    // direct label declarations within these already admitted roots.
+    houseWitness=null;
+    try{if(consistent&&houseLinks.size<=2048){
+     const scopes=new Map(),missing=new Set(),groups=new Map(),controls=[];let declarations=0;
+     for(const zone of publication.zones){
+      const ids=new Set(zone.members.filter(member=>controlled.test(member.id)).map(member=>member.id));
+      if(scopes.has(zone.tag)||[...ids].some(id=>!houseLinks.has(id)||!records.get(id)?.labels.includes(zone.tag)))return plans;
+      scopes.set(zone.tag,{anchor:zone.id,ids,omitted:0});
+     }
+     for(const saved of records.values()){
+      if(!controlled.test(saved.entity_id))continue;
+      for(const tag of saved.labels){
+       const scope=scopes.get(tag);if(!scope)continue;
+       if(++declarations>8192)return plans;
+       if(!scope.ids.has(saved.entity_id)){
+        // A genuine current direct projection cannot omit a shared control
+        // in just one of its declared roots. Never choose a competing state.
+        if(houseLinks.has(saved.entity_id))return plans;
+        scope.omitted++;missing.add(saved.entity_id);
+       }
+      }
+     }
+     for(const id of [...houseLinks.keys()].sort()){
+      const device=houseLinks.get(id);let group=null;
+      if(device!==null){if(!groups.has(device))groups.set(device,groups.size+1);group=groups.get(device);}
+      // An opaque, owner-local ordinal; no device/registry ID or name
+      // (including hidden/omitted entity identity) leaves this closure.
+      controls.push(Object.freeze({entity:id,group}));
+     }
+     houseWitness=Object.freeze({controls:Object.freeze(controls),
+      omittedByZone:Object.freeze([...scopes.values()].map(({anchor,omitted})=>Object.freeze({anchor,count:omitted}))),
+      omittedUnion:missing.size});
+    }}catch{houseWitness=null;}
+    return plans;
+   }catch{return null;}
+  };
+  const captureRegistryRows=publication=>{
+   const roots=source.entities.filter(row=>row.labels?.includes('habitus_zone'));
+   const labels=new Set(roots.flatMap(row=>row.labels)),relevant=source.entities.filter(row=>row.labels?.some(tag=>labels.has(tag)));
+   const areas=new Set(relevant.map(row=>row.area_id).filter(Boolean)),devices=new Set(relevant.map(row=>row.device_id).filter(Boolean));
+   for(const area of source.areas)if(area.labels?.some(tag=>labels.has(tag)))areas.add(area.area_id);
+   for(const row of relevant)for(const tag of row.labels??[])labels.add(tag);
+   const records=[new Map(source.entities.map(row=>[row.entity_id,row])),new Map(source.areas.map(row=>[row.area_id,row])),null,new Map(source.labels.map(row=>[row.label_id,row]))];
+   const fields=[
+    ['entity_id','id','area_id','device_id','labels','hidden','disabled','hidden_by','disabled_by','platform','name','original_name','translation_key','modified_at'],
+    ['area_id','id','labels','name'],
+    ['id','area_id','labels','disabled_by','entry_type','name','name_by_user'],
+    ['label_id','id','name']
+   ];
+   const witnesses=[new Set(relevant.map(row=>row.entity_id)),areas,devices,labels].flatMap((ids,i)=>{
+    const map=registry[i];if(map===undefined||map===null)return [];
+    return [...ids].filter(id=>typeof id==='string'&&id).map(id=>{
+     const row=ownData(map,id);if(row!==undefined&&(!row||typeof row!=='object'||Array.isArray(row)))throw Error('invalid stock registry row');
+     const recorded=records[i]?.get(id);
+     // A dedicated zone-end invitation uses the full admitted script
+     // category. Observe a compact contradiction, including before its
+     // registry event, only for this exact already-scoped role row.
+     const roleCategory=i===0&&recorded?.entity_id?.startsWith('script.')&&recorded.labels?.includes('pilotsuite_zone_end')&&recorded.entity_category===null;
+     const exactFields=roleCategory?[...fields[i],'entity_category']:fields[i];
+     if(row!==undefined){
+      const identity=ownData(row,['entity_id','area_id','id','label_id'][i]);
+      if(identity!==undefined&&identity!==id)throw Error('contradictory stock registry identity');
+      if(recorded){
+       const liveTags=ownData(row,'labels');
+       if(liveTags!==undefined&&recorded.labels!==undefined&&registryMarker(row,['labels'])!==registryMarker(recorded,['labels']))throw Error('contradictory stock registry labels');
+       if(i===0){
+        for(const field of ['id','area_id','device_id','platform']){const live=ownData(row,field);if(live!==undefined&&recorded[field]!==undefined&&live!==recorded[field])throw Error('contradictory stock registry field');}
+        if(roleCategory){const category=ownData(row,'entity_category');if(category!==undefined&&category!==null)throw Error('contradictory stock script category');}
+        if((ownData(row,'hidden')===true||ownData(row,'hidden_by'))&&!recorded.hidden_by||(ownData(row,'disabled')===true||ownData(row,'disabled_by'))&&!recorded.disabled_by)throw Error('contradictory stock registry visibility');
+       }
+      }
+     }
+     return {map,id,fields:exactFields,row,marker:row===undefined?null:registryMarker(row,exactFields)};
+    });
+   });
+   devicePlans=captureDevicePlans(publication,records[0]);
+   return witnesses;
+  };
+  const registryRowsCurrent=()=>registryRows===null||registryRows.every(({map,id,fields,row,marker})=>ownData(map,id)===row&&(row===undefined||registryMarker(row,fields)===marker));
+  const readSnapshot=()=>{
+   if(!source||!project||!ownerCurrent()||watch?.current()!==true)return null;
+   try{
+    if(registryDeclaration===null)registryDeclaration=captureRegistryDeclaration();
+    if(!registryRowsCurrent()||!registryDeclarationsCurrent()){retire();return null;}
+    const now=project(source,basis.root.hass.states,basis.root.hass.config?.unit_system?.temperature);
+    if(!now||now.status!=='current'){retire();return null;}
+    const key=rosterKey(now.zones);
+    if(initialRoster!==null&&(initialRoster!==key||initialComplete!==now.completeRoster)){retire();return null;}
+    if(initialRoster===null){
+     initialRoster=key;initialComplete=now.completeRoster;registryRows=captureRegistryRows(now);
+    }
+    if(devicePlans&&now.completeRoster===true){
+     const zones=now.zones.map(zone=>devicePlans.has(zone.id)?Object.freeze({...zone,devicePlan:devicePlans.get(zone.id)}):zone);
+     return Object.freeze({...now,zones:Object.freeze(zones),...(houseWitness?{houseWitness}:{})});
+    }
+    return now;
+   }catch{retire();return null;}
+  };
+  // Same function identity for every State publication under this exact
+  // roster lease. Mere current on/off/unknown does not change the roster.
+  const current=()=>!!readSnapshot();
+  const publication=()=>{const value=readSnapshot();return value?Object.freeze({...value,current}):null;};
+
+   // An authenticated setup-only owner must never masquerade as an empty
+   // operational publication. It can only request fixed stock setup pages.
+   let setupStatus=null,setupReceipt=null,setupLabel=null,setupLost=false;
+   const setupOnly=()=>setupStatus==='missing_root_label'||setupStatus==='no_zone';
+   const setupLabelWitness=()=>{
+    const map=registry[3];if(map===undefined||map===null)return null;
+    if(typeof map!=='object'||Array.isArray(map))throw Error('invalid stock label map');
+    const row=ownData(map,'habitus_zone');
+    if((row!==undefined)!==(setupStatus==='no_zone'))throw Error('contradictory stock setup label');
+    if(row===undefined)return null;
+    if(!row||typeof row!=='object'||Array.isArray(row))throw Error('invalid stock setup label');
+    for(const key of ['label_id','id']){const id=ownData(row,key);if(id!==undefined&&id!=='habitus_zone')throw Error('contradictory stock setup label');}
+    return {row,marker:registryMarker(row,['label_id','id','name'])};
+   };
+   const setupCurrent=()=>{
+    if(!setupStatus||setupLost)return false;
+    try{
+     if(ownerCurrent()&&watch?.current()===true&&source){
+      if(!setupOnly()){
+       if(publication()?.completeRoster===true)return true;
+      }else{
+       const label=setupLabelWitness();
+       if(registryDeclarationsCurrent()&&(label===null&&setupLabel===null||label?.row===setupLabel?.row&&label?.marker===setupLabel?.marker))return true;
+      }
+     }
+    }catch{}
+    setupLost=true;if(setupOnly())retire();return false;
+   };
+   const readDirectStockSetup=()=>setupCurrent()?setupReceipt:null;
+  // Only an already-published, current exact selected member may obtain
+  // a local control or Original. This is not a new State/registry grant.
+  const admittedMember=(anchor,entity,isCurrent,control=false)=>{
+   try{
+    if(typeof isCurrent!=='function'||isCurrent()!==true||typeof anchor!=='string'||typeof entity!=='string')return null;
+    const value=publication();if(value?.completeRoster!==true||value.current!==current)return null;
+    const zones=value.zones.filter(zone=>zone.id===anchor);if(zones.length!==1)return null;
+    const members=zones[0].members.filter(member=>member.id===entity);if(members.length!==1)return null;
+    const hass=basis.root.hass,row=ownData(hass.entities,entity),state=ownData(hass.states,entity);
+    if(!row||!state||ownData(row,'entity_id')!==entity||ownData(state,'entity_id')!==entity||
+       ['hidden','hidden_by','disabled','disabled_by'].some(field=>!!ownData(row,field)))return null;
+    if(control){
+     // The existing stock command helpers consume only current own State
+     // fields. Do not invoke accessors or accept a synthetic capability.
+     if(ownData(row,'entity_category'))return null;
+     const attrs=ownData(state,'attributes');if(!attrs||typeof attrs!=='object'||Array.isArray(attrs))return null;
+     for(const field of ['supported_features','supported_color_modes','brightness','device_class','entity_id','restored','assumed_state','group_members','source','source_list','volume_level','entity_picture','media_title','min_temp','max_temp','temperature','target_temp_step','color_mode','min_color_temp_kelvin','max_color_temp_kelvin','color_temp_kelvin','hs_color','percentage','percentage_step','is_volume_muted']){
+      const data=ownData(attrs,field);
+      if(Array.isArray(data)){
+       if(data.length>256)return null;
+       for(let i=0;i<data.length;i++){const value=ownData(data,String(i));if(field==='hs_color'?!Number.isFinite(value):typeof value!=='string')return null;}
+      }
+     }
+    }
+    return isCurrent()===true?members[0]:null;
+   }catch{return null;}
+  };
+
+
+  // A local, deliberately captured snapshot. The existing admitted stock
+  // publication and registry receipt already own all of these States. No
+  // new request, provider, config writer or generic light read is exposed.
+  const sceneCaptureEvents=new WeakSet();
+  function retireSelectedSceneCapture(ticket=selectedSceneCapture){
+   if(!ticket||ticket.retired)return;
+   ticket.retired=true;if(selectedSceneCapture===ticket)selectedSceneCapture=null;
+   try{ticket.mount.onRetired(ticket.receipt);}catch{}
+  }
+  // Core binds a Z-Wave entity to its primary value UID. Capture admits
+  // only CC37/38 root currentValue, never guessed wrappers, a configuration
+  // value or endpoint child/group. Other declared lights remain unsupported.
+  const stockSceneZWaveNode=uid=>{
+   const m=typeof uid==='string'&&uid.match(/^([1-9][0-9]{0,9})\.([1-9][0-9]{0,3})-([0-9]{1,3})-(0|[1-9][0-9]{0,2})-[^\x00-\x1f\x7f]{1,128}$/);
+   return m&&Number(m[1])<=0xffffffff&&Number(m[2])<=4000&&Number(m[4])<=127?m[1]+'.'+m[2]:null;
+  };
+  const stockSceneZWaveRoot=uid=>{
+   const node=stockSceneZWaveNode(uid),m=node&&uid.match(/^([1-9][0-9]{0,9})\.([1-9][0-9]{0,3})-(37|38)-0-currentValue$/);
+   return m?{node,kind:'zwave-'+m[3],identifier:m[1]+'-'+m[2]}:null;
+  };
+  const stockSceneZWaveDevice=(device,expected)=>{
+   // Exact existing HA device identifier of the root node, not an endpoint
+   // child/group device. Missing compact identifiers remain unproved.
+   const rows=ownData(device,'identifiers');
+   if(!Array.isArray(rows)||rows.length!==1||Reflect.ownKeys(rows).length!==2)return null;
+   const row=ownData(rows,'0');
+   return Array.isArray(row)&&row.length===2&&Reflect.ownKeys(row).length===3&&ownData(row,'0')==='zwave_js'&&
+    ownData(row,'1')===expected?JSON.stringify(['zwave_js',expected]):null;
+  };
+  function stockSceneCaptureState(sample,entity,kind){
+   try{
+    if(ownData(sample,'entity_id')!==entity)return null;
+    const value=ownData(sample,'state'),a=ownData(sample,'attributes'),hue=kind==='hue';
+    if(!['hue','zwave-37','zwave-38'].includes(kind)||!['on','off'].includes(value)||!metadataRecord(a)||
+       ['restored','assumed_state'].some(key=>key in a&&ownData(a,key)!==false)||
+       ['entity_id','entity_ids','group','is_group','group_members'].some(key=>key in a)||
+       (hue?(ownData(a,'mode')!=='normal'||ownData(a,'dynamics')!=='none'):
+        ('mode' in a&&ownData(a,'mode')!=='normal'||'dynamics' in a&&ownData(a,'dynamics')!=='none'||
+         ['is_hue_group','hue_type'].some(key=>key in a))))return null;
+    const raw=ownData(a,'supported_color_modes'),features=ownData(a,'supported_features');
+    // Stock Hue v2 HueLight itself reports only these four class modes.
+    // Gradient sub-entities, group/wrapper rows and active effects are not
+    // individual, reproducible static light snapshots. A Z-Wave primary
+    // light must advertise exactly one compatible simple mode and only
+    // its reported standard transition support. Missing values never guess.
+    if(!Array.isArray(raw)||raw.length<1||raw.length>2||Reflect.ownKeys(raw).length!==raw.length+1||
+       !Number.isSafeInteger(features)||features<0||features>0x7fffffff)return null;
+    const modes=Array.from({length:raw.length},(_,i)=>ownData(raw,String(i))).sort();
+    if(new Set(modes).size!==modes.length||(hue?(!modes.every(mode=>['onoff','brightness','color_temp','xy'].includes(mode))||
+       modes.length===2&&JSON.stringify(modes)!=='["color_temp","xy"]'):
+       (modes.length!==1||![0,32].includes(features)||!(kind==='zwave-37'?modes[0]==='onoff':['brightness','color_temp'].includes(modes[0])))))return null;
+    const effect=ownData(a,'effect');
+    if(effect!==undefined&&effect!==null&&effect!=='off'||value==='on'&&(features&4)!==0&&effect!=='off')return null;
+    const min=ownData(a,'min_color_temp_kelvin'),max=ownData(a,'max_color_temp_kelvin');
+    if(modes.includes('color_temp')&&(!Number.isSafeInteger(min)||!Number.isSafeInteger(max)||min<1||max<min||max>100000))return null;
+    const signature=JSON.stringify([modes,features,modes.includes('color_temp')?min:null,modes.includes('color_temp')?max:null]);
+    if(value==='off')return {signature,state:Object.freeze({state:'off'})};
+    const mode=ownData(a,'color_mode'),level=ownData(a,'brightness');
+    if(typeof mode!=='string'||!modes.includes(mode))return null;
+    const state={state:'on',color_mode:mode};
+    if(mode==='onoff'){
+     if(level!==undefined&&level!==null)return null;
+    }else{
+     if(!Number.isInteger(level)||level<1||level>255)return null;
+     state.brightness=level;
+    }
+    if(mode==='color_temp'){
+     const kelvin=ownData(a,'color_temp_kelvin');
+     if(!Number.isSafeInteger(kelvin)||kelvin<min||kelvin>max)return null;
+     state.color_temp_kelvin=kelvin;
+    }
+    if(mode==='xy'){
+     const raw=ownData(a,'xy_color');
+     if(!Array.isArray(raw)||raw.length!==2||Reflect.ownKeys(raw).length!==3)return null;
+     const xy=[ownData(raw,'0'),ownData(raw,'1')];
+     if(!xy.every(v=>Number.isFinite(v)&&v>=0&&v<=1)||xy[0]+xy[1]>1)return null;
+     state.xy_color=Object.freeze(xy);
+    }
+    return {signature,state:Object.freeze(state)};
+   }catch{return null;}
+  }
+  function captureDirectStockSceneSnapshot(request,custody){
+   try{
+    if(!exactMetadataKeys(request,['anchor'])||typeof request.anchor!=='string'||
+       !/^binary_sensor\.[a-z0-9_]{1,128}$/.test(request.anchor)||
+       !exactMetadataKeys(custody,['opener','event','isCurrent','receiptCurrent']))return null;
+    const anchor=request.anchor,mounted=stockView,mount=mounted?.sceneCapture;
+    if(!mount||mount.opener!==custody.opener||mount.receiptCurrent!==custody.receiptCurrent||
+       custody.event?.type!=='click'||![2,3].includes(custody.event.eventPhase)||sceneCaptureEvents.has(custody.event)||
+       typeof mount.onRetired!=='function')return null;
+    const proof=metadataCustody(custody);
+    if(!proof||!proof.pending())return null;
+    const parentURL=basis.parent.location.href,privateSource=source,rootMap=registry[0],deviceMap=registry[2];
+    let ticket=null;
+    const routeCurrent=()=>{
+     try{
+      const pick=nativeLocation(view);
+      return !retired&&source===privateSource&&!!privateSource&&ownerCurrent()&&watch?.current()===true&&
+       nativeFacade?.connection===local&&nativeFacade?.panelContract?.appDirect===true&&view==='native-scenes'&&
+       stockView===mounted&&mounted.appDirect===true&&mounted.route===view&&mounted.anchor===anchor&&mounted.sceneCapture===mount&&
+       pick?.anchor===anchor&&pick.section==='scenes'&&location.hash==='#ps-native-scenes'&&
+       basis.parent.location.href===parentURL&&proof.physical()&&proof.receiptCurrent()===true;
+     }catch{return false;}
+    };
+    const collect=pub=>{
+     if(!routeCurrent()||pub?.completeRoster!==true||pub.current!==current||!rootMap||!deviceMap)return null;
+     const found=pub.zones.filter(zone=>zone.id===anchor);if(found.length!==1)return null;
+     const zone=found[0],tags=new Set(pub.zones.map(row=>row.tag)),byEntity=new Map(),ids=new Map(),uids=new Map(),peers=new Map(),
+      actuatorPeers=new Map(),nodePeers=new Map(),liveActuatorPeers=new Map(),liveNodePeers=new Map();
+     // Include every ordinary stateful actuator domain and even non-admissible/
+     // long declarations for peer denial. Configuration/diagnostic rows are
+     // not themselves light grants. Keep the existing Hue predicate separate.
+     const count=(table,key)=>table.set(key,(table.get(key)??0)+1),actuator=id=>/^(light|switch|fan|cover|siren|lock|climate|humidifier|valve|water_heater|vacuum|media_player|alarm_control_panel|lawn_mower|remote)\./.test(id);
+     let zwavePeersKnown=true;
+     for(const row of privateSource.entities){
+      if(byEntity.has(row.entity_id))return null;byEntity.set(row.entity_id,row);
+      count(ids,row.id);
+      if(actuator(row.entity_id)){
+       if(typeof row.device_id==='string'&&row.device_id)count(actuatorPeers,row.device_id);
+       if(row.platform==='zwave_js'){const node=stockSceneZWaveNode(row.unique_id);if(node)count(nodePeers,node);else zwavePeersKnown=false;}
+      }
+      if(!row.entity_id.startsWith('light.'))continue;
+      count(uids,JSON.stringify([row.platform,row.unique_id]));
+      if(typeof row.device_id==='string'&&row.device_id)count(peers,row.device_id);
+     }
+     // A newly observable compact light relation must not transfer this
+     // saved singleton claim before its existing registry event arrives.
+     const livePeers=new Map(),names=Object.getOwnPropertyNames(rootMap);
+     if(names.length>8192)return null;
+     for(const id of names){
+      const light=/^light\.[a-z0-9_]{1,192}$/.test(id);if(!actuator(id))continue;
+      if(light){
+       const row=ownData(rootMap,id),saved=byEntity.get(id);
+       if(!row||ownData(row,'entity_id')!==id||!saved)return null;
+       const device=ownData(row,'device_id');if(typeof device==='string'&&device)count(livePeers,device);
+      }
+      // A new/contradictory compact peer is a veto for Z-Wave only; do not
+      // weaken or disturb the established exact Hue light-only predicate.
+      try{
+       const row=ownData(rootMap,id),saved=byEntity.get(id);
+       if(!row||ownData(row,'entity_id')!==id){zwavePeersKnown=false;continue;}
+       const device=ownData(row,'device_id');if(typeof device==='string'&&device)count(liveActuatorPeers,device);
+       const platform=ownData(row,'platform');
+       if(platform!=='zwave_js'&&saved?.platform!=='zwave_js')continue;
+       if(platform!=='zwave_js'||saved?.platform!=='zwave_js'){zwavePeersKnown=false;continue;}
+       const uid=Object.hasOwn(row,'unique_id')?ownData(row,'unique_id'):saved.unique_id,node=stockSceneZWaveNode(uid);
+       if(!node||uid!==saved.unique_id){zwavePeersKnown=false;continue;}
+       count(liveNodePeers,node);
+      }catch{zwavePeersKnown=false;}
+     }
+     const rows=[],hass=basis.root.hass;
+     let declared=0;for(const row of privateSource.entities)if(row.entity_id.startsWith('light.')&&row.labels.includes(zone.tag))declared++;
+     for(const member of zone.members){
+      const entity=member.id;if(!/^light\.[a-z0-9_]{1,192}$/.test(entity))continue;
+      const saved=byEntity.get(entity),row=ownData(rootMap,entity),sample=ownData(hass.states,entity),
+       hue=saved?.platform==='hue'&&saved.translation_key==='hue_light',zwave=saved?.platform==='zwave_js'?stockSceneZWaveRoot(saved.unique_id):null;
+      if(!saved||!row||!sample||(!hue&&!zwave)||zwave&&(!zwavePeersKnown||nodePeers.get(zwave.node)!==1||liveNodePeers.get(zwave.node)!==1||
+         actuatorPeers.get(saved.device_id)!==1||liveActuatorPeers.get(saved.device_id)!==1||saved.entity_category!==null||
+         Object.hasOwn(row,'entity_category')&&ownData(row,'entity_category')!==null)||
+         !/^[a-f0-9]{32}$/.test(saved.id??'')||ids.get(saved.id)!==1||
+         !/^[a-f0-9]{32}$/.test(saved.device_id??'')||peers.get(saved.device_id)!==1||livePeers.get(saved.device_id)!==1||
+         typeof saved.unique_id!=='string'||!saved.unique_id||uids.get(JSON.stringify([saved.platform,saved.unique_id]))!==1||
+         !Number.isFinite(saved.modified_at)||saved.hidden_by!==null||saved.disabled_by!==null||
+         saved.labels.includes('habitus_zone')||saved.labels.filter(tag=>tags.has(tag)).length!==1||!saved.labels.includes(zone.tag)||
+         ownData(row,'entity_id')!==entity||ownData(row,'platform')!==saved.platform||ownData(row,'device_id')!==saved.device_id||
+         ownData(row,'id')!==undefined&&ownData(row,'id')!==saved.id||
+         ownData(row,'unique_id')!==undefined&&ownData(row,'unique_id')!==saved.unique_id||
+         ownData(row,'translation_key')!==undefined&&ownData(row,'translation_key')!==saved.translation_key||
+         ownData(row,'modified_at')!==undefined&&ownData(row,'modified_at')!==saved.modified_at||
+         ['hidden','hidden_by','disabled','disabled_by','entity_category'].some(key=>!!ownData(row,key))||
+         !Array.isArray(ownData(row,'labels'))||registryMarker(row,['labels'])!==registryMarker(saved,['labels'])||
+         hue&&member.scenePreviewProof!==JSON.stringify([saved.id,saved.device_id,saved.platform,saved.translation_key,saved.modified_at,saved.area_id??null,[...saved.labels].sort()]))continue;
+      const device=ownData(deviceMap,saved.device_id);
+      if(!device||ownData(device,'id')!==saved.device_id||ownData(device,'disabled_by')!==null||ownData(device,'entry_type')!==null)continue;
+      let zwaveDevice=null;if(zwave){try{zwaveDevice=stockSceneZWaveDevice(device,zwave.identifier);}catch{}if(!zwaveDevice)continue;}
+      const state=stockSceneCaptureState(sample,entity,hue?'hue':zwave.kind);
+      if(!state||ownData(sample,'state')!==member.state||typeof member.name!=='string'||!member.name.trim()||member.name.length>128)continue;
+      const marker=JSON.stringify([registryMarker(row,['entity_id','device_id','id','unique_id','platform','translation_key','modified_at','labels','hidden','disabled','hidden_by','disabled_by','entity_category']),
+       registryMarker(device,['id','entry_type','disabled_by','area_id','labels']),member.name,state.signature,zwaveDevice]);
+      rows.push({entity,row,device,sample,marker,projection:Object.freeze({entity,name:member.name,state:state.state})});
+      if(rows.length>128)return null; // Never silently truncate a cohort.
+     }
+     return rows.length&&routeCurrent()?{tag:zone.tag,rows,declared}:null;
+    };
+    const equal=(left,right,initial=false)=>!!left&&!!right&&left.tag===right.tag&&left.declared===right.declared&&left.rows.length===right.rows.length&&
+     left.rows.every((row,i)=>{
+      const other=right.rows[i];return row.entity===other.entity&&row.row===other.row&&row.device===other.device&&row.marker===other.marker&&
+       (!initial||row.sample===other.sample&&JSON.stringify(row.projection)===JSON.stringify(other.projection));
+     });
+    if(!routeCurrent())return null;
+    sceneCaptureEvents.add(custody.event);
+    let first=collect(publication()),second=collect(publication());
+    if(!equal(first,second,true)||!proof.pending()||!routeCurrent())return null;
+    retireSelectedSceneCapture();
+    if(!routeCurrent())return null;
+    const baseline={tag:first.tag,declared:first.declared,rows:first.rows.map(({entity,row,device,marker})=>({entity,row,device,marker}))};
+    const capturedRows=Object.freeze(first.rows.map(row=>row.projection));first=null;second=null;
+    ticket={mount,retired:false,receipt:null,observe:null};
+    const observe=pub=>{
+     if(ticket.retired||selectedSceneCapture!==ticket)return false;
+     try{if(routeCurrent()&&equal(baseline,collect(pub))&&routeCurrent())return true;}catch{}
+     retireSelectedSceneCapture(ticket);return false;
+    };
+    const receipt=Object.freeze({status:'captured-at-read',rows:capturedRows,
+     declared:baseline.declared,scopeCurrent:()=>!ticket.retired&&selectedSceneCapture===ticket&&observe(publication()),dispose:()=>retireSelectedSceneCapture(ticket)});
+    ticket.receipt=receipt;ticket.observe=observe;selectedSceneCapture=ticket;
+    return receipt.scopeCurrent()?receipt:null;
+   }catch{return null;}
+  }
+
+  // One explicit selected editor roster from the already admitted stock
+  // registry. Row offers are private and non-transferable. No write command
+  // or alternate service principal is exposed; HA Original owns Save.
+  const assignmentRoute=(anchor,isCurrent)=>{
+   try{return view==='native-editor'&&stockView?.appDirect===true&&stockView.route===view&&stockView.anchor===anchor&&
+    nativeFacade?.connection===local&&typeof isCurrent==='function'&&isCurrent()===true;}catch{return false;}
+  };
+  const assignmentZone=(anchor,isCurrent)=>{
+   if(!assignmentRoute(anchor,isCurrent))return null;
+   const value=publication();if(value?.completeRoster!==true||value.current!==current)return null;
+   const found=value.zones.filter(row=>row.id===anchor);
+   if(found.length!==1||source.labels.filter(row=>row.label_id===found[0].tag).length!==1)return null;
+   return assignmentRoute(anchor,isCurrent)?{value,zone:found[0]}:null;
+  };
+  const assignmentFields=['entity_id','id','unique_id','platform','labels','hidden','disabled','hidden_by','disabled_by','area_id','device_id'];
+  const assignmentRegistryRow=(saved,counts)=>{
+   try{
+    if(!saved||typeof saved.entity_id!=='string'||!/^[a-z0-9_]{1,48}\.[a-z0-9_]{1,192}$/.test(saved.entity_id)||
+       typeof saved.id!=='string'||!/^[a-f0-9]{32}$/.test(saved.id)||counts.ids.get(saved.id)!==1||counts.entities.get(saved.entity_id)!==1||
+       saved.hidden_by!==null||saved.disabled_by!==null||typeof saved.platform!=='string'||!saved.platform||
+       !Array.isArray(saved.labels)||saved.labels.includes('habitus_zone')||new Set(saved.labels).size!==saved.labels.length)return null;
+    const entity=saved.entity_id,live=ownData(registry[0],entity),state=ownData(basis.root.hass.states,entity);
+    if(!live||!state||ownData(live,'entity_id')!==entity||ownData(state,'entity_id')!==entity||
+       ownData(live,'platform')!==saved.platform||!Array.isArray(ownData(live,'labels'))||
+       registryMarker(live,['labels'])!==registryMarker(saved,['labels'])||
+       ['hidden','hidden_by','disabled','disabled_by'].some(field=>!!ownData(live,field)))return null;
+    const liveId=ownData(live,'id'),liveKey=ownData(live,'unique_id');
+    // The full approved snapshot retains opaque UIDs for certain domains,
+    // while the actual compact frontend commonly omits them. A supplied
+    // compact UID is evidence only when own, valid and equal to the exact
+    // retained saved value; unknown/malformed is denial, never a new grant.
+    if(liveId!==undefined&&liveId!==saved.id||Object.hasOwn(live,'unique_id')&&
+       (typeof liveKey!=='string'||!liveKey.trim()||liveKey.length>512||/[\x00-\x1f\x7f]/.test(liveKey)||liveKey!==saved.unique_id))return null;
+    for(const field of ['area_id','device_id']){
+     const v=ownData(live,field);if(v!==undefined&&saved[field]!==undefined&&v!==saved[field])return null;
+    }
+    const safe=value=>typeof value==='string'&&value.trim()&&value.length<=128&&!/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/u.test(value)?value:null;
+    const attrs=ownData(state,'attributes'),name=safe(saved.name)||safe(attrs&&ownData(attrs,'friendly_name'))||safe(saved.original_name)||entity;
+    return {live,marker:registryMarker(live,assignmentFields),name};
+   }catch{return null;}
+  };
+  const readDirectStockZoneAssignments=(anchor,isCurrent)=>{
+   try{
+    const admitted=assignmentZone(anchor,isCurrent);if(!admitted||!registry[0])return null;
+    const {value,zone}=admitted,counts={ids:new Map(),entities:new Map()},zoneTags=new Set(value.zones.map(row=>row.tag));
+    for(const row of source.entities){
+     counts.ids.set(row.id,(counts.ids.get(row.id)??0)+1);counts.entities.set(row.entity_id,(counts.entities.get(row.entity_id)??0)+1);
+    }
+    const slot={anchor,tag:zone.tag,lease:value.current,counts,rows:[]},offered=new WeakMap();
+    for(const saved of source.entities){
+     const evidence=assignmentRegistryRow(saved,counts);if(!evidence)continue;
+     const belongs=saved.labels.includes(zone.tag),other=saved.labels.some(tag=>tag!==zone.tag&&zoneTags.has(tag));
+     const row=Object.freeze({id:saved.entity_id,name:evidence.name,membership:belongs?(other?'shared':'selected'):(other?'other':'unassigned')});
+     offered.set(row,{slot,saved,live:evidence.live,marker:evidence.marker,retired:false});slot.rows.push(row);
+    }
+    if(!assignmentRoute(anchor,isCurrent)||value.current()!==true||!assignmentRoute(anchor,isCurrent))return null;
+    slot.rows.sort((a,b)=>a.name.localeCompare(b.name,'de')||a.id.localeCompare(b.id));
+    assignmentSlot=slot;assignmentOffers=offered;
+    return Object.freeze({anchor,tag:zone.tag,rows:Object.freeze(slot.rows)});
+   }catch{return null;}
+  };
+  const assignmentCandidate=(offer,anchor,entity,isCurrent)=>{
+   const record=offer&&assignmentOffers.get(offer);
+   if(!record||record.retired)return null;
+   try{
+    const {slot,saved}=record,admitted=assignmentZone(anchor,isCurrent);
+    const evidence=admitted&&assignmentSlot===slot&&slot.anchor===anchor&&slot.tag===admitted.zone.tag&&slot.lease===admitted.value.current&&
+     offer.id===entity&&saved.entity_id===entity?assignmentRegistryRow(saved,slot.counts):null;
+    if(evidence&&evidence.live===record.live&&evidence.marker===record.marker&&assignmentRoute(anchor,isCurrent))return offer;
+   }catch{}
+   record.retired=true;return null;
+  };
+
+  // Selected settings are a local view of the same admitted stock roster.
+  // Role labels identify existing helpers, not a loaded engine or a service
+  // grant. No additional registry/State request or backend actor.
+  const readDirectStockHabitusSettings=(anchor,isCurrent)=>{
+   try{
+    if(typeof isCurrent!=='function'||isCurrent()!==true||typeof anchor!=='string'||!/^binary_sensor[.][a-z0-9_]{1,128}$/.test(anchor))return null;
+    const value=publication();if(value?.completeRoster!==true||value.current!==current)return null;
+    const zones=value.zones.filter(zone=>zone.id===anchor);if(zones.length!==1)return null;
+    const zone=zones[0],helpers=zone.members.filter(row=>/^(input_boolean|input_number|input_select|timer|schedule)\.[a-z0-9_]{1,128}$/.test(row.id));
+    const roleLabels={dynamic:'pilotsuite_light_dynamic',mood:'pilotsuite_light_mood'},roles={dynamic:null,mood:null};
+    const knownLabels=new Set(source.labels.map(row=>row.label_id)),zoneTags=new Set(value.zones.map(row=>row.tag));
+    for(const [role,label] of Object.entries(roleLabels)){
+     if(!knownLabels.has(label))continue;
+     // Count even hidden, disabled or unreadable competing declarations
+     // before admitting a role. Never infer a role from a helper's name.
+     const rows=source.entities.filter(row=>row.entity_id.startsWith('input_boolean.')&&row.labels.includes(zone.tag)&&row.labels.includes(label));
+     if(rows.length!==1)continue;
+     const row=rows[0],member=helpers.find(item=>item.id===row.entity_id);
+     if(!member||row.platform!=='input_boolean'||row.hidden_by!==null||row.disabled_by!==null||
+        row.labels.filter(tag=>zoneTags.has(tag)).length!==1||row.labels.filter(tag=>Object.values(roleLabels).includes(tag)).length!==1||
+        !['on','off'].includes(member.state))continue;
+     roles[role]=member;
+    }
+    return isCurrent()===true&&value.current()===true&&isCurrent()===true?
+     Object.freeze({publication:value,zone,helpers:Object.freeze(helpers),roles:Object.freeze(roles)}):null;
+   }catch{return null;}
+  };
+  // Closed selected metadata on the already-owned stock actor only.
+  // Optional consumers must provide exact synchronous trusted click custody;
+  // no automatic reads, generic command API, native namespace or save path.
+  const metadataId=/^[A-Za-z0-9_-]{1,128}$/,metadataRun=/^[a-f0-9]{32}$/;
+  function retireSelectedMetadata(ticket=selectedMetadata){
+   if(!ticket||ticket.retired)return;
+   ticket.retired=true;ticket.trace=null;ticket.facts=null;ticket.afterrun?.stop();ticket.afterrun=null;ticket.sceneAftercheck?.stop();ticket.sceneAftercheck=null;ticket.lifetime?.stop();ticket.lifetime=null;
+   if(selectedMetadata===ticket)selectedMetadata=null;
+  }
+  const exactMetadataKeys=(object,keys)=>{try{return !!object&&typeof object==='object'&&!Array.isArray(object)&&Object.isFrozen(object)&&
+   Reflect.ownKeys(object).length===keys.length&&keys.every(key=>{const d=Object.getOwnPropertyDescriptor(object,key);return d?.enumerable===true&&Object.hasOwn(d,'value');});}catch{return false;}};
+  function stockMetadataJSON(value,{nodes=6000,chars=160000,depth=20}={}){
+   // Bounded own JSON data copied into this document; an exact parent
+   // stock WebSocket/REST reply belongs to a different JS realm.
+   const seen=new Set(),records=[Object.prototype,basis.parent.Object.prototype,null],arrays=[Array.prototype,basis.parent.Array.prototype];
+   function visit(v,d){
+    if(--nodes<0||d>depth)throw Error('metadata bounds');
+    if(v===null||typeof v==='boolean'||typeof v==='number'&&Number.isFinite(v))return v;
+    if(typeof v==='string'){if((chars-=v.length)<0)throw Error('metadata bounds');return v;}
+    if(!v||typeof v!=='object'||seen.has(v))throw Error('metadata shape');seen.add(v);
+    const keys=Reflect.ownKeys(v),proto=Object.getPrototypeOf(v);
+    if(Array.isArray(v)){
+     if(!arrays.includes(proto)||v.length>2048||keys.length!==v.length+1)throw Error('metadata array');
+     return Object.freeze(Array.from({length:v.length},(_,i)=>visit(ownData(v,String(i)),d+1)));
+    }
+    if(!records.includes(proto)||keys.length>2048||keys.some(key=>typeof key!=='string'))throw Error('metadata record');
+    const out=Object.create(null);
+    for(const key of keys){if((chars-=key.length)<0)throw Error('metadata bounds');out[key]=visit(ownData(v,key),d+1);}
+    return Object.freeze(out);
+   }
+   return visit(value,0);
+  }
+  const metadataRecord=value=>!!value&&typeof value==='object'&&!Array.isArray(value);
+  function metadataRowIdentity(entity,kind){
+   try{
+    if(!['automation','scene'].includes(kind)||typeof entity!=='string'||!entity.startsWith(kind+'.')||!source)return null;
+    const saved=source.entities.find(row=>row.entity_id===entity),hass=basis.root.hass,live=ownData(hass.entities,entity),
+     state=ownData(hass.states,entity),attrs=ownData(state,'attributes'),platform=kind==='automation'?'automation':'homeassistant';
+    const key=saved?.unique_id;
+    if(!saved||!metadataRecord(live)||!metadataRecord(state)||!metadataRecord(attrs)||typeof key!=='string'||!metadataId.test(key)||
+       typeof saved.id!=='string'||!metadataRun.test(saved.id)||source.entities.filter(row=>row.id===saved.id).length!==1||
+       source.entities.filter(row=>row.platform===platform&&row.entity_id?.startsWith(kind+'.')&&row.unique_id===key).length!==1||
+       saved.platform!==platform||saved.hidden_by!==null||saved.disabled_by!==null||
+       ownData(live,'entity_id')!==entity||ownData(live,'platform')!==platform||
+       !Array.isArray(ownData(live,'labels'))||registryMarker(live,['labels'])!==registryMarker(saved,['labels'])||
+       ['hidden','hidden_by','disabled','disabled_by'].some(field=>!!ownData(live,field))||
+       ownData(state,'entity_id')!==entity||typeof ownData(state,'state')!=='string'||ownData(attrs,'id')!==key||
+       ['restored','assumed_state'].some(field=>field in attrs&&ownData(attrs,field)!==false))return null;
+    const liveId=ownData(live,'id'),liveKey=ownData(live,'unique_id');
+    if(liveId!==undefined&&liveId!==saved.id||liveKey!==undefined&&liveKey!==key)return null;
+    return {saved,live,state,key};
+   }catch{return null;}
+  }
+  // The actual selected operation and the existing local delivery sample
+  // share exactly the same private row identity predicate. The latter is
+  // invoked only on already-published members, never as request authority.
+  function metadataIdentity(anchor,entity,kind,scope){
+   try{
+    if(!['automation','scene'].includes(kind)||typeof entity!=='string'||!entity.startsWith(kind+'.')||
+       !admittedMember(anchor,entity,scope)||!source)return null;
+    return metadataRowIdentity(entity,kind);
+   }catch{return null;}
+  }
+  // A local, read-free presentation eligibility check. It conveys no
+  // raw registry/State or request authority; the actual deliberate read
+  // must still pass the original physical click and fresh actor checks.
+  const canReadDirectStockSelectedFacts=(request,isCurrent)=>{
+   if(!exactMetadataKeys(request,['anchor','entity','kind'])||typeof isCurrent!=='function')return false;
+   const {anchor,entity,kind}=request;
+   return !!metadataIdentity(anchor,entity,kind,isCurrent);
+  };
+  function metadataCustody(custody){
+   try{
+    if(!exactMetadataKeys(custody,['opener','event','isCurrent','receiptCurrent']))return null;
+    const {opener,event,isCurrent,receiptCurrent}=custody;
+    if(typeof isCurrent!=='function'||typeof receiptCurrent!=='function'||event?.isTrusted!==true||
+       event.currentTarget!==opener||!Number.isInteger(event.eventPhase)||event.eventPhase===0||
+       typeof event.composedPath!=='function'||!event.composedPath().includes(opener)||
+       opener?.ownerDocument!==basis.doc||opener.tagName?.toLowerCase()!=='button')return null;
+    const edges=[];let node=opener;
+    for(;node&&node!==basis.doc&&edges.length<128;node=node.parentNode??node.host)edges.push([node,node.parentNode??node.host]);
+    if(node!==basis.doc)return null;
+    const physical=()=>opener.isConnected===true&&opener.ownerDocument===basis.doc&&typeof opener.getClientRects==='function'&&
+     [...opener.getClientRects()].some(rect=>rect.width>0&&rect.height>0)&&edges.every(([child,parent])=>
+       child.ownerDocument===basis.doc&&(child.parentNode??child.host)===parent&&!child.hidden&&child.getAttribute?.('aria-hidden')!=='true');
+    const pending=()=>physical()&&isCurrent()===true&&receiptCurrent()===true;
+    return pending()?{pending,receiptCurrent,physical,opener}:null;
+   }catch{return null;}
+  }
+  const metadataInstant=value=>{
+   const m=typeof value==='string'&&value.match(/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,6}))?(?:Z|\+00:00)$/);
+   if(!m)return null;const ms=Date.parse(m[1]+'Z');
+   if(!Number.isFinite(ms)||new Date(ms).toISOString().slice(0,19)!==m[1])return null;
+   const us=ms*1000+Number((m[2]??'').padEnd(6,'0'));return Number.isSafeInteger(us)?us:null;
+  };
+  function metadataTraceList(raw,key){
+   try{
+    if(!Array.isArray(raw)||raw.length>16)return null;
+    const list=stockMetadataJSON(raw,{nodes:2000,chars:60000,depth:12}),seen=new Set();
+    if(!list.every(row=>{
+     const start=metadataInstant(row?.timestamp?.start),finish=row?.timestamp?.finish===null?null:metadataInstant(row?.timestamp?.finish);
+     if(!metadataRecord(row)||row.domain!=='automation'||row.item_id!==key||typeof row.run_id!=='string'||!metadataRun.test(row.run_id)||seen.has(row.run_id)||
+        !['running','stopped'].includes(row.state)||start===null||
+        (row.state==='running'?row.timestamp?.finish!==null:finish===null||finish<start)||
+        Object.hasOwn(row,'not_triggered')&&typeof row.not_triggered!=='boolean')return false;
+     seen.add(row.run_id);return true;
+    }))return null;
+    return list;
+   }catch{return null;}
+  }
+  const eligibleMetadataRun=row=>!!row&&(!Object.hasOwn(row,'not_triggered')||row.not_triggered===false)&&
+   !Object.hasOwn(row,'error')&&['restored','assumed_state'].every(key=>!Object.hasOwn(row,key)||row[key]===false);
+  // One existing physical selected-read lane per stock socket. A local
+  // deadline/loss never frees a still-pending physical reply or retries it.
+  function runSelectedMetadata(work,onExpire){
+   if(borrowedSceneReadFlights.has(basis.socket))return Promise.resolve(null);
+   const controller=new AbortController(),operation={expired:false};borrowedSceneReadFlights.set(basis.socket,operation);
+   const born=performance.now(),deadlineAt=born+12000;
+   let timer;
+   const valid=()=>{const now=performance.now();return !operation.expired&&!controller.signal.aborted&&borrowedSceneReadFlights.get(basis.socket)===operation&&
+    Number.isFinite(now)&&now>=born&&now<deadlineAt;};
+   const expire=()=>{if(operation.expired)return;operation.expired=true;controller.abort();try{onExpire();}catch{}};
+   const timeout=new Promise(resolve=>{timer=setTimeout(()=>{expire();resolve(null);},12000);});
+   const task=(async()=>{
+    try{const result=await work(valid,controller.signal);return valid()?result:null;}
+    catch{return null;}
+    finally{clearTimeout(timer);if(!valid())expire();if(borrowedSceneReadFlights.get(basis.socket)===operation)borrowedSceneReadFlights.delete(basis.socket);}
+   })();
+   return Promise.race([task,timeout]);
+  }
+  // A separate local policy for an explicit current overview disclosure.
+  // The actual owner, not only its route wrapper, retains this route/host.
+  const overviewMetadataRoute=(request,custody,traceRead)=>{
+   try{
+    if(custody?.event?.type!=='click')return null;
+    const route=stockView,opener=custody.opener,edges=[];
+    let node=opener;
+    for(;node&&node!==route?.section&&edges.length<128;node=node.parentNode??node.host)edges.push([node,node.parentNode??node.host]);
+    if(node!==route?.section||!edges.length)return null;
+    const boxes=edges.map(([child])=>child).filter(child=>child.getAttribute?.('data-stock-overview-rule')==='');
+    const box=boxes.length===1?boxes[0]:null;
+    const exactOpener=()=>box?.tagName?.toLowerCase()==='details'&&box.open===true&&!box.hidden&&
+      opener.getAttribute?.('data-stock-overview-rule-anchor')===request.anchor&&opener.getAttribute?.('data-stock-overview-rule-entity')===request.entity&&
+      opener.getAttribute?.('data-stock-overview-rule-control')===(traceRead?'trace':'facts')&&
+      (!traceRead||opener.getAttribute?.('data-stock-overview-rule-run')===request.runId);
+    const current=()=>{try{
+     if(view!=='native-brain'||stockView!==route||route?.appDirect!==true||route.route!=='native-brain'||route.anchor!==null||
+        nativeFacade!==motionFacade||route.section?.parentNode!==nativeHost||route.section.ownerDocument!==basis.doc||
+        route.section.isConnected!==true||nativeHost.hidden||appUtility)return false;
+     return exactOpener()&&edges.every(([child,parent])=>child.ownerDocument===basis.doc&&(child.parentNode??child.host)===parent&&
+       !child.hidden&&!child.inert&&child.getAttribute?.('aria-hidden')!=='true')&&!route.section.hidden;
+    }catch{}return false;};
+    return current()?current:null;
+   }catch{return null;}
+  };
+  const readDirectStockMetadataFacts=(request,custody,overview)=>{
+   if(!exactMetadataKeys(request,['anchor','entity','kind'])||borrowedSceneReadFlights.has(basis.socket))return Promise.resolve(null);
+   const {anchor,entity,kind}=request,proof=metadataCustody(custody),overviewCurrent=overview?overviewMetadataRoute(request,custody,false):null;
+   if(!proof||overview&&(kind!=='automation'||!overviewCurrent))return Promise.resolve(null);
+   const initial=metadataIdentity(anchor,entity,kind,proof.pending);if(!initial)return Promise.resolve(null);
+   let url,api=null;
+   try{url=basis.parent.location.href;if(kind==='scene')api=ownData(basis.root.hass,'callApi');}catch{return Promise.resolve(null);}
+   if(typeof url!=='string'||!url||kind==='scene'&&typeof api!=='function')return Promise.resolve(null);
+   const pendingContext=()=>basis.parent.location.href===url&&
+    (kind!=='scene'||ownData(basis.root.hass,'callApi')===api);
+   // An exact new deliberate disclosure supersedes only our own prior one.
+   retireSelectedMetadata();
+   const ticket={anchor,entity,kind,initial,proof,overview,overviewCurrent,phase:'pending',retired:false,lifetime:null,facts:null,trace:null};
+   selectedMetadata=ticket;
+   const sameScope=()=>{
+    if(ticket.retired||selectedMetadata!==ticket)return null;
+    try{
+     const scope=ticket.phase==='pending'?proof.pending:proof.receiptCurrent;
+     if((!overview||overviewCurrent())&&(ticket.phase!=='pending'||pendingContext())){
+      const identity=metadataIdentity(anchor,entity,kind,scope);
+      if(identity&&identity.saved===initial.saved&&identity.live===initial.live&&identity.key===initial.key&&(ticket.phase!=='pending'||pendingContext())&&(!overview||overviewCurrent()))return identity;
+     }
+    }catch{}
+    retireSelectedMetadata(ticket);return null;
+   };
+   const factsCurrent=()=>!!sameScope();
+   ticket.current=factsCurrent;ticket.sameScope=sameScope;
+   const lifetime=delivery?.join(factsCurrent,()=>{ticket.trace?.check?.();return true;},()=>retireSelectedMetadata(ticket),true);
+   if(!lifetime||ticket.retired){lifetime?.stop();retireSelectedMetadata(ticket);return Promise.resolve(null);}
+   ticket.lifetime=lifetime;
+   return runSelectedMetadata(async(valid,signal)=>{
+    const pending=()=>valid()&&ticket.phase==='pending'&&factsCurrent()&&proof.pending()===true&&valid();
+    const send=async message=>{
+     if(!pending())throw Error('selected metadata unavailable');
+     const answer=await Reflect.apply(basis.send,basis.conn,[message]);if(!pending())throw Error('selected metadata unavailable');return answer;
+    };
+    try{
+     if(!pending()||!await attestOwningActor(basis,pending,send,signal,retire)||!pending())return null;
+     let result;
+     if(kind==='automation'){
+      const loaded=stockMetadataJSON(await send({type:'automation/config',entity_id:entity}));
+      if(!pending()||!exactMetadataKeys(loaded,['config'])||!metadataRecord(loaded.config)||loaded.config.id!==initial.key)return null;
+      let traces=null;
+      try{traces=metadataTraceList(await send({type:'trace/list',domain:'automation',item_id:initial.key}),initial.key);}catch{}
+      if(!pending())return null;
+      result={automationConfig:loaded,...(traces?{traceList:traces}:{})};
+     }else{
+      // The exact same stock actor's persisted scene GET. Not a loaded
+      // revision, CAS, save, scene activation or generic REST access.
+      if(!pending())return null;
+      const raw=await Reflect.apply(api,basis.root.hass,['GET','config/scene/config/'+encodeURIComponent(initial.key)]);
+      if(!pending())return null;
+      const scene=stockMetadataJSON(raw);
+      if(!metadataRecord(scene)||scene.id!==initial.key||!metadataRecord(scene.entities)||!Object.keys(scene.entities).length||
+         !Object.keys(scene.entities).every(id=>/^[a-z0-9_]{1,48}\.[a-z0-9_]{1,192}$/.test(id)))return null;
+      result={sceneConfig:scene};
+     }
+     if(!pending())return null;
+     const identity=sameScope();if(!identity)return null;
+     const state=stockMetadataJSON(identity.state,{nodes:512,chars:16000,depth:8});
+     if(!pending())return null;
+     const facts=Object.freeze({anchor,entity,kind,publicationCurrent:current,current:factsCurrent,registry:identity.saved,state,...result});
+     ticket.facts=facts;ticket.phase='accepted';
+     if(!factsCurrent())return null;
+     return facts;
+    }finally{if(ticket.phase!=='accepted')retireSelectedMetadata(ticket);}
+   },()=>retireSelectedMetadata(ticket));
+  };
+  const readDirectStockSelectedFacts=(request,custody)=>readDirectStockMetadataFacts(request,custody,false);
+  const readDirectStockOverviewFacts=(request,custody)=>readDirectStockMetadataFacts(request,custody,true);
+  // A trace-owned, one-use local disclosure of exactly two realized stock
+  // targets. No generic State-map export, query, control or new subscription.
+  function selectedEffectTargets(config,trace){
+   try{
+    const actions=value=>Object.hasOwn(value,'actions')!==Object.hasOwn(value,'action')?(value.actions??value.action):null;
+    const pair=value=>{
+     const rows=actions(value);
+     if(value.mode!=='single'||!Array.isArray(rows)||![2,3].includes(rows.length))return null;
+     const at=rows.length-2,service=(row,name)=>{
+      if(!metadataRecord(row)||Object.hasOwn(row,'action')===Object.hasOwn(row,'service')||
+         !Object.keys(row).every(key=>['action','service','target','data','alias','enabled'].includes(key))||
+         'enabled' in row&&row.enabled!==true||'data' in row&&(!metadataRecord(row.data)||Object.keys(row.data).length)||
+         !metadataRecord(row.target)||Object.keys(row.target).length!==1||!Object.hasOwn(row.target,'entity_id')||
+         (row.action??row.service)!==name)return null;
+      const id=row.target.entity_id;return typeof id==='string'&&id.startsWith(name.split('.')[0]+'.')&&/^[a-z_]+\.[a-z0-9_]{1,128}$/.test(id)?id:null;
+     };
+     const timer=service(rows[at],'timer.start'),output=service(rows[at+1],'light.turn_on')??service(rows[at+1],'switch.turn_on');
+     if(!timer||!output)return null;
+     if(at&&(!metadataRecord(rows[0])||['wait_for_trigger','wait_template','delay'].filter(k=>Object.hasOwn(rows[0],k)).length!==1))return null;
+     return {timer,output,at};
+    };
+    const a=pair(config),b=pair(trace.config),ctx=trace.context;
+    if(!a||!b||a.timer!==b.timer||a.output!==b.output||a.at!==b.at||trace.state!=='stopped'||trace.script_execution!=='finished'||
+       !metadataRecord(ctx)||Object.keys(ctx).length!==3||typeof ctx.id!=='string'||typeof ctx.parent_id!=='string'||!metadataId.test(ctx.id)||!metadataId.test(ctx.parent_id)||
+       ctx.id===ctx.parent_id||ctx.user_id!==null||!metadataRecord(trace.trace))return null;
+    const entry=path=>{
+     const rows=trace.trace[path],row=Array.isArray(rows)&&rows.length===1?rows[0]:null;
+     return metadataRecord(row)&&row.path===path&&!['error','child_id','template_errors'].some(k=>Object.hasOwn(row,k))?row:null;
+    };
+    if(a.at){const r=entry('action/0')?.result;if(!r||!(r.done===true||r.wait?.completed===true)||r.timeout===true)return null;}
+    const reached=(path,id,service)=>{
+     const r=entry(path)?.result,p=r?.params,t=p?.target;
+     return metadataRecord(r)&&r.running_script===false&&metadataRecord(p)&&p.domain===id.split('.')[0]&&p.service===service&&
+      metadataRecord(p.service_data)&&Object.keys(p.service_data).length===0&&metadataRecord(t)&&Object.keys(t).length===1&&
+      (t.entity_id===id||Array.isArray(t.entity_id)&&t.entity_id.length===1&&t.entity_id[0]===id);
+    };
+    return reached('action/'+a.at,a.timer,'start')&&reached('action/'+(a.at+1),a.output,'turn_on')?a:null;
+   }catch{return null;}
+  }
+  function bindSelectedTraceEffect(ticket,read,trace,traceCurrent,requestedRun,receivedWall,receivedMono){
+   const targets=selectedEffectTargets(ticket.facts?.automationConfig?.config,trace),finish=metadataInstant(trace.timestamp?.finish);
+   if(!targets||finish===null||finish>receivedWall*1000||receivedWall*1000-finish>=15000000)return null;
+   // These raw records are confined to the already-owned selected operation.
+   // Observe only three existing admitted registry/State records, no new
+   // transport, target lookup outside this publication, or generic reader.
+   const markerContext=ctx=>{
+    const value=['id','parent_id','user_id'].map(k=>ownData(ctx,k));
+    return value[0]===trace.context.id&&value[1]===trace.context.parent_id&&value[2]===null?value:null;
+   };
+   const forbiddenAttrs=['entity_id','entity_ids','group','is_group','group_members'];
+   const rowBasis=(hass,pub,id,state,kind,anchor=ticket.anchor)=>{
+    const rows=pub.zones.filter(z=>z.id===anchor),zone=rows[0];
+    if(rows.length!==1||pub.zones.reduce((n,z)=>n+z.members.filter(m=>m.id===id).length,0)!==1||
+       !zone.members.some(m=>m.id===id&&m.state===state))return null;
+    const saved=source.entities.find(r=>r.entity_id===id),live=ownData(hass.entities,id),sample=ownData(hass.states,id),attrs=ownData(sample,'attributes');
+    if(!saved||!metadataRecord(live)||!metadataRecord(sample)||!metadataRecord(attrs)||
+       typeof saved.id!=='string'||!metadataRun.test(saved.id)||source.entities.filter(r=>r.id===saved.id).length!==1||
+       typeof saved.unique_id!=='string'||!saved.unique_id||saved.unique_id.length>192||
+       saved.hidden_by!==null||saved.disabled_by!==null||saved.entity_category!=null||
+       ownData(live,'entity_id')!==id||ownData(live,'platform')!==saved.platform||
+       ['hidden','hidden_by','disabled','disabled_by','entity_category'].some(k=>!!ownData(live,k))||
+       !Array.isArray(ownData(live,'labels'))||registryMarker(live,['labels'])!==registryMarker(saved,['labels'])||
+       saved.labels.includes('habitus_zone')||!saved.labels.includes(zone.tag)||
+       saved.labels.filter(tag=>pub.zones.some(z=>z.tag===tag)).length!==1||
+       ownData(live,'id')!==undefined&&ownData(live,'id')!==saved.id||
+       ownData(live,'unique_id')!==undefined&&ownData(live,'unique_id')!==saved.unique_id||
+       ownData(sample,'entity_id')!==id||ownData(sample,'state')!==state||
+       ['restored','assumed_state'].some(k=>k in attrs&&ownData(attrs,k)!==false)||
+       forbiddenAttrs.some(k=>k in attrs))return null;
+    if(kind==='timer'?saved.platform!=='timer':directStockRegistry(hass,id)!==live)return null;
+    if(kind==='rule'&&saved!==ticket.initial.saved)return null;
+    if(kind!=='rule'){
+     const domain=id.split('.')[0]+'.',peers=source.entities.filter(r=>r.entity_id.startsWith(domain)&&(!r.platform||r.platform===saved.platform));
+     if(peers.some(r=>typeof r.platform!=='string'||!r.platform||typeof r.unique_id!=='string'||!r.unique_id.trim()||
+        r.unique_id.length>192||/[\x00-\x1f\x7f]/.test(r.unique_id))||
+        peers.filter(r=>r.platform===saved.platform&&r.unique_id===saved.unique_id).length!==1)return null;
+    }
+    const context=ownData(sample,'context'),ctx=markerContext(context),changed=ownData(sample,'last_changed'),updated=ownData(sample,'last_updated');
+    if(!ctx||metadataInstant(changed)===null||metadataInstant(updated)===null)return null;
+    const selected=kind==='rule'?['id','mode','current','last_triggered']:kind==='timer'?['duration','remaining','last_transition','finishes_at','restore']:[];
+    const fields=Object.create(null);for(const field of [...selected,'restored','assumed_state']){
+     const value=ownData(attrs,field);if(value!==undefined)fields[field]=value;
+    }
+    if(kind==='rule'&&(fields.id!==ticket.initial.key||fields.mode!=='single'||fields.current!==0||metadataInstant(fields.last_triggered)===null)||
+       kind==='timer'&&(fields.last_transition!=='started'||metadataInstant(fields.finishes_at)===null||Object.hasOwn(fields,'restore')&&fields.restore!==false||
+        typeof fields.duration!=='string'||typeof fields.remaining!=='string'))return null;
+    const registryData={entity_id:id,id:saved.id,unique_id:saved.unique_id,platform:saved.platform,hidden_by:saved.hidden_by,disabled_by:saved.disabled_by,labels:saved.labels};
+    const stateData={entity_id:id,state,attributes:fields,context:{id:ctx[0],parent_id:ctx[1],user_id:ctx[2]},last_changed:changed,last_updated:updated};
+    return {saved,live,sample,attrs,context,registryData,stateData,marker:JSON.stringify([registryData,stateData])};
+   };
+   const collect=pub=>{
+    if(!source||retired||read.retired||selectedMetadata!==ticket||ticket.trace!==read||read.phase!=='accepted'||
+       !ownerCurrent()||watch?.current()!==true||pub?.completeRoster!==true||pub.current!==current||ticket.overview&&!ticket.overviewCurrent())return null;
+    const matches=ticket.overview?pub.zones.filter(z=>z.members.some(row=>row.id===targets.output)):null;
+    const outputAnchor=ticket.overview?matches.length===1?matches[0].id:null:ticket.anchor;
+    if(!outputAnchor||ticket.overview&&outputAnchor===ticket.anchor)return null;
+    const hass=basis.root.hass,rule=rowBasis(hass,pub,ticket.entity,'on','rule'),
+     timer=rowBasis(hass,pub,targets.timer,'active','timer'),output=rowBasis(hass,pub,targets.output,'on','output',outputAnchor);
+    if(!rule||!timer||!output||timer.saved.id===output.saved.id)return null;
+    const end=metadataInstant(timer.stateData.attributes.finishes_at);
+    if(end===null)return null;
+    return {hass,rule,timer,output,end,outputAnchor,marker:JSON.stringify(ticket.overview?[outputAnchor,rule.marker,timer.marker,output.marker]:[rule.marker,timer.marker,output.marker])};
+   };
+   let effect=null,boundRequest=null,spent=false;
+   const deny=()=>{spent=true;if(effect)effect.retired=true;return null;};
+   const now=()=>({wall:Date.now(),mono:performance.now()});
+   const before=now(),deadline=Math.min(receivedWall+15000,finish/1000+15000);
+   if(!Number.isFinite(before.wall)||!Number.isFinite(before.mono)||before.wall<receivedWall||before.mono<receivedMono||before.wall>=deadline)return null;
+   const timeCurrent=()=>{
+    if(spent||!effect||effect.retired)return false;
+    const time=now();
+    if(Number.isFinite(time.wall)&&Number.isFinite(time.mono)&&time.wall>=effect.wall&&time.mono>=effect.mono&&
+       time.wall<effect.until&&time.mono<effect.untilMono){effect.wall=time.wall;effect.mono=time.mono;return true;}
+    effect.retired=true;return false;
+   };
+   const observe=pub=>{
+    if(!timeCurrent())return false;
+    try{
+     const data=collect(pub);
+     if(data&&data.marker===effect.marker&&
+        ['rule','timer','output'].every(k=>data[k].saved===effect.basis[k].saved&&data[k].live===effect.basis[k].live)&&timeCurrent())return true;
+    }catch{}
+    effect.retired=true;return false;
+   };
+   const leaseCurrent=()=>{
+    if(spent||!effect||effect.retired)return false;
+    try{if(traceCurrent()&&observe(publication())&&traceCurrent()&&timeCurrent())return true;}catch{}
+    effect.retired=true;return false;
+   };
+   return request=>{
+    try{
+     if(!exactMetadataKeys(request,['anchor','entity','runId','publicationCurrent','factsCurrent','traceCurrent','timer','output',...(ticket.overview?['outputAnchor']:[])])||
+        request.anchor!==ticket.anchor||request.entity!==ticket.entity||request.runId!==requestedRun||
+        request.publicationCurrent!==current||request.factsCurrent!==ticket.current||request.traceCurrent!==traceCurrent||
+        request.timer!==targets.timer||request.output!==targets.output||boundRequest&&request!==boundRequest||spent)return null;
+     if(!ticket.overview)boundRequest=request;
+     if(!traceCurrent())return deny();
+     const pub=publication(),data=collect(pub),time=now();if(!data)return deny();
+     if(ticket.overview){if(request.outputAnchor!==data.outputAnchor)return null;boundRequest=request;}
+     if(!effect){
+      const until=Math.min(deadline,data.end/1000),untilMono=receivedMono+Math.max(0,until-receivedWall);
+      if(!Number.isFinite(time.wall)||!Number.isFinite(time.mono)||time.wall<receivedWall||time.mono<receivedMono||time.wall>=until||time.mono>=untilMono)return deny();
+      effect={request,basis:data,marker:data.marker,wall:time.wall,mono:time.mono,until,untilMono,retired:false};
+      read.effectObserve=observe;
+     }
+     if(!leaseCurrent())return deny();
+     const exact=()=>{
+      if(!leaseCurrent())return false;
+      const fresh=collect(publication());
+      // No ABA after an observed sample mismatch, and no reuse of an old
+      // physical record even when its visible state string is unchanged.
+      const valid=!!fresh&&fresh.hass===data.hass&&fresh.marker===data.marker&&
+       ['rule','timer','output'].every(k=>fresh[k].saved===data[k].saved&&fresh[k].live===data[k].live&&
+        fresh[k].sample===data[k].sample&&fresh[k].attrs===data[k].attrs&&fresh[k].context===data[k].context)&&leaseCurrent();
+      if(!valid)effect.retired=true;
+      return valid;
+     };
+     if(!exact())return deny();
+     const copy=value=>stockMetadataJSON(value,{nodes:512,chars:16000,depth:8});
+     const result=Object.freeze(Object.assign(Object.create(null),{request,leaseCurrent,current:exact,
+      ruleState:copy(data.rule.stateData),timerRegistry:copy(data.timer.registryData),timerState:copy(data.timer.stateData),
+      outputRegistry:copy(data.output.registryData),outputState:copy(data.output.stateData)}));
+     return exact()?result:deny();
+    }catch{return deny();}
+   };
+  }
+  const readDirectStockMetadataTrace=(request,custody,overview)=>{
+   if(!exactMetadataKeys(request,['anchor','entity','kind','runId','publicationCurrent','factsCurrent'])||
+      request.kind!=='automation'||typeof request.runId!=='string'||!metadataRun.test(request.runId)||
+      borrowedSceneReadFlights.has(basis.socket))return Promise.resolve(null);
+   const requestedRun=request.runId,ticket=selectedMetadata,proof=metadataCustody(custody),overviewCurrent=overview?overviewMetadataRoute(request,custody,true):null;
+   if(!proof||!ticket||ticket.overview!==overview||overview&&!overviewCurrent||ticket.phase!=='accepted'||ticket.anchor!==request.anchor||ticket.entity!==request.entity||
+      request.publicationCurrent!==current||request.factsCurrent!==ticket.current||!ticket.current())return Promise.resolve(null);
+   const list=ticket.facts?.traceList,row=list?.find(value=>value.run_id===requestedRun);
+   if(!eligibleMetadataRun(row)||!proof.pending())return Promise.resolve(null);
+   let url;try{url=basis.parent.location.href;}catch{return Promise.resolve(null);}
+   if(typeof url!=='string'||!url)return Promise.resolve(null);
+   if(ticket.trace)ticket.trace.retired=true;
+   const read={phase:'pending',retired:false,proof};ticket.trace=read;
+   const traceCurrent=()=>{
+    if(read.retired||ticket.trace!==read)return false;
+    try{
+     const scope=read.phase==='pending'?proof.pending:proof.receiptCurrent;
+     if((!overview||overviewCurrent())&&(read.phase!=='pending'||basis.parent.location.href===url)&&ticket.current()&&ticket.trace===read&&ticket.facts?.traceList===list&&list.includes(row)&&scope()===true&&(!overview||overviewCurrent()))return true;
+    }catch{}
+    read.retired=true;return false;
+   };
+   read.check=traceCurrent;
+   return runSelectedMetadata(async(valid,signal)=>{
+    const pending=()=>valid()&&read.phase==='pending'&&traceCurrent()&&valid();
+    const send=async message=>{
+     if(!pending())throw Error('selected trace unavailable');
+     const answer=await Reflect.apply(basis.send,basis.conn,[message]);if(!pending())throw Error('selected trace unavailable');return answer;
+    };
+    try{
+     if(!pending()||!await attestOwningActor(basis,pending,send,signal,retire)||!pending())return null;
+     const raw=await send({type:'trace/get',domain:'automation',item_id:ticket.initial.key,run_id:requestedRun});
+     const receivedWall=Date.now(),receivedMono=performance.now();
+     const identity=ticket.sameScope();if(!identity||!pending())return null;
+     const ruleState=stockMetadataJSON(identity.state,{nodes:512,chars:16000,depth:8}),trace=stockMetadataJSON(raw);
+     const start=metadataInstant(trace?.timestamp?.start),finish=metadataInstant(trace?.timestamp?.finish);
+     if(!pending()||!metadataRecord(trace)||trace.domain!=='automation'||trace.item_id!==ticket.initial.key||
+        trace.run_id!==requestedRun||!eligibleMetadataRun(trace)||!metadataRecord(trace.config)||trace.config.id!==ticket.initial.key||
+        !['running','stopped'].includes(trace.state)||start===null||start!==metadataInstant(row.timestamp.start)||
+        (trace.state==='running'?trace.timestamp?.finish!==null||row.state!=='running':finish===null||finish<start||row.state==='stopped'&&finish!==metadataInstant(row.timestamp.finish)))return null;
+     const readEffect=bindSelectedTraceEffect(ticket,read,trace,traceCurrent,requestedRun,receivedWall,receivedMono);
+     const receipt=Object.freeze({anchor:ticket.anchor,entity:ticket.entity,runId:requestedRun,publicationCurrent:current,
+      factsCurrent:ticket.current,current:traceCurrent,receivedWall,receivedMono,trace,ruleState,...(readEffect?{readCurrentEffect:readEffect}:{})});
+     read.phase='accepted';return traceCurrent()?receipt:null;
+    }finally{if(read.phase!=='accepted')read.retired=true;}
+   },()=>{read.retired=true;});
+  };
+
+  const readDirectStockSelectedTrace=(request,custody)=>readDirectStockMetadataTrace(request,custody,false);
+  const readDirectStockOverviewTrace=(request,custody)=>readDirectStockMetadataTrace(request,custody,true);
+
+   // One deliberately selected, native-free Recorder flight. The local
+   // prepare/revalidate only compares existing App choices; it is not HA
+   // Registry authority. Never expose the private sender, UID or raw rows.
+   const motionEvents=new WeakSet();
+   function retireSelectedMotion(ticket=selectedMotion){
+    if(!ticket||ticket.retired)return;
+    ticket.retired=true;ticket.controller.abort();ticket.lifetime?.stop();ticket.lifetime=null;
+    if(selectedMotion===ticket)selectedMotion=null;
+    try{ticket.onRetired();}catch{}
+   }
+   const motionKeys=(row,keys)=>{try{return !!row&&typeof row==='object'&&!Array.isArray(row)&&Reflect.ownKeys(row).length===keys.length&&
+    keys.every(key=>{const d=Object.getOwnPropertyDescriptor(row,key);return d?.enumerable===true&&Object.hasOwn(d,'value');});}catch{return false;}};
+   const readDirectStockMotionOverview=(request,custody)=>{
+    if(!motionBatch||!exactMetadataKeys(request,['anchors'])||borrowedRecorderFlights.has(basis.socket))return Promise.resolve(null);
+    const born=performance.now(),deadlineAt=born+12000;
+    if(!Number.isFinite(born))return Promise.resolve(null);
+    if(!exactMetadataKeys(custody,['opener','event','isCurrent','receiptCurrent','onRetired'])||typeof custody.onRetired!=='function')return Promise.resolve(null);
+    const chosen=request.anchors,{opener:control,event,isCurrent,receiptCurrent,onRetired}=custody,
+     proof=metadataCustody(Object.freeze({opener:control,event,isCurrent,receiptCurrent}));
+    if(!proof||custody.event.type!=='click'||custody.opener.disabled===true||motionEvents.has(custody.event)||!Array.isArray(chosen)||
+       !Object.isFrozen(chosen)||Reflect.ownKeys(chosen).length!==chosen.length+1||chosen.length<2||chosen.length>48)return Promise.resolve(null);
+    const anchors=[];
+    try{for(let i=0;i<chosen.length;i++){const id=ownData(chosen,String(i));if(typeof id!=='string'||!/^binary_sensor\.[a-z0-9_]{1,128}$/.test(id)||anchors.includes(id))return Promise.resolve(null);anchors.push(id);}}
+    catch{return Promise.resolve(null);}
+    // The global direct overview identity is checked here as well as in its
+    // route wrapper. Do not call facade.connected or publication.current in
+    // this cheap physical check: both perform the full inventory projection.
+    const route=stockView,opener=custody.opener;
+    const inOverview=()=>{try{
+     if(view!=='native-brain'||stockView!==route||route?.appDirect!==true||route.route!=='native-brain'||route.anchor!==null||
+        nativeFacade!==motionFacade||route.section?.parentNode!==nativeHost||route.section.ownerDocument!==basis.doc||
+        route.section.isConnected!==true||nativeHost.hidden||appUtility)return false;
+     for(let node=opener,i=0;node&&i<128;node=node.parentNode??node.host,i++){
+      if(node.ownerDocument!==basis.doc||node.hidden||node.inert||node.getAttribute?.('aria-hidden')==='true')return false;
+      if(node===route.section)return true;
+     }
+    }catch{}return false;};
+    if(!inOverview()||globalThis.isSecureContext!==true||!globalThis.crypto?.subtle||typeof globalThis.crypto.getRandomValues!=='function')return Promise.resolve(null);
+    const initial=readSnapshot(),privateSource=source,expected=initialRoster;
+    if(initial?.completeRoster!==true||!privateSource||!expected)return Promise.resolve(null);
+    const pairs=[],groups=[];
+    for(const id of anchors){
+     const zone=initial.zones.find(row=>row.id===id);if(!zone)return Promise.resolve(null);
+     const items=zone.members.filter(row=>row.motionEligible===true);
+     if(!items.length)continue;
+     if(pairs.length+items.length>48)return Promise.resolve(null);
+     groups.push({anchor:id,label:zone.tag,entities:items.map(row=>row.id)});
+     for(const row of items)pairs.push(Object.freeze({anchor:id,entity:row.id}));
+    }
+    if(groups.length<2)return Promise.resolve(null);
+    let url;try{url=basis.parent.location.href;}catch{return Promise.resolve(null);}
+    if(typeof url!=='string'||!url)return Promise.resolve(null);
+    if(performance.now()>=deadlineAt)return Promise.resolve(null);
+    const controller=new AbortController();
+    let release,physical=null,spent=false,timer=null;
+    const flight={done:new Promise(resolve=>{release=resolve;})};
+    borrowedRecorderFlights.set(basis.socket,flight);motionEvents.add(custody.event);
+    retireSelectedMotion();
+    const ticket={controller,phase:'pending',retired:false,lifetime:null,current:null,onRetired};
+    selectedMotion=ticket;
+    const valid=()=>{const now=performance.now();return !ticket.retired&&!controller.signal.aborted&&selectedMotion===ticket&&
+     borrowedRecorderFlights.get(basis.socket)===flight&&Number.isFinite(now)&&now>=born&&now<deadlineAt;};
+    const base=()=>{
+     if(ticket.retired||selectedMotion!==ticket)return false;
+     try{
+      if((ticket.phase==='pending'?valid()&&proof.pending():proof.physical()&&proof.receiptCurrent()===true)&&inOverview()&&
+         ownerCurrent()&&watch?.current()===true&&source===privateSource&&initialComplete===true&&initialRoster===expected&&
+         basis.parent.location.href===url)return true;
+     }catch{}
+     retireSelectedMotion(ticket);return false;
+    };
+    // Scan the existing registry witnesses only at batch boundaries, not
+    // in the cheap guards invoked several times by a single batch.
+    const registryCurrent=()=>{try{return base()&&registryRowsCurrent()&&registryDeclarationsCurrent()&&base();}catch{return false;}};
+    const maps=()=>Object.freeze({states:basis.root.hass.states,entities:basis.root.hass.entities});
+    const pending=()=>ticket.phase==='pending'&&base()&&valid();
+    let batch=null;
+    try{if(registryCurrent())batch=motionBatch(privateSource,Object.freeze(pairs),base,maps,expected);}catch{}
+    const check=()=>{if(registryCurrent()&&batch?.current()===true&&registryCurrent())return true;retireSelectedMotion(ticket);return false;};
+    ticket.current=check;
+    const done=()=>{if(borrowedRecorderFlights.get(basis.socket)===flight)borrowedRecorderFlights.delete(basis.socket);release();};
+    if(!batch){retireSelectedMotion(ticket);done();return Promise.resolve(null);}
+    const lifetime=delivery?.join(check,()=>true,()=>retireSelectedMotion(ticket),false);
+    if(!lifetime||ticket.retired){lifetime?.stop();retireSelectedMotion(ticket);done();return Promise.resolve(null);}
+    ticket.lifetime=lifetime;
+    const local=async body=>{
+     if(!pending())return null;
+     const text=JSON.stringify(body);if(new TextEncoder().encode(text).length>32768)return null;
+     const url=new URL('api/v1/motion-provenance',nativeBase),options={method:'POST',credentials:'same-origin',cache:'no-store',redirect:'error',
+      headers:{'Content-Type':'application/json','X-PilotSuite-Expected-Actor':basis.actor},body:text,signal:controller.signal};
+     if(!pending())return null;
+     const response=await fetch(url,options);
+     if(!pending()||!response.ok||response.status!==200||!/^application\/json(?:;|$)/i.test(response.headers.get('content-type')??''))return null;
+     const value=await response.json();return pending()?value:null;
+    };
+    const timeout=new Promise(resolve=>{timer=setTimeout(()=>{retireSelectedMotion(ticket);resolve(null);},Math.max(0,deadlineAt-performance.now()));});
+    const task=(async()=>{
+     try{
+      // Current exact original UID data is used only for the private digest
+      // and the existing pure reducer grant. The full projection is batched.
+      const wanted=new Set(pairs.map(row=>row.entity)),byId=new Map();
+      for(const row of privateSource.entities)if(wanted.has(row.entity_id))byId.set(row.entity_id,row);
+      const identities=Object.freeze(batch.rows.map(row=>{
+       const saved=byId.get(row.entity_id);
+       return Object.freeze({entity_id:row.entity_id,platform:saved?.platform,unique_id:saved?.unique_id});
+      }));
+      if(!registryCurrent()||batch.matchesIdentities(identities)!==true||!registryCurrent())return null;
+      const sendAuth=async packet=>{
+       if(!pending()||!motionKeys(packet,['type'])||packet.type!=='auth/current_user')throw Error('motion owner unavailable');
+       const result=await Reflect.apply(basis.send,basis.conn,[{type:'auth/current_user'}]);if(!pending())throw Error('motion owner unavailable');return result;
+      };
+      if(!await attestOwningActor(basis,pending,sendAuth,controller.signal,retire)||!pending()||!check())return null;
+      const nonce=Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join(''),encoder=new TextEncoder();
+      const digests=await Promise.all(identities.map(async row=>{
+       const bytes=encoder.encode('PilotSuite motion candidate identity v1\0'+JSON.stringify([nonce,'binary_sensor',row.platform,row.unique_id]));
+       const digest=new Uint8Array(await crypto.subtle.digest('SHA-256',bytes));return [...digest].map(b=>b.toString(16).padStart(2,'0')).join('');
+      }));
+      if(!pending()||!check()||digests.some(value=>!/^[a-f0-9]{64}$/.test(value)))return null;
+      const hashed=new Map(identities.map((row,i)=>[row.entity_id,digests[i]]));
+      const prepare={operation:'prepare',nonce,zones:groups.map(group=>({label_id:group.label,candidates:group.entities.map(entity=>({entity,digest:hashed.get(entity)}))}))};
+      const response=await local(prepare);
+      if(!pending()||!check()||!motionKeys(response,['authority','evidence','matches'])||response.authority!=='mapping_only'||
+         response.evidence!=='conditional_local_identity_at_read'||!metadataRecord(response.matches))return null;
+      const labels=new Map(groups.map(group=>[group.label,group])),retained=new Map(),localZones=new Set(),usedEntities=new Set();
+      const keys=Reflect.ownKeys(response.matches);if(keys.length>groups.length)return null;
+      for(const zid of keys){
+       const row=ownData(response.matches,zid);
+       if(typeof zid!=='string'||!zid.trim()||zid.length>128||localZones.has(zid)||!motionKeys(row,['revision','label_id','retained'])||
+          !Number.isSafeInteger(row.revision)||row.revision<1||row.revision>5000||!labels.has(row.label_id)||
+          retained.has(row.label_id)||!metadataRecord(row.retained))return null;
+       localZones.add(zid);
+       const group=labels.get(row.label_id),entries=Reflect.ownKeys(row.retained),relevant=[];
+       if(!entries.length||entries.length>group.entities.length)return null;
+       for(const entity of entries){
+        const decision=ownData(row.retained,entity);
+        if(typeof entity!=='string'||!group.entities.includes(entity)||usedEntities.has(entity)||!['relevant','ignored'].includes(decision))return null;
+        usedEntities.add(entity);if(decision==='relevant')relevant.push(entity);
+       }
+       retained.set(row.label_id,{zid,revision:row.revision,relevant});
+      }
+      const identityById=new Map(identities.map(row=>[row.entity_id,row])),revalidate=[],zones=[];
+      for(const group of groups){
+       const localRow=retained.get(group.label);if(!localRow?.relevant.length)continue;
+       const relevant=group.entities.filter(id=>localRow.relevant.includes(id));
+       revalidate.push({zone_id:localRow.zid,revision:localRow.revision,label_id:group.label,relevant});
+       zones.push(Object.freeze({id:group.anchor,members:Object.freeze(relevant.map(id=>{
+        const row=identityById.get(id);return Object.freeze({id,motionEligible:true,decision:'relevant',platform:row.platform,unique_id:row.unique_id});
+       }))}));
+      }
+      if(zones.length<2||!pending()||!check())return null;
+      const module=await loadMotion();if(!pending()||typeof module?.readStockMotionOverview!=='function'||!check())return null;
+      const end=Date.now(),start=end-21600000,ids=zones.flatMap(zone=>zone.members.map(row=>row.id));
+      if(!Number.isSafeInteger(end)||start<0||ids.length>48)return null;
+      const exactPacket=()=>({type:'history/history_during_period',entity_ids:[...ids],start_time:new Date(start).toISOString(),end_time:new Date(end).toISOString(),
+       include_start_time_state:true,minimal_response:false,no_attributes:false,significant_changes_only:false});
+      const samePacket=packet=>{
+       const expected=exactPacket(),keys=Object.keys(expected);
+       return motionKeys(packet,keys)&&keys.every(key=>key==='entity_ids'?
+        Array.isArray(packet[key])&&packet[key].length===ids.length&&Reflect.ownKeys(packet[key]).length===ids.length+1&&ids.every((id,i)=>ownData(packet[key],String(i))===id):
+        ownData(packet,key)===expected[key]);
+      };
+      const privateFacade=Object.freeze({callWS(packet){
+       if(this!==privateFacade||spent||!pending()||!samePacket(packet)||!check()||!pending())throw Error('motion scope unavailable');
+       spent=true;
+       physical=(async()=>{
+        const outgoing=exactPacket();
+        if(!pending())throw Error('motion scope unavailable');
+        const raw=await Reflect.apply(basis.send,basis.conn,[outgoing]);
+        if(!pending()||!check())throw Error('motion scope unavailable');
+        const state=await local({operation:'revalidate',zones:revalidate});
+        if(!pending()||!motionKeys(state,['current'])||state.current!==true||!check()||!pending())throw Error('motion scope unavailable');
+        return raw;
+       })();
+       return physical;
+      }});
+      const grant=Object.freeze({facade:privateFacade,zones:Object.freeze(zones)});
+      const summary=await module.readStockMotionOverview(privateFacade,facade=>facade===privateFacade&&pending()?grant:null,end);
+      if(!spent||!summary||summary.schema!=='pilotsuite-motion-routes/1'||!pending()||!check()||!pending())return null;
+      const result=stockMetadataJSON(summary,{nodes:20000,chars:600000,depth:12});
+      if(!pending())return null;
+      ticket.phase='accepted';
+      if(!base()||!valid())return null;
+      return Object.freeze({summary:result,current:check});
+     }catch{return null;}
+     finally{
+      clearTimeout(timer);
+      if(ticket.phase!=='accepted'||!valid())retireSelectedMotion(ticket);
+      // The reducer may time out locally while its exact physical request
+      // remains pending. Keep the same socket fence until natural settlement.
+      if(physical)void physical.then(done,done);else done();
+     }
+    })();
+    return Promise.race([task,timeout]);
+   };
+
+
+  // A selected local relevance choice is separate from HA labels/actions.
+  // The same owned registry/watch and physical Recorder lane admit one
+  // deliberate local operation, never a generic request or History grant.
+  const relevanceEvents=new WeakSet();
+  function retireSelectedRelevance(ticket=selectedRelevance){
+   if(!ticket||ticket.retired)return;
+   ticket.retired=true;ticket.operation?.controller.abort();ticket.lifetime?.stop();ticket.lifetime=null;
+   if(selectedRelevance===ticket)selectedRelevance=null;
+   try{ticket.onRetired();}catch{}
+  }
+  const relevanceUnavailable=()=>Object.freeze({status:'unavailable'});
+  const relevanceUncertain=()=>Object.freeze({status:'uncertain'});
+  const relevanceChoice=(decision,status)=>
+   (status==='bound'&&['relevant','ignored'].includes(decision))||
+   (status==='ready'&&['unreviewed','ignored'].includes(decision))||
+   (['confirmation_required','unconfirmed'].includes(status)&&decision==='relevant');
+  const relevanceCustody=custody=>{
+   if(!exactMetadataKeys(custody,['opener','event','isCurrent','receiptCurrent','onRetired'])||
+      typeof custody.onRetired!=='function'||custody.event?.type!=='click'||custody.opener?.disabled===true||
+      relevanceEvents.has(custody.event))return null;
+   return metadataCustody(Object.freeze({opener:custody.opener,event:custody.event,isCurrent:custody.isCurrent,receiptCurrent:custody.receiptCurrent}));
+  };
+  const relevanceRoute=(route,anchor,opener)=>{
+   try{
+    if(view!=='native-editor'||stockView!==route||route?.appDirect!==true||route.route!==view||route.anchor!==anchor||
+       nativeFacade!==motionFacade||route.section?.parentNode!==nativeHost||route.section.ownerDocument!==basis.doc||
+       route.section.isConnected!==true||nativeHost.hidden||appUtility)return false;
+    for(let node=opener,i=0;node&&i<128;node=node.parentNode??node.host,i++){
+     if(node.ownerDocument!==basis.doc||node.hidden||node.inert||node.getAttribute?.('aria-hidden')==='true')return false;
+     if(node===route.section)return true;
+    }
+   }catch{}return false;
+  };
+  // Private selected view registrations bind the actual intended physical
+  // button to its one operation/offer. DOM labels and matching IDs alone
+  // cannot substitute a foreign editor control or a rebuilt old row.
+  const relevanceControl=(route,opener,operation,anchor,choice=null)=>{
+   try{
+    const row=route?.relevanceControls?.get(opener);
+    return row?.operation===operation&&row.anchor===anchor&&
+     (choice?row.offer===choice.offer&&row.decision===choice.decision&&row.confirm===choice.confirm:row.offer===undefined)?row:null;
+   }catch{return null;}
+  };
+  const relevanceReceipt=ticket=>{
+   const rows=Object.freeze([...ticket.choices].map(([entity,choice])=>Object.freeze({entity,decision:choice.decision,status:choice.status})));
+   const receipt=Object.freeze({rows,current:()=>ticket.receipt===receipt&&ticket.check()});
+   ticket.receipt=receipt;return receipt;
+  };
+  const runRelevance=(ticket,proof,custody,choice=null)=>{
+   if(borrowedRecorderFlights.has(basis.socket)||ticket.retired||selectedRelevance!==ticket)return Promise.resolve(relevanceUnavailable());
+   const born=performance.now(),deadlineAt=born+12000;
+   if(!Number.isFinite(born))return Promise.resolve(relevanceUnavailable());
+   const action=choice?'choose':'inspect',control=relevanceControl(ticket.route,custody.opener,action,ticket.anchor,choice);
+   if(!control){retireSelectedRelevance(ticket);return Promise.resolve(relevanceUnavailable());}
+   const controller=new AbortController(),operation={controller,dispatched:false};
+   let release,timer;
+   const lane={done:new Promise(resolve=>{release=resolve;})};
+   borrowedRecorderFlights.set(basis.socket,lane);ticket.operation=operation;relevanceEvents.add(custody.event);
+   const valid=()=>{const now=performance.now();return !ticket.retired&&selectedRelevance===ticket&&ticket.operation===operation&&
+    borrowedRecorderFlights.get(basis.socket)===lane&&!controller.signal.aborted&&Number.isFinite(now)&&now>=born&&now<deadlineAt;};
+   const pending=()=>{try{if(valid()&&ticket.base()&&proof.pending()&&relevanceRoute(ticket.route,ticket.anchor,custody.opener)&&
+      relevanceControl(ticket.route,custody.opener,action,ticket.anchor,choice)===control&&valid())return true;}catch{}
+    retireSelectedRelevance(ticket);return false;};
+   const failed=()=>choice&&operation.dispatched?relevanceUncertain():relevanceUnavailable();
+   const done=()=>{if(borrowedRecorderFlights.get(basis.socket)===lane)borrowedRecorderFlights.delete(basis.socket);release();};
+   const timeout=new Promise(resolve=>{timer=setTimeout(()=>{const result=failed();retireSelectedRelevance(ticket);resolve(result);},Math.max(0,deadlineAt-performance.now()));});
+   const task=(async()=>{
+    let accepted=false;
+    try{
+     if(!pending()||!ticket.check()||!pending())return failed();
+     const sendAuth=async packet=>{
+      if(!pending()||!motionKeys(packet,['type'])||packet.type!=='auth/current_user')throw Error('relevance owner unavailable');
+      const reply=await Reflect.apply(basis.send,basis.conn,[{type:'auth/current_user'}]);if(!pending())throw Error('relevance owner unavailable');return reply;
+     };
+     if(!await attestOwningActor(basis,pending,sendAuth,controller.signal,retire)||!pending()||!ticket.check())return failed();
+     const nonce=Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join(''),encoder=new TextEncoder();
+     const identities=choice?ticket.identities.filter(row=>row.entity_id===choice.offer.entity):ticket.identities;
+     if(!identities.length||choice&&identities.length!==1)return failed();
+      const [anchorCandidate,...candidates]=await Promise.all([ticket.anchorIdentity,...identities].map(async row=>{
+      const bytes=encoder.encode('PilotSuite motion candidate identity v1\0'+JSON.stringify([nonce,'binary_sensor',row.platform,row.unique_id]));
+      const digest=new Uint8Array(await crypto.subtle.digest('SHA-256',bytes));return {entity:row.entity_id,digest:[...digest].map(b=>b.toString(16).padStart(2,'0')).join('')};
+     }));
+      if(!pending()||!ticket.check()||anchorCandidate.entity!==ticket.anchor||!/^[a-f0-9]{64}$/.test(anchorCandidate.digest)||
+         candidates.some(row=>row.entity===ticket.anchor||row.digest===anchorCandidate.digest||!/^[a-f0-9]{64}$/.test(row.digest)))return failed();
+      const body=choice?{operation:'choose',label_id:ticket.label,nonce,anchor:anchorCandidate,zone_id:ticket.zoneId,revision:ticket.revision,candidate:candidates[0],decision:choice.decision,confirm:choice.confirm}:
+       {operation:'inspect',label_id:ticket.label,nonce,anchor:anchorCandidate,candidates};
+     const text=JSON.stringify(body);if(encoder.encode(text).length>32768)return failed();
+     const url=new URL('api/v1/motion-relevance-choice',nativeBase);
+     const options={method:'POST',credentials:'same-origin',cache:'no-store',redirect:'error',
+      headers:{'Content-Type':'application/json','X-PilotSuite-Expected-Actor':basis.actor},body:text};
+     if(!ticket.check()||!pending())return failed();
+     // Do not abort a dispatched local write and call it settled. Keep this
+     // physical fence until the actual response naturally settles; deadline
+     // or withdrawal can hide the result, never authorize retry or rollback.
+     operation.dispatched=true;
+     const response=await fetch(url,options);
+     if(!pending()||!ticket.check()||!/^application\/json(?:;|$)/i.test(response.headers.get('content-type')??''))return failed();
+     const raw=await response.json();if(!pending()||!ticket.check())return failed();
+     if(response.status===409&&motionKeys(raw,['error'])&&raw.error==='local_binding_unavailable')
+      return Object.freeze({status:'refresh'});
+     if(!response.ok||response.status!==200)return failed();
+     if(choice){
+      if(!motionKeys(raw,['zone_id','revision','label_id','entity','decision','status'])||
+         raw.zone_id!==ticket.zoneId||raw.label_id!==ticket.label||raw.entity!==choice.offer.entity||raw.decision!==choice.decision||
+         raw.status!==(choice.confirm?'confirmed':'saved')||raw.revision!==ticket.revision+1)return failed();
+      ticket.revision=raw.revision;ticket.choices.set(raw.entity,{decision:raw.decision,status:'bound'});
+     }else{
+      if(!motionKeys(raw,['zone_id','revision','label_id','choices'])||typeof raw.zone_id!=='string'||!raw.zone_id.trim()||raw.zone_id.length>128||
+         !Number.isSafeInteger(raw.revision)||raw.revision<1||raw.revision>5000||raw.label_id!==ticket.label||!metadataRecord(raw.choices))return failed();
+      const names=Reflect.ownKeys(raw.choices),allowed=new Set(candidates.map(row=>row.entity)),rows=new Map();
+      if(!names.length||names.length>allowed.size)return failed();
+      for(const name of names){
+       const row=ownData(raw.choices,name);
+       if(typeof name!=='string'||!allowed.has(name)||!motionKeys(row,['decision','status'])||
+          !relevanceChoice(row.decision,row.status))return failed();
+       rows.set(name,{decision:row.decision,status:row.status});
+      }
+      ticket.zoneId=raw.zone_id;ticket.revision=raw.revision;ticket.choices=rows;
+     }
+     if(!pending()||!ticket.check()||!pending())return failed();
+     ticket.phase='accepted';
+     const receipt=relevanceReceipt(ticket);
+     if(!receipt.current()||!valid())return failed();
+     accepted=true;return Object.freeze({status:'current',receipt});
+    }catch{return failed();}
+    finally{
+     clearTimeout(timer);
+     if(!accepted)retireSelectedRelevance(ticket);
+     if(ticket.operation===operation)ticket.operation=null;
+     done();
+    }
+   })();
+   // Only the UI result races the deadline. The physical lane remains owned
+   // by task until its real attestation/HTTP work settles.
+   return Promise.race([task,timeout]);
+  };
+  const inspectDirectStockRelevance=(request,custody)=>{
+   if(!relevanceBatch||!exactMetadataKeys(request,['anchor'])||borrowedRecorderFlights.has(basis.socket))return Promise.resolve(relevanceUnavailable());
+   const anchor=request.anchor,proof=relevanceCustody(custody),route=stockView,control=relevanceControl(route,custody?.opener,'inspect',anchor);
+    const choiceWitness=route?.relevanceChoicesCurrent;
+    const choicesCurrent=()=>{try{return typeof choiceWitness==='function'&&route.relevanceChoicesCurrent===choiceWitness&&choiceWitness()===true;}catch{return false;}};
+    if(!proof||!control||!choicesCurrent()||!relevanceRoute(route,anchor,custody.opener)||globalThis.isSecureContext!==true||
+      !globalThis.crypto?.subtle||typeof globalThis.crypto.getRandomValues!=='function')return Promise.resolve(relevanceUnavailable());
+   const initial=readSnapshot(),privateSource=source,expected=initialRoster;
+   if(initial?.completeRoster!==true||!privateSource||!expected)return Promise.resolve(relevanceUnavailable());
+   const zone=initial.zones.find(row=>row.id===anchor),members=zone?.members.filter(row=>row.motionEligible===true);
+   if(!members?.length||members.length>48)return Promise.resolve(relevanceUnavailable());
+   let url;try{url=basis.parent.location.href;}catch{return Promise.resolve(relevanceUnavailable());}
+   const pairs=Object.freeze(members.map(row=>Object.freeze({anchor,entity:row.id})));
+   const ticket={route,anchor,label:zone.tag,phase:'pending',retired:false,operation:null,lifetime:null,receipt:null,choices:new Map(),onRetired:custody.onRetired};
+   retireSelectedRelevance();selectedRelevance=ticket;
+   ticket.base=()=>{
+    if(ticket.retired||selectedRelevance!==ticket)return false;
+    try{
+      // Existing delivery checks all currently registered choice controls
+      // before any pending/read proof: an observed physical loss cannot
+      // revive an old choice merely by restoring the same DOM object.
+      if(choicesCurrent()&&(ticket.phase==='pending'?proof.pending():proof.physical()&&proof.receiptCurrent()===true)&&
+        relevanceRoute(route,anchor,custody.opener)&&relevanceControl(route,custody.opener,'inspect',anchor)===control&&ownerCurrent()&&watch?.current()===true&&source===privateSource&&
+        initialComplete===true&&initialRoster===expected&&basis.parent.location.href===url)return true;
+    }catch{}
+    retireSelectedRelevance(ticket);return false;
+   };
+   const registryCurrent=()=>{try{return ticket.base()&&registryRowsCurrent()&&registryDeclarationsCurrent()&&ticket.base();}catch{return false;}};
+   const maps=()=>Object.freeze({states:basis.root.hass.states,entities:basis.root.hass.entities});
+   let batch=null;
+   try{if(registryCurrent())batch=relevanceBatch(privateSource,anchor,pairs,ticket.base,maps,expected);}catch{}
+   ticket.check=()=>{if(registryCurrent()&&batch?.current()===true&&registryCurrent())return true;retireSelectedRelevance(ticket);return false;};
+   if(!batch){retireSelectedRelevance(ticket);return Promise.resolve(relevanceUnavailable());}
+    // The existing private batch validates this same immutable root tuple
+    // and its current typed compact/State witness along with every member.
+    const wanted=new Set([anchor,...pairs.map(row=>row.entity)]),byId=new Map(privateSource.entities.filter(row=>wanted.has(row.entity_id)).map(row=>[row.entity_id,row]));
+    const savedAnchor=byId.get(anchor);
+    if(!savedAnchor){retireSelectedRelevance(ticket);return Promise.resolve(relevanceUnavailable());}
+    ticket.anchorIdentity=Object.freeze({entity_id:savedAnchor.entity_id,platform:savedAnchor.platform,unique_id:savedAnchor.unique_id});
+   ticket.identities=Object.freeze(batch.rows.map(row=>{
+    const saved=byId.get(row.entity_id);return Object.freeze({entity_id:row.entity_id,platform:saved?.platform,unique_id:saved?.unique_id});
+   }));
+   if(!registryCurrent()||batch.matchesIdentities(ticket.identities)!==true||!registryCurrent()){retireSelectedRelevance(ticket);return Promise.resolve(relevanceUnavailable());}
+   const lifetime=delivery?.join(ticket.check,()=>true,()=>retireSelectedRelevance(ticket),false);
+   if(!lifetime||ticket.retired){lifetime?.stop();retireSelectedRelevance(ticket);return Promise.resolve(relevanceUnavailable());}
+   ticket.lifetime=lifetime;
+   return runRelevance(ticket,proof,custody);
+  };
+  const chooseDirectStockRelevance=(request,custody)=>{
+   const ticket=selectedRelevance;
+   if(!ticket||ticket.retired||ticket.phase!=='accepted'||borrowedRecorderFlights.has(basis.socket)||
+      !exactMetadataKeys(request,['anchor','offer','decision','confirm']))return Promise.resolve(relevanceUnavailable());
+   const {anchor,offer,decision,confirm}=request,proof=relevanceCustody(custody);
+   if(!proof||anchor!==ticket.anchor||!relevanceRoute(ticket.route,anchor,custody.opener)||
+      !relevanceControl(ticket.route,custody.opener,'choose',anchor,{offer,decision,confirm})||
+      !['relevant','ignored'].includes(decision)||typeof confirm!=='boolean'||!ticket.receipt?.rows.includes(offer)||
+      !ticket.receipt.current()||!proof.pending()||
+      (confirm?decision!=='relevant'||offer.decision!=='relevant'||offer.status!=='confirmation_required':decision===offer.decision))
+    return Promise.resolve(relevanceUnavailable());
+   return runRelevance(ticket,proof,custody,{offer,decision,confirm});
+  };
+
+  // One explicit selected Engine observation. Reuse the V3 current anchor
+  // and member hypothesis, local read-only inspect and existing Recorder lane.
+  // Never borrow an editor choice, create a profile, learn/persist or act.
+  const zoneObservationEvents=new WeakSet();
+  function retireSelectedZoneObservation(ticket=selectedZoneObservation){
+   if(!ticket||ticket.retired)return;
+   ticket.retired=true;ticket.controller.abort();ticket.lifetime?.stop();ticket.lifetime=null;
+   if(selectedZoneObservation===ticket)selectedZoneObservation=null;
+   try{ticket.onRetired();}catch{}
+  }
+  const mountDirectStockZoneObservation=request=>{
+   if(!relevanceBatch||!exactMetadataKeys(request,['anchor','host']))return null;
+   const {anchor,host}=request,route=stockView,section=route?.section,doc=basis.doc;
+   const routeCurrent=()=>{try{return view==='native-settings'&&stockView===route&&route?.appDirect===true&&
+    route.route===view&&route.anchor===anchor&&route.zoneObservationHost===host&&nativeFacade===motionFacade&&!appUtility&&
+    section?.parentNode===nativeHost&&section.ownerDocument===doc&&section.isConnected===true;}catch{return false;}};
+   const initial=routeCurrent()?readSnapshot():null;
+   const zone=initial?.completeRoster===true?initial.zones.find(row=>row.id===anchor):null;
+   if(!zone?.members.some(row=>row.motionEligible===true)||host?.ownerDocument!==doc||!host.isConnected||!section.contains(host))return null;
+   const box=E('section'),status=E('p'),results=E('ul');
+   box.setAttribute('data-ps-stock-zone-observation','');status.setAttribute('role','status');results.setAttribute('aria-label','Bewegungsquellen beim Lesen');
+   const button=B('Bewegungsbeobachtung lesen (6 Std.)',event=>read(event));button.disabled=true;
+   box.append(E('h4','Beobachtete Bewegung · letzte 6 Stunden'),E('p','Nur beim Lesen aktuell eindeutig zugeordnete, lokal als relevant bestätigte Bewegungssensoren. Keine Anwesenheitsdauer, kein automatisches Lernen und keine Schaltung.'),button,status,results);
+   host.append(box);
+   const edges=[];let child=box;
+   for(;child&&child!==doc&&edges.length<128;child=child.parentNode??child.host)edges.push([child,child.parentNode??child.host]);
+   let closed=false,ticket=null,reviewOffer=null;
+   const structure=()=>{try{return !closed&&child===doc&&box.parentNode===host&&button.parentNode===box&&status.parentNode===box&&results.parentNode===box&&
+    edges.some(([node])=>node===section)&&edges.every(([node,parent])=>node.ownerDocument===doc&&node.isConnected===true&&(node.parentNode??node.host)===parent)&&routeCurrent();}catch{return false;}};
+   const visible=node=>{try{
+    if(!node.isConnected||node.ownerDocument!==doc||![...node.getClientRects()].some(r=>Number.isFinite(r.width)&&Number.isFinite(r.height)&&r.width>0&&r.height>0))return false;
+    for(let n=node,i=0;n&&i<128;n=n.parentNode??n.host,i++){
+     if(n===doc)return true;
+     if(n.ownerDocument!==doc||n.hidden||n.inert||n.getAttribute?.('aria-hidden')==='true')return false;
+     const css=doc.defaultView.getComputedStyle(n);if(css.display==='none'||css.visibility!=='visible')return false;
+    }
+   }catch{}return false;};
+   const innerPhysical=()=>structure()&&visible(button)&&visible(box)&&visible(section);
+   // The direct child document may still report positive geometry while
+   // the actual owning stock iframe or panel has been collapsed/hidden.
+   const outerVisible=node=>{
+    try{
+     const style=basis.parentDoc.defaultView.getComputedStyle(node);
+     return node.isConnected===true&&!node.hidden&&!node.inert&&style.display!=='none'&&style.visibility==='visible'&&
+      !node.closest?.('[hidden],[aria-hidden="true"]')&&[...node.getClientRects()].some(r=>
+       Number.isFinite(r.width)&&r.width>0&&Number.isFinite(r.height)&&r.height>0);
+    }catch{return false;}
+   };
+   const physical=()=>innerPhysical()&&outerVisible(basis.source)&&outerVisible(basis.panel);
+   const clearReview=(offer=reviewOffer)=>{
+    if(!offer||reviewOffer!==offer)return;
+    reviewOffer=null;offer.button.disabled=true;
+    try{offer.observer?.disconnect();}catch{}offer.observer=null;offer.box.remove();
+   };
+   const reviewPhysical=offer=>{
+    try{
+     const pick=nativeLocation('native-settings');
+     return reviewOffer===offer&&ticket===offer.ticket&&selectedZoneObservation===offer.ticket&&
+      !offer.ticket.retired&&offer.ticket.phase==='accepted'&&location.hash==='#ps-native-settings'&&
+      pick?.anchor===anchor&&pick.section==='habitus'&&physical()&&offer.box.parentNode===box&&
+      offer.button.parentNode===offer.box&&visible(offer.button)&&offer.edges.every(([node,owner])=>
+       node.ownerDocument===doc&&node.isConnected===true&&(node.parentNode??node.host)===owner);
+    }catch{return false;}
+   };
+   const reviewMoved=(offer,records)=>Array.from(records).some(record=>record.type==='childList'&&
+    offer.edges.some(([node,owner])=>record.target===owner&&Array.from(record.removedNodes??[]).includes(node)));
+   const reviewCurrent=offer=>{
+    try{
+     if(offer?.observer&&!reviewMoved(offer,offer.observer.takeRecords())&&reviewPhysical(offer)&&
+        reviewOffer===offer&&offer.observer&&!reviewMoved(offer,offer.observer.takeRecords()))return true;
+    }catch{}
+    clearReview(offer);return false;
+   };
+   const showReview=(readTicket,review)=>{
+    // One navigation-only invitation from the admitted at-read result. The
+    // normal Automation list and its own Original/editor authority stay separate.
+    if(review?.status!=='at_read_review'||review.next_analysis!=='review_existing_zone_rules'||review.anchor!==anchor||
+       review.executable!==false||review.learned!==false||review.source!=='ha-recorder-at-read'||review.historicalIdentity!=='not-established'||
+       review.fullCoverage!==false||review.persisted!==false||!Number.isSafeInteger(review.observed_episodes)||review.observed_episodes<2||
+       ticket!==readTicket||readTicket.phase!=='accepted')return;
+    const Watch=doc.defaultView?.MutationObserver;if(typeof Watch!=='function')return;
+    const holder=E('div'),offer={ticket:readTicket,box:holder,button:null,observer:null,edges:[]};
+    const go=B('Bestehende Automationen dieser Zone öffnen',event=>{
+     if(reviewOffer!==offer||go.disabled||event?.isTrusted!==true||event.type!=='click'||event.currentTarget!==go||
+        event.defaultPrevented===true||![2,3].includes(event.eventPhase)||typeof event.composedPath!=='function')return;
+     try{
+      const path=event.composedPath();
+      if(!Array.isArray(path)||!path.includes(go)||!path.includes(holder)||!path.includes(section)||!reviewCurrent(offer))return;
+      if(directOriginalOperation||!basis.parent.history||basis.parent.history.state?.dialog||basis.parent.history.state?.dialogData||
+         borrowedRecorderFlights.has(basis.socket))return;
+      if(readTicket.current?.()!==true||!reviewCurrent(offer))return;
+      const pick={anchor,section:'rules'};
+      if(!navigate('native-rules',{focus:true,hash:false,nativeZone:pick}))return;
+      history.pushState(zoneHistory('native-rules',pick),'','#ps-native-rules');
+     }catch{clearReview(offer);}
+    });
+    offer.button=go;go.disabled=true;
+    holder.append(E('p','Vorschlag zur Prüfung; keine gelernte Dauer oder Regeländerung. Die Quellen, Anzahlen und Lücken oben belegen keine Regelzuordnung. Beim Öffnen der Automationen endet diese Beobachtung.'),go);
+    reviewOffer=offer;box.append(holder);
+    for(let n=go,i=0;n&&n!==doc&&i<128;i++){const owner=n.parentNode??n.host;offer.edges.push([n,owner]);n=owner;}
+    if(!offer.edges.length||offer.edges.at(-1)[1]!==doc){clearReview(offer);return;}
+    try{
+     offer.observer=new Watch(records=>{if(reviewMoved(offer,records))clearReview(offer);});
+     for(const parent of new Set(offer.edges.map(([,parent])=>parent)))offer.observer.observe(parent,{childList:true});
+     reviewCurrent(offer);
+    }catch{clearReview(offer);}
+   };
+   const clear=text=>{clearReview();results.replaceChildren();results.hidden=true;status.textContent=text;};
+   const stop=()=>{
+    if(closed)return;closed=true;button.disabled=true;
+    if(ticket)retireSelectedZoneObservation(ticket);clear('');
+   };
+   const sync=()=>{
+    if(!structure()){stop();return false;}
+    if(ticket&&!physical())retireSelectedZoneObservation(ticket);
+    button.disabled=closed||!innerPhysical()||borrowedRecorderFlights.has(basis.socket);
+    if(reviewOffer&&reviewCurrent(reviewOffer))reviewOffer.button.disabled=button.disabled;
+    return !closed;
+   };
+   clear('Noch keine Recorder-Beobachtung gelesen.');
+   function read(event){
+    const born=performance.now(),deadlineAt=born+12000;
+    if(!Number.isFinite(born)||button.disabled||event?.type!=='click'||event.isTrusted!==true||event.currentTarget!==button||
+       event.defaultPrevented===true||![2,3].includes(event.eventPhase)||zoneObservationEvents.has(event)||!physical()||
+       borrowedRecorderFlights.has(basis.socket)||globalThis.isSecureContext!==true||!globalThis.crypto?.subtle||typeof globalThis.crypto.getRandomValues!=='function')return Promise.resolve(null);
+    const proof=metadataCustody(Object.freeze({opener:button,event,isCurrent:physical,receiptCurrent:physical}));
+    if(!proof||!physical())return Promise.resolve(null);
+    const snapshot=readSnapshot(),privateSource=source,expected=initialRoster;
+    const selected=snapshot?.completeRoster===true?snapshot.zones.find(row=>row.id===anchor):null,members=selected?.members.filter(row=>row.motionEligible===true);
+    if(!members?.length||members.length>48||!privateSource||!expected)return Promise.resolve(null);
+    const pairs=Object.freeze(members.map(row=>Object.freeze({anchor,entity:row.id})));
+    let href;try{href=basis.parent.location.href;}catch{return Promise.resolve(null);}
+    if(typeof href!=='string'||!href||performance.now()>=deadlineAt||!physical())return Promise.resolve(null);
+    const controller=new AbortController();let release,timer;
+    const flight={done:new Promise(resolve=>{release=resolve;})};
+    borrowedRecorderFlights.set(basis.socket,flight);zoneObservationEvents.add(event);
+    retireSelectedZoneObservation();
+    const readTicket={controller,phase:'pending',retired:false,lifetime:null,current:null,onRetired:()=>{
+     if(ticket!==readTicket)return;ticket=null;button.setAttribute('aria-busy','false');
+     if(!closed)clear('Beobachtung nicht mehr aktuell oder nicht verfügbar.');
+    }};
+    selectedZoneObservation=readTicket;ticket=readTicket;button.disabled=true;button.setAttribute('aria-busy','true');clear('Recorder-Beobachtung wird geprüft …');
+    const valid=()=>{const now=performance.now();return !readTicket.retired&&selectedZoneObservation===readTicket&&ticket===readTicket&&
+     borrowedRecorderFlights.get(basis.socket)===flight&&!controller.signal.aborted&&Number.isFinite(now)&&now>=born&&now<deadlineAt;};
+    const base=()=>{
+     if(readTicket.retired||selectedZoneObservation!==readTicket||ticket!==readTicket)return false;
+     try{
+      if((readTicket.phase==='pending'?valid()&&proof.pending():proof.physical()&&physical())&&
+       ownerCurrent()&&watch?.current()===true&&source===privateSource&&initialComplete===true&&initialRoster===expected&&basis.parent.location.href===href)return true;
+     }catch{}
+     retireSelectedZoneObservation(readTicket);return false;
+    };
+    const registryCurrent=()=>{try{return base()&&registryRowsCurrent()&&registryDeclarationsCurrent()&&base();}catch{return false;}};
+    const maps=()=>Object.freeze({states:basis.root.hass.states,entities:basis.root.hass.entities});
+    let batch=null;
+    try{if(registryCurrent())batch=relevanceBatch(privateSource,anchor,pairs,base,maps,expected);}catch{}
+    const check=()=>{
+     if(registryCurrent()&&batch?.current()===true&&registryCurrent()){
+      if(reviewOffer?.ticket===readTicket)reviewCurrent(reviewOffer);
+      return true;
+     }
+     retireSelectedZoneObservation(readTicket);return false;
+    };
+    readTicket.current=check;
+    const pending=()=>readTicket.phase==='pending'&&check()&&valid();
+    const done=()=>{if(borrowedRecorderFlights.get(basis.socket)===flight)borrowedRecorderFlights.delete(basis.socket);release();if(!closed)sync();};
+    if(!batch){retireSelectedZoneObservation(readTicket);done();return Promise.resolve(null);}
+    const lifetime=delivery?.join(check,()=>true,()=>retireSelectedZoneObservation(readTicket),false);
+    if(!lifetime||readTicket.retired){lifetime?.stop();retireSelectedZoneObservation(readTicket);done();return Promise.resolve(null);}
+    readTicket.lifetime=lifetime;
+    const local=async body=>{
+     const text=JSON.stringify(body);if(new TextEncoder().encode(text).length>32768)return null;
+     const url=new URL('api/v1/motion-relevance-choice',nativeBase),options={method:'POST',credentials:'same-origin',cache:'no-store',redirect:'error',
+      headers:{'Content-Type':'application/json','X-PilotSuite-Expected-Actor':basis.actor},body:text};
+     if(!pending()||!valid())return null;
+     const response=await fetch(url,options);
+     if(!/^application\/json(?:;|$)/i.test(response?.headers?.get('content-type')??'')){if(response?.body)await response.body.cancel();return null;}
+     const raw=await response.json();return pending()&&response.ok===true&&response.status===200?raw:null;
+    };
+    const admittedLocal=(raw,candidates)=>{
+     if(!motionKeys(raw,['zone_id','revision','label_id','choices'])||typeof raw.zone_id!=='string'||!raw.zone_id.trim()||raw.zone_id.length>128||/[\x00-\x1f\x7f\uD800-\uDFFF]/u.test(raw.zone_id)||
+        !Number.isSafeInteger(raw.revision)||raw.revision<1||raw.revision>5000||raw.label_id!==selected.tag||!metadataRecord(raw.choices))return null;
+     const names=Reflect.ownKeys(raw.choices),allowed=new Set(candidates.map(row=>row.entity));
+     if(!names.length||names.length>allowed.size)return null;
+     const records=new Map();
+     for(const name of names){const row=ownData(raw.choices,name);
+      if(typeof name!=='string'||!allowed.has(name)||!motionKeys(row,['decision','status'])||!relevanceChoice(row.decision,row.status))return null;
+      records.set(name,[row.decision,row.status]);
+     }
+     const retained=candidates.map(row=>row.entity).filter(id=>records.get(id)?.[0]==='relevant'&&records.get(id)?.[1]==='bound');
+     return {retained,key:JSON.stringify([raw.zone_id,raw.revision,raw.label_id,candidates.filter(row=>records.has(row.entity)).map(row=>[row.entity,...records.get(row.entity)])])};
+    };
+    const timeout=new Promise(resolve=>{timer=setTimeout(()=>{retireSelectedZoneObservation(readTicket);resolve(null);},Math.max(0,deadlineAt-performance.now()));});
+    const task=(async()=>{
+     try{
+      const wanted=new Set([anchor,...pairs.map(row=>row.entity)]),byId=new Map(privateSource.entities.filter(row=>wanted.has(row.entity_id)).map(row=>[row.entity_id,row]));
+      const savedAnchor=byId.get(anchor);if(!savedAnchor)return null;
+      const anchorIdentity=Object.freeze({entity_id:savedAnchor.entity_id,platform:savedAnchor.platform,unique_id:savedAnchor.unique_id});
+      const identities=Object.freeze(batch.rows.map(row=>{const saved=byId.get(row.entity_id);return Object.freeze({entity_id:row.entity_id,platform:saved?.platform,unique_id:saved?.unique_id});}));
+      if(!registryCurrent()||batch.matchesIdentities(identities)!==true||!pending())return null;
+      const module=await loadSensorHistory();
+      if(!pending()||typeof module?.projectSelectedStockZoneHistory!=='function')return null;
+      const sendAuth=async packet=>{
+       if(!pending()||!motionKeys(packet,['type'])||packet.type!=='auth/current_user')throw Error('observation owner unavailable');
+       const reply=await Reflect.apply(basis.send,basis.conn,[{type:'auth/current_user'}]);if(!pending())throw Error('observation owner unavailable');return reply;
+      };
+      if(!await attestOwningActor(basis,pending,sendAuth,controller.signal,retire)||!pending())return null;
+      const nonce=Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join(''),encoder=new TextEncoder();
+      const [anchorCandidate,...candidates]=await Promise.all([anchorIdentity,...identities].map(async row=>{
+       const bytes=encoder.encode('PilotSuite motion candidate identity v1\0'+JSON.stringify([nonce,'binary_sensor',row.platform,row.unique_id]));
+       const digest=new Uint8Array(await crypto.subtle.digest('SHA-256',bytes));return {entity:row.entity_id,digest:[...digest].map(b=>b.toString(16).padStart(2,'0')).join('')};
+      }));
+      if(!pending()||anchorCandidate.entity!==anchor||!/^[a-f0-9]{64}$/.test(anchorCandidate.digest)||
+       candidates.some(row=>row.entity===anchor||row.digest===anchorCandidate.digest||!/^[a-f0-9]{64}$/.test(row.digest)))return null;
+      const inspect={operation:'inspect',label_id:selected.tag,nonce,anchor:anchorCandidate,candidates};
+      const first=admittedLocal(await local(inspect),candidates);
+      if(!pending()||!first)return null;
+      if(!first.retained.length){
+       clear('Keine mit dieser Zonen-Zuordnung bestätigt relevanten Bewegungseingänge. Quellenauswahl beim Lesen: 0 von '+candidates.length+' aktuell zulässigen, eindeutig zugeordneten Bewegungseingängen für diese Abfrage bestätigt. Keine Recorder-Abfrage.');
+       readTicket.phase='accepted';if(!check()||!valid())return null;
+       button.setAttribute('aria-busy','false');return true;
+      }
+      const ids=first.retained,scope=Object.freeze({anchor,sources:Object.freeze(ids.map(id=>Object.freeze({id,role:'presence',deviceClass:'motion',decision:'relevant'})))});
+      const end=Date.now(),start=end-21600000;
+      if(!Number.isSafeInteger(end)||start<0)return null;
+      const outgoing={type:'history/history_during_period',entity_ids:[...ids],start_time:new Date(start).toISOString(),end_time:new Date(end).toISOString(),
+       include_start_time_state:true,minimal_response:false,no_attributes:false,significant_changes_only:false};
+      if(!pending()||!valid())return null;
+      const raw=await Reflect.apply(basis.send,basis.conn,[outgoing]);
+      if(!pending())return null;
+      const observation=module.projectSelectedStockZoneHistory(raw,scope,start,end);
+      if(!observation||!pending())return null;
+      const second=admittedLocal(await local(inspect),candidates);
+      if(!pending()||!second||second.key!==first.key)return null;
+      const review=typeof module.reviewSelectedStockZoneObservation==='function'?module.reviewSelectedStockZoneObservation(observation,scope,pending):null;
+      if(!pending())return null;
+      // Labels come only from the same admitted member snapshot as this read.
+      // Keep the technical identity beside a readable name; it is not proof
+      // that the historical samples belonged to the present physical device.
+      const sourceNames=new Map(members.map(member=>[member.id,member.name]));
+      results.replaceChildren(...observation.sources.map(row=>{
+       const name=sourceNames.get(row.entity),label=typeof name==='string'&&name.trim()&&name.length<=128&&
+        !/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069\ud800-\udfff]/u.test(name)&&name!==row.entity?name+' ('+row.entity+')':row.entity;
+       return E('li',label+': '+(row.status==='not-recorded'?'Keine Recorder-Meldungen':
+        row.status==='unknown'?'Keine auswertbaren Meldungen':row.activations+' beobachtete Aktivierungen · '+row.usable+' auswertbare Meldungen')+(row.gaps?' · Lücken oder fehlende Ausgangslage':''));
+      }));
+      results.hidden=false;
+      status.textContent=(observation.observations.length?'Gemeldete Aktivierungen: '+observation.observations.length+' · Zusammengefasste Folgen mit mindestens 5 Minuten Abstand: '+observation.episodes.length+'.':
+       observation.sources.some(row=>row.usable)?'Keine Aktivierung in den auswertbaren Meldungen beobachtet.':'Keine auswertbare Recorder-Beobachtung.')+
+       ' Frühere Gerätezuordnung und durchgängige Abdeckung nicht belegt; beim Lesen geprüft, nichts gespeichert. Abfragezeitraum: '+new Date(start).toLocaleString('de-DE')+' bis '+new Date(end).toLocaleString('de-DE')+' (lokale Zeit).'+
+       ' Quellenauswahl beim Lesen: '+ids.length+' von '+candidates.length+' aktuell zulässigen, eindeutig zugeordneten Bewegungseingängen für diese Abfrage bestätigt; '+(candidates.length-ids.length)+' ohne bestätigte Relevanz nicht einbezogen.'+
+       (observation.episodes.length<2?' Noch kein Prüfvorschlag: weniger als zwei getrennte beobachtete Bewegungsfolgen.':'');
+      readTicket.phase='accepted';
+      if(!check()||!valid())return null;
+      showReview(readTicket,review);
+      if(!check()||!valid())return null;
+      if(observation.episodes.length>=2&&reviewOffer?.ticket!==readTicket)
+       status.textContent+=' Noch kein Prüfvorschlag: sicherer Prüfwechsel zur Automationsübersicht nicht bestätigt.';
+      button.setAttribute('aria-busy','false');return true;
+     }catch{return null;}
+     finally{clearTimeout(timer);if(readTicket.phase!=='accepted'||!valid())retireSelectedZoneObservation(readTicket);done();}
+    })();
+    return Promise.race([task,timeout]);
+   }
+   if(!sync()){box.remove();return null;}
+   return Object.freeze({sync,stop});
+  };
+
+  // One camera is a private local selected operation. No camera access or
+  // raw State is added to the public stock publication.
+  function directCameraIdentity(anchor,entity,name,isCurrent){
+   try{
+    if(!/^camera\.[a-z0-9_]{1,192}$/.test(entity??'')||!source||
+       admittedMember(anchor,entity,isCurrent)?.name!==name)return null;
+    const value=publication(),zone=value?.completeRoster===true&&value.zones.find(row=>row.id===anchor);
+    if(!zone||value.current!==current)return null;
+    const saved=source.entities.find(row=>row.entity_id===entity),root=source.entities.find(row=>row.entity_id===anchor);
+    const hass=basis.root.hass,live=ownData(hass.entities,entity),liveRoot=ownData(hass.entities,anchor),sample=ownData(hass.states,entity);
+    const attrs=ownData(sample,'attributes'),tag=zone.tag,areaId=root?.area_id;
+    const rootTags=new Set(source.entities.filter(row=>row.labels?.includes('habitus_zone')).flatMap(row=>row.labels));
+    const uniqueTag=labels=>Array.isArray(labels)&&labels.includes(tag)&&!labels.includes('habitus_zone')&&
+      labels.filter(label=>rootTags.has(label)).length===1;
+    const visible=row=>!!row&&!['hidden','hidden_by','disabled','disabled_by','entity_category'].some(field=>!!ownData(row,field));
+    if(!saved||!root||!live||!liveRoot||!sample||!attrs||Array.isArray(attrs)||typeof attrs!=='object'||
+       !/^[a-f0-9]{32}$/.test(saved.id??'')||source.entities.filter(row=>row.id===saved.id).length!==1||
+       saved.hidden_by!==null||saved.disabled_by!==null||typeof saved.platform!=='string'||!saved.platform||
+       !uniqueTag(saved.labels)||!visible(live)||ownData(live,'entity_id')!==entity||ownData(live,'platform')!==saved.platform||
+       registryMarker(live,['labels'])!==registryMarker(saved,['labels'])||
+       ownData(live,'id')!==undefined&&ownData(live,'id')!==saved.id||
+       !root.labels?.includes('habitus_zone')||!root.labels.includes(tag)||
+       ownData(liveRoot,'entity_id')!==anchor||ownData(liveRoot,'area_id')!==areaId||
+       registryMarker(liveRoot,['labels'])!==registryMarker(root,['labels'])||typeof areaId!=='string'||!areaId||
+       ownData(sample,'entity_id')!==entity||!['idle','streaming','recording'].includes(ownData(sample,'state'))||
+       ['restored','assumed_state'].some(field=>field in attrs&&ownData(attrs,field)!==false)||
+       ['entity_id','entity_ids','group','is_group','group_members'].some(field=>field in attrs))return null;
+    const features=ownData(attrs,'supported_features');
+    if('supported_features' in attrs&&(!Number.isSafeInteger(features)||features<0||features>0x7fffffff))return null;
+    const savedDevice=saved.device_id??null,savedArea=saved.area_id??null;
+    if((ownData(live,'device_id')??null)!==savedDevice||(ownData(live,'area_id')??null)!==savedArea)return null;
+    let deviceArea=null;
+    if(savedDevice!==null){
+     if(!/^[a-f0-9]{32}$/.test(savedDevice)||!registry[2])return null;
+     const device=ownData(registry[2],savedDevice);
+     if(!device||ownData(device,'id')!==savedDevice||ownData(device,'disabled_by')!==null||ownData(device,'entry_type')!==null)return null;
+     deviceArea=ownData(device,'area_id')??null;
+    }
+    const area=source.areas.find(row=>row.area_id===areaId),liveArea=registry[1]&&ownData(registry[1],areaId);
+    if((savedArea??deviceArea)!==areaId||!area||!liveArea||!uniqueTag(area.labels)||
+       source.areas.filter(row=>row.labels?.includes(tag)).length!==1||
+       ownData(liveArea,'area_id')!==areaId||
+       registryMarker(liveArea,['labels'])!==registryMarker(area,['labels'])||isCurrent()!==true)return null;
+    return Object.freeze({anchor,entity,registry:saved,sample,lease:current});
+   }catch{return null;}
+  }
+  const mountDirectStockCamera=({anchor,entity,name,isCurrent}={})=>{
+   if(appDirectCameraPoisoned||appDirectCameraOwner||appDirectCameraFlight||!directCameraIdentity(anchor,entity,name,isCurrent))return null;
+   const node=E('div'),media=E('div'),button=E('button','Livebild öffnen');button.type='button';button.hidden=true;button.disabled=true;
+   node.append(media,button);
+   let activated=false,closed=false,confirmed=false,mounting=false,disposing=false,unconfirmed=false,adapter=null,lifetime=null,
+    edges=null,url=null,fetchStock=null,hassUrl=null,responseType=null,statusGetter=null,previewStarted=false,previewSettled=false,live=null;
+   const seenSignals=new WeakSet();
+   const ticket={dispose:()=>dispose()};
+   const physical=()=>{
+    try{return edges&&node.ownerDocument===basis.doc&&node.isConnected===true&&media.parentNode===node&&button.parentNode===node&&
+      edges.every(([child,parent])=>(child.parentNode??child.host)===parent&&!child.hidden&&child.getAttribute?.('aria-hidden')!=='true')&&
+      [...node.getClientRects()].some(rect=>rect.width>0&&rect.height>0)&&basis.doc.defaultView?.getComputedStyle(node).visibility==='visible'&&
+      basis.doc.defaultView?.getComputedStyle(node).display!=='none';}catch{return false;}
+   };
+   const readCameraCurrent=()=>{
+    if(closed||!activated||appDirectCameraOwner!==ticket||appDirectCameraPoisoned||!physical())return null;
+    try{
+     if(basis.parent.location.href!==url||basis.root.hass.fetchWithAuth!==fetchStock||basis.root.hass.hassUrl!==hassUrl||basis.parent.Response!==responseType)return null;
+     const value=directCameraIdentity(anchor,entity,name,isCurrent);
+     return value&&!closed&&!appDirectCameraPoisoned&&appDirectCameraOwner===ticket&&physical()&&
+       basis.parent.location.href===url&&basis.root.hass.fetchWithAuth===fetchStock&&basis.root.hass.hassUrl===hassUrl&&basis.parent.Response===responseType?value:null;
+    }catch{return null;}
+   };
+   const readCurrent=()=>{const value=readCameraCurrent();if(!value&&activated&&!closed)dispose();return value;};
+   const scope=()=>!!readCurrent();
+   const hasStream=()=>{
+    try{const features=ownData(ownData(readCurrent()?.sample,'attributes'),'supported_features');
+     return Number.isSafeInteger(features)&&(features&2)!==0;}catch{return false;}
+   };
+   const nativeHls=()=>{try{return !!E('video').canPlayType('application/vnd.apple.mpegurl');}catch{return false;}};
+   const refreshButton=()=>{const available=!!adapter&&!live&&previewSettled&&!appDirectCameraFlight&&hasStream()&&nativeHls();button.hidden=!available;button.disabled=!available;};
+   const dispose=()=>{
+    if(closed){if(disposing)unconfirmed=true;return confirmed;}
+    closed=true;
+    if(live)live.retired=true;button.onclick=null;button.disabled=true;button.hidden=true;
+    const old=adapter;adapter=null;const handle=lifetime;lifetime=null;
+    try{
+     let clean=true;try{handle?.stop();}catch{clean=false;}
+     // Always attempt actual media cleanup even if our own delivery stop
+     // is uncertain. Only reentry into actual adapter destruction makes
+     // the local cleanup itself unconfirmed.
+     disposing=true;try{if(old&&old.destroy()!==true)clean=false;}catch{clean=false;}
+     confirmed=clean&&!mounting&&!unconfirmed;
+    }catch{confirmed=false;}
+    finally{
+     disposing=false;if(appDirectCameraOwner===ticket)appDirectCameraOwner=null;
+     if(ownedCamera===ticket)ownedCamera=null;if(!confirmed)appDirectCameraPoisoned=true;
+    }
+    return confirmed;
+   };
+   const sync=()=>{
+    if(closed)return false;
+    if(!scope()){dispose();return false;}
+    try{if(adapter&&adapter.sync()!==true){dispose();return false;}}catch{dispose();return false;}
+    refreshButton();return !closed;
+   };
+   const path='/api/camera_proxy/'+entity;
+   const exactSignal=signal=>!!signal&&typeof signal.aborted==='boolean'&&typeof signal.addEventListener==='function'&&!signal.aborted;
+   const fetchSnapshot=async args=>{
+    if(!scope()||!exactSignal(args?.signal))return null;
+    const signal=args.signal,grant=live;
+    if(seenSignals.has(signal)){
+     const prior=appDirectCameraFlight;if(prior?.ticket===ticket&&prior.signal===signal)prior.invalid=true;
+     appDirectCameraPoisoned=true;dispose();return null;
+    }
+    if(appDirectCameraFlight||args.path!==path||args.method!=='GET'||args.redirect!=='error'||args.cache!=='no-store'||args.credentials!=='same-origin')return null;
+    if(grant){
+     if(grant.retired||grant.signal||!hasStream())return null;
+     grant.signal=signal;
+    }else if(previewStarted)return null;
+    else previewStarted=true;
+    const hass=basis.root.hass,resolved=Reflect.apply(hassUrl,hass,[path]);
+    if(resolved!==basis.origin+path||!scope()||appDirectCameraFlight||basis.root.hass!==hass||!exactSignal(signal))return null;
+    const flight={ticket,kind:'snapshot',signal,grant,invalid:false};seenSignals.add(signal);appDirectCameraFlight=flight;
+    // Keep ownership through the exact adapter's body/read/cancel receipt,
+    // even if the request/Response becomes stale before headers arrive.
+    const response=await Reflect.apply(fetchStock,hass,[path,{method:'GET',signal,redirect:'error',cache:'no-store',credentials:'same-origin'}]);
+    let genuine=false;try{genuine=!!response&&Object.getPrototypeOf(response)===responseType.prototype&&Number.isInteger(Reflect.apply(statusGetter,response,[]));}catch{}
+    if(!genuine){flight.invalid=true;appDirectCameraPoisoned=true;dispose();return null;}
+    if(!scope())dispose();
+    return response;
+   };
+   const onSnapshotSettled=receipt=>{
+    const flight=appDirectCameraFlight;
+    try{
+     if(!flight||flight.ticket!==ticket||flight.kind!=='snapshot')return;
+     let signal;try{signal=ownData(receipt,'signal');}catch{return;}
+     if(signal!==flight.signal)return;
+     if(flight.invalid||!exactMetadataKeys(receipt,['signal','confirmed'])||receipt.confirmed!==true){flight.invalid=true;appDirectCameraPoisoned=true;dispose();return;}
+     appDirectCameraFlight=null;
+     if(closed||appDirectCameraOwner!==ticket)return;
+     if(flight.grant){if(live===flight.grant)live.snapshotSettled=true;}
+     else previewSettled=true;
+     if(scope())refreshButton();else dispose();
+    }catch{appDirectCameraPoisoned=true;dispose();}
+   };
+   const grantCurrent=(signal,phase)=>!!live&&!live.retired&&live.signal===signal&&live.snapshotSettled===true&&
+     live.phase===phase&&exactSignal(signal)&&scope()&&hasStream();
+   const sendLive=async(signal,phase,next,message)=>{
+    if(appDirectCameraFlight||!grantCurrent(signal,phase)||appDirectCameraFlight)return null;
+    const grant=live,flight={ticket,kind:'ws',signal,grant};appDirectCameraFlight=flight;grant.phase=next;
+    try{
+     const answer=await Reflect.apply(basis.send,basis.conn,[message]);
+     return live===grant&&grantCurrent(signal,next)?answer:null;
+    }catch{return null;}finally{if(appDirectCameraFlight===flight)appDirectCameraFlight=null;}
+   };
+   const validHls=result=>{
+    try{const types=ownData(result,'frontend_stream_types');return Reflect.ownKeys(result).length===2&&
+      typeof ownData(result,'two_way_audio')==='boolean'&&Array.isArray(types)&&types.length>=1&&types.length<=2&&
+      Reflect.ownKeys(types).length===types.length+1&&(()=>{const dense=Array.from({length:types.length},(_,i)=>ownData(types,String(i)));return new Set(dense).size===dense.length&&dense.every(v=>v==='hls'||v==='web_rtc')&&dense.includes('hls');})();}catch{return false;}
+   };
+   const readCapabilities=async({entity:id,signal}={})=>{
+    if(id!==entity)return null;
+    const grant=live,answer=await sendLive(signal,'preview','cap-read',{type:'camera/capabilities',entity_id:entity});
+    if(live!==grant||!grantCurrent(signal,'cap-read')||!validHls(answer))return null;
+    grant.phase='cap-ok';return answer;
+   };
+   const requestStream=({entity:id,format,signal}={})=>id===entity&&format==='hls'?
+    sendLive(signal,'cap-ok','stream-read',{type:'camera/stream',entity_id:entity,format:'hls'}):Promise.resolve(null);
+   const liveClick=(event,opener)=>opener===button&&event?.isTrusted===true&&event.currentTarget===button&&
+     [2,3].includes(event.eventPhase)&&event.type==='click'&&typeof event.composedPath==='function'&&event.composedPath().includes(button)&&
+     !button.hidden&&!button.disabled&&button.isConnected===true&&button.parentNode===node&&
+     [...button.getClientRects()].some(rect=>rect.width>0&&rect.height>0)&&scope();
+   const allowLive=({event,opener}={})=>{
+    if(live||appDirectCameraFlight||!previewSettled||!hasStream()||!nativeHls()||!liveClick(event,opener))return false;
+    live={signal:null,snapshotSettled:false,phase:'preview',retired:false};return true;
+   };
+   button.onclick=event=>{
+    if(!adapter||!liveClick(event,button))return;
+    try{if(adapter.live(event,button)!==true&&live){live.retired=true;dispose();return;}refreshButton();}catch{dispose();}
+   };
+   const activate=()=>{
+    if(activated||closed||appDirectCameraOwner||appDirectCameraFlight||appDirectCameraPoisoned)return false;
+    try{
+     edges=[];let child=node;
+     for(;child&&child!==basis.doc&&edges.length<128;child=child.parentNode??child.host)edges.push([child,child.parentNode??child.host]);
+     if(child!==basis.doc||!physical())return false;
+     url=basis.parent.location.href;fetchStock=basis.root.hass.fetchWithAuth;hassUrl=basis.root.hass.hassUrl;
+     responseType=basis.parent.Response;statusGetter=Object.getOwnPropertyDescriptor(responseType?.prototype??{},'status')?.get;
+     if(typeof url!=='string'||typeof fetchStock!=='function'||typeof hassUrl!=='function'||typeof responseType!=='function'||typeof statusGetter!=='function')return false;
+     activated=true;appDirectCameraOwner=ticket;ownedCamera=ticket;
+     if(!scope()){dispose();return false;}
+     const handle=delivery?.join(scope,sync,dispose,true);
+     if(!handle||closed){handle?.stop();dispose();return false;}lifetime=handle;
+     void Promise.resolve(loadCamera()).then(module=>{
+      if(!scope()){dispose();return;}
+      let created=null;mounting=true;
+      try{created=module.mountDirectStockCameraDetail(media,{anchor,entity,name,haOrigin:basis.origin,readCurrent,isCurrent:scope,fetchSnapshot,onSnapshotSettled,
+       readCapabilities,requestStream,allowLive});}
+      catch{unconfirmed=true;}finally{mounting=false;}
+      if(closed){try{created?.destroy();}catch{}return;}
+      adapter=created;
+      if(!adapter||!scope()||adapter.preview()!==true){dispose();return;}
+      refreshButton();
+     }).catch(()=>dispose());
+     return !closed;
+    }catch{dispose();return false;}
+   };
+   return Object.freeze({node,activate,dispose,sync});
+  };
+
+
+  // A selected Zone may deliberately read a bounded observed timeline.
+  // Same current direct owner and physical Recorder lane as sensor history;
+  // no action receipt, learned record, generic query or automatic read.
+  // One deliberate, retrospective presence-gap comparison on the exact
+  // selected configured rule. No re-read of any other entity, no rule or
+  // helper mutation, and never an assertion about loaded or past settings.
+  const afterrunEvents=new WeakSet();
+  async function mountDirectStockAfterrunComparison(request){
+   if(!exactMetadataKeys(request,['anchor','entity','facts','host','detailOpener','isCurrent']))return null;
+   const {anchor,entity,facts,host,detailOpener,isCurrent}=request,ticket=selectedMetadata,route=stockView,
+    section=route?.section,doc=basis.doc,privateSource=source,href=basis.parent.location.href;
+   let closed=false,stop=null;
+   const context=()=>{
+    try{return !closed&&ownerCurrent()&&source===privateSource&&selectedMetadata===ticket&&ticket?.phase==='accepted'&&
+     !ticket.retired&&!ticket.overview&&ticket.kind==='automation'&&ticket.entity===entity&&ticket.anchor===anchor&&
+     ticket.facts===facts&&ticket.proof.opener===detailOpener&&ticket.current()===true&&ticket.proof.physical()&&
+     typeof isCurrent==='function'&&isCurrent()===true&&view==='native-rules'&&stockView===route&&route?.appDirect===true&&
+     route.route===view&&route.anchor===anchor&&nativeFacade===motionFacade&&!appUtility&&location.hash==='#ps-native-rules'&&
+     nativeLocation(view)?.anchor===anchor&&nativeLocation(view)?.section==='rules'&&basis.parent.location.href===href&&
+     detailOpener.parentNode===host&&section.contains(host)&&section.parentNode===nativeHost&&host.ownerDocument===doc&&host.isConnected===true;}catch{return false;}
+   };
+   if(!privateSource||typeof href!=='string'||!href||!context()||ticket.afterrun)return null;
+   let relation,renderer,history;
+   try{
+    const module=await loadAfterrunRule();if(!context()||ticket.afterrun)return null;
+    relation=module.projectDirectStockAfterrunReference(publication(),anchor,entity,facts,context,publication);
+    if(!relation?.current()||!context())return null;
+    [renderer,history]=await Promise.all([loadAfterrunRenderer(),loadSensorHistory()]);
+    if(!context()||!relation.current()||ticket.afterrun||typeof renderer?.drawObservedGaps!=='function'||typeof history?.projectSelectedStockAfterrunGaps!=='function')return null;
+   }catch{return null;}
+   // Reuse only the currently admitted local roster and own State/registry
+   // samples. These private witnesses never leave the owner except the
+   // already displayable minute grid and bounded result from Recorder.
+   const entityWitness=id=>{
+    const rows=privateSource.entities.filter(row=>row.entity_id===id),saved=rows[0],hass=basis.root.hass;
+    if(rows.length!==1||!saved||!/^[a-f0-9]{32}$/.test(saved.id??'')||privateSource.entities.filter(row=>row.id===saved.id).length!==1)return null;
+    const live=ownData(hass.entities,id),state=ownData(hass.states,id),attrs=ownData(state,'attributes');
+    if(!metadataRecord(live)||!metadataRecord(state)||!metadataRecord(attrs)||saved.hidden_by!==null||saved.disabled_by!==null||
+       typeof saved.platform!=='string'||!saved.platform||ownData(live,'entity_id')!==id||ownData(live,'platform')!==saved.platform||
+       registryMarker(live,['labels'])!==registryMarker(saved,['labels'])||['hidden','hidden_by','disabled','disabled_by','entity_category'].some(key=>!!ownData(live,key))||
+       ['id','registry_id'].some(key=>key in live&&ownData(live,key)!==saved.id)||'unique_id' in live&&ownData(live,'unique_id')!==saved.unique_id||
+       (ownData(live,'device_id')??null)!==(saved.device_id??null)||(ownData(live,'area_id')??null)!==(saved.area_id??null)||
+       ownData(state,'entity_id')!==id||['restored','assumed_state'].some(key=>key in attrs&&ownData(attrs,key)!==false)||
+       ['entity_id','entity_ids','group','is_group','group_members'].some(key=>key in attrs))return null;
+    return {saved,live,state,attrs};
+   };
+   const capture=()=>{
+    try{
+     if(!context()||!relation.current())return null;
+     const snapshot=publication(),zones=snapshot?.completeRoster?snapshot.zones.filter(row=>row.id===anchor):[];
+     if(zones.length!==1)return null;
+     const zone=zones[0],root=entityWitness(anchor),anchorClass=root&&ownData(root.attrs,'device_class');
+     if(!root||!['occupancy','presence'].includes(anchorClass)||!['on','off'].includes(ownData(root.state,'state'))||zone.visual_id!=='registry:'+root.saved.id)return null;
+     const ids=[entity,relation.helper,relation.timer,relation.motion],rows=ids.map(id=>{
+      if(snapshot.zones.filter(z=>z.members.some(row=>row.id===id)).length!==1||!admittedMember(anchor,id,context))return null;
+      return entityWitness(id);
+     });
+     if(rows.some(row=>!row))return null;
+     const [rule,helper,timer,motion]=rows;
+     if(rule.saved!==ticket.initial.saved||rule.live!==ticket.initial.live||ownData(rule.state,'state')!=='on'||
+        helper.saved.platform!=='input_number'||timer.saved.platform!=='timer'||!['active','idle','paused'].includes(ownData(timer.state,'state'))||
+        !['on','off'].includes(ownData(motion.state,'state'))||!['motion','occupancy','presence'].includes(ownData(motion.attrs,'device_class'))||
+        ownData(helper.attrs,'unit_of_measurement')!=='min')return null;
+     const ruleReported=ownData(rule.state,'last_updated');
+     if(metadataInstant(ruleReported)===null||ruleReported!==ownData(facts.state,'last_updated'))return null;
+     const raw=ownData(helper.state,'state'),minutes=typeof raw==='string'&&/^(?:0|[1-9][0-9]{0,5})(?:\.0{1,6})?$/.test(raw)?Number(raw):null,
+      grid=['min','max','step'].map(key=>ownData(helper.attrs,key)),reported=ownData(helper.state,'last_updated');
+     if(!grid.every(n=>Number.isSafeInteger(n)&&n>=0&&n<=999999)||metadataInstant(reported)===null||
+        metadataInstant(reported)>Date.now()*1000)return null;
+     const [min,max,step]=grid,eligible=n=>Number.isSafeInteger(n)&&step>0&&n>=Math.max(5,min)&&n<=Math.min(30,max)&&(n-min)%step===0;
+     if(max<=min||step>max-min||!eligible(minutes)||!context()||!relation.current())return null;
+     return {scope:Object.freeze({anchor,anchorClass}),basis:Object.freeze({helper:relation.helper,minutes,grid:Object.freeze(grid),reported}),
+      witnesses:[root,...rows].flatMap(row=>[row.saved,row.live]),key:JSON.stringify([zone.tag,zone.visual_id,anchorClass,relation.helper,minutes,grid,reported,ruleReported]),
+      choices:Array.from({length:26},(_,i)=>i+5).filter(eligible)};
+    }catch{return null;}
+   };
+   const initial=capture(),Watch=doc.defaultView?.MutationObserver;
+   if(!initial||typeof Watch!=='function')return null;
+   const box=E('section'),label=E('label','Vergleichswert (Min.) '),select=E('select'),button=E('button','Präsenz-Rückkehrabstände vergleichen (2 Std.)'),status=E('p'),result=E('div');
+   box.setAttribute('data-ps-stock-afterrun-comparison','true');select.setAttribute('aria-label','Nachlauf-Vergleichswert in Minuten');
+   button.type='button';button.disabled=true;status.setAttribute('role','status');
+   for(const n of initial.choices){const option=E('option',String(n));option.value=String(n);select.append(option);}
+   select.value=String(initial.basis.minutes);
+   const basisNote=E('p','Gespeicherte Regel beim Lesen und heutiger gemeldeter Basiswert '+initial.basis.minutes+' Min. Keine vollständige Simulation. Geladene Regel, damalige Identität und lückenlose Erfassung nicht bestätigt. Keine Schaltung, keine Änderung.');
+   label.append(select);box.append(E('h4','Nachlauf · aufgezeichnete Präsenz-Rückkehrabstände'),basisNote,label,button,status,result);
+   host.append(box);
+   const edges=[[basisNote,box],[label,box],[select,label],[button,box],[status,box],[result,box]];let node=box;
+   for(;node&&node!==doc&&edges.length<128;node=node.parentNode??node.host)edges.push([node,node.parentNode??node.host]);
+   let observer=null,lifetime=null,read=null,evidence=null;
+   // The renderer owns a bounded DOM subtree, not merely the result slot.
+   // Track its exact original node identities (including text nodes) so a
+   // detached or reparented receipt is retired and erased wherever it went.
+   const childrenOf=item=>Array.from(item.childNodes);
+   const sameChildren=(actual,expected)=>actual.length===expected.length&&actual.every((child,i)=>child===expected[i]);
+   const basisRows=[],basisOptions=childrenOf(select);
+   const captureRows=(roots,rows)=>{
+    const seen=new Set(),pending=roots.slice();
+    while(pending.length){
+     const [item,parent]=pending.pop();
+     if(seen.has(item)||rows.length>=128||!item||![1,3].includes(item.nodeType)||item.ownerDocument!==doc||item.parentNode!==parent)return false;
+     const children=childrenOf(item),option=item.tagName?.toLowerCase()==='option'?item.value:undefined;
+     seen.add(item);rows.push({item,parent,children,leafText:children.length?undefined:item.textContent,option});
+     for(const child of children)pending.push([child,item]);
+    }
+    return true;
+   };
+   const rowsCurrent=rows=>rows.every(({item,parent,children,leafText,option})=>
+    item.ownerDocument===doc&&item.isConnected===true&&item.parentNode===parent&&sameChildren(childrenOf(item),children)&&
+    (leafText===undefined||item.textContent===leafText)&&(option===undefined||item.value===option));
+   const basisCurrent=()=>sameChildren(childrenOf(select),basisOptions)&&rowsCurrent(basisRows);
+   const evidenceCurrent=()=>{
+    const roots=childrenOf(result);
+    return evidence?sameChildren(roots,[evidence.root])&&rowsCurrent(evidence.rows):roots.length===0;
+   };
+   const changedOwned=(record,rows)=>rows.some(({item,option})=>record.target===item&&
+    (record.type==='childList'||record.type==='characterData'||option!==undefined&&record.type==='attributes'&&record.attributeName==='value'));
+   const moved=records=>Array.from(records).some(record=>
+    record.type==='childList'&&(record.target===select||edges.some(([child,parent])=>record.target===parent&&Array.from(record.removedNodes??[]).includes(child)))||
+    changedOwned(record,basisRows)||evidence&&(record.type==='childList'&&record.target===result||changedOwned(record,evidence.rows)));
+   const watchRows=(watch,rows)=>{
+    for(const {item,option} of rows)watch.observe(item,item.nodeType===3?{characterData:true}:option===undefined?{childList:true}:{childList:true,attributes:true,attributeFilter:['value']});
+   };
+   const bindObserver=()=>{
+    observer?.disconnect();observer=null;
+    const next=new Watch(records=>{if(observer===next&&moved(records))stop();});observer=next;
+    for(const parent of new Set(edges.map(([,parent])=>parent)))next.observe(parent,{childList:true});
+    next.observe(select,{childList:true});watchRows(next,basisRows);
+   };
+   const adoptEvidence=()=>{
+    // Exactly one result is appended by the existing fixed renderer. There
+    // is no await between drawing, capturing and watching its own subtree.
+    const roots=childrenOf(result);if(roots.length!==1||!observer||evidence)return false;
+    const root=roots[0],rows=[];evidence={root,rows};
+    if(!captureRows([[root,result]],rows))return false;
+    observer.observe(result,{childList:true});watchRows(observer,rows);
+    return evidenceCurrent();
+   };
+   const visible=(item,ownerDoc)=>{
+    try{const style=ownerDoc.defaultView.getComputedStyle(item);return item.isConnected===true&&item.ownerDocument===ownerDoc&&!item.hidden&&!item.inert&&
+     item.getAttribute?.('aria-hidden')!=='true'&&!item.closest?.('[hidden],[inert],[aria-hidden="true"]')&&style.display!=='none'&&style.visibility==='visible'&&
+     [...item.getClientRects()].some(r=>Number.isFinite(r.width)&&Number.isFinite(r.height)&&r.width>0&&r.height>0);}catch{return false;}
+   };
+   // Retain every captured descendant, including a moved child that no
+   // longer belongs to the report. Scrub/detach only these owned identities,
+   // never replace the foreign container or unrelated children/siblings.
+   const scrubRows=rows=>{
+    for(const {item,option} of rows.slice().reverse()){
+     try{if(item.nodeType===3||childrenOf(item).length===0)item.textContent='';if(option!==undefined)item.value='';}catch{}
+     try{item.remove();}catch{}
+    }
+   };
+   const clear=message=>{
+    const old=evidence;evidence=null;
+    const watching=!!observer;observer?.disconnect();observer=null;scrubRows(old?.rows??[]);
+    status.textContent=message;
+    if(watching&&!closed)try{bindObserver();}catch{stop();}
+   };
+   stop=()=>{
+    if(closed)return;closed=true;observer?.disconnect();observer=null;read?.controller.abort();read=null;button.disabled=select.disabled=true;
+    button.onclick=select.onchange=null;button.setAttribute('aria-busy','false');clear('Nachlauf-Vergleich nicht mehr aktuell. Konfiguration erneut prüfen.');
+    scrubRows(basisRows);basisRows.length=0;select.value='';
+    const handle=lifetime;lifetime=null;handle?.stop();box.hidden=true;
+   };
+   const physical=()=>{
+    try{if(!closed&&observer&&node===doc&&context()&&!doc.hidden&&doc.visibilityState!=='hidden'&&!moved(observer.takeRecords())&&
+      edges.every(([child,parent])=>child.ownerDocument===doc&&child.isConnected===true&&(child.parentNode??child.host)===parent&&!child.hidden&&!child.inert&&child.getAttribute?.('aria-hidden')!=='true')&&
+      basisCurrent()&&evidenceCurrent()&&visible(box,doc)&&visible(button,doc)&&visible(select,doc)&&visible(section,doc)&&
+      visible(basis.source,basis.parentDoc)&&visible(basis.panel,basis.parentDoc)&&!moved(observer.takeRecords()))return true;}catch{}
+    stop();return false;
+   };
+   const same=()=>{
+    if(!physical())return false;
+    const fresh=capture();if(fresh&&fresh.key===initial.key&&fresh.witnesses.every((value,i)=>value===initial.witnesses[i])&&physical())return true;
+    stop();return false;
+   };
+   const noCompeting=()=>!borrowedSceneReadFlights.has(basis.socket)&&!borrowedDialogFlights.has(basis.socket)&&!originalOperation;
+   const current=()=>same()&&(!read||select.value===String(read.candidate));
+   const sync=()=>{
+    if(!current()){stop();return false;}
+    button.disabled=!!read&&read.phase==='pending'||borrowedRecorderFlights.has(basis.socket)||!noCompeting();return true;
+   };
+   if(node!==doc||!captureRows([[basisNote,box],...basisOptions.map(option=>[option,select])],basisRows)){stop();box.remove();return null;}
+   try{bindObserver();}
+   catch{stop();box.remove();return null;}
+   if(!sync()){box.remove();return null;}
+   const handle=delivery?.join(current,sync,stop,true);
+   if(!handle||closed){handle?.stop();stop();box.remove();return null;}lifetime=handle;
+   ticket.afterrun=Object.freeze({node:box,stop,current});
+   status.textContent='Noch kein Vergleich gelesen.';
+   select.onchange=()=>{if(!same())return;if(read){const prior=read;read=null;prior.controller.abort();}button.setAttribute('aria-busy','false');clear('Noch kein Vergleich für diese Auswahl gelesen.');sync();};
+   button.onclick=event=>{
+    const born=performance.now(),deadlineAt=born+12000,candidate=initial.choices.find(value=>String(value)===select.value);
+    if(!Number.isFinite(born)||candidate===undefined||button.disabled||event?.type!=='click'||event.isTrusted!==true||event.currentTarget!==button||event.defaultPrevented===true||
+       ![2,3].includes(event.eventPhase)||afterrunEvents.has(event)||!same()||!noCompeting()||borrowedRecorderFlights.has(basis.socket))return Promise.resolve(null);
+    const proof=metadataCustody(Object.freeze({opener:button,event,isCurrent:current,receiptCurrent:current}));if(!proof||!current())return Promise.resolve(null);
+    if(read)read.controller.abort();const controller=new AbortController();let release,timer;
+    const flight={done:new Promise(resolve=>{release=resolve;})};borrowedRecorderFlights.set(basis.socket,flight);afterrunEvents.add(event);
+    const operation={candidate,controller,phase:'pending',valid:()=>{
+      const now=performance.now();return read===operation&&borrowedRecorderFlights.get(basis.socket)===flight&&!controller.signal.aborted&&Number.isFinite(now)&&now>=born&&now<deadlineAt;
+    }};
+    read=operation;button.disabled=true;button.setAttribute('aria-busy','true');clear('Präsenzverlauf wird gelesen …');
+    const pending=()=>operation.phase==='pending'&&operation.valid()&&current()&&proof.pending()&&noCompeting()&&operation.valid();
+    const timeout=new Promise(resolve=>{timer=setTimeout(()=>{if(read===operation)stop();resolve(null);},Math.max(0,deadlineAt-performance.now()));});
+    const task=(async()=>{
+     try{
+      const send=async packet=>{if(!pending()||!motionKeys(packet,['type'])||packet.type!=='auth/current_user')throw Error('afterrun owner unavailable');
+       const answer=await Reflect.apply(basis.send,basis.conn,[{type:'auth/current_user'}]);if(!pending())throw Error('afterrun owner unavailable');return answer;};
+      if(!pending()||!await attestOwningActor(basis,pending,send,controller.signal,retire)||!pending())return null;
+      const end=Date.now(),start=end-7200000;if(!Number.isSafeInteger(end)||start<0||!pending())return null;
+      const raw=await Reflect.apply(basis.send,basis.conn,[{type:'history/history_during_period',entity_ids:[anchor],start_time:new Date(start).toISOString(),end_time:new Date(end).toISOString(),
+       include_start_time_state:true,minimal_response:false,no_attributes:false,significant_changes_only:false}]);
+      if(!pending())return null;
+      const report=history.projectSelectedStockAfterrunGaps(raw,initial.scope,start,end,initial.basis,candidate);
+      if(!report||!pending())return null;
+      renderer.drawObservedGaps(result,report,initial.basis.minutes,candidate);
+      if(!adoptEvidence()||!pending())return null;
+      status.textContent='Beobachtete Abstände gelesen. Kein Nachweis einer geladenen Regel oder Auswirkung.';
+      operation.phase='accepted';if(!current()||!operation.valid())return null;
+      button.setAttribute('aria-busy','false');return true;
+     }catch{return null;}
+     finally{clearTimeout(timer);if(read===operation&&(operation.phase!=='accepted'||!operation.valid()))stop();
+      if(borrowedRecorderFlights.get(basis.socket)===flight)borrowedRecorderFlights.delete(basis.socket);release();if(!closed)sync();}
+    })();
+    return Promise.race([task,timeout]);
+   };
+   return ticket.afterrun;
+  }
+
+  const timelineMounts=new WeakSet(),timelineEvents=new WeakSet();
+  function mountDirectStockZoneTimeline(request){
+   if(!exactMetadataKeys(request,['anchor','host']))return null;
+   const {anchor,host}=request,route=stockView,section=route?.section,doc=basis.doc,privateSource=source,href=basis.parent.location.href;
+   const routeCurrent=()=>{try{return view==='native-zones'&&stockView===route&&route?.appDirect===true&&
+    route.route===view&&route.anchor===anchor&&route.zoneTimelineHost===host&&nativeFacade===motionFacade&&!appUtility&&
+    location.hash==='#ps-native-zones'&&nativeLocation(view)?.anchor===anchor&&basis.parent.location.href===href&&
+    host.parentNode===section&&section.parentNode===nativeHost&&host.ownerDocument===doc&&host.isConnected===true;}catch{return false;}};
+   if(!routeCurrent()||!privateSource||typeof href!=='string'||!href||timelineMounts.has(host))return null;
+   const records=new Map(),registryCounts=new Map();
+   for(const row of privateSource.entities){
+    if(records.has(row.entity_id))return null;
+    records.set(row.entity_id,row);registryCounts.set(row.id,(registryCounts.get(row.id)??0)+1);
+   }
+   const eligibleState=(id)=>{
+    try{
+     const saved=records.get(id),hass=basis.root.hass,live=ownData(hass.entities,id),state=ownData(hass.states,id),a=ownData(state,'attributes');
+     if(!saved||!metadataRecord(live)||!metadataRecord(state)||!metadataRecord(a)||
+        !/^[a-f0-9]{32}$/.test(saved.id??'')||registryCounts.get(saved.id)!==1||
+        saved.hidden_by!==null||saved.disabled_by!==null||typeof saved.platform!=='string'||!saved.platform||
+        ownData(live,'entity_id')!==id||ownData(live,'platform')!==saved.platform||
+        registryMarker(live,['labels'])!==registryMarker(saved,['labels'])||
+        ['hidden','hidden_by','disabled','disabled_by','entity_category'].some(key=>!!ownData(live,key))||
+        ['id','registry_id'].some(key=>key in live&&ownData(live,key)!==saved.id)||
+        'unique_id' in live&&ownData(live,'unique_id')!==saved.unique_id||
+        (ownData(live,'device_id')??null)!==(saved.device_id??null)||(ownData(live,'area_id')??null)!==(saved.area_id??null)||
+        ownData(state,'entity_id')!==id||typeof ownData(state,'state')!=='string'||
+        ['restored','assumed_state'].some(key=>key in a&&ownData(a,key)!==false)||
+        ['entity_id','entity_ids','group','is_group','group_members'].some(key=>key in a))return null;
+     return {saved,attrs:a};
+    }catch{return null;}
+   };
+   const capture=()=>{
+    try{
+     if(!routeCurrent()||source!==privateSource)return null;
+     const snapshot=readSnapshot(),zones=snapshot?.completeRoster===true?snapshot.zones.filter(row=>row.id===anchor):[];
+     if(zones.length!==1||source!==privateSource)return null;
+     const zone=zones[0],root=eligibleState(anchor),anchorClass=root&&ownData(root.attrs,'device_class');
+     if(!root||!['occupancy','presence'].includes(anchorClass)||zone.visual_id!=='registry:'+root.saved.id)return null;
+     const tags=new Set(snapshot.zones.map(row=>row.tag)),declared=privateSource.entities.filter(row=>
+      /^light\.[a-z0-9_]{1,192}$/.test(row.entity_id)&&row.labels.includes(zone.tag)).length;
+     const lights=[],names={[anchor]:zone.name};
+     for(const member of [...zone.members].sort((a,b)=>a.id.localeCompare(b.id))){
+      if(!/^light\.[a-z0-9_]{1,128}$/.test(member.id)||lights.length>=32)continue;
+      const row=eligibleState(member.id);
+      if(!row||['group','template','mqtt_template','switch_as_x','universal'].includes(row.saved.platform)||
+         row.saved.labels.filter(tag=>tags.has(tag)).length!==1||!row.saved.labels.includes(zone.tag))continue;
+      lights.push(member.id);names[member.id]=member.name;
+     }
+     if(declared<lights.length||!routeCurrent())return null;
+     for(const id of [anchor,...lights]){
+      if(typeof names[id]!=='string'||!names[id].trim()||names[id].length>128)names[id]=id;
+     }
+     const scope=Object.freeze({anchor,anchorClass,lights:Object.freeze(lights),names:Object.freeze(names)}),omitted=declared-lights.length;
+     return {scope,omitted,key:JSON.stringify([zone.tag,zone.visual_id,scope,omitted])};
+    }catch{return null;}
+   };
+   if(!capture())return null;
+   const Watch=doc.defaultView?.MutationObserver;if(typeof Watch!=='function')return null;
+   const box=E('section'),button=E('button','Zonenverlauf lesen (2 Std.)'),status=E('p'),rows=E('ol');
+   button.type='button';button.disabled=true;rows.hidden=true;status.setAttribute('role','status');
+   box.setAttribute('data-ps-stock-zone-timeline','true');
+   box.append(E('h4','Beobachteter Zonenverlauf'),E('p','Nur aufgezeichnete Zustandswechsel der zugeordneten Präsenz- und Lichtentitäten beim Lesen. Keine Aussage über Ursachen, Schaltaufträge, frühere Gerätezuordnung oder durchgängige Abdeckung. Rückgängig ist hier nicht verfügbar.'),button,status,rows);
+   host.append(box);timelineMounts.add(host);
+   const edges=[[button,box],[status,box],[rows,box]];let child=box;
+   for(;child&&child!==doc&&edges.length<128;child=child.parentNode??child.host)edges.push([child,child.parentNode??child.host]);
+   let closed=false,observer=null,lifetime=null,ticket=null,shown=[];
+   const moved=records=>Array.from(records).some(record=>record.type==='childList'&&
+    (edges.some(([node,parent])=>record.target===parent&&Array.from(record.removedNodes??[]).includes(node))||
+     record.target===rows&&shown.some(node=>Array.from(record.removedNodes??[]).includes(node))));
+   const visible=(node,ownerDoc)=>{
+    try{
+     if(!node.isConnected||node.ownerDocument!==ownerDoc||![...node.getClientRects()].some(r=>Number.isFinite(r.width)&&Number.isFinite(r.height)&&r.width>0&&r.height>0))return false;
+     const style=ownerDoc.defaultView.getComputedStyle(node);
+     return !node.hidden&&!node.inert&&node.getAttribute?.('aria-hidden')!=='true'&&!node.closest?.('[hidden],[inert],[aria-hidden="true"]')&&style.display!=='none'&&style.visibility==='visible';
+    }catch{return false;}
+   };
+   const physical=()=>{
+    try{
+     if(!closed&&!!observer&&child===doc&&!doc.hidden&&doc.visibilityState!=='hidden'&&
+      !moved(observer.takeRecords())&&routeCurrent()&&ownerCurrent()&&
+      edges.every(([node,parent])=>node.ownerDocument===doc&&node.isConnected===true&&(node.parentNode??node.host)===parent&&
+       (node===rows&&shown.length===0||!node.hidden)&&!node.inert&&node.getAttribute?.('aria-hidden')!=='true')&&
+      shown.every(node=>node.parentNode===rows&&node.ownerDocument===doc&&node.isConnected===true)&&
+      visible(button,doc)&&visible(box,doc)&&visible(section,doc)&&
+      visible(basis.source,basis.parentDoc)&&visible(basis.panel,basis.parentDoc)&&!moved(observer.takeRecords()))return true;
+    }catch{}
+    stop();return false;
+   };
+   const clear=text=>{
+    const old=shown;shown=[];for(const row of old){row.textContent='';row.remove();}
+    rows.replaceChildren();rows.hidden=true;status.textContent=text;
+   };
+   const retireRead=(read=ticket)=>{
+    if(!read||ticket!==read)return;
+    ticket=null;read.controller.abort();button.setAttribute('aria-busy','false');
+    clear(closed?'':'Zonenverlauf nicht mehr aktuell oder nicht verfügbar.');
+   };
+   const stop=()=>{
+    if(closed)return;closed=true;button.disabled=true;button.onclick=null;
+    const watch=observer;observer=null;watch?.disconnect();
+    retireRead();clear('');const handle=lifetime;lifetime=null;handle?.stop();
+   };
+   const check=(read,captured=undefined)=>{
+    if(ticket!==read)return false;
+    try{
+     if(physical()){
+      const fresh=captured===undefined?capture():captured;
+      const phase=read.phase==='pending'?read.valid()&&read.proof.pending():read.proof.physical()&&read.proof.receiptCurrent()===true;
+      if(ticket===read&&fresh&&fresh.key===read.basis.key&&phase&&physical())return true;
+     }
+    }catch{}
+    retireRead(read);return false;
+   };
+   const sync=()=>{
+    if(!physical()){stop();return false;}
+    const fresh=capture();
+    if(ticket)check(ticket,fresh);
+    if(closed)return false;
+    button.disabled=!fresh||borrowedRecorderFlights.has(basis.socket);
+    return true;
+   };
+   if(child!==doc){stop();box.remove();return null;}
+   try{
+    observer=new Watch(records=>{if(moved(records))stop();});
+    for(const parent of new Set(edges.map(([,parent])=>parent)))observer.observe(parent,{childList:true});
+    observer.observe(rows,{childList:true});
+   }catch{stop();box.remove();return null;}
+   if(!sync()){box.remove();return null;}
+   const handle=delivery?.join(physical,sync,stop,true);
+   if(!handle||closed){handle?.stop();stop();box.remove();return null;}lifetime=handle;
+   status.textContent='Noch kein Zonenverlauf gelesen.';
+   button.onclick=event=>{
+    const born=performance.now(),deadlineAt=born+12000;
+    if(!Number.isFinite(born)||button.disabled||event?.type!=='click'||event.isTrusted!==true||event.currentTarget!==button||
+       event.defaultPrevented===true||![2,3].includes(event.eventPhase)||timelineEvents.has(event)||!physical()||
+       borrowedRecorderFlights.has(basis.socket))return Promise.resolve(null);
+    const captured=capture(),proof=metadataCustody(Object.freeze({opener:button,event,isCurrent:physical,receiptCurrent:physical}));
+    if(!captured||!proof||!physical()||performance.now()>=deadlineAt)return Promise.resolve(null);
+    retireRead();
+    const controller=new AbortController();let release,timer;
+    const flight={done:new Promise(resolve=>{release=resolve;})};
+    borrowedRecorderFlights.set(basis.socket,flight);timelineEvents.add(event);
+    const read={controller,proof,basis:captured,phase:'pending',valid:()=>{
+     const now=performance.now();return ticket===read&&borrowedRecorderFlights.get(basis.socket)===flight&&
+      !controller.signal.aborted&&Number.isFinite(now)&&now>=born&&now<deadlineAt;
+    }};
+    ticket=read;button.disabled=true;button.setAttribute('aria-busy','true');clear('Zonenverlauf wird gelesen …');
+    const pending=()=>read.phase==='pending'&&read.valid()&&check(read)&&read.valid();
+    const timeout=new Promise(resolve=>{timer=setTimeout(()=>{retireRead(read);resolve(null);},Math.max(0,deadlineAt-performance.now()));});
+    const task=(async()=>{
+     try{
+      const module=await loadSensorHistory();
+      if(!pending()||typeof module?.projectSelectedStockZoneTimeline!=='function')return null;
+      const sendAuth=async packet=>{
+       if(!pending()||!motionKeys(packet,['type'])||packet.type!=='auth/current_user')throw Error('timeline owner unavailable');
+       const reply=await Reflect.apply(basis.send,basis.conn,[{type:'auth/current_user'}]);if(!pending())throw Error('timeline owner unavailable');return reply;
+      };
+      if(!await attestOwningActor(basis,pending,sendAuth,controller.signal,retire)||!pending())return null;
+      const end=Date.now(),start=end-7200000;
+      if(!Number.isSafeInteger(end)||start<0)return null;
+      const {scope,omitted}=captured;
+      const outgoing={type:'history/history_during_period',entity_ids:[anchor,...scope.lights],start_time:new Date(start).toISOString(),end_time:new Date(end).toISOString(),
+       include_start_time_state:true,minimal_response:false,no_attributes:false,significant_changes_only:false};
+      if(!pending())return null;
+      const raw=await Reflect.apply(basis.send,basis.conn,[outgoing]);
+      if(!pending())return null;
+      const result=module.projectSelectedStockZoneTimeline(raw,scope,start,end);
+      if(!result||!pending())return null;
+      shown=result.timeline.map(row=>E('li',new Date(row.at).toLocaleString('de-DE')+' · '+row.label+(row.entity?' ('+row.entity+')':'')));
+      rows.append(...shown);rows.hidden=shown.length===0;
+      status.textContent=(shown.length?'Beobachtete Zustandswechsel: '+shown.length+'.':'Keine auswertbaren Zustandswechsel im Zeitraum zurückgegeben.')+
+       ' '+scope.lights.length+' zugeordnete Lichtentitäten abgefragt; '+omitted+' nicht erfasst. '+
+       (result.gaps?'Lücken/fehlende Ausgangslagen: '+result.gaps+'. ':'')+(result.truncated?'Darstellung begrenzt. ':'')+
+       'Frühere Gerätezuordnung und durchgängige Abdeckung nicht belegt.';
+      if(!pending())return null;
+      read.phase='accepted';if(!check(read)||!read.valid())return null;
+      button.setAttribute('aria-busy','false');return true;
+     }catch{return null;}
+     finally{
+      clearTimeout(timer);
+      if(read.phase!=='accepted'||!read.valid())retireRead(read);
+      if(borrowedRecorderFlights.get(basis.socket)===flight)borrowedRecorderFlights.delete(basis.socket);
+      release();if(!closed)sync();
+     }
+    })();
+    return Promise.race([task,timeout]);
+   };
+   return Object.freeze({stop,sync});
+  }
+
+  // Selected numeric Recorder display uses the existing detached member
+  // control host, but no command grant or generic sender. It is one
+  // deliberate read on the same actor/socket and shared physical fence.
+  const sensorHistoryEvents=new WeakSet();
+  function retireSelectedSensorHistory(ticket=selectedSensorHistory){
+   if(!ticket||ticket.retired)return;
+   ticket.retired=true;ticket.controller.abort();
+   if(selectedSensorHistory===ticket)selectedSensorHistory=null;
+   try{ticket.onRetired();}catch{}
+  }
+  function directSensorHistoryIdentity(entity,known=null){
+   try{
+    if(!/^sensor\.[a-z0-9_]{1,192}$/.test(entity??'')||!source)return null;
+    const rows=known?null:source.entities.filter(row=>row.entity_id===entity),saved=known??(rows.length===1?rows[0]:null),
+     hass=basis.root.hass,live=ownData(hass.entities,entity),state=ownData(hass.states,entity),attrs=ownData(state,'attributes');
+    if(!saved||saved.entity_id!==entity||!metadataRecord(live)||!metadataRecord(state)||!metadataRecord(attrs)||
+       !/^[a-f0-9]{32}$/.test(saved.id??'')||!known&&source.entities.filter(row=>row.id===saved.id).length!==1||
+       saved.hidden_by!==null||saved.disabled_by!==null||typeof saved.platform!=='string'||!saved.platform||
+       ownData(live,'entity_id')!==entity||ownData(live,'platform')!==saved.platform||
+       registryMarker(live,['labels'])!==registryMarker(saved,['labels'])||
+       ['hidden','hidden_by','disabled','disabled_by'].some(key=>!!ownData(live,key))||
+       ['id','registry_id'].some(key=>key in live&&ownData(live,key)!==saved.id)||'unique_id' in live||
+       (ownData(live,'device_id')??null)!==(saved.device_id??null)||(ownData(live,'area_id')??null)!==(saved.area_id??null)||
+       ownData(state,'entity_id')!==entity||typeof ownData(state,'state')!=='string'||
+       ['restored','assumed_state'].some(key=>key in attrs&&ownData(attrs,key)!==false)||
+       ['entity_id','entity_ids','group','is_group','group_members'].some(key=>key in attrs))return null;
+    const unit='unit_of_measurement' in attrs?ownData(attrs,'unit_of_measurement'):null,
+     deviceClass='device_class' in attrs?ownData(attrs,'device_class'):null;
+    if(unit===undefined||deviceClass===undefined)return null;
+    return {saved,live,unit,deviceClass,state:ownData(state,'state')};
+   }catch{return null;}
+  }
+  function mountDirectStockSensorHistory({anchor,entity,name,isCurrent}){
+   const route=typeof stockView==='undefined'?null:stockView,privateSource=source,section=route?.section,doc=basis.doc;
+   const routeCurrent=()=>{try{return ['native-zones','native-brain'].includes(view)&&stockView===route&&route?.appDirect===true&&
+    route.route===view&&route.anchor===anchor&&nativeFacade===motionFacade&&!appUtility&&section?.parentNode===nativeHost&&
+    section.ownerDocument===doc&&section.isConnected===true;}catch{return false;}};
+   const member=routeCurrent()?admittedMember(anchor,entity,isCurrent):null,initial=member&&directSensorHistoryIdentity(entity);
+   if(!member||member.name!==name||!initial||member.numeric===null&&
+      (initial.deviceClass===null||!['unknown','unavailable'].includes(initial.state)))return null;
+   const scope=Object.freeze({entity,unit:initial.unit,deviceClass:initial.deviceClass});
+   const node=E('div'),button=E('button','Verlauf (2 h)'),status=E('p'),chart=E('div');
+   button.type='button';button.disabled=true;button.hidden=true;status.setAttribute('role','status');status.hidden=true;
+   chart.setAttribute('data-ps-stock-sensor-history','');chart.hidden=true;node.append(button,status,chart);
+   let closed=false,edges=null,module=null,lifetime=null,ticket=null;
+   const sameIdentity=()=>{
+    try{
+     if(!ownerCurrent()||watch?.current()!==true||source!==privateSource)return false;
+     const row=directSensorHistoryIdentity(entity,initial.saved);
+     return !!row&&row.saved===initial.saved&&row.live===initial.live&&row.unit===scope.unit&&row.deviceClass===scope.deviceClass;
+    }catch{return false;}
+   };
+   // One own current-roster proof per actual read check. Ordinary mounted
+   // invitations use the already supervised publication and exact local row.
+   const stockCurrent=()=>{const snapshot=readSnapshot(),zones=snapshot?.completeRoster===true?snapshot.zones.filter(zone=>zone.id===anchor):[];
+    return source===privateSource&&zones.length===1&&zones[0].members.filter(member=>member.id===entity).length===1;};
+   const clearChart=()=>{
+    chart.clearHistorySummary?.();chart.replaceChildren();chart.textContent='';chart.hidden=true;
+   };
+   const notice=text=>{status.textContent=text;status.hidden=!text;};
+   const stop=()=>{
+    if(closed)return;closed=true;button.disabled=true;button.hidden=true;button.onclick=null;
+    const handle=lifetime;lifetime=null;handle?.stop();
+    if(ticket)retireSelectedSensorHistory(ticket);clearChart();notice('');
+   };
+   const structure=()=>{
+    try{return !!edges&&node.isConnected===true&&node.ownerDocument===doc&&button.parentNode===node&&status.parentNode===node&&chart.parentNode===node&&
+      edges.every(([child,parent])=>child.ownerDocument===doc&&(child.parentNode??child.host)===parent)&&
+      routeCurrent();}catch{return false;}
+   };
+   const mountedCurrent=()=>{
+    if(closed)return false;
+    try{if(structure()&&isCurrent()===true&&!closed&&sameIdentity()&&structure())return true;}catch{}
+    stop();return false;
+   };
+   const visible=target=>{
+    try{
+     if(target.ownerDocument!==doc||target.isConnected!==true||
+        ![...target.getClientRects()].some(r=>Number.isFinite(r.width)&&Number.isFinite(r.height)&&r.width>0&&r.height>0))return false;
+     for(let current=target,i=0;current&&i<128;current=current.parentNode??current.host,i++){
+      if(current===doc)return true;
+      if(current.ownerDocument!==doc||current.hidden||current.inert||current.getAttribute?.('aria-hidden')==='true')return false;
+      const style=doc.defaultView.getComputedStyle(current);
+      if(style.display==='none'||style.visibility!=='visible')return false;
+     }
+    }catch{}return false;
+   };
+   const refresh=()=>{
+    if(!mountedCurrent())return false;
+    if(ticket&&ticket.current()!==true)retireSelectedSensorHistory(ticket);
+    if(closed)return false;
+    const eligible=module?.isSelectedStockNumericSensorScope(scope)===true;
+    button.hidden=!eligible;button.disabled=!eligible||!visible(button)||!visible(node)||!visible(section)||borrowedRecorderFlights.has(basis.socket);
+    if(module&&!eligible)notice('Für diesen Sensor ist kein passender numerischer Verlauf verfügbar.');
+    return true;
+   };
+   // Both the Zone and selected Brain adapters adopt this exact detached
+   // element before the existing delivery or any deliberate button can act.
+   void Promise.resolve().then(async()=>{
+    if(closed)return;
+    const captured=[];let child=node;
+    for(;child&&child!==doc&&captured.length<128;child=child.parentNode??child.host)
+     captured.push([child,child.parentNode??child.host]);
+    if(child!==doc||!captured.some(([child])=>child===section)){stop();return;}
+    edges=captured;
+    if(!mountedCurrent())return;
+    const handle=delivery?.join(mountedCurrent,refresh,stop,true);
+    if(!handle||closed){handle?.stop();stop();return;}lifetime=handle;
+    try{
+     const loaded=await loadSensorHistory();
+     if(!mountedCurrent())return;
+     if(typeof loaded?.isSelectedStockNumericSensorScope!=='function'||typeof loaded?.projectSelectedStockSensorHistory!=='function'){stop();return;}
+     module=loaded;refresh();
+    }catch{stop();}
+   }).catch(stop);
+
+   button.onclick=event=>{
+    const born=performance.now(),deadlineAt=born+12000;
+    if(!Number.isFinite(born)||closed||button.hidden||button.disabled||event?.type!=='click'||event.isTrusted!==true||
+       event.currentTarget!==button||![2,3].includes(event.eventPhase)||sensorHistoryEvents.has(event)||
+       !module?.isSelectedStockNumericSensorScope(scope)||!mountedCurrent()||!visible(button)||!visible(node)||!visible(section))return Promise.resolve(null);
+    const localPhysical=()=>structure()&&visible(button)&&visible(node)&&visible(section),physicalCurrent=()=>mountedCurrent()&&localPhysical();
+    const proof=metadataCustody(Object.freeze({opener:button,event,isCurrent:localPhysical,receiptCurrent:physicalCurrent}));
+    if(!proof||borrowedRecorderFlights.has(basis.socket)||performance.now()>=deadlineAt)return Promise.resolve(null);
+    let href;try{href=basis.parent.location.href;}catch{return Promise.resolve(null);}
+    if(typeof href!=='string'||!href)return Promise.resolve(null);
+    const controller=new AbortController();let release,physical=null,timer;
+    const flight={done:new Promise(resolve=>{release=resolve;})};
+    borrowedRecorderFlights.set(basis.socket,flight);sensorHistoryEvents.add(event);
+    retireSelectedSensorHistory();
+    const read={controller,phase:'pending',retired:false,current:null,onRetired:()=>{
+     if(ticket!==read)return;ticket=null;button.setAttribute('aria-busy','false');clearChart();
+     if(!closed)notice('Verlauf nicht mehr aktuell oder nicht verfügbar.');
+    }};
+    selectedSensorHistory=read;ticket=read;button.setAttribute('aria-busy','true');button.disabled=true;clearChart();notice('Verlauf wird gelesen …');
+    const valid=()=>{const now=performance.now();return !read.retired&&selectedSensorHistory===read&&ticket===read&&
+     borrowedRecorderFlights.get(basis.socket)===flight&&!controller.signal.aborted&&Number.isFinite(now)&&now>=born&&now<deadlineAt;};
+    const check=()=>{
+     if(read.retired||selectedSensorHistory!==read||ticket!==read)return false;
+     try{
+      if(basis.parent.location.href===href&&(read.phase==='pending'?valid()&&proof.pending():proof.physical()&&proof.receiptCurrent()===true)&&
+         stockCurrent()&&basis.parent.location.href===href&&(read.phase==='accepted'||valid()))return true;
+     }catch{}
+     retireSelectedSensorHistory(read);return false;
+    };
+    read.current=check;
+    const pending=()=>read.phase==='pending'&&check()&&valid();
+    const done=()=>{
+     if(borrowedRecorderFlights.get(basis.socket)===flight)borrowedRecorderFlights.delete(basis.socket);
+     release();if(!closed)refresh();
+    };
+    timer=setTimeout(()=>retireSelectedSensorHistory(read),Math.max(0,deadlineAt-performance.now()));
+    return (async()=>{
+     try{
+      if(!pending())return null;
+      const renderer=await loadSensorGraph();
+      if(!pending()||typeof renderer?.drawCompactSensorHistory!=='function')return null;
+      const sendAuth=async packet=>{
+       if(!pending()||!motionKeys(packet,['type'])||packet.type!=='auth/current_user')throw Error('sensor owner unavailable');
+       const result=await Reflect.apply(basis.send,basis.conn,[{type:'auth/current_user'}]);
+       if(!pending())throw Error('sensor owner unavailable');return result;
+      };
+      if(!await attestOwningActor(basis,pending,sendAuth,controller.signal,retire)||!pending())return null;
+      const end=Date.now(),start=end-7200000;
+      if(!Number.isSafeInteger(end)||start<0)return null;
+      const outgoing={type:'history/history_during_period',entity_ids:[entity],start_time:new Date(start).toISOString(),end_time:new Date(end).toISOString(),
+       include_start_time_state:false,minimal_response:false,no_attributes:false,significant_changes_only:false};
+      if(!pending()||!valid())return null;
+      physical=Promise.resolve(Reflect.apply(basis.send,basis.conn,[outgoing]));
+      const raw=await physical;
+      if(!pending())return null;
+      const result=module.projectSelectedStockSensorHistory(raw,scope,start,end);
+      if(!result||!pending())return null;
+      chart.hidden=false;
+      renderer.drawCompactSensorHistory(chart,result.rows,{unit:result.unit},start/1000,end/1000,null,true);
+      if(!pending())return null;
+      const evidence=result.status==='recorded'?'Aufgezeichnete Messpunkte zur Entitäts-ID':
+       result.status==='not-recorded'?'Keine Recorder-Meldungen im Zeitraum für diese Entitäts-ID zurückgegeben':
+       'Recorder-Meldungen ohne passenden Messwert für diese Entitäts-ID';
+      notice(evidence+' · Frühere Gerätezuordnung und durchgängige Abdeckung nicht belegt.');
+      read.phase='accepted';
+      if(!check()||!valid())return null;
+      button.setAttribute('aria-busy','false');
+      return true;
+     }catch{return null;}
+     finally{
+      clearTimeout(timer);
+      if(read.phase!=='accepted'||!valid())retireSelectedSensorHistory(read);
+      if(physical)void physical.then(done,done);else done();
+     }
+    })();
+   };
+   return node;
+  }
+  const mountDirectStockControl=({anchor,entity,name,isCurrent,onMediaState}={})=>{
+   if(typeof entity==='string'&&entity.startsWith('sensor.'))return mountDirectStockSensorHistory({anchor,entity,name,isCurrent});
+   const member=admittedMember(anchor,entity,isCurrent,true),domain=typeof entity==='string'?entity.split('.')[0]:'';
+   if(!member||name!==member.name||!['light','switch','climate','media_player','fan','vacuum'].includes(domain))return null;
+   const scope=()=>!!admittedMember(anchor,entity,isCurrent,true);
+   // One existing owner delivery/timer. Probe local capability changes
+   // even when the projected display value itself has not changed.
+   const join=(owned,change,off)=>delivery?.join(owned,change,off,true);
+   try{return owningStockShortcuts(entity,member.name,basis,scope,domain,join,null,null,onMediaState,true,retire);}catch{return null;}
+  };
+
+  // A selected stock scene is not an ordinary inventory control. The
+  // already-current accepted selected GET and exact loaded target roster
+  // must agree before one non-transferable local control can be mounted.
+  const mountedSceneReceipts=new WeakSet();
+  const mountDirectStockSelectedSceneActivation=request=>{
+   try{
+    if(!exactMetadataKeys(request,['anchor','entity','facts','host','detailOpener','isCurrent']))return null;
+    const {anchor,entity,facts,host,detailOpener,isCurrent}=request,ticket=selectedMetadata,mounted=stockView;
+    if(!ticket||ticket.phase!=='accepted'||ticket.kind!=='scene'||ticket.anchor!==anchor||ticket.entity!==entity||ticket.facts!==facts||mountedSceneReceipts.has(facts)||ticket.proof.opener!==detailOpener||detailOpener.parentNode!==host||
+       typeof isCurrent!=='function'||!mounted?.appDirect||mounted.route!=='native-scenes'||mounted.anchor!==anchor||
+       !host||host.ownerDocument!==basis.doc||host.isConnected!==true||!mounted.section.contains(host))return null;
+    const initialSource=source,parentURL=basis.parent.location.href,edges=[];if(typeof parentURL!=='string')return null;let child=host;
+    for(;child&&child!==basis.doc&&edges.length<128;child=child.parentNode??child.host)edges.push([child,child.parentNode??child.host]);
+    if(child!==basis.doc)return null;
+    const fixedConfig=facts.sceneConfig,configured=metadataRecord(fixedConfig?.entities)?Object.keys(fixedConfig.entities).sort():null;
+    const lightId=id=>typeof id==='string'&&/^light\.[a-z0-9_]{1,128}$/.test(id);
+    const exactLoaded=state=>{
+     const attrs=ownData(state,'attributes'),ids=directTypedList(ownData(attrs,'entity_id'),5);
+     return ids?.length&&ids.every(lightId)&&new Set(ids).size===ids.length?[...ids].sort():null;
+    };
+    if(!configured?.length||configured.length>5||!configured.every(lightId)||fixedConfig.id!==ticket.initial.key||
+       JSON.stringify(exactLoaded(facts.state))!==JSON.stringify(configured))return null;
+    let retiredOffer=false,lost=false,spent=false,mounting=true,node=null,offered=null,stopAftercheck=null;
+    const withdraw=()=>{lost=true;stopAftercheck?.();return null;};
+    const retireOffer=()=>{retiredOffer=true;return withdraw();};
+    const structural=()=>{
+     if(retiredOffer)return false;
+     try{
+      if(!ownerCurrent()||basis.parent.location.href!==parentURL||source!==initialSource||selectedMetadata!==ticket||ticket.facts!==facts||ticket.phase!=='accepted'||
+         view!=='native-scenes'||stockView!==mounted||mounted.route!==view||mounted.anchor!==anchor||nativeFacade!==motionFacade||
+         !mounted.section.contains(host)||ticket.proof.opener!==detailOpener||detailOpener.parentNode!==host||ticket.proof.physical()!==true||host.getRootNode()!==basis.doc||host.isConnected!==true||
+         edges.some(([n,parent])=>n.ownerDocument!==basis.doc||(n.parentNode??n.host)!==parent||n.hidden||n.getAttribute?.('aria-hidden')==='true'||n.nodeType===1&&(()=>{const style=basis.doc.defaultView.getComputedStyle(n);return style.display==='none'||['hidden','collapse'].includes(style.visibility);})())||
+         (!mounting&&(!node||node.parentNode!==host||node.isConnected!==true))||isCurrent()!==true||ticket.current()!==true){
+       retireOffer();return false;
+      }
+      return true;
+     }catch{retireOffer();return false;}
+    };
+    const optional=(row,key,value)=>Object.hasOwn(row,key)?ownData(row,key)===value:!(key in row);
+    const tagScope=(saved,tag,zones)=>Array.isArray(saved.labels)&&new Set(saved.labels).size===saved.labels.length&&
+     saved.labels.includes(tag)&&!saved.labels.includes('habitus_zone')&&zones.every(zone=>zone.tag===tag||!saved.labels.includes(zone.tag));
+    // HueLight may own hidden gradient segment light entities on the same
+    // physical device; their on/off and brightness apply to the whole light.
+    // Do not infer independence from a single configured entity ID or from
+    // absence of group attributes. Include full admitted rows (also hidden
+    // and foreign) and a newly observable compact same-device relation.
+    const savedLightDevices=new Map();
+    const countDevice=(map,id)=>map.set(id,(map.get(id)??0)+1);
+    for(const row of initialSource.entities)if(/^light\.[a-z0-9_]{1,192}$/.test(row.entity_id)&&typeof row.device_id==='string'&&row.device_id)countDevice(savedLightDevices,row.device_id);
+    const targetRows=(post=false)=>{
+     if(!structural()||lost||spent!==post)return null;
+     try{
+      const data=publication(),zones=data?.zones,zone=zones?.find(row=>row.id===anchor),hass=basis.root.hass,scene=metadataRowIdentity(entity,'scene');
+      if(data?.completeRoster!==true||!zone||data.current!==current||!scene||scene.saved!==ticket.initial.saved||scene.live!==ticket.initial.live||
+         scene.key!==ticket.initial.key||!tagScope(scene.saved,zone.tag,zones)||!optional(scene.live,'id',scene.saved.id)||
+         !optional(scene.live,'unique_id',scene.key)||zone.members.filter(row=>row.id===entity).length!==1||
+         JSON.stringify(exactLoaded(scene.state))!==JSON.stringify(configured))return withdraw();
+      const sceneState=ownData(scene.state,'state');
+      if(sceneState!=='unknown'&&metadataInstant(sceneState)===null)return withdraw();
+      const sceneMarker=JSON.stringify(stockMetadataJSON(scene.state,{nodes:512,chars:16000,depth:8}));
+      if(!offered&&sceneMarker!==JSON.stringify(facts.state))return withdraw();
+      const liveLightDevices=new Map(),liveKeys=Object.getOwnPropertyNames(hass.entities);
+      if(liveKeys.length>8192)return withdraw();
+      for(const id of liveKeys){
+       if(!/^light\.[a-z0-9_]{1,192}$/.test(id))continue;
+       const row=ownData(hass.entities,id);if(!row||ownData(row,'entity_id')!==id)return withdraw();
+       const deviceId=ownData(row,'device_id');if(typeof deviceId==='string'&&deviceId)countDevice(liveLightDevices,deviceId);
+      }
+      const rows=[];
+      for(const id of configured){
+       const members=zone.members.filter(row=>row.id===id),saved=source.entities.find(row=>row.entity_id===id);
+       const p=directTypedStockSample(hass,id),device=saved&&ownData(registry[2],saved.device_id);
+       const reported=p&&ownData(p.sample,'state'),known=['on','off'].includes(reported);
+       if(members.length!==1||!saved||saved.platform!=='hue'||saved.translation_key!=='hue_light'||
+          !tagScope(saved,zone.tag,zones)||!metadataRun.test(saved.id??'')||!metadataRun.test(saved.device_id??'')||
+          savedLightDevices.get(saved.device_id)!==1||liveLightDevices.get(saved.device_id)!==1||
+          typeof saved.unique_id!=='string'||!saved.unique_id||source.entities.filter(row=>row.id===saved.id).length!==1||
+          source.entities.filter(row=>row.platform===saved.platform&&row.unique_id===saved.unique_id).length!==1||
+          saved.hidden_by!==null||saved.disabled_by!==null||!p||ownData(p.row,'platform')!==saved.platform||
+          !optional(p.row,'id',saved.id)||!optional(p.row,'unique_id',saved.unique_id)||!optional(p.row,'translation_key',saved.translation_key)||
+          ownData(p.row,'device_id')!==saved.device_id||!optional(p.row,'area_id',saved.area_id)||
+          registryMarker(p.row,['labels'])!==registryMarker(saved,['labels'])||!device||ownData(device,'id')!==saved.device_id||
+          !!ownData(device,'disabled_by')||ownData(device,'entry_type')==='service'||!(post?['on','off','unknown','unavailable']:['on','off']).includes(reported)||
+          ['entity_id','entity_ids','group','is_group','group_members'].some(key=>key in p.a)||
+          // The current projector intentionally withdraws control proof for
+          // an unavailable State. Post-ACK read-only identity is still the
+          // captured, uniquely admitted target; it may report 'unknown'.
+          (known||!post?members[0].scenePreviewProof!==JSON.stringify([saved.id,saved.device_id,saved.platform,saved.translation_key,saved.modified_at,saved.area_id??null,[...saved.labels].sort()]):
+           members[0].scenePreviewProof!==undefined))return withdraw();
+       rows.push({id,row:p.row,sample:p.sample,device,name:members[0].name,marker:JSON.stringify(stockMetadataJSON(p.sample,{nodes:512,chars:16000,depth:8}))});
+      }
+      const result={name:zone.members.find(row=>row.id===entity).name,sample:scene.state,row:scene.live,key:JSON.stringify([sceneMarker,configured,rows.map(row=>row.marker)]),rows};
+      // The one-shot command still requires the exact immutable offer.
+      // After its ACK, only the previously admitted registry/device/zone
+      // relation may be reused; State changes are expected, not authority.
+      if(offered&&(offered.row!==result.row||!post&&(offered.sample!==result.sample||offered.key!==result.key)||
+         rows.some((row,i)=>row.row!==offered.rows[i].row||row.device!==offered.rows[i].device||
+          row.name!==offered.rows[i].name||!post&&row.sample!==offered.rows[i].sample)))return withdraw();
+      return post?result:offered??result;
+     }catch{return withdraw();}
+    };
+    offered=targetRows();if(!offered)return null;
+    mountedSceneReceipts.add(facts);
+    // The control never changes the offer into a new scene or target roster.
+    // Structural custody stays separate after submit: stock records the
+    // scene timestamp before reproducing its states.
+    // No action confirmation beyond the already validated stock service
+    // acknowledgement. The deliberate result check uses only per-entity
+    // stock GETs for this offer, never a global State query or service.
+    const expected=(()=>{try{
+     const rows=configured.map(id=>({id,state:ownData(ownData(fixedConfig.entities,id),'state')}));
+     return rows.every(row=>['on','off'].includes(row.state))?rows:null;
+    }catch{return null;}})();
+    const acknowledge=(value,receipt)=>{
+     if(!expected||value!==offered||!spent||lost||retiredOffer||stopAftercheck||ticket.sceneAftercheck||
+        !directStockSceneAcknowledged(receipt,basis.actor)||!structural()||!targetRows(true))return;
+     const doc=basis.doc,Watch=doc.defaultView?.MutationObserver,api=ownData(basis.root.hass,'callApi');
+     if(typeof Watch!=='function'||typeof doc.createTextNode!=='function'||typeof api!=='function')return;
+     const box=E('section'),button=B('Ergebnis prüfen (Ein/Aus)',event=>void checkResult(event)),result=E('p');
+     const initialNotice='Ein/Aus nach dem Auftrag noch nicht geprüft.',message=doc.createTextNode(initialNotice);result.setAttribute('role','status');result.append(message);box.append(button,result);node.append(box);
+     button.disabled=true;
+     let closed=false,attempted=false,observer=null,lifetime=null,text=initialNotice;
+     const custodyEdges=[[message,result],[button,box],[result,box],[box,node],[node,host],...edges];
+     const moved=records=>Array.from(records).some(record=>record.type==='characterData'&&record.target===message||
+      record.type==='childList'&&(record.target===result||record.target===box||
+       custodyEdges.some(([child,parent])=>record.target===parent&&Array.from(record.removedNodes??[]).includes(child))));
+     const stop=()=>{
+      if(closed)return;closed=true;observer?.disconnect();observer=null;button.disabled=true;button.hidden=true;
+      // This exact Text is the only private result and may have moved
+      // independently of the result paragraph. Never clear a foreign host.
+      try{message.textContent='';message.remove();}catch{}box.hidden=true;
+      const handle=lifetime;lifetime=null;handle?.stop();
+     };
+     stopAftercheck=stop;ticket.sceneAftercheck=Object.freeze({stop});
+     const bind=()=>{
+      observer?.disconnect();const next=new Watch(records=>{if(observer===next&&moved(records))stop();});observer=next;
+      for(const parent of new Set(custodyEdges.map(([,parent])=>parent)))next.observe(parent,{childList:true});
+      next.observe(message,{characterData:true});
+     };
+     const physical=()=>{
+      try{
+       if(!closed&&observer&&structural()&&!doc.hidden&&doc.visibilityState!=='hidden'&&ownData(basis.root.hass,'callApi')===api&&
+          !moved(observer.takeRecords())&&box.children.length===2&&box.children[0]===button&&box.children[1]===result&&
+          result.childNodes.length===1&&result.childNodes[0]===message&&message.textContent===text&&
+          custodyEdges.every(([child,parent])=>child.ownerDocument===doc&&child.isConnected===true&&(child.parentNode??child.host)===parent&&
+           !child.hidden&&!child.inert&&child.getAttribute?.('aria-hidden')!=='true')&&button.textContent==='Ergebnis prüfen (Ein/Aus)'&&
+          [box,button,result].every(element=>{const style=doc.defaultView.getComputedStyle(element);return style.display!=='none'&&
+           !['hidden','collapse'].includes(style.visibility)&&Array.from(element.getClientRects()).some(r=>r.width>0&&r.height>0);})&&
+          !moved(observer.takeRecords()))return true;
+      }catch{}
+      stop();return false;
+     };
+     const currentCheck=()=>{
+      if(physical()&&targetRows(true)&&physical())return true;stop();return false;
+     };
+     const othersFree=()=>!directOriginalOperation&&!owningStockPhysicalFlight&&!borrowedDialogFlights.has(basis.socket)&&!borrowedRecorderFlights.has(basis.socket);
+     const sync=()=>{if(!currentCheck())return false;button.disabled=attempted||!othersFree()||borrowedSceneReadFlights.has(basis.socket);return true;};
+     const show=value=>{
+      if(!currentCheck())return false;
+      try{observer.disconnect();observer=null;message.textContent=text=value;bind();return currentCheck();}catch{stop();return false;}
+     };
+     const stateAtRead=(raw,id)=>{
+      try{
+       const row=stockMetadataJSON(raw,{nodes:512,chars:16000,depth:8});
+       if(!exactMetadataKeys(row,['entity_id','state','attributes','last_changed','last_updated','last_reported','context'])||
+          row.entity_id!==id||!metadataRecord(row.attributes)||!metadataRecord(row.context)||
+          ['restored','assumed_state'].some(key=>key in row.attributes&&row.attributes[key]!==false)||
+          ['entity_id','entity_ids','group','is_group','group_members'].some(key=>key in row.attributes))return null;
+       const times=[row.last_changed,row.last_updated,row.last_reported].map(metadataInstant);
+       if(times.some(v=>v===null)||times[0]>times[1]||times[1]>times[2])return null;
+       return ['on','off','unknown','unavailable'].includes(row.state)?row.state:null;
+      }catch{return null;}
+     };
+     async function checkResult(event){
+      if(event?.type!=='click'||event.isTrusted!==true||event.currentTarget!==button||event.defaultPrevented===true||
+         ![2,3].includes(event.eventPhase)||attempted||button.disabled||!currentCheck()||!othersFree()||borrowedSceneReadFlights.has(basis.socket))return;
+      try{const path=event.composedPath?.();if(![button,box,node,host].every(n=>path?.includes(n)))return;}catch{return;}
+      const proof=metadataCustody(Object.freeze({opener:button,event,isCurrent:currentCheck,receiptCurrent:currentCheck}));
+      if(!proof||!currentCheck()||!othersFree())return;
+      attempted=true;button.disabled=true;
+      if(!show('Ein/Aus-Zustände in Home Assistant werden gelesen …'))return;
+      const checked=await runSelectedMetadata(async(valid,signal)=>{
+       const pending=()=>valid()&&othersFree()&&currentCheck()&&proof.pending()&&valid();
+       const send=async request=>{
+        if(!pending()||request?.type!=='auth/current_user'||Object.keys(request).length!==1)throw Error('owner unavailable');
+        const answer=await Reflect.apply(basis.send,basis.conn,[request]);if(!pending())throw Error('owner unavailable');return answer;
+       };
+       if(!pending()||!await attestOwningActor(basis,pending,send,signal,retire)||!pending())return null;
+       // The native APIEntityStateView reads the State machine under the
+       // existing actor's per-entity policy. No physical poll or inferred
+       // scene effect; each read is independent, not an atomic group sample.
+       let matches=0,unknown=0;const differences=[];
+       for(const [i,target] of expected.entries()){
+        if(!pending())return null;
+        const raw=await Reflect.apply(api,basis.root.hass,['GET','states/'+encodeURIComponent(target.id),undefined,{'Cache-Control':'no-cache, no-store'}]);
+        if(!pending())return null;
+        const state=stateAtRead(raw,target.id);if(state===null)return null;
+        if(!['on','off'].includes(state))unknown++;
+        else if(state===target.state)matches++;
+        else differences.push(offered.rows[i].name);
+       }
+       // The REST endpoint itself is readable even for non-admins with
+       // permission. Confirm the same stock actor is still an admin before
+       // publishing this whole batch, not merely the cached frontend role.
+       if(!pending())return null;
+       const user=await send({type:'auth/current_user'});
+       if(!pending())return null;
+       const actorId=ownData(user,'id'),admin=ownData(user,'is_admin');
+       if(actorId===basis.actor&&admin===false){retire();return null;}
+       if(actorId!==basis.actor||admin!==true||!pending())return null;
+       const summary=matches+' von '+expected.length+' Ein/Aus-Zielen entsprechen den zuvor gelesenen gespeicherten Werten · '+differences.length+
+        ' abweichend · '+unknown+' nicht bestätigt.'+(differences.length?' Abweichend: '+differences.join(', ')+'.':'')+
+        ' Einzelne HA-Meldungen beim Lesen, Helligkeit und Farbe nicht geprüft. Kein Nachweis einer physischen Wirkung oder Ursache.';
+       return show(summary)&&pending()?true:null;
+      },stop);
+      if(checked!==true&&!closed&&currentCheck())show('Ein/Aus-Vergleich nicht bestätigt. Kein Befehl wiederholt.');
+     }
+     try{bind();if(!currentCheck())return;const handle=delivery?.join(currentCheck,sync,stop,true);
+      if(!handle||closed){handle?.stop();stop();return;}lifetime=handle;sync();
+     }catch{stop();}
+    };
+    const offer=Object.freeze({
+     read:()=>targetRows(),withdraw:retireOffer,acknowledge,
+     spent:()=>spent,
+     take:value=>{if(spent||lost||retiredOffer||value!==offered)return false;spent=true;return true;},
+     targets:Object.freeze(offered.rows.map(row=>row.name+' ('+row.id+')'))
+    });
+    const join=(owned,change,off)=>delivery?.join(owned,change,off,true);
+    node=owningStockShortcuts(entity,offered.name,basis,structural,'scene',join,null,null,null,true,retire,offer);
+    mounting=false;
+    if(!node){withdraw();return null;}
+    return node;
+   }catch{return null;}
+  };
+
+  // Read-only coverage from the same accepted selected scene disclosure.
+  // Never reuse the activation offer or infer whole-zone/house completion.
+  const comparedSceneReceipts=new WeakSet();
+  const readDirectStockSelectedSceneDeparture=request=>{
+   try{
+    if(!exactMetadataKeys(request,['anchor','entity','facts','host','detailOpener','isCurrent','onRetired']))return null;
+    const {anchor,entity,facts,host,detailOpener,isCurrent,onRetired}=request,ticket=selectedMetadata,mounted=stockView;
+    if(!ticket||ticket.phase!=='accepted'||ticket.kind!=='scene'||ticket.anchor!==anchor||ticket.entity!==entity||ticket.facts!==facts||
+       comparedSceneReceipts.has(facts)||ticket.proof.opener!==detailOpener||!host||detailOpener.parentNode!==host||
+       typeof isCurrent!=='function'||typeof onRetired!=='function'||!mounted?.appDirect||mounted.route!=='native-scenes'||mounted.anchor!==anchor||
+       host.ownerDocument!==basis.doc||host.isConnected!==true||!mounted.section.contains(host))return null;
+    const initialSource=source,rootMap=registry[0],deviceMap=registry[2],parentURL=basis.parent.location.href,edges=[];
+    if(!initialSource||!rootMap||!deviceMap||typeof parentURL!=='string')return null;
+    let child=host;for(;child&&child!==basis.doc&&edges.length<128;child=child.parentNode??child.host)edges.push([child,child.parentNode??child.host]);
+    if(child!==basis.doc)return null;
+    let closed=false,lifetime=null;
+    const routeCurrent=()=>{
+     try{return !closed&&ownerCurrent()&&source===initialSource&&basis.parent.location.href===parentURL&&
+      selectedMetadata===ticket&&ticket.facts===facts&&ticket.phase==='accepted'&&view==='native-scenes'&&
+      stockView===mounted&&mounted.route===view&&mounted.anchor===anchor&&nativeFacade===motionFacade&&
+      mounted.section.contains(host)&&detailOpener.parentNode===host&&ticket.proof.physical()===true&&
+      edges.every(([node,parent])=>node.ownerDocument===basis.doc&&(node.parentNode??node.host)===parent&&!node.hidden&&!node.inert&&node.getAttribute?.('aria-hidden')!=='true'&&
+       (node.nodeType!==1||(()=>{const style=basis.doc.defaultView.getComputedStyle(node);return style.display!=='none'&&!['hidden','collapse'].includes(style.visibility);})()))&&
+      host.isConnected===true&&host.getRootNode()===basis.doc&&isCurrent()===true&&ticket.current()===true;}catch{return false;}
+    };
+    if(!routeCurrent())return null;
+    comparedSceneReceipts.add(facts); // This exact disclosure cannot be remounted after observed loss.
+    const lightId=id=>typeof id==='string'&&/^light\.[a-z0-9_]{1,128}$/.test(id);
+    const switchId=id=>typeof id==='string'&&/^switch\.[a-z0-9_]{1,128}$/.test(id);
+    const targetId=id=>lightId(id)||switchId(id);
+    // Core 2026.12.3 ZWaveBaseEntity identifies the primary Value; the
+    // pinned zwave-js-server-python 0.75.0 formats home.node-CC-endpoint-property.
+    // Admit only the canonical decimal subset of standard Binary Switch CC37
+    // currentValue, never indicator/config/barrier, a generic platform or class.
+    const zwaveNode=stockSceneZWaveNode;
+    const zwaveBinary=uid=>!!zwaveNode(uid)&&/^[1-9][0-9]{0,9}\.[1-9][0-9]{0,3}-37-(?:0|[1-9][0-9]{0,2})-currentValue$/.test(uid);
+    const fixedConfig=facts.sceneConfig,configured=metadataRecord(fixedConfig?.entities)?Object.keys(fixedConfig.entities).sort():null;
+    const loaded=state=>{
+     const list=directTypedList(ownData(ownData(state,'attributes'),'entity_id'),32);
+     return list?.length&&list.every(targetId)&&new Set(list).size===list.length?JSON.stringify([...list].sort()):null;
+    };
+    const off=value=>value==='off'||metadataRecord(value)&&ownData(value,'state')==='off';
+    if(!configured?.length||configured.length>32||!configured.every(targetId)||fixedConfig.id!==ticket.initial.key||
+       !configured.every(id=>off(ownData(fixedConfig.entities,id)))||loaded(facts.state)!==JSON.stringify(configured))return null;
+    const configIds=new Set(configured),sceneMarker=JSON.stringify(facts.state);
+    const byEntity=new Map(),ids=new Map(),uids=new Map(),peers=new Map(),switchPeers=new Map(),nodePeers=new Map();
+    const count=(table,key)=>table.set(key,(table.get(key)??0)+1);
+    for(const row of initialSource.entities){
+     if(byEntity.has(row.entity_id))return null;byEntity.set(row.entity_id,row);count(ids,row.id);
+     count(uids,JSON.stringify([row.platform,row.unique_id]));
+     if(/^light\.[a-z0-9_]{1,192}$/.test(row.entity_id)&&typeof row.device_id==='string'&&row.device_id)count(peers,row.device_id);
+     if(/^(light|switch)\.[a-z0-9_]{1,192}$/.test(row.entity_id)){
+      if(typeof row.device_id==='string'&&row.device_id)count(switchPeers,row.device_id);
+      if(row.platform==='zwave_js'){const node=zwaveNode(row.unique_id);if(node)count(nodePeers,node);}
+     }
+    }
+    const optional=(row,key,value)=>ownData(row,key)===undefined&&!Object.hasOwn(row,key)||ownData(row,key)===value;
+    const tagScope=(saved,tag,zones)=>Array.isArray(saved.labels)&&new Set(saved.labels).size===saved.labels.length&&
+     saved.labels.includes(tag)&&!saved.labels.includes('habitus_zone')&&zones.every(zone=>zone.tag===tag||!saved.labels.includes(zone.tag));
+    const collect=()=>{
+     try{
+      if(!routeCurrent())return null;
+      const data=publication(),zones=data?.zones,zone=zones?.find(row=>row.id===anchor),hass=basis.root.hass,scene=metadataRowIdentity(entity,'scene');
+      if(data?.completeRoster!==true||data.current!==current||!zone||!scene||scene.saved!==ticket.initial.saved||scene.live!==ticket.initial.live||
+         scene.key!==ticket.initial.key||!tagScope(scene.saved,zone.tag,zones)||zone.members.filter(row=>row.id===entity).length!==1||
+         loaded(scene.state)!==JSON.stringify(configured)||
+         (ownData(scene.state,'state')!=='unknown'&&metadataInstant(ownData(scene.state,'state'))===null)||
+         JSON.stringify(stockMetadataJSON(scene.state,{nodes:512,chars:16000,depth:8}))!==sceneMarker)return null;
+      const livePeers=new Map(),liveSwitchPeers=new Map(),liveNodePeers=new Map(),contradictedNodes=new Set(),
+       names=Object.getOwnPropertyNames(rootMap);let switchPeersCurrent=true;
+      if(names.length>8192)return null;
+      const inspectLiveNode=(id,row)=>{
+       const saved=byEntity.get(id),platform=ownData(row,'platform');
+       if(platform!=='zwave_js'&&saved?.platform!=='zwave_js')return;
+       if(platform!=='zwave_js'||saved?.platform!=='zwave_js'){switchPeersCurrent=false;return;}
+       // The stock compact registry may omit UID. Fall back only to the
+       // existing full saved row when genuinely absent; supplied own data
+       // must be usable and any observed contradiction vetoes both nodes.
+       const supplied=Object.hasOwn(row,'unique_id'),observedUid=ownData(row,'unique_id'),uid=supplied?observedUid:saved.unique_id,
+        node=zwaveNode(uid),savedNode=zwaveNode(saved.unique_id);
+       if(supplied){
+        if(!node||!savedNode){switchPeersCurrent=false;return;}
+        if(uid!==saved.unique_id){contradictedNodes.add(node);contradictedNodes.add(savedNode);}
+       }
+       if(node)count(liveNodePeers,node);
+      };
+      for(const id of names){
+       if(/^light\.[a-z0-9_]{1,192}$/.test(id)){
+        const row=ownData(rootMap,id);if(!row||ownData(row,'entity_id')!==id)return null;
+        const device=ownData(row,'device_id');if(typeof device==='string'&&device){count(livePeers,device);count(liveSwitchPeers,device);}
+        inspectLiveNode(id,row);
+       }else if(/^switch\.[a-z0-9_]{1,192}$/.test(id)){
+        try{
+         const row=ownData(rootMap,id);if(!row||ownData(row,'entity_id')!==id){switchPeersCurrent=false;continue;}
+         const device=ownData(row,'device_id');if(typeof device==='string'&&device)count(liveSwitchPeers,device);
+         inspectLiveNode(id,row);
+        }catch{switchPeersCurrent=false;}
+       }
+      }
+      const declared=initialSource.entities.filter(row=>row.entity_id.startsWith('light.')&&row.labels.includes(zone.tag)).length,
+       switchDeclared=initialSource.entities.filter(row=>row.entity_id.startsWith('switch.')&&row.labels.includes(zone.tag)).length,rows=[];
+      for(const member of zone.members){
+       const id=member.id;if(!targetId(id))continue;
+       const saved=byEntity.get(id),row=ownData(rootMap,id),sample=ownData(hass.states,id),device=saved&&ownData(deviceMap,saved.device_id),sw=switchId(id);
+       if(!saved||!row||!sample||!Number.isFinite(saved.modified_at)||
+          (sw?!(switchPeersCurrent&&saved.platform==='zwave_js'&&zwaveBinary(saved.unique_id)&&nodePeers.get(zwaveNode(saved.unique_id))===1&&
+            liveNodePeers.get(zwaveNode(saved.unique_id))===1&&!contradictedNodes.has(zwaveNode(saved.unique_id))&&
+            switchPeers.get(saved.device_id)===1&&liveSwitchPeers.get(saved.device_id)===1):
+            !(saved.platform==='hue'&&saved.translation_key==='hue_light'&&peers.get(saved.device_id)===1&&livePeers.get(saved.device_id)===1))||
+          !tagScope(saved,zone.tag,zones)||!metadataRun.test(saved.id??'')||ids.get(saved.id)!==1||
+          !metadataRun.test(saved.device_id??'')||
+          typeof saved.unique_id!=='string'||!saved.unique_id||uids.get(JSON.stringify([saved.platform,saved.unique_id]))!==1||
+          saved.hidden_by!==null||saved.disabled_by!==null||ownData(row,'entity_id')!==id||ownData(row,'platform')!==saved.platform||
+          ownData(row,'device_id')!==saved.device_id||!optional(row,'id',saved.id)||!optional(row,'unique_id',saved.unique_id)||
+          !optional(row,'translation_key',saved.translation_key)||!optional(row,'modified_at',saved.modified_at)||!optional(row,'area_id',saved.area_id)||
+          ['hidden','hidden_by','disabled','disabled_by','entity_category'].some(key=>!!ownData(row,key))||
+          !Array.isArray(ownData(row,'labels'))||registryMarker(row,['labels'])!==registryMarker(saved,['labels'])||
+          !device||ownData(device,'id')!==saved.device_id||ownData(device,'disabled_by')!==null||ownData(device,'entry_type')!==null||
+          ownData(sample,'entity_id')!==id||typeof member.name!=='string'||!member.name.trim()||member.name.length>128)continue;
+       const attrs=ownData(sample,'attributes'),state=ownData(sample,'state');
+       if(!metadataRecord(attrs)||!['on','off','unknown','unavailable'].includes(state)||
+          ['entity_id','entity_ids','group','is_group','group_members'].some(key=>key in attrs))continue;
+       const deviceClass=sw?ownData(attrs,'device_class'):undefined;
+       if(sw&&deviceClass!==undefined&&!['outlet','switch'].includes(deviceClass))continue;
+       const flags=['restored','assumed_state'].map(key=>key in attrs?ownData(attrs,key):false);
+       if(flags.some(value=>typeof value!=='boolean')||member.state!==(flags.includes(true)?'unknown':state))continue;
+       const reported=!flags.includes(true)&&['on','off'].includes(state)?state:'unknown';
+       const projection=Object.freeze({id,name:member.name,inScene:configIds.has(id),reported});
+       const marker=JSON.stringify([registryMarker(row,['entity_id','id','unique_id','device_id','platform','translation_key','modified_at','area_id','labels','hidden','disabled','hidden_by','disabled_by','entity_category']),
+        registryMarker(device,['id','entry_type','disabled_by','area_id','labels']),state,flags,deviceClass,projection]);
+       rows.push({row,device,marker,projection});
+       if(rows.length>32)return null; // No silent truncation.
+      }
+      const switchCount=rows.filter(r=>switchId(r.projection.id)).length;
+      if(!rows.length||declared<rows.length-switchCount||switchDeclared<switchCount||configured.some(id=>!rows.some(r=>r.projection.id===id))||!routeCurrent())return null;
+      return {declared,switchDeclared,rows};
+     }catch{return null;}
+    };
+    const initial=collect();if(!initial)return null;
+    const same=next=>!!next&&initial.declared===next.declared&&initial.switchDeclared===next.switchDeclared&&initial.rows.length===next.rows.length&&
+     initial.rows.every((row,i)=>row.row===next.rows[i].row&&row.device===next.rows[i].device&&row.marker===next.rows[i].marker);
+    const close=()=>{
+     if(closed)return;closed=true;const handle=lifetime;lifetime=null;try{handle?.stop();}catch{}try{onRetired();}catch{}
+    };
+    const check=()=>{if(!closed&&same(collect()))return true;close();return false;};
+    if(!check())return null;
+    const handle=delivery?.join(check,()=>true,close,true); // Existing owner-local observation, no additional HA watch/query/timer.
+    if(!handle||closed){handle?.stop();close();return null;}lifetime=handle;
+    return Object.freeze({rows:Object.freeze(initial.rows.map(row=>row.projection)),declared:initial.declared,switchDeclared:initial.switchDeclared,current:check,dispose:close});
+   }catch{return null;}
+  };
+
+  const openDirectStockOriginalFor=async({anchor,entity,offer,opener,event,isCurrent,onSettled}={},assignment=false)=>{
+   const target=()=>assignment?assignmentCandidate(offer,anchor,entity,isCurrent):admittedMember(anchor,entity,isCurrent);
+   try{
+    if(event?.isTrusted!==true||event.currentTarget!==opener||!opener?.isConnected||opener.ownerDocument!==basis.doc||
+       !opener.getClientRects().length||typeof onSettled!=='function'||directOriginalOperation||owningStockPhysicalFlight||
+       !target())return 'unavailable';
+   }catch{return 'unavailable';}
+   const controller=new AbortController(),operation={origin:opener,button:opener,controller};directOriginalOperation=operation;originalOperation=operation;opener.disabled=true;
+   const current=()=>directOriginalOperation===operation&&!controller.signal.aborted&&opener.isConnected&&opener.ownerDocument===basis.doc&&
+    opener.getClientRects().length>0&&!!target();
+   const resolveHost=()=>current()?{parent:basis.parent,source:basis.source,panel:basis.panel,root:basis.root,path:basis.parent.location.pathname,url:basis.parent.location.href,connection:basis.conn}:null;
+   const retireOperation=()=>retireDirectOriginal(operation),visibility=()=>{if(!current())retireOperation();};
+   const timer=setTimeout(()=>controller.abort(),7000),url=basis.parent.location.href;let localLifetime=null;
+   basis.conn.addEventListener('disconnected',retireOperation);basis.conn.addEventListener('ready',retireOperation);document.addEventListener('visibilitychange',visibility);basis.parentDoc.addEventListener('visibilitychange',visibility);basis.parent.addEventListener('pagehide',retireOperation);window.addEventListener('pagehide',retireOperation);
+   operation.cleanup=()=>{clearTimeout(timer);localLifetime?.stop();basis.conn.removeEventListener('disconnected',retireOperation);basis.conn.removeEventListener('ready',retireOperation);document.removeEventListener('visibilitychange',visibility);basis.parentDoc.removeEventListener('visibilitychange',visibility);basis.parent.removeEventListener('pagehide',retireOperation);window.removeEventListener('pagehide',retireOperation);
+    if(originalOperation===operation)originalOperation=null;try{onSettled();}catch{}};
+   try{
+    localLifetime=delivery?.join(current,()=>true,retireOperation,true);if(!localLifetime){retireOperation();return 'unavailable';}
+    const before=()=>current()&&basis.parent.location.href===url;
+    const send=request=>{if(!before()||request?.type!=='auth/current_user'||Object.keys(request).length!==1)throw Error('Sitzung nicht bestätigt');return Reflect.apply(basis.send,basis.conn,[request]);};
+    if(!await attestOwningActor(basis,before,send,controller.signal,retire)||!before()){retireOperation();return 'unavailable';}
+    // This is the packaged App helper, not a native integration probe.
+    await loadAppNativePanel(undefined,true);if(!before()){retireOperation();return 'unavailable';}clearTimeout(timer);
+    const helper=customElements.get('ps-zone-action')?.openAppOwnedOriginalHost;
+    if(typeof helper!=='function'){retireOperation();return 'unavailable';}
+    const result=await helper({view:window,entity,operation,current,resolveHost,onClosed:retireOperation,onRetired:retireOperation});
+    if(result==='opened'&&current())return 'opened';
+    retireOperation();return result==='uncertain'?'uncertain':'unavailable';
+   }catch{retireOperation();return 'unavailable';}
+  };
+  const openDirectStockOriginal=request=>openDirectStockOriginalFor(request,false);
+  const openDirectStockAssignmentOriginal=request=>openDirectStockOriginalFor(request,true);
+   Object.defineProperty(local,'connected',{get:()=>setupOnly()?setupCurrent():current()});registerRetire(retire);
+  if(!ownerCurrent())return null;
+  const listen=(target,type,fn)=>{target.addEventListener(type,fn);cleanup.push(()=>target.removeEventListener(type,fn));};
+  const invalidate=()=>{if(!ownerCurrent())retire();};
+  try{
+   listen(basis.conn,'disconnected',retire);listen(basis.conn,'ready',retire);
+   listen(window,'pagehide',retire);listen(document,'visibilitychange',invalidate);
+   listen(basis.parent,'pagehide',retire);listen(basis.parentDoc,'visibilitychange',invalidate);
+   const observer=new basis.parent.MutationObserver(invalidate),nodes=new Set([basis.panel.shadowRoot,basis.root.parentNode]);
+   for(let node=basis.panel;node;node=node.parentNode??node.host)if(node.parentNode)nodes.add(node.parentNode);
+   for(const node of nodes)if(node)observer.observe(node,{childList:true});cleanup.push(()=>observer.disconnect());
+   const send=async request=>{
+    const allowed=['auth/current_user','config/entity_registry/list','config/label_registry/list','config/area_registry/list'];
+    if(!ownerCurrent()||!request||Object.keys(request).length!==1||!Object.hasOwn(request,'type')||!allowed.includes(request.type)||
+       request.type!=='auth/current_user'&&watch?.current()!==true)throw Error('Home-Assistant-Sitzung nicht bestätigt.');
+    const answer=await Reflect.apply(basis.send,basis.conn,[{type:request.type}]);
+    if(!ownerCurrent()||request.type!=='auth/current_user'&&watch?.current()!==true)throw Error('Home-Assistant-Sitzung nicht bestätigt.');
+    return answer;
+   };
+   const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),7000),abort=()=>controller.abort();cleanup.push(abort);
+   let attested;
+   try{attested=await attestOwningActor(basis,ownerCurrent,send,controller.signal);}
+   finally{clearTimeout(timer);const i=cleanup.indexOf(abort);if(i>=0)cleanup.splice(i,1);}
+   if(!attested||!ownerCurrent()||typeof subscribe!=='function'){retire();return null;}
+   const module=await loadStock();if(!ownerCurrent()||typeof module.readDirectStockRegistrySnapshot!=='function'||typeof module.projectDirectStockHabitus!=='function'){retire();return null;}
+   let lane=borrowedRegistryLanes.get(basis.socket);if(!lane){lane=createBorrowedRegistryLane();borrowedRegistryLanes.set(basis.socket,lane);}
+   watch=lane.join((callback,message,options)=>Reflect.apply(subscribe,basis.conn,[callback,message,options]),ownerCurrent,retire);
+   if(!await watch.ready||!ownerCurrent()||watch.current()!==true){retire();return null;}
+   source=await module.readDirectStockRegistrySnapshot({callWS:send},()=>ownerCurrent()&&watch.current()===true);
+   project=module.projectDirectStockHabitus;motionBatch=typeof module.readDirectStockMotionBatch==='function'?module.readDirectStockMotionBatch:null;
+   relevanceBatch=typeof module.readDirectStockZoneRelevanceBatch==='function'?module.readDirectStockZoneRelevanceBatch:null;
+    if(!source){retire();return null;}
+    setupStatus=typeof module.classifyDirectStockZoneSetup==='function'?module.classifyDirectStockZoneSetup(source,basis.root.hass.states):null;
+    if(setupStatus)setupReceipt=Object.freeze({status:setupStatus,current:setupCurrent});
+    if(setupOnly()){
+     registryDeclaration=captureRegistryDeclaration();setupLabel=setupLabelWitness();
+     if(!setupCurrent()){retire();return null;}
+     return Object.freeze({panelContract:Object.freeze({mode:'stock-setup',appDirect:true}),connection:local,user:Object.freeze({id:basis.actor,is_admin:true}),
+      readDirectStockPublication:()=>null,readDirectStockSetup,retireDirectStock:retire});
+    }
+    if(!publication()){retire();return null;}
+   // One existing local State-delivery path for the exact admitted roster.
+   // Observe actual current HA State references/values, not a second WS feed.
+   const effectSampleKey=Symbol('selected trace current-state effect'),roomSampleKey=Symbol('selected dashboard still registered');
+   const sample=()=>{
+    const now=publication();if(!now)return null;
+    const values=new Map(),metadataSamples=new Map();
+    for(const zone of now.zones){
+     values.set(zone.id,JSON.stringify([zone.presence,zone.name]));
+     for(const member of zone.members){
+      const kind=member.id.split('.')[0];
+      if(kind==='automation'||kind==='scene'){
+       // Only a private Boolean in the existing delivery comparison.
+       // Raw config IDs can change without altering the public member
+       // display; eligible invitations must refresh on that observed loss.
+       if(!metadataSamples.has(member.id))metadataSamples.set(member.id,now.completeRoster===true&&!!metadataRowIdentity(member.id,kind));
+       values.set(zone.id+':'+member.id,JSON.stringify([member,metadataSamples.get(member.id)]));
+      }else values.set(zone.id+':'+member.id,JSON.stringify(member));
+     }
+    }
+    if(typeof stockView!=='undefined'&&stockView?.roomPanelCurrent)values.set(roomSampleKey,stockView.roomPanelCurrent());
+   selectedSceneCapture?.observe(now);
+    const effectObserve=selectedMetadata?.trace?.effectObserve;
+    if(typeof effectObserve==='function')values.set(effectSampleKey,effectObserve(now)===true);
+    return values;
+   };
+   delivery=createBorrowedStateDelivery(current,sample);
+   const watchDirectStockPublication=(onChange,onRetire)=>delivery.join(current,()=>{
+    const now=publication();if(!now)return false;
+    if(typeof stockView!=='undefined'&&stockView?.appDirect===true)stockView.syncNames?.(now);
+    return onChange(now);
+   },onRetire);
+   motionFacade=Object.freeze({panelContract:Object.freeze({mode:'stock',appDirect:true}),connection:local,user:Object.freeze({id:basis.actor,is_admin:true}),
+     readDirectStockPublication:publication,readDirectStockSetup,watchDirectStockPublication,readDirectStockHabitusSettings,readDirectStockZoneAssignments,openDirectStockAssignmentOriginal,retireDirectStock:retire,mountDirectStockControl,openDirectStockOriginal,mountDirectStockCamera,
+    canReadDirectStockSelectedFacts,readDirectStockSelectedFacts,readDirectStockSelectedTrace,readDirectStockOverviewFacts,readDirectStockOverviewTrace,readDirectStockMotionOverview,mountDirectStockSelectedSceneActivation,captureDirectStockSceneSnapshot,readDirectStockSelectedSceneDeparture,inspectDirectStockRelevance,chooseDirectStockRelevance,directStockSensorHistory:true,mountDirectStockZoneObservation,mountDirectStockZoneTimeline,mountDirectStockAfterrunComparison});
+   return motionFacade;
+  }catch{retire();return null;}
+ }
+
+ // One normal Ingress App route for the direct stock publication. A failed
+ // owner/watch is not an invitation to borrow custom integration commands,
+ // fall into a second cockpit or open an OAuth popup.
+ let appStockAttempt=null,appStockDenied=false,appStockStarted=false,appStockSettingsReturn=null;
+ let directMiniPoseOffer=null;
+ const directMiniOwn=(value,key)=>{
+  try{const d=Object.getOwnPropertyDescriptor(value,key);return d?.enumerable===true&&Object.hasOwn(d,'value')?d.value:undefined;}catch{return undefined;}
+ };
+ function directMiniPose(value){
+  try{
+  const fields=['yaw','pitch','distance','panX','panY'];
+  if(!value||typeof value!=='object'||!Object.isFrozen(value)||Reflect.ownKeys(value).length!==fields.length)return null;
+  const pose=Object.fromEntries(fields.map(key=>[key,directMiniOwn(value,key)]));
+  if(!Object.values(pose).every(Number.isFinite)||Math.abs(pose.yaw)>360||Math.abs(pose.pitch)>75||
+     pose.distance<3.2||pose.distance>8||Math.abs(pose.panX)>.2||Math.abs(pose.panY)>.2)return null;
+  return Object.freeze(pose);
+  }catch{return null;}
+ }
+ function loadDirectStockInventory(){return import(new URL('assets/stock-habitus-inventory.js',nativeBase).href);}
+ function loadDirectStockSceneRules(){return import(new URL('assets/stock-scene-preview.js',nativeBase).href);}
+ function loadDirectStockSceneCapture(){return import(new URL('assets/app-panel/zone_scene_capture_view.js',nativeBase).href);}
+ function loadDirectStockBrain(){return import(new URL('assets/stock-brain.js',nativeBase).href);}
+ function loadDirectStockStyx(){return import(new URL('assets/app-panel/styx_conversation_workspace.js',nativeBase).href);}
+ const directStockRuleRoute=next=>next==='native-rules'||next==='native-scenes';
+ const directStockSupportedRoute=next=>next==='native-zones'||directStockRuleRoute(next)||next==='native-settings'||next==='native-editor';
+ const directStockLocationRoute=next=>directStockSupportedRoute(next)||next==='native-brain'||next==='native-styx';
+ // The currently mounted direct selection is a navigation hint only. The
+ // destination still uses the same admitted publication and owner lease.
+ function directStockSelectedAnchor(){
+  const mounted=stockView,facade=nativeFacade;
+  if(!ingressNative||mounted?.appDirect!==true||mounted.route!==view||!directStockLocationRoute(view)||
+     !mounted.section.isConnected||!nativeHost?.contains(mounted.section)||appUtility||document.hidden||facade?.panelContract?.appDirect!==true)return null;
+  const anchor=exactZone(mounted.anchor);if(!anchor)return null;
+  const value=facade.readDirectStockPublication();
+  return value?.current()===true&&value.zones.some(zone=>zone.id===anchor)?anchor:null;
+ }
+ function directSettingsReturnOwner(next){
+  if(!ingressNative||next!=='config')return null;
+  if(view==='config'){
+   const saved=appStockSettingsReturn,owner=saved&&directStockHost();
+   if(owner&&Object.keys(saved).every(key=>owner[key]===saved[key])){
+    // A selected Brain return is navigation-only, not a Settings utility
+    // owner or authorization for another menu entry.
+    return Object.hasOwn(saved,'psDirectBrainReturnAnchor')?null:saved;
+   }
+   if(saved&&appStockSettingsReturn===saved){appStockSettingsReturn=null;appStockDenied=true;}
+   return null;
+  }
+   if(!directStockLocationRoute(view)||!appStockAttempt?.facade||nativeFacade!==appStockAttempt.facade||nativeFacade.panelContract.mode==='stock-setup'||nativeFacade.connection.connected!==true)return null;
+  const owner=directStockHost();if(!owner||nativeFacade.user.id!==owner.actor)return null;
+  if(view==='native-brain'||view==='native-styx'){
+   const selected=directStockSelectedAnchor(),historyAnchor=nativeLocation(view)?.anchor;
+   if(!selected||historyAnchor!==selected||view==='native-styx'&&location.hash!=='#ps-native-styx')return null;
+   // This private immutable navigation hint lives only on the exact
+   // saved physical witness already consumed by navigate on return. It is
+   // not an additional physical-owner field or registry/state authority.
+   Object.defineProperty(owner,view==='native-brain'?'psDirectBrainReturnAnchor':'psDirectStyxReturnAnchor',{value:selected});
+  }
+  return Object.freeze(owner);
+ }
+ function retireAppStockOwner(denied=false){
+  directMiniPoseOffer=null;
+  const attempt=appStockAttempt;appStockAttempt=null;if(denied)appStockDenied=true;
+  const facade=attempt?.facade;
+  if(facade&&nativeFacade===facade){nativeFacade=null;nativePanel=null;}
+  attempt?.retire?.();
+  clearStockView();clearNativeZoneSidebar();updateConnectionSettings();
+ }
+
  async function nativeAvailability(signal){
   const response=await fetch(new URL('api/v1/native-session-handoff',nativeBase),{method:'POST',credentials:'same-origin',cache:'no-store',redirect:'error',headers:{'X-PilotSuite-Session-Handoff':'1'},signal});
   const result=response.ok?await response.json():null;
@@ -2635,6 +6173,1218 @@
   });
   await c.discovery;
  }
+ function appStockUnavailable(next,serial,locationHint){
+  clearStockView();nativeHost.replaceChildren();
+  const note=E('p','Die bestehende Home-Assistant-Sitzung oder der aktuelle Zonenbestand konnte nicht bestätigt werden. Es wird keine zweite Anmeldung geöffnet.');
+  note.setAttribute('role','status');
+  const retry=B('Bestehende HA-Sitzung erneut prüfen',()=>{
+   if(serial!==nativeOpenSerial||view!==next||nativeHost.hidden||!retry.isConnected||!nativeHost.contains(retry)||document.hidden)return;
+   appStockDenied=false;void openAppDirectStockView(next,locationHint);
+  });
+  const compatibility=E('p','Derzeit zugelassene direkte Kombination: Home Assistant Core '+directStockCoreVersion+' · Supervisor '+directStockSupervisorVersion+'. Vollständige HAOS-/Ingress-Abnahme noch offen. Andere Versionen erst nach Kompatibilitätsprüfung; die Versionsangabe allein bestätigt keine Sitzung.','ps-muted');
+  nativeHost.append(note,compatibility,retry,A('PilotSuite & Verbindung','config'));
+ }
+
+  function mountDirectStockZoneSetup(parent,section,facade,active){
+   try{
+    const receipt=facade.readDirectStockSetup?.(),basis=directStockHost(),owner=basis?.parent,send=owner?.postMessage,url=owner?.location.href;
+    if(!receipt||!['missing_root_label','no_zone','available'].includes(receipt.status)||receipt.current()!==true||
+       !basis||typeof send!=='function'||typeof url!=='string'||owner!==window.parent||owner!==window.top||
+       !/^https?:$/.test(new URL(basis.origin).protocol)||new URL(basis.origin).origin!==basis.origin)return;
+    const box=E('div'),status=E('p');
+    status.setAttribute('role','status');
+    box.append(E('h3',receipt.status==='available'?'Habitus-Zone hinzufügen':'Erste Habitus-Zone einrichten'),
+     E('p','In Home Assistant das Label „habitus_zone“ und ein eigenes Zonenlabel anlegen oder verwenden. Einem HA-Bereich das Zonenlabel zuweisen. Einen passenden Präsenz- oder Anwesenheits-Binärsensor (Helfer) im HA-Original anlegen, dem Bereich zuordnen und beide Labels zuweisen. PilotSuite speichert hier nichts automatisch. Zurück über Home Assistant; die Zone wird beim erneuten Öffnen geprüft.'));
+    let retired=false,submitted=false;const controls=[],edges=new Map();
+    const visible=node=>{const style=document.defaultView.getComputedStyle(node);return style.display!=='none'&&style.visibility!=='hidden'&&style.visibility!=='collapse';};
+    const sameOwner=()=>{const fresh=directStockHost();return !!fresh&&Object.keys(basis).every(key=>fresh[key]===basis[key])&&owner.postMessage===send&&owner.location.href===url;};
+    const physical=button=>{
+     const trail=edges.get(button);
+     return button.parentNode===box&&box.parentNode===parent&&section.parentNode===nativeHost&&
+      !!trail?.length&&trail.at(-1)[1]===document&&trail.every(([child,holder])=>child.ownerDocument===document&&
+       (child.parentNode??child.host)===holder&&child.isConnected===true&&!child.hidden&&child.getAttribute?.('aria-hidden')!=='true'&&
+       (child.nodeType!==1||visible(child)))&&[...button.getClientRects()].some(rect=>rect.width>0&&rect.height>0);
+    };
+    const exact=button=>active()&&nativeFacade===facade&&facade.connection.connected===true&&facade.user.id===basis.actor&&facade.user.is_admin===true&&
+     physical(button)&&sameOwner()&&facade.readDirectStockSetup?.()===receipt&&receipt.current()===true;
+    const disable=()=>controls.forEach(button=>button.disabled=true);
+    const withdraw=()=>{retired=true;disable();status.textContent='Aktuelle Home-Assistant-Zuordnung nicht mehr bestätigt.';};
+    for(const [caption,path] of [['HA-Labels öffnen','/config/labels'],['HA-Bereiche öffnen','/config/areas'],['HA-Helfer öffnen','/config/helpers']]){
+     const button=B(caption,event=>{
+      if(retired||submitted||button.disabled||event?.isTrusted!==true||event.type!=='click'||event.currentTarget!==button||
+         ![2,3].includes(event.eventPhase)||typeof event.composedPath!=='function')return;
+      try{
+       if(!exact(button)){withdraw();return;}
+       const clickPath=event.composedPath();
+       if(!clickPath.includes(button)||!clickPath.includes(box)||!clickPath.includes(section))return;
+       if(dirty()||directOriginalOperation||owningStockPhysicalFlight||borrowedSceneReadFlights.has(basis.socket)||owner.history.state?.dialog||owner.history.state?.dialogData){
+        status.textContent='Offene Änderungen oder laufende Vorgänge zuerst abschließen.';return;
+       }
+       if(!exact(button)){withdraw();return;}
+       submitted=true;disable();status.textContent='Home-Assistant-Einrichtung angefordert. Falls sie sich nicht öffnet, diese Ansicht erneut öffnen.';
+       Reflect.apply(send,owner,[{type:'home-assistant/navigate',path},basis.origin]);
+      }catch{if(submitted)status.textContent='Öffnen der Home-Assistant-Einrichtung nicht bestätigt.';else withdraw();}
+     });controls.push(button);box.append(button);
+    }
+    box.append(status);parent.append(box);
+    for(const button of controls){
+     const trail=[];for(let n=button,i=0;n!==document&&n&&i<128;i++){const holder=n.parentNode??n.host;trail.push([n,holder]);n=holder;}
+     edges.set(button,trail);if(!trail.length||trail.at(-1)[1]!==document){withdraw();return;}
+    }
+   }catch{}
+  }
+ async function openAppDirectStockView(next,locationHint=null){
+  const serial=++nativeOpenSerial;nativeHost.psNativeUnavailableUpdateLink=null;appRulesChooser=null;
+  const back=stockView?.miniReturn;
+  const returning=next==='native-zones'&&back?.serial===serial&&back.destination===locationHint?back:null;
+  const priorPose=directMiniPoseOffer,arrival=priorPose?.serial===serial&&next==='native-brain'&&priorPose.destination===locationHint?priorPose:null;
+  if(!arrival)directMiniPoseOffer=null;
+  const forgetArrival=()=>{if(directMiniPoseOffer===arrival)directMiniPoseOffer=null;};
+  const active=()=>serial===nativeOpenSerial&&view===next&&!nativeHost.hidden&&!appUtility&&!document.hidden;
+  if(!active()){forgetArrival();return;}
+  clearStockView();nativeHost.replaceChildren();
+  if(appStockDenied){forgetArrival();appStockUnavailable(next,serial,locationHint);return;}
+  if(!appStockAttempt){
+   appStockStarted=true;
+   const attempt={facade:null,retire:null,promise:null};appStockAttempt=attempt;
+   const ownerActive=()=>appStockAttempt===attempt&&Object.hasOwn(nativeRoutes,view)&&!nativeHost.hidden&&!appUtility;
+   attempt.promise=ownDirectStockHost(ownerActive,retire=>{attempt.retire=retire;if(!ownerActive())retire();},loadDirectStockInventory).then(facade=>{
+    if(appStockAttempt!==attempt||!ownerActive()||!facade?.connection.connected){if(facade)facade.retireDirectStock();if(appStockAttempt===attempt){appStockAttempt=null;appStockDenied=true;}return null;}
+    attempt.facade=facade;
+    facade.connection.addEventListener('disconnected',()=>{
+     if(appStockAttempt!==attempt)return;
+     retireAppStockOwner(true);
+     if(Object.hasOwn(nativeRoutes,view)&&!nativeHost.hidden&&!appUtility)appStockUnavailable(view,nativeOpenSerial,nativeLocation(view));
+    },{once:true});
+    return facade;
+   });
+  }
+  const attempt=appStockAttempt;
+  const loading=E('p','Aktuelle Home-Assistant-Zuordnungen werden geprüft …');loading.setAttribute('role','status');nativeHost.append(loading);
+  const facade=await attempt.promise;if(!active()){forgetArrival();return;}
+  if(!facade||appStockAttempt!==attempt||!facade.connection.connected){if(appStockAttempt===attempt)retireAppStockOwner(true);appStockUnavailable(next,serial,locationHint);return;}
+  nativeFacade=facade;nativePanel=null;updateConnectionSettings();
+
+   if(facade.panelContract.mode==='stock-setup'){
+    forgetArrival();const receipt=facade.readDirectStockSetup?.();
+    if(!receipt||!['missing_root_label','no_zone'].includes(receipt.status)||receipt.current()!==true){retireAppStockOwner(true);appStockUnavailable(next,serial,locationHint);return;}
+    updateNativeZoneSidebar(facade,[]);
+    clearStockView();nativeHost.replaceChildren();
+    const section=E('section','','panel ps-stock-inventory'),currentView={section,dispose:null,route:next,appDirect:true,anchor:null};stockView=currentView;nativeHost.append(section);markNativeZoneSidebar();
+    subtitle.textContent='Home-Assistant-Sitzung bestätigt. Noch keine Habitus-Zonen eingerichtet.';
+    const current=()=>stockView===currentView&&active()&&section.parentNode===nativeHost&&nativeFacade===facade&&facade.connection.connected===true&&facade.readDirectStockSetup?.()===receipt;
+    if(next==='native-zones'||next==='native-editor'){
+     section.append(E('p',receipt.status==='missing_root_label'?'Das Home-Assistant-Label „habitus_zone“ fehlt.':'Es gibt noch keinen als Habitus-Zone ausgewiesenen Binärsensor.'));
+     mountDirectStockZoneSetup(section,section,facade,current);
+    }else section.append(E('p','Richte zuerst eine Habitus-Zone ein.'),A('Habitus-Zonen einrichten','native-zones'));
+    return;
+   }
+   const value=facade.readDirectStockPublication();
+  if(!value||value.current()!==true){retireAppStockOwner(true);appStockUnavailable(next,serial,locationHint);return;}
+  const rows=value.zones.map(zone=>({anchor:zone.id,name:zone.name}));
+  updateNativeZoneSidebar(facade,rows);
+  const requested=exactZone(locationHint?.anchor),anchor=requested&&value.zones.some(zone=>zone.id===requested)?requested:null;
+  clearStockView();nativeHost.replaceChildren();
+  const section=E('section','','panel ps-stock-inventory');
+  const currentView={section,dispose:null,route:next,appDirect:true,anchor:directStockSupportedRoute(next)||next==='native-styx'?anchor:null};
+  stockView=currentView;nativeHost.append(section);markNativeZoneSidebar();
+  subtitle.textContent=next==='native-zones'?'Aktuelle, direkt zugeordnete Home-Assistant-Geräte und Messwerte.':directStockRuleRoute(next)?
+   'Aktuelle, direkt zugeordnete Home-Assistant-'+(next==='native-rules'?'Automationen.':'Szenen.'):
+   next==='native-brain'?'Aktuelle Habitus-Zonen und Messwerte im Brain.':
+   next==='native-styx'?'Lokale Auskunft für die ausgewählte Habitus-Zone. Kein Modell, keine Schaltung.':
+   next==='native-settings'?'Vorhandene Home-Assistant-Helfer und aktuelle Zonen-Zuordnung. Änderungen im Original.':
+   next==='native-editor'?'Direkte HA-Labelzuordnungen und vorhandene Originale. Änderungen im Home-Assistant-Original.':'Diese Ansicht ist in der direkten PilotSuite-Anbindung noch nicht vollständig umgesetzt.';
+  const stillActive=()=>stockView===currentView&&active()&&section.isConnected&&section.ownerDocument===document&&nativeHost.contains(section)&&nativeFacade===facade&&facade.connection.connected;
+  const zoneElementVisible=(node,doc,pose=false)=>{
+   try{
+    const style=doc.defaultView.getComputedStyle(node);
+    return node.isConnected===true&&node.ownerDocument===doc&&!node.hidden&&!node.inert&&node.getAttribute?.('aria-hidden')!=='true'&&
+     (!pose||!node.closest?.('[hidden],[inert],[aria-hidden="true"]')&&style.opacity!=='0'&&style.contentVisibility!=='hidden')&&
+     style.display!=='none'&&style.visibility==='visible'&&[...node.getClientRects()].some(r=>Number.isFinite(r.width)&&Number.isFinite(r.height)&&r.width>0&&r.height>0);
+   }catch{return false;}
+  };
+  // Missing entry identity or outer visibility only disqualifies the optional Back pose.
+  const miniReturnVisible=owner=>!!owner&&zoneElementVisible(owner.source,owner.parentDoc,true)&&zoneElementVisible(owner.panel,owner.parentDoc,true);
+  const miniReturnEntry=owner=>{
+   try{
+    // A replacement can reuse the same slot key with a different entry id.
+    const entry=window.navigation?.currentEntry,key=entry?.key,id=entry?.id;
+    return typeof key==='string'&&key.trim()&&typeof id==='string'&&id.trim()&&miniReturnVisible(owner)?Object.freeze({key,id}):null;
+   }catch{return null;}
+  };
+  const sameMiniReturnEntry=(owner,expected)=>{
+   const actual=miniReturnEntry(owner);
+   return !!expected&&!!actual&&actual.key===expected.key&&actual.id===expected.id;
+  };
+  // Contextual navigation only: the selected Zone, Scene and Automation
+  // views share the existing route/lease. Reads, drafts and commands remain
+  // on their own explicit controls; these buttons never invoke them.
+  const linkZoneContext=(holder,destination)=>{
+   const outward=next==='native-zones'&&['native-scenes','native-rules'].includes(destination),
+    returning=['native-scenes','native-rules'].includes(next)&&destination==='native-zones',
+    sibling=['native-scenes','native-rules'].includes(next)&&['native-scenes','native-rules'].includes(destination)&&next!==destination;
+   if(!anchor||value.completeRoster!==true||!outward&&!returning&&!sibling)return;
+   const rulesLink=next==='native-rules'||destination==='native-rules',
+    sourceSection=next==='native-rules'?'rules':'scenes',destinationSection=destination==='native-rules'?'rules':'scenes';
+   try{
+    const basis=directStockHost(),parentURL=basis?.parent.location.href,Watch=document.defaultView?.MutationObserver,
+     zone=value.zones.find(row=>row.id===anchor);
+    if(!basis||typeof parentURL!=='string'||typeof Watch!=='function'||!zone||!holder.isConnected||holder.ownerDocument!==document)return;
+    const box=E('div'),status=E('p');
+    status.setAttribute('role','status');
+    let lost=false,observer=null,edges=[];
+    const visible=zoneElementVisible;
+    const physical=()=>{
+     try{
+      const live=directStockHost(),pick=nativeLocation(next);
+      return !lost&&stillActive()&&appStockAttempt===attempt&&currentView.anchor===anchor&&
+       view===next&&location.hash==='#ps-'+next&&pick?.anchor===anchor&&(outward||pick.section===sourceSection)&&
+       !!live&&Object.keys(basis).every(key=>live[key]===basis[key])&&basis.parent.location.href===parentURL&&
+       button.parentNode===box&&box.parentNode===holder&&section.parentNode===nativeHost&&
+       edges.length>0&&edges.every(([node,owner])=>node.ownerDocument===document&&(node.parentNode??node.host)===owner&&node.isConnected===true&&
+        !node.hidden&&!node.inert&&node.getAttribute?.('aria-hidden')!=='true'&&(node.nodeType!==1||(()=>{
+         const style=document.defaultView.getComputedStyle(node);return style.display!=='none'&&style.visibility==='visible';
+        })()))&&visible(button,document)&&visible(basis.source,basis.parentDoc)&&visible(basis.panel,basis.parentDoc);
+     }catch{return false;}
+    };
+    const moved=records=>Array.from(records).some(record=>record.type==='childList'&&
+     edges.some(([node,owner])=>record.target===owner&&Array.from(record.removedNodes??[]).includes(node)));
+    const stop=()=>{
+     if(lost)return;lost=true;button.disabled=true;
+     try{observer?.disconnect();}catch{}observer=null;
+    };
+    const current=()=>{
+     if(!observer||lost)return false;
+     try{if(!moved(observer.takeRecords())&&physical())return true;}catch{}
+     stop();return false;
+    };
+    const caption=sibling?(destination==='native-rules'?'Automationen dieser Zone · Nachlauf prüfen':'Szenen dieser Zone · Ausschalt-Abdeckung prüfen'):
+     rulesLink?(outward?'Automationen dieser Zone öffnen':'Zu den Geräten dieser Zone'):
+     (outward?'Szenen dieser Zone · Lichtzustände erfassen':'Aktuelle Geräte dieser Zone ansehen');
+    const button=B(caption,event=>{
+     if(lost||button.disabled||event?.isTrusted!==true||event.type!=='click'||event.currentTarget!==button||
+        ![2,3].includes(event.eventPhase)||typeof event.composedPath!=='function')return;
+     try{
+     const path=event.composedPath();
+     if(!Array.isArray(path)||!path.includes(button)||!path.includes(holder)||!path.includes(section)||!current())return;
+     if(directOriginalOperation||basis.parent.history.state?.dialog||basis.parent.history.state?.dialogData){status.textContent='Geöffnetes Home-Assistant-Original zuerst schließen.';return;}
+     // This deliberate exit is not the fixed stock editor transfer. Keep
+     // the exact current local scene draft until explicitly reset.
+     if(next==='native-scenes'&&currentView.sceneCapture?.hasUnsavedChanges()===true){
+      if(current()){status.textContent='Ungespeicherter Szenenentwurf. Entwurf zurücksetzen oder in Home Assistant übernehmen.';button.focus();}
+      return;
+     }
+     const fresh=facade.readDirectStockPublication();
+     if(fresh?.current!==value.current||fresh.completeRoster!==true||fresh.current()!==true||
+        fresh.zones.filter(row=>row.id===anchor&&row.tag===zone.tag).length!==1||!current()){stop();return;}
+     const pick=returning?{anchor,room:null}:{anchor,section:destinationSection};
+     if(!navigate(destination,{focus:true,hash:false,nativeZone:pick}))return;
+     history.pushState(zoneHistory(destination,pick),'','#ps-'+destination);
+     }catch{stop();}
+    });
+    const explanation=sibling?(destination==='native-rules'?
+     'Öffnet nur die Automationen dieser Zone. Nachlauf-Vergleich nur bei geeigneter Regel nach ausdrücklicher Konfigurationsprüfung. Keine Regel wird ausgeführt oder geändert.':
+     'Öffnet nur die Szenen dieser Zone. Ausschalt-Abdeckung nur bei geeigneter Szene nach ausdrücklicher Konfigurationsprüfung. Keine Szene wird gestartet oder geändert.'):
+     rulesLink?(outward?'Öffnet nur die Automation-Liste dieser Zone. Keine Regel wird ausgeführt oder geändert.':
+     'Zeigt die aktuell gemeldeten Geräte dieser Zone. Keine Regel wird ausgeführt oder geändert.'):
+     (outward?'Öffnet nur die Szenen. Dort kannst du bestätigte einzelne Lichtzustände als Entwurf erfassen.':'Zeigt die aktuell gemeldeten Gerätezustände. Keine bestätigte Szenenwirkung.');
+    box.append(button,E('p',explanation),status);
+    holder.append(box);
+    for(let n=button,i=0;n&&n!==document&&i<128;i++){const owner=n.parentNode??n.host;edges.push([n,owner]);n=owner;}
+    if(!edges.length||edges.at(-1)[1]!==document){stop();return;}
+    observer=new Watch(records=>{if(moved(records))stop();});
+    try{for(const owner of new Set(edges.map(([,owner])=>owner)))observer.observe(owner,{childList:true});}
+    catch{stop();return;}
+    // Existing view disposal owns this local DOM observer; no HA watcher.
+    const dispose=currentView.dispose;
+    currentView.dispose=()=>{stop();dispose?.();};
+    if(!current())return;
+   }catch{}
+  };
+  // Reuse the current publication. A changed display name never changes the
+  // roster, selection or the callbacks bound to these exact buttons.
+  const choices=new Map(),names=new Map(rows.map(row=>[row.anchor,row.name]));
+  let showName=null;
+  currentView.syncNames=now=>{
+   if(now.current!==value.current||stockView!==currentView||!now.zones.some(z=>names.get(z.id)!==z.name)||!stillActive())return;
+   const labels=M.zoneNavigationLabels(now.zones);
+   for(const {id,name} of now.zones){
+    names.set(id,name);
+    if(zoneNavFacade===facade&&zoneNavRows.has(id))zoneNavRows.set(id,name);
+    const choice=choices.get(id);
+    if(choice&&section.contains(choice)&&choice.textContent!==labels.get(id))choice.textContent=labels.get(id);
+   }
+   if(zoneNavFacade===facade&&zoneNavList)for(const b of zoneNavList.querySelectorAll('button')){
+    const name=labels.get(b.dataset.zoneAnchor);
+    if(name&&b.textContent!==name)b.textContent=name;
+   }
+   showName?.(labels.get(anchor),names.get(anchor));
+  };
+  // Only the exact mounted selected route gets the closed local eligibility
+  // and explicit trusted metadata operations. The receipt may move from its
+  // admitted Detail to the same selected Brain graph, never a new scope.
+  const metadataCallbacks=(host,kind,traces=false,overview=false)=>{
+   const can=facade.canReadDirectStockSelectedFacts,facts=overview?facade.readDirectStockOverviewFacts:facade.readDirectStockSelectedFacts,
+    trace=overview?facade.readDirectStockOverviewTrace:facade.readDirectStockSelectedTrace;
+   if(value.completeRoster!==true||typeof can!=='function'||typeof facts!=='function')return {};
+   const own=(object,key)=>{
+    const d=Object.getOwnPropertyDescriptor(object,key);return d?.enumerable===true&&Object.hasOwn(d,'value')?d.value:undefined;
+   };
+   // Only the exact visible named-rule chooser can use the overview
+   // branch. No arbitrary same-host button or null-zone route invitation.
+   const overviewChoice=request=>{
+    try{
+     if(!overview)return null;
+     const panes=Array.from(host.children),pane=panes.length===1?panes[0]:null;
+     const boxes=Array.from(pane?.children??[]).filter(node=>node.getAttribute('data-stock-overview-rule')==='');
+     const box=boxes.length===1?boxes[0]:null;
+     if(!box||box.tagName.toLowerCase()!=='details'||!box.open||box.hidden||!box.isConnected||box.ownerDocument!==document)return null;
+     const choices=Array.from(box.children).filter(node=>node.getAttribute('data-stock-overview-rule-choice')==='');
+     const choice=choices.length===1?choices[0]:null,entity=own(request,'entity'),anchor=own(request,'anchor');
+     const matched=Array.from(choice?.children??[]).filter(option=>option.value===entity);
+     if(!choice||choice.tagName.toLowerCase()!=='select'||choice.value!==entity||matched.length!==1||
+        matched[0].getAttribute('data-stock-overview-rule-anchor')!==anchor)return null;
+     return box;
+    }catch{return null;}
+   };
+   const overviewOpener=(request,opener,traceRead)=>{
+    const box=overviewChoice(request);if(!box)return false;
+    if(!traceRead){
+     const rows=Array.from(box.children).filter(node=>node.getAttribute('data-stock-overview-rule-control')==='facts');
+     return rows.length===1&&rows[0]===opener;
+    }
+    const group=opener?.parentNode,panel=group?.parentNode,result=panel?.parentNode;
+    return result?.parentNode===box&&result.getAttribute('data-stock-overview-rule-result')===''&&
+     group.getAttribute('data-stock-overview-rule-traces')===''&&
+     opener.getAttribute('data-stock-overview-rule-run')===own(request,'runId')&&
+     Array.from(group.children).filter(node=>node.getAttribute('data-stock-overview-rule-run')===own(request,'runId')).length===1;
+   };
+   const routeCurrent=request=>{
+    try{
+     if(!Object.isFrozen(request)||own(request,'kind')!==kind)return false;
+     const anchor=own(request,'anchor');
+     return typeof anchor==='string'&&exactZone(anchor)===anchor&&
+      (overview?kind==='automation'&&currentView.route==='native-brain'&&currentView.anchor===null&&section.parentNode===nativeHost&&host.parentNode===section&&!!overviewChoice(request):
+       currentView.anchor===anchor)&&stockView===currentView&&active()&&
+      section.isConnected&&section.ownerDocument===document&&nativeHost.contains(section)&&nativeFacade===facade&&
+      host.isConnected===true&&host.ownerDocument===document&&section.contains(host);
+    }catch{return false;}
+   };
+   const inHost=opener=>{
+    try{
+     if(!opener||opener.ownerDocument!==document||opener.isConnected!==true)return false;
+     for(let node=opener,i=0;node&&i<128;node=node.parentNode??node.host,i++)if(node===host)return true;
+    }catch{}
+    return false;
+   };
+   const canReadSelectedFacts=(request,consumerCurrent)=>{
+    try{
+     if(typeof consumerCurrent!=='function')return false;
+     const current=()=>routeCurrent(request)&&consumerCurrent()===true;
+     return routeCurrent(request)&&Reflect.apply(can,facade,[request,current])===true&&routeCurrent(request);
+    }catch{return false;}
+   };
+   const bindRead=read=>(request,custody)=>{
+    try{
+     if(!routeCurrent(request)||!Object.isFrozen(custody))return Promise.resolve(null);
+     const opener=own(custody,'opener'),event=own(custody,'event'),pendingCurrent=own(custody,'isCurrent'),receipt=own(custody,'receiptCurrent');
+     if(typeof pendingCurrent!=='function'||typeof receipt!=='function'||!inHost(opener)||event?.isTrusted!==true||
+        event.currentTarget!==opener||!Number.isInteger(event.eventPhase)||event.eventPhase===0||
+        typeof event.composedPath!=='function'||!event.composedPath().includes(opener))return Promise.resolve(null);
+     const exactOverview=()=>!overview||event.type==='click'&&overviewOpener(request,opener,read===trace)&&opener.getAttribute('data-stock-overview-rule-anchor')===own(request,'anchor')&&
+      opener.getAttribute('data-stock-overview-rule-entity')===own(request,'entity')&&
+      opener.getAttribute('data-stock-overview-rule-control')===(read===trace?'trace':'facts');
+     const isCurrent=()=>routeCurrent(request)&&inHost(opener)&&exactOverview()&&pendingCurrent()===true&&
+      (!overview||routeCurrent(request)&&inHost(opener)&&exactOverview());
+     const receiptCurrent=()=>routeCurrent(request)&&(!overview||inHost(opener)&&exactOverview())&&receipt()===true&&
+      (!overview||routeCurrent(request)&&inHost(opener)&&exactOverview());
+     if(!isCurrent()||!receiptCurrent())return Promise.resolve(null);
+     return Reflect.apply(read,facade,[request,Object.freeze({opener,event,isCurrent,receiptCurrent})]);
+    }catch{return Promise.resolve(null);}
+   };
+   if(overview){
+    const callbacks={canReadOverviewFacts:canReadSelectedFacts,readOverviewFacts:bindRead(facts)};
+    if(traces&&typeof trace==='function')callbacks.readOverviewTrace=bindRead(trace);
+    return callbacks;
+   }
+   const callbacks={canReadSelectedFacts,readSelectedFacts:bindRead(facts)};
+   if(traces&&typeof trace==='function')callbacks.readSelectedTrace=bindRead(trace);
+   return callbacks;
+  };
+  if(directStockRuleRoute(next)||next==='native-styx'||next==='native-settings'||next==='native-editor'){
+   // Deliberate same-route choice from the already admitted current roster.
+   // No separate registry, read, or inferred selection from a stale view.
+   const chooser=E('div','','selection-tools'),host=E('div');section.append(chooser,host);
+   const addChoice=(label,choice)=>{
+    const control=B(label,event=>{
+     if(event?.isTrusted!==true||event.currentTarget!==control||control.disabled||control.hidden||!control.isConnected||
+        control.ownerDocument!==document||!chooser.contains(control)||!section.contains(chooser)||!stillActive()||choice===anchor)return;
+     const fresh=facade.readDirectStockPublication();
+     if(fresh?.current!==value.current||fresh.current()!==true||choice!==null&&!fresh.zones.some(zone=>zone.id===choice))return;
+     const destination=next==='native-styx'||next==='native-editor'?{anchor:choice}:{anchor:choice,section:next==='native-settings'?'habitus':next==='native-rules'?'rules':'scenes'};
+     if(!navigate(next,{focus:true,hash:false,nativeZone:destination}))return;
+     history.pushState(zoneHistory(next,destination),'','#ps-'+next);
+    });chooser.append(control);if(choice)choices.set(choice,control);
+   };
+   if(anchor)addChoice('Andere Habitus-Zone wählen',null);
+   else{
+    const labels=M.zoneNavigationLabels(value.zones);
+    rows.forEach(row=>addChoice(labels.get(row.anchor),row.anchor));
+   }
+   // These views have no list subscribing to the existing local delivery.
+   if(!anchor||next==='native-styx')currentView.nameWatch=facade.watchDirectStockPublication(()=>true,()=>{});
+   if(next==='native-editor'){
+     if(!anchor){
+      host.append(E('p','Wähle die Habitus-Zone, deren HA-Labels du verwalten möchtest.'));
+      if(value.completeRoster===true)mountDirectStockZoneSetup(host,section,facade,()=>stillActive()&&currentView.anchor===null);
+      return;
+     }
+    if(value.completeRoster!==true){host.append(E('p','Diese Zuordnung ist nicht vollständig bestätigt. Keine Labelverwaltung verfügbar.'));return;}
+    const local=E('div'),heading=E('h3'),description=E('p'),label=E('label','Entität suchen'),search=E('input'),status=E('p'),list=E('ul');
+    heading.tabIndex=-1;search.type='search';search.maxLength=128;search.placeholder='Name oder Entitäts-ID';search.autocomplete='off';
+    label.append(search);status.setAttribute('role','status');list.setAttribute('aria-label','Aktuell lesbare HA-Entitäten');
+    local.append(heading,description,label,status,list,E('p','Öffne die genaue Entität in Home Assistant. Dort im Original unter Einstellungen das angezeigte HA-Label zuweisen oder entfernen und speichern. Weitere Labels bleiben im Home-Assistant-Original verwaltbar. PilotSuite speichert hier kein eigenes Label-Profil und ändert nichts automatisch.'));
+    host.append(local);
+    let disposed=false,lost=false,delivery=null,flight=null,latest=null,roster=null,relevanceReceipt=null,relevanceToken=null;
+    const scope=()=>{
+     if(disposed||lost)return false;
+     try{
+      if(local.parentNode!==host||host.parentNode!==section||section.parentNode!==nativeHost||
+         [local,host,section,nativeHost].some(node=>node.ownerDocument!==document||node.isConnected!==true||node.getRootNode()!==document)){
+       lost=true;return false;
+      }
+      return stillActive()&&currentView.anchor===anchor;
+     }catch{lost=true;return false;}
+    };
+    const stop=()=>{
+     if(disposed)return;disposed=true;flight=null;latest=null;delivery?.stop();
+     const prior=relevanceReceipt;relevanceReceipt=null;relevanceToken=null;currentView.relevanceControls=null;currentView.relevanceChoicesCurrent=null;prior?.current();
+     if(local.parentNode===host)local.replaceChildren(E('p','Aktuelle Zuordnung nicht mehr bestätigt. Zonenbestand erneut prüfen.'));
+    };
+    currentView.dispose=stop;
+    try{
+     if(!scope()||typeof facade.readDirectStockZoneAssignments!=='function'||typeof facade.openDirectStockAssignmentOriginal!=='function')throw Error('Labelverwaltung');
+     roster=facade.readDirectStockZoneAssignments(anchor,scope);
+     if(!roster||!scope()||roster.anchor!==anchor||!Array.isArray(roster.rows)||typeof roster.tag!=='string')throw Error('Zuordnung');
+     const zone=value.zones.find(row=>row.id===anchor);
+     showName=text=>{
+      if(!text||!scope()||heading.parentNode!==local)return;
+      const title=text+' · HA-Labelzuordnung';
+      if(heading.textContent!==title)heading.textContent=title;
+     };
+     showName(M.zoneNavigationLabels?.(value.zones)?.get(anchor)||M.zoneNavigationName(zone?.name)||anchor);
+     description.textContent='Zonenlabel in Home Assistant: '+roster.tag;
+     const captions={selected:'Dieser Zone direkt zugeordnet',shared:'Dieser und weiteren Habitus-Zonen direkt zugeordnet',other:'Anderer Habitus-Zone direkt zugeordnet',unassigned:'Keiner aktuell bestätigten Habitus-Zone direkt zugeordnet'};
+
+    // The local relevance read is deliberately opened inside this exact
+    // selected list, not on initial mount or every HA State delivery.
+    let relevanceBox=null,relevanceButton=null,relevanceStatus=null,inspectControl=null,rendering=false;
+    const relevanceAvailable=typeof facade.inspectDirectStockRelevance==='function'&&typeof facade.chooseDirectStockRelevance==='function';
+    const visibleMotion=zone?.members?.filter(row=>row.motionEligible===true)??[];
+    const relevancePresent=()=>scope()&&relevanceBox?.parentNode===local&&relevanceButton?.parentNode===relevanceBox&&
+     relevanceStatus?.parentNode===relevanceBox&&relevanceButton.ownerDocument===document&&relevanceButton.isConnected===true;
+    let controls=new Set(),choiceBindings=new Map();
+    const choicePhysicalCurrent=()=>{
+     try{return relevancePresent()&&[...choiceBindings.values()].every(witness=>witness()===true);}catch{return false;}
+    };
+    currentView.relevanceChoicesCurrent=choicePhysicalCurrent;
+    const retireChoiceBindings=()=>{
+     for(const button of choiceBindings.keys()){button.disabled=true;currentView.relevanceControls?.delete(button);}
+     choiceBindings.clear();
+    };
+    const busy=value=>{search.disabled=value;if(relevanceButton)relevanceButton.disabled=value;for(const button of controls)button.disabled=value;};
+    const clearRelevance=(token,message)=>{
+     if(relevanceToken!==token)return;
+     relevanceReceipt=null;relevanceToken=null;retireChoiceBindings();
+     if(relevancePresent()){
+      relevanceStatus.textContent=message;
+      if(!flight&&!rendering)render();
+     }
+    };
+    const acceptedRelevance=result=>result?.status==='current'&&result.receipt&&Array.isArray(result.receipt.rows)&&typeof result.receipt.current==='function'&&result.receipt.current()===true;
+    const relevanceMessage=result=>result?.status==='uncertain'?'Speichern nicht bestätigt. Auswahl vor einem weiteren Versuch erneut prüfen.':
+     result?.status==='refresh'?'Für diese Zuordnung liegt keine aktuelle eindeutig bestätigte lokale Auswahl vor.':
+     'Auswertungsrelevanz derzeit nicht verfügbar.';
+    if(relevanceAvailable&&visibleMotion.length){
+     relevanceBox=E('div');relevanceStatus=E('p');relevanceStatus.setAttribute('role','status');
+     relevanceButton=B('Relevanz anzeigen',event=>void inspectRelevance(event));
+     inspectControl=Object.freeze({operation:'inspect',anchor});currentView.relevanceControls=new WeakMap([[relevanceButton,inspectControl]]);
+     relevanceBox.append(E('h4','Auswertungsrelevanz'),E('p','Lokale Auswahl für direkt zugeordnete Bewegungssensoren. HA-Labels bleiben unverändert.'),relevanceButton,relevanceStatus);
+     local.insertBefore(relevanceBox,label);
+     if(visibleMotion.length>48){relevanceButton.hidden=true;relevanceStatus.textContent='Zu viele eindeutig zugeordnete Bewegungssensoren für eine vollständige Auswahl.';}
+    }
+    const inspectRelevance=async event=>{
+     if(flight||event?.isTrusted!==true||event.currentTarget!==relevanceButton||relevanceButton.disabled||relevanceButton.hidden||
+        !relevancePresent()||!relevanceButton.getClientRects().length)return;
+     const token={},hadFocus=document.activeElement===relevanceButton;flight=latest=token;relevanceToken=token;relevanceReceipt=null;
+     const current=()=>flight===token&&relevanceToken===token&&relevancePresent();
+     const retained=()=>relevanceToken===token&&relevancePresent();
+     let result;
+     try{
+      const pending=facade.inspectDirectStockRelevance(Object.freeze({anchor}),Object.freeze({opener:relevanceButton,event,isCurrent:current,receiptCurrent:retained,
+       onRetired:()=>clearRelevance(token,'Aktuelle Auswertungszuordnung nicht mehr bestätigt.')}));
+      busy(true);
+      result=await pending;
+      if(latest!==token||!relevancePresent())return;
+      if(retained()&&acceptedRelevance(result)){
+       relevanceReceipt=result.receipt;relevanceStatus.textContent='Lokale Auswahl zum Zeitpunkt der Prüfung.';relevanceButton.textContent='Relevanz erneut prüfen';
+      }else{
+       relevanceReceipt=null;relevanceToken=null;relevanceStatus.textContent=relevanceMessage(result);
+      }
+     }catch{if(latest===token&&relevancePresent()){relevanceReceipt=null;relevanceToken=null;relevanceStatus.textContent=relevanceMessage(null);}}
+     finally{if(flight===token){flight=null;if(relevancePresent()){busy(false);render();
+      if(hadFocus&&relevancePresent()&&(document.activeElement===relevanceButton||document.activeElement===document.body))relevanceButton.focus?.({preventScroll:true});
+     }}}
+    };
+    const appendRelevance=(item,row,receipt)=>{
+     if(!receipt||row.membership!=='selected')return;
+     const offer=receipt.rows.find(value=>value.entity===row.id);if(!offer)return;
+     const physical=()=>scope()&&relevancePresent()&&item.parentNode===list&&list.parentNode===local;
+     const current=()=>physical()&&relevanceReceipt===receipt;
+     const caption=offer.status==='confirmation_required'?'Alte Auswahl · aktuelle Zuordnung noch nicht bestätigt':
+      offer.status==='unconfirmed'?'Alte Auswahl · aktuelle Identität nicht bestätigt':
+      offer.decision==='relevant'?'Für Auswertung markiert':offer.decision==='ignored'?'Nicht für Auswertung markiert':'Noch nicht bewertet';
+     item.append(E('p',caption));
+     const add=(text,decision,confirm=false)=>{
+      const action=B(text,event=>void choose(event));
+      action.setAttribute('aria-label',text+': '+row.name+' ('+row.id+')');item.append(action);controls.add(action);
+      const registration=Object.freeze({operation:'choose',anchor,offer,decision,confirm});
+      currentView.relevanceControls?.set(action,registration);
+      const actionPhysical=()=>physical()&&action.parentNode===item&&
+       [action,item,list,local,host,section,nativeHost].every(node=>node.ownerDocument===document&&node.isConnected===true&&
+        node.getRootNode()===document&&!node.hidden&&!node.inert&&node.getAttribute?.('aria-hidden')!=='true')&&action.getClientRects().length>0;
+      const registered=()=>currentView.relevanceControls?.get(action)===registration;
+      choiceBindings.set(action,()=>actionPhysical()&&registered());
+      const present=()=>current()&&actionPhysical()&&registered();
+      const choose=async event=>{
+       if(flight||event?.isTrusted!==true||event.currentTarget!==action||action.disabled||action.hidden||
+          !present()||!action.getClientRects().length||receipt.current()!==true||!present())return;
+       const token={},ownerToken=relevanceToken,hadFocus=document.activeElement===action;flight=latest=token;
+       const pending=()=>flight===token&&present();
+       const retained=()=>relevanceToken===ownerToken&&relevancePresent();
+       let result;
+       try{
+        const reply=facade.chooseDirectStockRelevance(Object.freeze({anchor,offer,decision,confirm}),Object.freeze({opener:action,event,isCurrent:pending,
+         receiptCurrent:retained,onRetired:()=>clearRelevance(ownerToken,'Aktuelle Auswertungszuordnung nicht mehr bestätigt.')}));
+        busy(true);result=await reply;
+        // A successful owner response rotates the exact receipt. The old
+        // offered row cannot be used again; all other choices are unchanged.
+        if(latest!==token||!actionPhysical()||action.hidden||!action.getClientRects().length)return;
+        if(retained()&&acceptedRelevance(result)){
+         relevanceReceipt=result.receipt;relevanceStatus.textContent=confirm?'Auswahl für die aktuelle Zuordnung bestätigt.':
+          decision==='relevant'?'Für Auswertung gespeichert.':'Nicht für Auswertung gespeichert.';
+        }else{
+         relevanceReceipt=null;relevanceToken=null;relevanceStatus.textContent=relevanceMessage(result?.status==='current'?{status:'uncertain'}:result);
+        }
+       }catch{if(latest===token&&relevancePresent()){relevanceReceipt=null;relevanceToken=null;relevanceStatus.textContent=relevanceMessage({status:'uncertain'});}}
+       finally{if(flight===token){flight=null;if(relevancePresent()){
+        const restore=hadFocus&&(document.activeElement===action||document.activeElement===document.body);busy(false);render();
+        if(restore&&relevancePresent()){
+         const next=[...controls].find(button=>currentView.relevanceControls?.get(button)?.offer?.entity===row.id)??relevanceButton;
+         if(next?.isConnected&&!next.hidden&&!next.disabled)next.focus?.({preventScroll:true});
+        }
+       }}}
+      };
+     };
+     if(offer.status==='confirmation_required')add('Aktuelle Zuordnung bestätigen','relevant',true);
+     else if(offer.decision!=='relevant')add('Für Auswertung verwenden','relevant');
+     if(offer.decision!=='ignored')add('Nicht auswerten','ignored');
+    };
+     const render=()=>{
+      if(!scope()||flight||rendering)return false;
+      rendering=true;
+      try{
+      const receipt=relevanceReceipt?.current()===true?relevanceReceipt:null;
+      if(relevanceReceipt&&!receipt)clearRelevance(relevanceToken,'Aktuelle Auswertungszuordnung nicht mehr bestätigt.');
+      // Intentional filtering/re-render replaces the old registrations only
+      // after checking the exact retained receipt above; no old offer is
+      // re-created once an observed physical choice edge retires it.
+      retireChoiceBindings();controls=new Set();
+      if(relevanceButton)currentView.relevanceControls=new WeakMap([[relevanceButton,inspectControl]]);
+      const key=input=>String(input??'').normalize('NFC').toLocaleLowerCase('de');
+      const terms=key(search.value).trim().split(/\s+/u).filter(Boolean);
+      const matches=roster.rows.filter(row=>terms.every(term=>key(row.name+' '+row.id).includes(term)));
+      latest=null;list.replaceChildren();status.textContent=matches.length+' aktuell lesbare, eindeutig registrierte Entitäten'+(matches.length>100?' (die ersten 100 werden angezeigt).':'.');
+      for(const row of matches.slice(0,100)){
+       const item=E('li'),button=B('HA-Original · Labels verwalten',event=>void open(event)),note=E('p');
+       button.setAttribute('aria-label','HA-Original · Labels verwalten: '+row.name+' ('+row.id+')');note.setAttribute('role','status');
+       item.append(E('strong',row.name),E('code',row.id),E('p',captions[row.membership]??'Zuordnung nicht bestätigt'),button,note);list.append(item);
+       controls.add(button);appendRelevance(item,row,receipt);
+       const present=()=>scope()&&list.parentNode===local&&item.parentNode===list&&button.parentNode===item&&button.ownerDocument===document&&button.isConnected===true;
+       const open=async event=>{
+        if(flight||event?.isTrusted!==true||event.currentTarget!==button||button.disabled||button.hidden||!present()||!button.getClientRects().length)return;
+        const ticket={};flight=latest=ticket;busy(true);
+        const current=()=>flight===ticket&&present();
+        const settle=()=>{if(flight!==ticket)return;flight=null;if(present())busy(false);};
+        try{
+         const result=await facade.openDirectStockAssignmentOriginal({anchor,entity:row.id,offer:row,opener:button,event,isCurrent:current,onSettled:settle});
+         if(latest===ticket&&present())note.textContent=result==='opened'?'HA-Original geöffnet. Labels dort bearbeiten und speichern.':result==='uncertain'?'Original nicht vollständig bestätigt. In Home Assistant prüfen.':'Original derzeit nicht verfügbar.';
+         if(result!=='opened')settle();
+        }catch{if(latest===ticket&&present())note.textContent='Original derzeit nicht verfügbar.';settle();}
+       };
+      }
+      return true;
+      }finally{rendering=false;}
+     };
+     search.addEventListener('input',render);if(!render())throw Error('Ansicht');
+     const handle=facade.watchDirectStockPublication(()=>scope(),stop);
+     if(!handle||!scope()){handle?.stop();stop();return;}
+     delivery=handle;
+    }catch{stop();}
+    return;
+   }
+   if(next==='native-settings'){
+    if(!anchor){host.append(E('p','Wähle eine Habitus-Zone für ihre Einstellungen.'));return;}
+    if(value.completeRoster!==true){host.append(E('p','Diese Zuordnung ist nicht vollständig bestätigt. Keine Helfer-Einstellungen verfügbar.'));return;}
+    const local=E('div');host.append(local);
+    let disposed=false,retired=false,mountLost=false,delivery=null,entries=null,observation=null;
+    const scope=()=>{
+     if(disposed||retired||mountLost)return false;
+     try{
+      if(local.parentNode!==host||host.parentNode!==section||section.parentNode!==nativeHost||
+         [local,host,section,nativeHost].some(node=>node.ownerDocument!==document||node.isConnected!==true||node.getRootNode()!==document)){
+       mountLost=true;return false;
+      }
+      return stillActive()&&currentView.anchor===anchor;
+     }catch{mountLost=true;return false;}
+    };
+    const stop=()=>{
+     if(retired)return;retired=true;
+     observation?.stop();observation=null;
+     for(const entry of entries?.values()??[])entry.actions?.stop();
+     const old=delivery;delivery=null;old?.stop();
+     if(!disposed&&local.parentNode===host&&host.parentNode===section&&section.parentNode===nativeHost&&local.getRootNode()===document&&stockView===currentView)
+      local.replaceChildren(E('p','Aktuelle Zonen-Zuordnung nicht mehr bestätigt. Einstellungen erneut öffnen.'));
+    };
+    currentView.dispose=()=>{disposed=true;stop();};
+    try{
+     const module=await loadDirectStockInventory();if(!scope())return;
+     if(typeof module.stockSnapshotText!=='function'||typeof module.bindDirectStockMemberActions!=='function'||
+        typeof facade.readDirectStockHabitusSettings!=='function'||typeof facade.watchDirectStockPublication!=='function')throw Error('Einstellungen');
+     const heading=E('h3'),presence=E('p'),dynamic=E('p'),mood=E('p'),list=E('ul'),empty=E('p','Keine direkt zugeordneten, lesbaren HA-Helfer in dieser Zone.');
+     heading.tabIndex=-1;presence.setAttribute('role','status');
+     local.append(heading,presence,E('h4','Licht-Einstellungen'),dynamic,mood,E('h4','Vorhandene HA-Helfer'),empty,list,
+      E('p','Diese Werte werden von Home Assistant gemeldet. Du öffnest die vorhandenen Helfer im Original; hier wird nichts angelegt oder geändert.'));
+     currentView.zoneObservationHost=local;
+     observation=facade.mountDirectStockZoneObservation?.(Object.freeze({anchor,host:local}))??null;
+     local.append(E('p',observation?'Automatische Lernaktivierung, Regeländerungen und abgeleitete Nachlaufparameter sind in dieser Ansicht nicht verfügbar.':
+      'Historische Lernbeobachtung, automatische Regeländerungen und abgeleitete Nachlaufparameter sind in dieser Ansicht noch nicht verfügbar.'));
+     const draw=()=>{
+      if(!scope()){stop();return false;}
+      const data=facade.readDirectStockHabitusSettings(anchor,scope);
+      if(!data||data.publication.current!==value.current||!scope()){stop();return false;}
+      const {zone,helpers,roles}=data,ids=helpers.map(row=>row.id);
+      if(entries&&(entries.size!==ids.length||ids.some(id=>!entries.has(id)))){stop();return false;}
+      if(!entries){
+       entries=new Map();
+       for(const member of helpers){
+        const li=E('li'),card=E('details'),name=E('summary'),status=E('p'),identity=E('code',member.id);
+        card.append(name,status,identity);li.append(card);list.append(li);
+        entries.set(member.id,{li,card,name,status,actions:null});
+       }
+      }
+      heading.textContent=M.zoneNavigationLabels(data.publication.zones).get(anchor)||anchor;
+      presence.textContent='Aktuell gemeldetes Präsenzsignal: '+({on:'Ein',off:'Aus',unknown:'Unbekannt'})[zone.presence];
+      const roleText=(label,row)=>label+': '+(row?row.name+' · '+(row.state==='on'?'Ein':'Aus'):'Nicht eindeutig oder nicht verfügbar');
+      dynamic.textContent=roleText('Dynamische Lichtregelung',roles.dynamic);
+      mood.textContent=roleText('Stimmungslicht',roles.mood);
+      empty.hidden=helpers.length!==0;
+      for(const member of helpers){
+       const entry=entries.get(member.id);
+       if(entry.li.parentNode!==list||entry.card.parentNode!==entry.li||list.parentNode!==local){stop();return false;}
+       entry.name.textContent=member.name;entry.status.textContent='Aktuell gemeldet: '+module.stockSnapshotText(member);
+       if(!entry.bound){
+        entry.bound=true;
+        entry.actions=module.bindDirectStockMemberActions(local,entry.card,{facade,publication:data.publication,anchor,member,
+         active:()=>scope()&&entry.li.parentNode===list&&entry.card.parentNode===entry.li&&list.parentNode===local});
+       }else entry.actions?.sync();
+       if(retired||disposed)return false;
+      }
+      observation?.sync();
+      return true;
+     };
+     if(!draw())return;
+     const mounted=facade.watchDirectStockPublication(draw,stop);
+     if(!mounted||!scope()){mounted?.stop();stop();return;}
+     delivery=mounted;
+    }catch{stop();}
+    return;
+   }
+   if(next==='native-styx'){
+    if(!anchor){host.append(E('p','Wähle eine Habitus-Zone für die lokale Auskunft.'));return;}
+    if(value.completeRoster!==true){host.append(E('p','Für diese Zuordnung ist keine eindeutige lokale Auskunft verfügbar.'));return;}
+    const safe=label=>typeof label==='string'&&label.trim()&&label.length<=128&&!/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/u.test(label);
+    const label=M.zoneNavigationName(names.get(anchor)),safeName=safe(label)?label:'Ausgewählte Zone';
+    const heading=E('h3');host.append(heading);let presetLabel=safeName;
+    showName=(text,raw)=>{
+     const next=safe(M.zoneNavigationName(raw))?text:'Ausgewählte Zone';
+     if(heading.parentNode!==host||!section.contains(host))return;
+     presetLabel=next;if(heading.textContent!==next)heading.textContent=next;
+    };
+    showName(M.zoneNavigationLabels(value.zones).get(anchor),names.get(anchor));
+    const local=E('div');host.append(local);
+    // The local interactive mount is bound to the exact route ancestry, not
+    // merely to a descendant with the same document. An observed physical
+    // replacement cannot make this old closure current again.
+    let mountLost=false;
+    const mountCurrent=()=>{
+     if(mountLost)return false;
+     try{
+      if(local.parentNode===host&&host.parentNode===section&&section.parentNode===nativeHost&&
+         [local,host,section,nativeHost].every(node=>node.ownerDocument===document&&node.isConnected===true&&node.getRootNode()===document))return true;
+     }catch{}
+     mountLost=true;return false;
+    };
+    const visibleAncestors=node=>{
+     try{
+      for(let at=node;at&&at!==document;at=at.parentNode??at.host){
+       if(at.ownerDocument!==document||at.hidden||at.inert||at.getAttribute?.('aria-hidden')==='true')return false;
+       if(typeof at.tagName==='string'){
+        const style=document.defaultView.getComputedStyle(at);
+        if(style.display==='none'||style.visibility!=='visible')return false;
+       }
+      }
+      return true;
+     }catch{return false;}
+    };
+    // Keep mount identity distinct from flight visibility. The shared mount
+    // retires on a false current callback; the read gate below rejects an
+    // invisible flight without permanently retiring an unchanged mount.
+    const localCurrent=()=>mountCurrent()&&stillActive()&&currentView.anchor===anchor&&
+      value.current()===true&&mountCurrent();
+    try{
+     const [conversation,inventory]=await Promise.all([loadDirectStockStyx(),loadDirectStockInventory()]);
+     if(!localCurrent())return;
+     const mount=conversation.createStyxConversationWorkspace?.mountLocal,measure=inventory.readDirectStockStyxMeasurement;
+     if(typeof mount!=='function'||typeof measure!=='function')throw Error('Lokale Auskunft nicht verfügbar');
+     // Only the same exact synchronous typed preset/form submission reaches
+     // the existing local stock projection. No free prompt, model or RPC.
+     const usedEvents=new WeakSet(),labels={temperature:'Temperatur',humidity:'Luftfeuchtigkeit',illuminance:'Lux',presence:'Präsenzsignal'};
+     const own=(object,key)=>{const d=Object.getOwnPropertyDescriptor(object,key);return d?.enumerable===true&&Object.hasOwn(d,'value')?d.value:undefined;};
+     const exact=(object,keys)=>!!object&&typeof object==='object'&&Object.isFrozen(object)&&
+      Reflect.ownKeys(object).length===keys.length&&keys.every(key=>Object.getOwnPropertyDescriptor(object,key)?.enumerable===true&&Object.hasOwn(Object.getOwnPropertyDescriptor(object,key),'value'));
+     const visible=node=>{
+      try{
+       return node?.ownerDocument===document&&node.isConnected===true&&local.contains(node)&&
+        typeof node.getClientRects==='function'&&[...node.getClientRects()].some(rect=>rect.width>0&&rect.height>0)&&visibleAncestors(node);
+      }catch{return false;}
+     };
+     const read=(request,custody)=>{
+      try{
+       if(!exact(request,['anchor','kind'])||own(request,'anchor')!==anchor||typeof own(request,'kind')!=='string'||!Object.hasOwn(labels,own(request,'kind'))||
+          !exact(custody,['preset','submitter','event','isCurrent']))return null;
+       const kind=own(request,'kind'),preset=own(custody,'preset'),submitter=own(custody,'submitter'),event=own(custody,'event'),
+        pending=own(custody,'isCurrent'),form=event?.currentTarget,group=preset?.parentNode;
+       let lost=false;
+       const scope=()=>{
+        if(lost)return false;
+        try{
+         if(localCurrent()&&typeof pending==='function'&&pending()===true&&event?.isTrusted===true&&event.type==='submit'&&event.defaultPrevented===true&&
+            event.target===form&&event.currentTarget===form&&[2,3].includes(event.eventPhase)&&event.submitter===submitter&&
+            typeof event.composedPath==='function'&&event.composedPath().includes(form)&&
+            form?.tagName?.toLowerCase()==='form'&&submitter?.tagName?.toLowerCase()==='button'&&submitter.type==='submit'&&
+            submitter.parentNode===form&&!submitter.disabled&&preset?.tagName?.toLowerCase()==='button'&&preset.type==='button'&&
+            preset.parentNode===group&&group?.parentNode===form&&preset.textContent===labels[kind]&&!preset.disabled&&
+            visible(form)&&visible(submitter)&&visible(preset)&&localCurrent())return true;
+        }catch{}
+        lost=true;return false;
+       };
+       if(!scope()||usedEvents.has(event))return null;usedEvents.add(event);
+       const result=measure(value,anchor,kind,scope,()=>scope()?facade.readDirectStockPublication():null);
+       return scope()?result:null;
+      }catch{return null;}
+     };
+     const mounted=Reflect.apply(mount,conversation.createStyxConversationWorkspace,[local,{document,isCurrent:localCurrent,
+      presetLabel:()=>presetLabel,
+      typed:Object.freeze({anchor,name:safeName,read})}]);
+     if(!mounted||typeof mounted.dispose!=='function')throw Error('Lokale Auskunft nicht verfügbar');
+     if(!localCurrent()){mounted.dispose();return;}
+     currentView.dispose=()=>mounted.dispose();
+    }catch{if(stillActive())local.replaceChildren(E('p','Die lokale Auskunft konnte nicht geladen werden.'));}
+    return;
+   }
+   try{
+    const module=await loadDirectStockSceneRules();if(!stillActive()||!section.contains(host))return;
+    const kind=next==='native-rules'?'automation':'scene';
+    currentView.dispose=module.mountDirectStockSceneRules(host,{facade,active:stillActive,selectedAnchor:anchor,kind,...metadataCallbacks(host,kind)});
+    linkZoneContext(chooser,'native-zones');
+    linkZoneContext(chooser,next==='native-rules'?'native-scenes':'native-rules');
+
+    // One deliberate local scene snapshot beside the existing selected
+    // Scene list and official new-editor action. Load the shared read-only
+    // draft UI only after the explicit capture; no background asset or HA
+    // request and no additional scene list or writer.
+    if(kind==='scene'&&anchor&&value.completeRoster===true&&typeof facade.captureDirectStockSceneSnapshot==='function'){
+     try{
+      const basis=directStockHost(),parentURL=basis?.parent.location.href,Watch=document.defaultView?.MutationObserver;
+      if(basis&&typeof parentURL==='string'&&typeof Watch==='function'){
+       const box=E('section'),status=E('p'),slot=E('div'),note=E('p','Nur eindeutig einzeln bestätigte Hue- und unterstützte Z-Wave-Leuchten: Zustände beim Lesen, keine Schaltung und keine Speicherung. Weitere Leuchten bleiben im Home-Assistant-Original.');
+       status.setAttribute('role','status');
+       let flight=null,disposed=false,lost=false,observer=null,edges=[],mount=null;
+       const outerVisible=node=>{
+        try{
+         const doc=basis.parentDoc,style=doc.defaultView.getComputedStyle(node);
+         return node.isConnected===true&&node.ownerDocument===doc&&!node.hidden&&!node.inert&&node.getAttribute?.('aria-hidden')!=='true'&&
+          style.display!=='none'&&style.visibility==='visible'&&[...node.getClientRects()].some(r=>Number.isFinite(r.width)&&Number.isFinite(r.height)&&r.width>0&&r.height>0);
+        }catch{return false;}
+       };
+       const physical=()=>{
+        try{
+         const now=directStockHost(),pick=nativeLocation(next);
+         return stockView===currentView&&active()&&section.isConnected&&section.ownerDocument===document&&nativeFacade===facade&&
+          appStockAttempt===attempt&&!!now&&Object.keys(basis).every(key=>now[key]===basis[key])&&
+          basis.parent.location.href===parentURL&&currentView.anchor===anchor&&currentView.sceneCapture===mount&&
+          pick?.anchor===anchor&&pick.section==='scenes'&&location.hash==='#ps-native-scenes'&&
+          button.parentNode===box&&slot.parentNode===box&&box.parentNode===chooser&&chooser.parentNode===section&&section.parentNode===nativeHost&&
+          button.ownerDocument===document&&button.isConnected===true&&slot.ownerDocument===document&&slot.isConnected===true&&
+          outerVisible(basis.source)&&outerVisible(basis.panel)&&edges.length>0&&edges.every(([child,owner])=>{
+           if(child.ownerDocument!==document||(child.parentNode??child.host)!==owner||child.hidden||child.getAttribute?.('aria-hidden')==='true')return false;
+           if(child.nodeType!==1)return true;
+           const style=document.defaultView.getComputedStyle(child);return style.display!=='none'&&style.visibility!=='hidden'&&style.visibility!=='collapse';
+          })&&[...button.getClientRects()].some(rect=>rect.width>0&&rect.height>0);
+        }catch{return false;}
+       };
+       const moved=records=>Array.from(records).some(record=>record.type==='childList'&&
+        edges.some(([child,owner])=>record.target===owner&&Array.from(record.removedNodes??[]).includes(child)));
+       const clearFlight=(f,message='')=>{
+        if(!f||flight!==f)return;
+        flight=null;const mounted=f.renderer;f.renderer=null;
+        try{f.receipt?.dispose();}catch{}try{mounted?.destroy();}catch{}
+        if(slot.parentNode===box&&slot.ownerDocument===document)slot.replaceChildren();
+        if(status.parentNode===box&&status.ownerDocument===document)status.textContent=message;
+        button.disabled=disposed||lost||!physical();
+       };
+       const stop=()=>{
+        if(lost)return;lost=true;button.disabled=true;
+        try{observer?.disconnect();}catch{}observer=null;
+        clearFlight(flight,'Aktuelle Zuordnung nicht mehr bestätigt.');
+        if(status.parentNode===box&&box.parentNode===chooser)status.textContent='Aktuelle Zuordnung nicht mehr bestätigt.';
+       };
+       const receiptCurrent=()=>{
+        if(disposed||lost)return false;
+        try{if(observer&&!moved(observer.takeRecords())&&physical())return true;}catch{}
+        stop();return false;
+       };
+       const onRetired=receipt=>{
+        if(flight&&(flight.receipt===receipt||flight.receipt===null))clearFlight(flight,'Momentaufnahme nicht mehr bestätigt. Erneut erfassen.');
+       };
+       const hasUnsavedChanges=()=>{
+        const f=flight,renderer=f?.renderer;
+        if(!renderer||!receiptCurrent())return false;
+        try{return renderer.hasUnsavedChanges()===true&&flight===f&&f.renderer===renderer&&receiptCurrent();}
+        catch{clearFlight(f,'Momentaufnahme nicht mehr bestätigt. Erneut erfassen.');return false;}
+       };
+       const button=B('So gefällt’s mir · Lichtzustände erfassen',event=>{
+        if(disposed||lost||button.disabled||event?.isTrusted!==true||event.type!=='click'||event.currentTarget!==button||
+           ![2,3].includes(event.eventPhase)||typeof event.composedPath!=='function'||!event.composedPath().includes(button)||
+           !event.composedPath().includes(chooser)||!receiptCurrent())return;
+        if(directOriginalOperation||basis.parent.history.state?.dialog||basis.parent.history.state?.dialogData){
+         status.textContent='Geöffnetes Home-Assistant-Original zuerst schließen.';return;
+        }
+        clearFlight(flight);
+        const f={receipt:null,renderer:null};flight=f;button.disabled=true;
+        const isCurrent=()=>flight===f&&receiptCurrent()&&event.currentTarget===button;
+        const read=facade.captureDirectStockSceneSnapshot;
+        const receipt=Reflect.apply(read,facade,[Object.freeze({anchor}),Object.freeze({opener:button,event,isCurrent,receiptCurrent})]);
+        if(flight!==f)return;
+        if(!receipt){clearFlight(f,'Keine eindeutig einzeln bestätigten aktuellen Lichtzustände verfügbar.');return;}
+        f.receipt=receipt;
+        status.textContent='Geprüfte Momentaufnahme wird angezeigt …';
+        void loadDirectStockSceneCapture().then(module=>{
+         if(flight!==f||!receiptCurrent()||receipt.scopeCurrent()!==true)return;
+         if(typeof module.prepareDirectStockSceneDraft!=='function'||typeof module.drawZoneSceneCapture!=='function'){
+          clearFlight(f,'Szenenentwurf derzeit nicht verfügbar.');return;
+         }
+         const rendered=module.drawZoneSceneCapture(slot,receipt,{directCurrent:()=>flight===f&&receiptCurrent()});
+         if(flight!==f||!receiptCurrent()||receipt.scopeCurrent()!==true){try{rendered?.destroy();}catch{}return;}
+         if(!rendered||typeof rendered.sync!=='function'||typeof rendered.hasUnsavedChanges!=='function'||typeof rendered.destroy!=='function'){
+          try{rendered?.destroy?.();}catch{}clearFlight(f,'Szenenentwurf derzeit nicht verfügbar.');return;
+         }
+         f.renderer=rendered;button.disabled=false;
+         status.textContent=receipt.rows.length+' Lichtzustände beim Lesen erfasst. '+Math.max(0,receipt.declared-receipt.rows.length)+' zugeordnete Lichtentitäten nicht übernommen. Noch nichts gespeichert.';
+        },()=>{if(flight===f)clearFlight(f,'Szenenentwurf derzeit nicht verfügbar.');}).catch(()=>{
+         if(flight===f)clearFlight(f,'Szenenentwurf derzeit nicht verfügbar.');
+        });
+       });
+       button.disabled=true;box.append(button,note,status,slot);chooser.append(box);
+       mount=Object.freeze({opener:button,receiptCurrent,onRetired,hasUnsavedChanges});currentView.sceneCapture=mount;
+       for(const start of [button,slot]){
+        let node=start,i=0;
+        for(;node&&node!==document&&i<128;i++){const owner=node.parentNode??node.host;if(!owner)break;if(!edges.some(([child,parent])=>child===node&&parent===owner))edges.push([node,owner]);node=owner;}
+        if(node!==document)throw Error('capture physical scope');
+       }
+       const physicalObserver=new Watch(records=>{if(moved(records))stop();});
+       try{for(const owner of new Set(edges.map(([,owner])=>owner)))physicalObserver.observe(owner,{childList:true});}
+       catch{try{physicalObserver.disconnect();}catch{}stop();throw Error('capture physical observer');}
+       observer=physicalObserver;
+       const disposeList=currentView.dispose;currentView.dispose=()=>{
+        disposed=true;stop();if(currentView.sceneCapture===mount)currentView.sceneCapture=null;
+        disposeList?.();
+       };
+       currentView.keepSceneHistoryDraft=()=>{
+        const f=flight;
+        // sync validates the original physical controls and the same capture receipt locally.
+        return !!f?.renderer&&receiptCurrent()&&f.renderer.sync()===true&&flight===f&&receiptCurrent();
+       };
+       if(receiptCurrent())button.disabled=false;else stop();
+      }
+     }catch{}
+    }
+
+    // The pinned stock ha-panel-app owns the navigation protocol. This is
+    // a fixed, deliberate parent editor handoff, not a save or action grant.
+    if(anchor&&value.completeRoster===true){
+     try{
+      const basis=directStockHost(),parent=basis?.parent,send=parent?.postMessage,parentURL=parent?.location.href;
+      const zone=value.zones.find(row=>row.id===anchor),address=basis&&new URL(basis.origin);
+      if(basis&&typeof send==='function'&&typeof parentURL==='string'&&zone&&typeof zone.tag==='string'&&zone.tag&&
+         /^(https?:)$/.test(address.protocol)&&address.origin===basis.origin&&
+         parent===window.parent&&parent===window.top){
+       const path=kind==='scene'?'/config/scene/edit/new':'/config/automation/edit/new',
+        box=E('div'),status=E('p');
+       status.setAttribute('role','status');
+       let retired=false,submitted=false,edges=[];
+       const sameOwner=now=>!!now&&Object.keys(basis).every(key=>now[key]===basis[key])&&parent.postMessage===send&&parent.location.href===parentURL;
+       const ownRoute=()=>{
+        const pick=nativeLocation(next);
+        return stillActive()&&appStockAttempt===attempt&&currentView.anchor===anchor&&
+         nativeFacade===facade&&facade.panelContract.appDirect===true&&facade.user.id===basis.actor&&facade.user.is_admin===true&&
+         pick?.anchor===anchor&&pick.section===(kind==='scene'?'scenes':'rules')&&location.hash==='#ps-'+next&&
+         button.parentNode===box&&box.parentNode===chooser&&chooser.parentNode===section&&section.parentNode===nativeHost&&
+         button.isConnected===true&&button.ownerDocument===document&&button.getRootNode()===document&&
+         edges.length>0&&edges.every(([child,owner])=>child.ownerDocument===document&&(child.parentNode??child.host)===owner&&
+          !child.hidden&&child.getAttribute?.('aria-hidden')!=='true'&&
+          (child.nodeType!==1||visible(child)))&&
+         [...button.getClientRects()].some(rect=>rect.width>0&&rect.height>0);
+       };
+       const visible=node=>{const style=document.defaultView.getComputedStyle(node);return style.display!=='none'&&style.visibility!=='hidden'&&style.visibility!=='collapse';};
+       const withdraw=()=>{
+        retired=true;button.disabled=true;
+        if(status.parentNode===box&&box.parentNode===chooser)status.textContent='Aktuelle Home-Assistant-Zuordnung nicht mehr bestätigt.';
+       };
+       const button=B(kind==='scene'?'Szene in Home Assistant erstellen':'Automation in Home Assistant erstellen',event=>{
+        if(retired||submitted||button.disabled||event?.isTrusted!==true||event.type!=='click'||event.currentTarget!==button||
+           ![2,3].includes(event.eventPhase)||typeof event.composedPath!=='function')return;
+        try{
+         if(!ownRoute()||!sameOwner(directStockHost())){withdraw();return;}
+         const clickPath=event.composedPath();
+         if(!clickPath.includes(button)||!clickPath.includes(chooser)||!clickPath.includes(section))return;
+         if(dirty()||directOriginalOperation||owningStockPhysicalFlight||borrowedSceneReadFlights.has(basis.socket)||parent.history.state?.dialog||parent.history.state?.dialogData){
+          status.textContent='Offene Änderungen oder laufende Vorgänge zuerst abschließen.';return;
+         }
+         const fresh=facade.readDirectStockPublication();
+         if(fresh?.current!==value.current||fresh.completeRoster!==true||
+            fresh.zones.filter(row=>row.id===anchor&&row.tag===zone.tag).length!==1||
+            !ownRoute()||!sameOwner(directStockHost())){withdraw();return;}
+         submitted=true;button.disabled=true;
+         status.textContent='Home-Assistant-Editor angefordert. Falls er sich nicht öffnet, diese Ansicht erneut öffnen.';
+         Reflect.apply(send,parent,[{type:'home-assistant/navigate',path},basis.origin]);
+        }catch{
+         if(submitted)status.textContent='Öffnen des Home-Assistant-Editors nicht bestätigt.';
+         else withdraw();
+        }
+       });
+       const note=E('p','Im Home-Assistant-Editor anlegen und dort das Zonenlabel „'+zone.tag+'“ zuweisen. PilotSuite speichert nichts automatisch. Zurück über Home Assistant; die Zone bei Bedarf erneut wählen.'+
+        (kind==='scene'?' Der HA-Szeneneditor startet im Live-Modus; Geräte können dort geschaltet werden.':''));
+       box.append(button,note,status);chooser.append(box);
+       for(let n=button,i=0;n!==document&&n&&i<128;i++){const owner=n.parentNode??n.host;edges.push([n,owner]);n=owner;}
+       if(!edges.length||edges.at(-1)[1]!==document){withdraw();}
+      }
+     }catch{}
+    }
+   }catch{if(stillActive())host.append(E('p','Die aktuelle Ansicht konnte nicht geladen werden.'));}
+   return;
+  }
+  if(next==='native-brain'){
+   // The requested anchor is navigation only until the actual current
+   // renderer completes its selection. A late mount cannot commit history.
+   const host=E('div');section.append(host);let initialLocation=true;
+   // Optional pose custody exists only for this exact private next-route
+   // receipt. Ordinary Full/History entries have no observer or offer.
+   let poseObserver=null,takeInitialCameraPose=null,acceptedPose=false;
+   const poseEdges=[],Watch=document.defaultView?.MutationObserver;
+   const poseRemoved=records=>Array.from(records).some(change=>change.type==='childList'&&
+    poseEdges.some(([node,owner])=>change.target===owner&&Array.from(change.removedNodes??[]).includes(node)));
+   const releaseArrival=()=>{
+    forgetArrival();try{poseObserver?.disconnect();}catch{}poseObserver=null;
+   };
+   const posePhysical=()=>{
+    try{
+     if(!arrival||!poseObserver||document.defaultView?.MutationObserver!==Watch||poseRemoved(poseObserver.takeRecords()))return false;
+     const live=directStockHost(),pick=nativeLocation('native-brain');
+     return stillActive()&&serial===arrival.serial&&appStockAttempt===attempt&&attempt===arrival.attempt&&facade===arrival.facade&&
+      view==='native-brain'&&currentView.anchor===null&&anchor===arrival.anchor&&location.hash==='#ps-native-brain'&&pick?.anchor===anchor&&
+      host.parentNode===section&&section.parentNode===nativeHost&&host.getRootNode()===document&&
+      poseEdges.every(([node,owner])=>node.isConnected===true&&node.ownerDocument===document&&(node.parentNode??node.host)===owner)&&
+      !!live&&Object.keys(arrival.basis).every(key=>live[key]===arrival.basis[key])&&arrival.basis.parent.location.href===arrival.parentURL&&
+      facade.user.id===arrival.basis.actor&&!directOriginalOperation&&!arrival.basis.parent.history.state?.dialog&&!arrival.basis.parent.history.state?.dialogData&&
+      value.completeRoster===true&&value.current===arrival.lease&&
+      value.zones.filter(row=>row.id===anchor&&row.tag===arrival.tag&&row.visual_id===arrival.visualId).length===1;
+    }catch{return false;}
+   };
+   const posePending=()=>{
+    if(!arrival)return false;
+    if(directMiniPoseOffer===arrival&&posePhysical())return true;
+    releaseArrival();return false;
+   };
+   if(arrival&&typeof Watch==='function'){
+    try{
+     for(let n=host,i=0;n&&n!==document&&i<128;i++){const owner=n.parentNode??n.host;poseEdges.push([n,owner]);n=owner;}
+     if(poseEdges.length&&poseEdges.at(-1)[1]===document){
+      poseObserver=new Watch(records=>{if(poseRemoved(records))releaseArrival();});
+      for(const owner of new Set(poseEdges.map(([,owner])=>owner)))poseObserver.observe(owner,{childList:true});
+      if(posePending()){
+       currentView.dispose=releaseArrival;
+       takeInitialCameraPose=(request,isCurrent)=>{
+        if(directMiniPoseOffer!==arrival)return null;
+        // Spend the matching receipt before evaluating callbacks. A stale
+        // foreign closure cannot spend a later receipt in another route.
+        directMiniPoseOffer=null;
+        try{
+         if(!request||typeof request!=='object'||!Object.isFrozen(request)||Reflect.ownKeys(request).length!==3||
+            directMiniOwn(request,'anchor')!==anchor||directMiniOwn(request,'visualId')!==arrival.visualId||
+            directMiniOwn(request,'publicationCurrent')!==arrival.lease||typeof isCurrent!=='function'||
+            !posePhysical()||isCurrent()!==true||!posePhysical()||arrival.lease()!==true||isCurrent()!==true||!posePhysical())return null;
+         acceptedPose=!!arrival.entry&&miniReturnVisible(arrival.basis);
+         return arrival.pose;
+        }catch{return null;}finally{releaseArrival();}
+       };
+      }
+     }else releaseArrival();
+    }catch{releaseArrival();}
+   }else if(arrival)releaseArrival();
+   const validSelection=choice=>{
+    if(choice!==null&&exactZone(choice)!==choice||!stillActive()||!section.contains(host))return false;
+    const fresh=facade.readDirectStockPublication();
+    return fresh?.current===value.current&&fresh.current()===true&&(choice===null||fresh.zones.some(zone=>zone.id===choice));
+   };
+   const onLocation=(choice,capture)=>{
+    currentView.miniBack=null;currentView.miniReturn=null;
+    if(!validSelection(choice))return;
+    const initial=initialLocation;initialLocation=false;
+    if(currentView.anchor===choice)return;
+    currentView.anchor=choice;
+    if(initial&&choice===anchor){
+     if(acceptedPose&&typeof capture==='function')currentView.miniBack=event=>{
+      // popstate has already changed the child URL. Only the still-mounted
+      // Full may offer a pose to this exact next ordinary zone restoration.
+      try{
+       const matches=s=>s&&Reflect.ownKeys(s).length===1&&s.psNativeZone?.anchor===anchor&&
+        s.psNativeZone.room===null&&Reflect.ownKeys(s.psNativeZone).length===2;
+       const destination=history.state?.psNativeZone;
+       if(event.isTrusted!==true||!matches(event.state)||!matches(history.state))return;
+       const valid=()=>{
+        const live=directStockHost();
+        return stillActive()&&currentView.anchor===anchor&&host.parentNode===section&&section.parentNode===nativeHost&&
+         location.hash==='#ps-native-zones'&&history.state?.psNativeZone===destination&&
+         sameMiniReturnEntry(live,arrival.entry)&&
+         !directOriginalOperation&&!arrival.basis.parent.history.state?.dialog&&!arrival.basis.parent.history.state?.dialogData&&
+         appStockAttempt===attempt&&attempt===arrival.attempt&&facade===arrival.facade&&arrival.lease()===true&&
+         live&&Object.keys(arrival.basis).every(k=>live[k]===arrival.basis[k])&&live.parent.location.href===arrival.parentURL;
+       };
+       const pose=valid()&&directMiniPose(capture());
+       if(pose&&valid())currentView.miniReturn={...arrival,pose,serial:serial+1,destination};
+      }catch{}
+     };
+     return;
+    }
+    history.pushState({psNativeSensor:{anchor:choice}},'','#ps-native-brain');
+   };
+   const onSelect=choice=>{
+    // The existing renderer admits a deliberate zone action from its
+    // overview or the exact currently selected zone. No inferred target.
+    if(choice===null||!validSelection(choice)||currentView.anchor!==null&&currentView.anchor!==choice)return;
+    const destination={anchor:choice,room:null};
+    if(!navigate('native-zones',{focus:true,hash:false,nativeZone:destination}))return;
+    history.pushState(zoneHistory('native-zones',destination),'','#ps-native-zones');
+   };
+    const readMotionOverview=(request,custody)=>{
+     try{
+      const motion=facade.readDirectStockMotionOverview;
+      if(typeof motion!=='function'||!Object.isFrozen(request)||!Object.isFrozen(custody)||Reflect.ownKeys(custody).length!==5)return Promise.resolve(null);
+      const own=(object,key)=>{const d=Object.getOwnPropertyDescriptor(object,key);return d?.enumerable===true&&Object.hasOwn(d,'value')?d.value:undefined;};
+      const opener=own(custody,'opener'),event=own(custody,'event'),pending=own(custody,'isCurrent'),receipt=own(custody,'receiptCurrent'),onRetired=own(custody,'onRetired');
+      const routeCurrent=()=>{
+       if(stockView!==currentView||currentView.anchor!==null||!active()||nativeFacade!==facade||section.parentNode!==nativeHost||
+          host.parentNode!==section||host.ownerDocument!==document||host.isConnected!==true)return false;
+       for(let node=opener,i=0;node&&i<128;node=node.parentNode??node.host,i++)if(node===host)return true;
+       return false;
+      };
+      if(typeof pending!=='function'||typeof receipt!=='function'||typeof onRetired!=='function'||event?.isTrusted!==true||event.type!=='click'||event.currentTarget!==opener||
+         ![2,3].includes(event.eventPhase)||typeof event.composedPath!=='function'||!event.composedPath().includes(opener)||!routeCurrent())return Promise.resolve(null);
+      const isCurrent=()=>routeCurrent()&&pending()===true,receiptCurrent=()=>routeCurrent()&&receipt()===true;
+      if(!isCurrent()||!receiptCurrent())return Promise.resolve(null);
+      return Reflect.apply(motion,facade,[request,Object.freeze({opener,event,isCurrent,receiptCurrent,onRetired})]);
+     }catch{return Promise.resolve(null);}
+    };
+
+   try{
+    const module=await loadDirectStockBrain();if(!stillActive()||!section.contains(host)){releaseArrival();return;}
+    const offer=takeInitialCameraPose&&posePending()?{takeInitialCameraPose}:{};
+    const dispose=module.mountDirectStockBrain(host,{facade,active:stillActive,selectedAnchor:anchor,onSelect,onLocation,readMotionOverview,...metadataCallbacks(host,'automation',true),...metadataCallbacks(host,'automation',true,true),...offer});
+    currentView.dispose=offer.takeInitialCameraPose?()=>{releaseArrival();dispose?.();}:dispose;
+   }catch{releaseArrival();if(stillActive())host.append(E('p','Die aktuelle Brain-Ansicht konnte nicht geladen werden.'));}
+   return;
+  }
+  if(next!=='native-zones'){
+   section.append(E('p','Diese PilotSuite-Ansicht ist im direkten Home-Assistant-Betrieb noch nicht bestätigt.'),A('Zu den Habitus-Zonen','native-zones'));
+   return;
+  }
+  section.append(E('p','Direkt aus deiner bestehenden Home-Assistant-Sitzung. Bedienung und Originaldialog bei bestätigten, unterstützten Geräten; weitere Ansichten werden noch angebunden.'));
+  const links=anchor&&value.completeRoster===true?E('div'):null,host=E('div');if(links)section.append(links);section.append(host);
+  try{
+   const module=await loadDirectStockInventory();
+   if(!stillActive())return;
+   const onSelect=choice=>{
+    if(!stillActive()||host.parentNode!==section||currentView.anchor!==null||!zoneNavList)return;
+    const item=[...zoneNavList.querySelectorAll('button')].find(row=>row.dataset.zoneAnchor===choice);
+    if(item)jumpNativeSidebarZone(facade,choice,item);
+   };
+   // House invitation is navigation only, not a second zone selector or
+   // departure command. Keep the existing selected-zone/Original/Scenes path.
+   let onHouseReview=null;
+   if(anchor===null){
+    try{
+     const basis=directStockHost(),parentURL=basis?.parent.location.href;
+     if(basis&&typeof parentURL==='string'){
+      let lost=false;
+      const visible=(node,doc)=>{
+       const style=doc.defaultView.getComputedStyle(node);
+       return node.isConnected===true&&node.ownerDocument===doc&&!node.hidden&&!node.inert&&node.getAttribute?.('aria-hidden')!=='true'&&
+        style.display!=='none'&&style.visibility==='visible'&&[...node.getClientRects()].some(r=>Number.isFinite(r.width)&&Number.isFinite(r.height)&&r.width>0&&r.height>0);
+      };
+      const current=()=>{
+       try{
+        const live=directStockHost(),pick=nativeLocation('native-zones');
+        if(!lost&&stillActive()&&appStockAttempt===attempt&&next==='native-zones'&&currentView.anchor===null&&
+         location.hash==='#ps-native-zones'&&(!pick||pick.anchor===null)&&host.parentNode===section&&section.parentNode===nativeHost&&
+         !!live&&Object.keys(basis).every(key=>live[key]===basis[key])&&basis.parent.location.href===parentURL&&
+         visible(basis.source,basis.parentDoc)&&visible(basis.panel,basis.parentDoc))return true;
+       }catch{}
+       lost=true;return false;
+      };
+      onHouseReview=(choice,custody)=>{
+       try{
+        if(exactZone(choice)!==choice||!Object.isFrozen(custody)||Reflect.ownKeys(custody).length!==3||
+           !['opener','event','isCurrent'].every(key=>Object.hasOwn(custody,key)))return;
+        const {opener,event,isCurrent}=custody;
+        if(typeof isCurrent!=='function'||!opener||opener.ownerDocument!==document||!host.contains(opener)||
+           opener.getAttribute('data-ps-stock-house-review-zone')!==choice||event?.isTrusted!==true||event.type!=='click'||
+           event.currentTarget!==opener||![2,3].includes(event.eventPhase)||typeof event.composedPath!=='function'||
+           !event.composedPath().includes(opener))return;
+        if(!current())return false;
+        if(isCurrent()!==true||directOriginalOperation||basis.parent.history.state?.dialog||basis.parent.history.state?.dialogData)return;
+        if(!current())return false;
+        onSelect(choice);
+       }catch{}
+      };
+     }
+    }catch{}
+   }
+   // Selected inventory owns exactly one Mini. Navigation carries only the
+   // already selected anchor; an optional one-use pose stays local to the
+   // exact next Full route, never in child history or another HA session.
+   let mini=null,roomSource=null;
+   if(anchor&&value.completeRoster===true){
+    const zone=value.zones.find(row=>row.id===anchor);
+    try{
+     const basis=directStockHost(),parentURL=basis?.parent.location.href;
+     if(basis&&typeof parentURL==='string'&&zone&&typeof zone.visual_id==='string'&&/^registry:[a-f0-9]{32}$/.test(zone.visual_id)){
+      let used=false,lost=false;
+      const current=()=>{
+       if(lost)return false;
+       const live=directStockHost(),pick=nativeLocation('native-zones');
+       if(stillActive()&&appStockAttempt===attempt&&next==='native-zones'&&currentView.anchor===anchor&&
+        location.hash==='#ps-native-zones'&&pick?.anchor===anchor&&host.parentNode===section&&section.parentNode===nativeHost&&
+        !!live&&Object.keys(basis).every(key=>live[key]===basis[key])&&basis.parent.location.href===parentURL)return true;
+       lost=true;return false;
+      };
+      const openFull=(request,publication,localCurrent)=>{
+       if(used||!request||typeof request!=='object'||!Object.isFrozen(request)||Reflect.ownKeys(request).length!==2||
+          directMiniOwn(request,'anchor')!==anchor||!Object.hasOwn(request,'pose')||typeof localCurrent!=='function')return false;
+       let receipt=null;
+       try{
+        const pose=directMiniPose(directMiniOwn(request,'pose'));
+        if(!current())return false;
+        if(!localCurrent())return false;
+        if(directOriginalOperation||basis.parent.history.state?.dialog||basis.parent.history.state?.dialogData)return false;
+        if(!Object.isFrozen(publication)||publication?.current!==value.current||publication.completeRoster!==true||
+           publication.zones.filter(row=>row.id===anchor&&row.tag===zone.tag&&row.visual_id===zone.visual_id).length!==1||
+           publication.current()!==true||!localCurrent()||!current()){lost=true;return false;}
+        used=true;const destination=Object.freeze({anchor});
+        // Exact next local navigation only. The destination object is
+        // passed directly to openAppDirectStockView; History holds its
+        // ordinary anchor copy, never this receipt or the camera.
+        if(pose)receipt=Object.freeze({pose,destination,entry:miniReturnEntry(basis),serial:serial+1,anchor,tag:zone.tag,visualId:zone.visual_id,
+          attempt,facade,lease:value.current,basis:Object.freeze(basis),parentURL});
+        directMiniPoseOffer=receipt;
+        if(!navigate('native-brain',{focus:true,hash:false,nativeZone:destination})){
+         if(directMiniPoseOffer===receipt)directMiniPoseOffer=null;used=false;return false;
+        }
+        history.pushState({psNativeSensor:destination},'','#ps-native-brain');return true;
+       }catch{if(directMiniPoseOffer===receipt)directMiniPoseOffer=null;return false;}
+      };
+      let pending=returning;
+      const takeReturnPose=(publication,usable)=>{
+       const prior=pending;pending=null;
+       if(!prior||prior.anchor!==anchor||prior.tag!==zone.tag||prior.visualId!==zone.visual_id||
+          prior.attempt!==attempt||prior.facade!==facade||prior.lease!==value.current||publication?.current!==prior.lease||
+          prior.parentURL!==parentURL||!Object.keys(prior.basis).every(k=>basis[k]===prior.basis[k]))return null;
+       const valid=()=>current()&&history.state?.psNativeZone===prior.destination&&
+        sameMiniReturnEntry(basis,prior.entry)&&!directOriginalOperation&&
+        !basis.parent.history.state?.dialog&&!basis.parent.history.state?.dialogData;
+       return valid()&&usable()===true&&valid()?prior.pose:null;
+      };
+      mini=Object.freeze({load:loadDirectStockBrain,openFull,...(returning?{takeReturnPose}:{})});
+     // Historical explicit Habitus dashboard only. A label, a similarly
+     // named panel or a default Lovelace dashboard is not a reference.
+     const own=directMiniOwn,path='habitus-zonen',panels=own(basis.root.hass,'panels'),panel=own(panels,path),
+      config=own(panel,'config'),mode=own(config,'mode'),admin=own(panel,'require_admin');
+     if(panel&&typeof admin==='boolean'&&['storage','yaml'].includes(mode)&&/^[a-z0-9][a-z0-9_-]{0,95}$/.test(zone.tag)&&
+        !Number.isFinite(Number(zone.tag))&&zone.tag!=='hass-unused-entities'&&typeof module.directStockSubrooms==='function'){
+      let withdrawn=false;
+      const registered=()=>{
+       try{
+        if(!withdrawn&&own(basis.root.hass,'panels')===panels&&own(panels,path)===panel&&own(panel,'url_path')===path&&
+           own(panel,'component_name')==='lovelace'&&own(panel,'config')===config&&own(config,'mode')===mode&&own(panel,'require_admin')===admin)return true;
+       }catch{}
+       withdrawn=true;return false;
+      };
+      if(registered()){
+       currentView.roomPanelCurrent=registered;
+       const currentRoom=()=>registered()&&stockView===currentView&&view==='native-zones'&&
+        location.hash==='#ps-native-zones'&&nativeLocation('native-zones')?.anchor===anchor&&
+        host.parentNode===section&&section.parentNode===nativeHost&&appStockAttempt===attempt&&
+        (basis.parent.location.href===parentURL||!!directOriginalOperation);
+       const read=async(opener,event,attached)=>{
+        const allowed=()=>!directOriginalOperation&&!basis.parent.history.state?.dialog&&!basis.parent.history.state?.dialogData&&
+         currentRoom()&&miniReturnVisible(basis)&&zoneElementVisible(opener,document,true)&&attached()===true;
+        if(event?.isTrusted!==true||event.type!=='click'||event.currentTarget!==opener||event.target!==opener||
+           event.eventPhase!==2||opener.localName!=='button'||!host.contains(opener)||typeof event.composedPath!=='function')return null;
+        const route=event.composedPath();
+        if(![opener,host,section].every(node=>route.includes(node))||!allowed())return null;
+        // The one HA answer never leaves this frame as dashboard data.
+        const answer=await Reflect.apply(basis.send,basis.conn,[{type:'lovelace/config',url_path:path}]);
+        return allowed()?module.directStockSubrooms(answer,value,zone,basis.actor):null;
+       };
+       roomSource=Object.freeze({path,current:currentRoom,read});
+      }
+     }
+     }
+    }catch{}
+   }
+   const dispose=module.mountDirectStockHabitusInventory(host,{facade,active:stillActive,selectedAnchor:anchor,...(anchor===null?{onSelect,...(onHouseReview?{onHouseReview}:{})}:{}),...(mini?{mini}:{}),...(roomSource?{roomSource}:{})});
+   currentView.dispose=dispose;
+   if(anchor&&value.completeRoster===true&&typeof facade.mountDirectStockZoneTimeline==='function'&&stillActive()){
+    const timelineHost=E('div');currentView.zoneTimelineHost=timelineHost;section.append(timelineHost);
+    const timeline=facade.mountDirectStockZoneTimeline(Object.freeze({anchor,host:timelineHost}));
+    if(timeline)currentView.dispose=()=>{timeline.stop();dispose?.();};
+    else{timelineHost.remove();currentView.zoneTimelineHost=null;}
+   }
+   if(links){linkZoneContext(links,'native-scenes');linkZoneContext(links,'native-rules');}
+  }catch{if(stillActive())host.append(E('p','Die aktuelle Zonenansicht konnte nicht geladen werden.'));}
+ }
+
  async function showStockView(next,facade,active){
   clearStockView();nativeHost.replaceChildren();
   const section=E('section','','panel ps-stock-inventory'+(next==='native-brain'?' ps-stock-brain-workspace':''));
@@ -2662,12 +7412,18 @@
    if(stillActive())host.append(E('p','Der lesbare Zonenbestand konnte nicht geladen werden.'));
   }
  }
- async function loadAppNativePanel(load=()=>import(new URL('assets/app-panel/zone-v27.js', nativeBase).href)){
+ async function loadAppNativePanel(load=()=>import(new URL('assets/app-panel/zone-v27.js', nativeBase).href),appOwned=false){
   await load();
-  const cls=customElements.get('ps-zone-action'),receipt=cls&&Object.getOwnPropertyDescriptor(cls,'loadedPackageIdentity')?.value,expected=M.nativeBuild;
+  const cls=customElements.get('ps-zone-action'),method=appOwned===true?'loadedAppPackageIdentity':'loadedPackageIdentity',
+   receipt=cls&&Object.getOwnPropertyDescriptor(cls,method)?.value,expected=appOwned===true?M.appPanelBuild:M.nativeBuild;
   let loaded;try{loaded=typeof receipt==='function'?Reflect.apply(receipt,cls,[]):null;}catch{loaded=null;}
-  const fields=['version','protocol','backend','frontend'];
-  if(!loaded||typeof loaded!=='object'||!expected||Reflect.ownKeys(loaded).length!==fields.length||!fields.every(key=>Object.getOwnPropertyDescriptor(loaded,key)?.value===expected[key]))throw Object.assign(Error('PilotSuite-App-Paketkennung stimmt nicht überein.'),{code:'APP_PANEL_PACKAGE_MISMATCH'});
+  const fields=appOwned===true?['version','generation']:['version','protocol','backend','frontend'];
+  const own=(object,key)=>object&&Object.getOwnPropertyDescriptor(object,key)?.value;
+  const validApp=appOwned===true&&expected&&typeof expected==='object'&&Reflect.ownKeys(expected).length===2&&
+   typeof own(expected,'version')==='string'&&/^0\.1\.0-alpha\.[1-9][0-9]*$/.test(own(expected,'version'))&&
+   typeof own(expected,'generation')==='string'&&/^[a-f0-9]{64}$/.test(own(expected,'generation'))&&!/^0{64}$/.test(own(expected,'generation'));
+  if(appOwned!==false&&!validApp||!loaded||typeof loaded!=='object'||!expected||Reflect.ownKeys(loaded).length!==fields.length||
+   !fields.every(key=>Object.getOwnPropertyDescriptor(loaded,key)?.value===(appOwned===true?own(expected,key):expected[key])))throw Object.assign(Error('PilotSuite-App-Paketkennung stimmt nicht überein.'),{code:'APP_PANEL_PACKAGE_MISMATCH'});
  }
  function createAppNativePanel({localStyx=false}={}){
   const panel=document.createElement('ps-zone-action');
@@ -2694,13 +7450,59 @@
   if(focusLabels&&nativePanel.navigationLocation?.('editor')?.anchor===anchor&&nativePanel.focusNativeLabelAdministration())return;
   nativePanel.showNativeZoneEditor(anchor,{focusLabels});
  }
+ // An opaque, one-use local navigation hint, not a read or a grant. The
+ // facade connection is allocated once with its own authenticated socket.
+ function beginAppRulesChooser(panel,facade,{anchor,section,seq,next}){
+  const target=section==='rules'?'native-rules':section==='scenes'?'native-scenes':null,
+   actor=facade.user?.id,admin=facade.user?.is_admin,connection=facade.connection,scope=panel.historyScopeGeneration??0,
+   serial=nativeOpenSerial,href=location.href,prior=history.state,doc=panel.ownerDocument;
+  const valid=value=>value===null||exactZone(value)===value;
+  // A retired asynchronous read can have painted a picker without ever
+  // committing its location. History, not that uncommitted panel hint,
+  // names the true origin of the next deliberate navigation.
+  const committed=()=>{
+   const stored=Object.getOwnPropertyDescriptor(history.state??{},'psNativeRules'),row=stored?.value;
+   if(stored?.enumerable!==true||!row||typeof row!=='object'||Array.isArray(row)||Reflect.ownKeys(row).length!==2)return null;
+   const a=Object.getOwnPropertyDescriptor(row,'anchor'),kind=Object.getOwnPropertyDescriptor(row,'section');
+   return a?.enumerable===true&&Object.hasOwn(a,'value')&&valid(a.value)&&
+    kind?.enumerable===true&&Object.hasOwn(kind,'value')&&kind.value===section?{anchor:a.value,section}:null;
+  };
+  const before=committed();
+  const mounted=()=>!!target&&view===target&&location.hash==='#ps-'+target&&location.href===href&&history.state===prior&&
+   serial===nativeOpenSerial&&!appUtility&&doc===document&&panel.ownerDocument===doc&&!doc.hidden&&doc.visibilityState!=='hidden'&&
+   panel.dataset?.pilotAppShell==='true'&&!panel.embedded&&panel.isConnected&&nativePanel===panel&&nativeHost.contains(panel)&&!nativeHost.hidden&&
+   panel.ha===facade&&nativeFacade===facade&&facade.panelContract?.mode==='native'&&facade.panelContract.borrowedOriginalOnly!==true&&
+   typeof actor==='string'&&!!actor&&facade.user?.id===actor&&facade.user?.is_admin===admin&&facade.connection===connection&&connection?.connected===true&&
+   !panel.offline&&(panel.historyScopeGeneration??0)===scope&&panel.nativeView==='rules'&&panel.nativeSection===section;
+  if(!before||!valid(anchor)||!valid(next)||anchor===next||!Number.isSafeInteger(seq)||!mounted()||panel.seq!==seq||panel.rulesAnchor!==anchor)return null;
+  const ticket=Object.freeze({retire(){if(appRulesChooser?.ticket===ticket)appRulesChooser=null;}});
+  appRulesChooser={panel,ticket,target,before,after:{anchor:next,section},
+   current:()=>mounted()&&committed()?.anchor===before.anchor&&panel.seq===seq+1&&panel.rulesAnchor===next};
+  return ticket;
+ }
  async function openNativeView(next,locationHint=nativeLocation(next),{hash=true}={}){
+  if(ingressNative)return openAppDirectStockView(next,locationHint);
+  appRulesChooser=null;
   if(stockView&&nativeFacade?.panelContract.mode==='stock'&&stockView.route===next)return;
   const serial=++nativeOpenSerial;
+  nativeHost.psNativeUnavailableUpdateLink=null;
   const active=()=>serial===nativeOpenSerial&&view===next&&!nativeHost.hidden;
   if(nativeFacade?.panelContract?.borrowedOriginalOnly===true&&!nativeFacade.connection.connected)retireBorrowedFacade();
   if(next!=='native-zones'&&((!nativeFacade&&!nativeConnecting&&ingressNative&&(!borrowedReadRoutes.has(next)||!borrowedAppFrame()||borrowedAttempted))||nativeFacade?.panelContract?.borrowedOriginalOnly===true&&!borrowedReadRoutes.has(next))){
-   nativeHost.replaceChildren(E('p','Diese PilotSuite-Funktion ist über die bestehende Home-Assistant-Sitzung noch nicht bestätigt.'),A('Zu den Habitus-Zonen',directAppOverview&&!borrowedNativeConfirmed&&!borrowedNativeGuardExpected?'cockpit':'native-zones'));return;
+   // A denied borrow has several possible causes. No retained version,
+   // earlier success or attempted flag proves that this session expired.
+   const sessionConfirmed=nativeFacade?.panelContract?.borrowedOriginalOnly===true&&nativeFacade.connection?.connected===true;
+   const note=E('p',sessionConfirmed?
+    'Beim Aufruf war die Home-Assistant-Sitzung bestätigt. Diese Funktion ist über diese Anbindung hier nicht verfügbar.':
+    'Die native PilotSuite-Anbindung für diese Ansicht ist derzeit nicht bestätigt. Ob die Home-Assistant-Sitzung oder die Integration die Ursache ist, lässt sich hier nicht feststellen.');
+   note.setAttribute('role','status');note.dataset.psNativeUnavailable='';
+   const actions=E('div','','selection-tools');actions.dataset.psNativeUnavailableActions=next;actions.dataset.psNativeUnavailableSerial=String(serial);
+   actions.append(A('Zu den Habitus-Zonen',directAppOverview&&!borrowedNativeConfirmed&&!borrowedNativeGuardExpected?'cockpit':'native-zones'),A('PilotSuite & Verbindung','config'));
+   if(localUtilities){
+    const versions=link('Version und Update','maintenance#maintenance-updates');versions.dataset.psNativeUnavailableUpdate='true';
+    nativeHost.psNativeUnavailableUpdateLink=versions;actions.append(versions);
+   }
+   nativeHost.replaceChildren(note,E('p','Verbindung und Paketstand kannst du in derselben PilotSuite-App prüfen.'),actions);return;
   }
   if(!nativeFacade&&!nativeConnecting&&borrowedAppFrame()&&borrowedReadRoutes.has(next)&&!borrowedAttempted){
    beginBorrowedHost(next==='native-zones'&&!locationHint?.anchor);
@@ -2774,6 +7576,8 @@
   try{
    await loadAppNativePanel();if(!active()||nativeFacade!==facade)return;
    nativePanel=createAppNativePanel();
+   const chooserPanel=nativePanel;
+   chooserPanel.beginAppRulesChooser=request=>beginAppRulesChooser(chooserPanel,facade,request);
    nativePanel.addEventListener('ps-native-workspace-view',event=>{
     const panel=nativePanel,actor=facade.user?.id,admin=facade.user?.is_admin,connection=facade.connection,scope=panel?.historyScopeGeneration??0;
     const current=()=>typeof event.detail==='string'&&event.currentTarget===panel&&panel?.isConnected&&nativePanel===panel&&
@@ -2816,7 +7620,23 @@
     history.pushState(zoneHistory(view,after),'',location.href);
    });
    nativePanel.addEventListener('ps-native-rules-location',event=>{
+    const ticket=event.detail?.chooser;
+    if(ticket){
+     const choice=appRulesChooser;
+     if(choice?.ticket!==ticket)return;
+     // Consume before any write, including a rejected/stale event. Never
+     // turn a failed deliberate transition into a generic replace.
+     appRulesChooser=null;
+     if(event.currentTarget!==choice.panel||view!==choice.target||!choice.current()||
+        event.detail.anchor!==choice.after.anchor||event.detail.section!==choice.after.section)return;
+     if(choice.before.anchor!==choice.after.anchor){
+      history.replaceState(zoneHistory(view,choice.before),'',location.href);
+      history.pushState(zoneHistory(view,choice.after),'',location.href);
+     }
+     markNativeRoute(view,choice.after);updateSceneEditorHandoff();return;
+    }
     if(event.currentTarget!==nativePanel||nativeHost.hidden||!['native-rules','native-scenes'].includes(view))return;
+    if(appRulesChooser?.panel===event.currentTarget)appRulesChooser=null;
     const target=event.detail?.section==='scenes'?'native-scenes':'native-rules';
     markNativeRoute(target,event.detail);updateSceneEditorHandoff();
     if(location.hash!=='#ps-'+target)history.pushState(zoneHistory(target,event.detail),'','#ps-'+target);
@@ -3043,21 +7863,47 @@
  }
  function closeAppUtility({switching=false}={}){
   const current=appUtility;if(!current)return;
+  const resume=!switching&&current.directNavigation?.take();
+  current.directNavigation?.stop();
+  const directChat=current.directStockChat,zoneReturn=!switching&&(directChat?.take('return')??current.directUpdatesReturn?.());
+  directChat?.stop();
   closeChatLocalStyx({focus:false});
-  current.hermesCleanup?.();current.measurementCleanup?.();current.maintenanceCleanup?.();
+  current.directUpdatesCleanup?.();current.directSettingsCleanup?.();current.hermesCleanup?.();current.measurementCleanup?.();current.maintenanceCleanup?.();
   appUtility=null;current.dialog.close?.();current.dialog.remove();
   if(current.inFlow){
    main.classList.remove('ps-maintenance-in-flow');
    for(const [link,currentPage] of current.navigation){
     if(currentPage===null)link.removeAttribute('aria-current');else link.setAttribute('aria-current',currentPage);
    }
+   if(view==='native-zones'&&nativePanel?.isConnected)markNativeZoneSidebar();
   }
   if(switching)return;
   syncNativeRender(nativeFacade);
   if(current.opener?.isConnected)current.opener.focus();
+  if(current.directPage&&current.directPage===view&&!nativeFacade&&!appStockAttempt){
+   // Returning restores a location only. Reattest through the ordinary App path.
+   const pick=resume&&resume();
+   appStockDenied=!pick;
+   void openNativeView(view,pick||nativeLocation(view));return;
+  }
+  if(current.directZoneContext&&view==='native-zones'&&!nativeFacade&&!appStockAttempt){
+   // A revoked/mismatched return shows the ordinary neutral retry, never
+   // revives the old facade. Same-owner Back starts a fresh stock scope.
+   appStockDenied=!zoneReturn;
+   void openNativeView(view,zoneReturn||nativeLocation(view));return;
+  }
   const saved=current.borrowedReturn;
   if(saved&&saved.route===view&&borrowedReadRoutes.has(view)&&!nativeFacade&&!nativeConnecting){
    const owner=borrowedHost();if(owner&&Object.keys(saved.basis).every(key=>owner[key]===saved.basis[key])){borrowedAttempted=false;void openNativeView(view,saved.location);return;}
+  }
+  // Maintenance and zones share a hash. On Back or Forward the retained
+  // panel may still show the zone on the other side of the utility.
+  if(current.inFlow&&!saved&&view==='native-zones'&&location.hash==='#ps-native-zones'&&
+     nativeFacade?.panelContract?.mode==='native'&&nativeFacade.panelContract.borrowedOriginalOnly!==true&&
+     nativeFacade.connection?.connected&&nativePanel?.isConnected&&nativePanel.ha===nativeFacade&&
+     !nativePanel.offline&&!nativeHost.hidden&&nativeHost.contains(nativePanel)&&!dirty()){
+   const pick=history.state===null?{anchor:null,room:null}:nativeLocation(view),shown=nativePanel.workspaceLocation();
+   if(pick&&(shown.anchor!==pick.anchor||shown.room!==(pick.room??null)))navigate(view,{hash:false,nativeZone:pick});
   }
   if(nativeFacade?.panelContract.mode==='stock'&&Object.hasOwn(nativeRoutes,view))void openNativeView(view);
  }
@@ -3066,17 +7912,78 @@
   if(history.state?.psAppUtility===appUtility.route)history.back();
   else closeAppUtility();
  }
+ function bindHermesSetup(utility,child,target,basis,directCurrent=null){
+  const get=id=>child.getElementById(id),button=get('styx-hermes-apps'),legacy=get('styx-hermes-legacy'),settings=get('styx-settings');
+  if(!basis||!button||!legacy||!settings||child.body?.dataset.styxNativeHermes!==undefined)return;
+  const {frame,dialog}=utility,page=location.href,cleanup=[];
+  const section=target.hash==='#styx-brain-draft'?'brain-chat':target.hash;
+  const visible=node=>!node.hidden&&!node.closest('[hidden],[aria-hidden="true"]')&&node.getClientRects().length>0;
+  let stopped=false;
+  const current=()=>{
+   try{
+    if(typeof directCurrent==='function'&&directCurrent()!==true)return false;
+    const owner=typeof directCurrent==='function'?directStockHost():borrowedHost();
+    return !stopped&&!!owner&&Object.keys(basis).every(k=>owner[k]===basis[k])&&location.href===page&&
+     visible(basis.source)&&visible(basis.panel)&&
+     appUtility===utility&&utility.route==='chat'&&utility.section===section&&!utility.localStyx&&
+     utility.dialog===dialog&&dialog.open&&!dialog.hidden&&dialog.isConnected&&dialog.contains(frame)&&utility.frame===frame&&
+     frame.isConnected&&!frame.hidden&&frame.dataset.psChatPanel==='true'&&frame.src===target.href&&
+     frame.contentDocument===child&&frame.contentWindow===child.defaultView&&child.defaultView.frameElement===frame&&
+     child.location.origin===location.origin&&child.location.pathname===location.pathname+'chat'&&!child.location.search&&
+     !child.hidden&&child.visibilityState==='visible'&&child.body.dataset.chatProduct==='true'&&child.body.dataset.styxNativeHermes===undefined&&
+     get('styx-settings')===settings&&get('styx-hermes-legacy')===legacy&&get('styx-hermes-apps')===button&&
+     settings.contains(legacy)&&!legacy.hidden&&legacy.contains(button)&&button.isConnected;
+   }catch{return false;}
+  };
+  const watch=createBorrowedStateDelivery(current,()=>new Map());
+  const stop=()=>{
+   if(stopped)return;
+   stopped=true;button.hidden=button.disabled=true;watch.stop();for(const off of cleanup)off();
+  };
+  const sync=()=>{
+   if(!current()){stop();return false;}
+   button.hidden=button.disabled=child.location.hash!=='#styx-settings'||settings.hidden;
+   return true;
+  };
+  if(!current())return;
+  const on=(node,type,fn)=>{node.addEventListener(type,fn);cleanup.push(()=>node.removeEventListener(type,fn));};
+  utility.hermesCleanup=utility.hermesRetire=stop;
+  on(button,'click',event=>{
+   const intent=event.isTrusted&&!event.defaultPrevented&&event.button===0&&!button.disabled&&!button.hidden&&
+    !event.ctrlKey&&!event.metaKey&&!event.altKey&&!event.shiftKey;
+   event.preventDefault();
+   if(sync()&&intent&&!button.disabled)basis.parent.location.assign('/config/app/0d79c5e8_pilotsuite/config');
+  });
+  for(const doc of [child,document,basis.parentDoc])on(doc,'visibilitychange',sync);
+  for(const win of [child.defaultView,window,basis.parent])on(win,'pagehide',stop);
+  for(const type of ['ready','disconnected'])on(basis.conn,type,stop);
+  on(child.defaultView,'hashchange',sync);
+  on(child,'click',()=>queueMicrotask(sync));
+  if(watch.join(current,sync,stop,true))sync();else stop();
+ }
  // Native Hermes uses the single stock App configuration. The owning child
  // may request only a current status, an explicit fixed model catalogue, or
  // a deliberate prompt through the existing native human receipt boundary.
- function bindNativeHermesSettings(utility,child,target){
+ function bindNativeHermesSettings(utility,child,target,adopted=utility.chatOwnerBasis,onOwnerLoss=null,settingsCurrent=null){
   if(child.body?.dataset.styxNativeHermes!=='app-config')return;
   const get=id=>child.getElementById('styx-hermes-native-'+id);
   const section=child.getElementById('styx-hermes-native'),status=get('status'),check=get('check'),catalogue=get('catalogue'),models=get('models'),
    message=get('message'),prompt=get('prompt'),consent=get('consent'),answer=get('answer');
   if(!section||![status,check,catalogue,models,message,prompt,consent,answer].every(Boolean))return;
-  const listeners=new AbortController(),adopted=utility.chatOwnerBasis;
-  const owner=()=>{const fresh=borrowedHost();return adopted&&fresh&&Object.keys(adopted).every(k=>fresh[k]===adopted[k])?fresh:null;};
+  const listeners=new AbortController();let ownerLost=false;
+  const loseOwner=()=>{if(!ownerLost&&onOwnerLoss){ownerLost=true;onOwnerLoss(adopted);}};
+  const physicalOwner=()=>{
+   const fresh=borrowedHost(),same=adopted&&fresh&&Object.keys(adopted).every(k=>fresh[k]===adopted[k]);
+   if(!same)loseOwner();
+   return same?fresh:null;
+  };
+  const owner=()=>{
+   if(ownerLost)return null;
+   // A Settings-only navigation witness can retire independently of the
+   // physical stock socket (including the existing visibility handler).
+   if(onOwnerLoss&&settingsCurrent?.(adopted)!==true){loseOwner();return null;}
+   return physicalOwner();
+  };
   const modelPattern=/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,95}$/,receiptPattern=/^[a-f0-9]{64}$/;
   const validModel=model=>typeof model==='string'&&modelPattern.test(model)&&!model.includes('://')&&!/^eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(model);
   let flight=null,connectionInfo=null,catalogueEvidence=null,requireCatalogue=false;
@@ -3091,19 +7998,25 @@
    utility.frame.isConnected&&!utility.frame.hidden&&utility.frame.contentDocument===child&&child.location.origin===target.origin&&
    child.location.pathname===target.pathname&&child.location.hash==='#styx-settings'&&child.body?.dataset.styxNativeHermes==='app-config'&&
    location.protocol==='https:'&&child.visibilityState!=='hidden'&&!document.hidden&&!section.hidden;}catch{return false;}};
-  const same=basis=>{const fresh=owner();return !!fresh&&!!basis&&Object.keys(basis).every(k=>fresh[k]===basis[k]);};
+  const matches=(fresh,basis)=>!!fresh&&!!basis&&Object.keys(basis).every(k=>fresh[k]===basis[k]);
+  const same=basis=>matches(owner(),basis);
   const current=op=>flight===op&&exact()&&same(op.basis)&&!op.abort.signal.aborted;
   const send=(op,type,fields={})=>{if(!current(op))throw Error('unavailable');return Reflect.apply(op.basis.send,op.basis.conn,[{type:'pilotsuite_single_action/hermes_native_'+type,configuration:'app-options/1',...fields}]);};
   const withdraw=op=>{
    if(!op)return;const token=op.receipt;op.receipt=null;
-   if(typeof token==='string'&&receiptPattern.test(token)&&same(op.basis))try{
+   // Deny-only receipt retirement still uses the same physical owner, never the positive Settings witness.
+   if(typeof token==='string'&&receiptPattern.test(token)&&matches(physicalOwner(),op.basis))try{
     void Promise.resolve(Reflect.apply(op.basis.send,op.basis.conn,[{type:'pilotsuite_single_action/hermes_native_withdraw',configuration:'app-options/1',receipt:token}])).catch(()=>{});
    }catch{/* deny-only cleanup */}
   };
   const clear=()=>{prompt.value='';consent.checked=false;answer.textContent='';answer.hidden=true;models.replaceChildren();models.hidden=true;};
   const setBusy=value=>{check.disabled=catalogue.disabled=value;for(const node of message.elements)node.disabled=value;};
   const retire=()=>{const op=flight;flight=null;if(op){clearTimeout(op.timer);op.abort.abort();withdraw(op);}connectionInfo=null;catalogueEvidence=null;clear();catalogue.hidden=message.hidden=true;setBusy(false);};
-  const leave=()=>{if(!exact())retire();};
+  const leave=()=>{
+   const lost=!!onOwnerLoss&&!owner();
+   if(!exact()||lost)retire();
+   if(lost)status.textContent='Bestehende HA-Administrator-Sitzung nicht bestätigt.';
+  };
   const close=()=>{retire();listeners.abort();};
   const listen=(node,event,handler)=>node.addEventListener(event,handler,{signal:listeners.signal});
   const isPlain=row=>row&&typeof row==='object'&&!Array.isArray(row);
@@ -3168,7 +8081,7 @@
     finally{clearTimeout(deadline);}
     if(!admitted||!current(op))throw Error('unavailable');
     await fn(op);
-   }catch{if(flight===op&&exact()&&same(basis))unconfirmed();}
+   }catch{if(flight===op&&exact()&&same(basis)){retire();unconfirmed();}}
    finally{clearTimeout(op.timer);withdraw(op);if(flight===op){flight=null;setBusy(false);}}
   };
   listen(check,'click',event=>void run(event,readStatus));
@@ -3242,13 +8155,18 @@
    const p=op.shown,states=basis.root.hass.states,sample=Object.hasOwn(states??{},p.entity)?states[p.entity]:null;
    return !op.storeChanged&&reportedOffer(p,sample,sample?.attributes);
   };
-  const offerNotice=reported=>{
+  const offerNotice=(reported,shown)=>{
    const card=get('maintenance-update-card'),message=get('update-message');
    if(!reported){
     get('maintenance-store-latest').textContent='Nicht bestätigt';
     if(card)card.textContent='Nicht bestätigt';
     if(message)message.textContent='Updateinformation derzeit nicht bestätigt.';
     return 'Bisheriges Angebot nicht mehr bestätigt. Bitte „Status neu lesen“ wählen.';
+   }
+   if(!newer(shown?.installed_version,shown?.latest_version)){
+    if(card)card.textContent='Abweichendes Angebot';
+    if(message)message.textContent='Home Assistant meldet ein abweichendes Angebot. Neuere Version nicht bestätigt.';
+    return 'Keine neuere Version bestätigt. '+unavailable;
    }
    if(card)card.textContent='Beim letzten Abruf verfügbar';
    if(message)message.textContent='Beim letzten Abruf meldete Home Assistant eine neue Version.';
@@ -3269,7 +8187,7 @@
    // Attestation also dispatches into the child document. Never notify a replacement.
    if(!display||text&&op?.shown&&!same)return;
    updateMaintenanceAttestation();
-   if(same)report(offerNotice(keep));
+   if(same)report(offerNotice(keep,op.shown));
    else if(!text||!op?.shown)report(text);
   };
   // Compare only recognized PilotSuite release numbers, including numeric alpha revisions.
@@ -3375,7 +8293,7 @@
     clearTimeout(op.timer);op.proof=initial;
     if(!initial){
      if(op.shown&&(!sameReport(op.shown)||!stillReported(op)))withdraw(unavailable);
-     else if(op.shown)report(offerNotice(true));
+     else if(op.shown)report(offerNotice(true,op.shown));
      return;
     }
     await loadAppNativePanel();
@@ -3419,7 +8337,7 @@
   child.addEventListener('ps-maintenance-read',refresh,{signal});
   void refresh();
  }
- function openAppUtility(route,opener,{push=true,section=''}={}){
+ function openAppUtility(route,opener,{push=true,section='',directChatIntent=false,directUpdatesIntent=false,directMenuIntent=false,helpReturn=null}={}){
   if(!localUtilities||!Object.hasOwn(appUtilityRoutes,route)||appUtility&&!appUtility.inFlow)return false;
   const target=new URL(route,nativeBase);
   if(target.origin!==location.origin||target.pathname!==location.pathname+route)return false;
@@ -3428,7 +8346,52 @@
   const brainChat=route==='chat'&&section==='brain-chat';
   const styxSettingsSection=route==='chat'&&section==='#styx-settings'?'#styx-settings':'';
   const utilitySection=brainChat?'brain-chat':maintenanceSection||wikiSection||styxSettingsSection;
+  // Chat and Updates may return once from an explicit sidebar entry.
+  // Keep only the physical owner and location, never the old data lease.
+  const updates=maintenanceSection==='#maintenance-updates';
+  const directZoneContext=ingressNative&&view==='native-zones'&&appStockStarted&&(updates||route==='chat'&&!utilitySection);
+  // Help and diagnostics can leave the selected page without having a
+  // Chat/Update owner. Only an explicit sidebar entry can supply this hint.
+  const help=route==='dokumentation'||route==='swagger';
+  const directPage=ingressNative&&(view==='native-zones'||view==='native-brain')&&appStockStarted&&
+   (help||route==='maintenance'&&!directZoneContext)?view:null;
+  const navigationPick=(()=>{
+   if(!directPage||appUtility)return null;
+   if(!push)return help&&helpReturn?.route===view?helpReturn:null;
+   if(directMenuIntent!==true||appStockDenied||directOriginalOperation||history.state?.psAppUtility)return null;
+   try{
+    const mounted=stockView,pick=nativeLocation(view),basis=directStockHost(),anchor=mounted?.anchor;
+    if(!basis||!mounted?.appDirect||mounted.route!==view||mounted.section.parentNode!==nativeHost||
+       !mounted.section.isConnected||nativeHost.hidden||document.hidden||location.hash!=='#ps-'+view||
+       nativeFacade?.panelContract?.appDirect!==true||nativeFacade!==appStockAttempt?.facade||
+       !nativeFacade.connection.connected||nativeFacade.user.id!==basis.actor||
+       (pick?.anchor??null)!==anchor||pick?.room!=null)return null;
+    const value=nativeFacade.readDirectStockPublication();
+    if(value?.current()!==true||anchor!==null&&!value.zones.some(zone=>zone.id===anchor))return null;
+    return Object.freeze({basis,route:view,page:location.href,location:Object.freeze(view==='native-brain'?{anchor}:{anchor,room:null})});
+   }catch{return null;}
+  })();
+  const zonePick=(()=>{
+   if(!directZoneContext||!(updates?directUpdatesIntent===true:directChatIntent===true)||!push||appUtility||appStockDenied)return null;
+   try{
+    const mounted=stockView,facade=nativeFacade,pick=nativeLocation('native-zones'),basis=directStockHost();
+    if(!basis||!mounted?.appDirect||mounted.route!==view||mounted.section.parentNode!==nativeHost||
+       mounted.section.ownerDocument!==document||!mounted.section.isConnected||nativeHost.hidden||
+       !facade?.panelContract?.appDirect||facade!==appStockAttempt?.facade||facade.connection.connected!==true||facade.user.id!==basis.actor||
+       !pick||pick.anchor!==mounted.anchor||pick.room!==null||location.hash!=='#ps-native-zones')return null;
+    const value=facade.readDirectStockPublication(),anchor=mounted.anchor;
+    if(!value||value.current()!==true||anchor!==null&&!value.zones.some(zone=>zone.id===anchor))return null;
+    return Object.freeze({basis:Object.freeze(basis),page:location.href,location:Object.freeze({anchor,room:null}),local:value.completeRoster===true});
+   }catch{return null;}
+  })();
+  const directChatPick=updates?null:zonePick,updatesPick=updates?zonePick:null;
   let borrowedReturn=null,chatOwnerBasis=null,maintenanceOwnerBasis=null;
+  // The exact Settings detour already captured an admitted physical owner.
+  // Keep this separate from the chat/measurement owner and the migration gate.
+  let settingsOwner=styxSettingsSection&&view==='config'?settingsReturnOwner('config'):null;
+  // A direct owner is a navigation-only witness in these utility detours.
+  // Never substitute it for native Hermes or native Store diagnostics.
+  let directSettingsOwner=view==='config'&&(styxSettingsSection||updates)?directSettingsReturnOwner('config'):updatesPick?.basis??null;
   if(maintenanceSection==='#maintenance-updates'&&view==='config')maintenanceOwnerBasis=settingsReturnOwner('config');
   if(nativeFacade?.panelContract?.borrowedOriginalOnly===true&&nativeFacade.connection?.connected===true&&borrowedReadRoutes.has(view)){
    const owner=borrowedHost();if(owner){
@@ -3471,26 +8434,446 @@
   dialog.append(frame);
   const navigation=inFlow?[...sidebar.querySelectorAll('a')].map(link=>[link,link.getAttribute('aria-current')]):[];
   nativePanel?.withdrawScheduleWindows?.();nativePanel?.withdrawSensorReportTimes?.();nativePanel?.withdrawSensorHealth?.();nativePanel?.withdrawHousePresence?.();nativePanel?.withdrawDepartureScope?.();
-  appUtility={route,section:utilitySection,dialog,opener,frame,label,back,inFlow,navigation,localStyx:null,localStyxOpener:null,swagger,borrowedReturn,chatOwnerBasis,maintenanceOwnerBasis};
-  retireDirectOriginal();retireBorrowedFacade(view==='config'?maintenanceOwnerBasis:null);
+  let setupOwner=route==='chat'?(view==='config'&&styxSettingsSection&&appStockStarted?directSettingsOwner:view==='config'&&borrowedSettingsReturn?settingsReturnOwner('config'):chatOwnerBasis??directChatPick?.basis??borrowedHost()):null;
+  const settingsOwnerCurrent=prior=>!!settingsOwner&&settingsOwner===prior&&borrowedSettingsReturn===prior&&view==='config'&&appUtility?.dialog===dialog;
+  const retireSettingsOwner=prior=>{
+   if(!settingsOwner||settingsOwner!==prior)return;
+   if(appUtility?.dialog===dialog&&borrowedSettingsReturn===prior)borrowedSettingsReturn=null;
+   if(setupOwner===prior)setupOwner=null;
+   settingsOwner=null;
+  };
+  let directUpdatesMarker=null;
+  const retireDirectSettingsOwner=prior=>{
+   if(!prior||directSettingsOwner!==prior)return;
+   if(appStockSettingsReturn===prior){appStockSettingsReturn=null;appStockDenied=true;}
+   if(setupOwner===prior)setupOwner=null;
+   directSettingsOwner=null;directUpdatesMarker?.retire();
+  };
+  const directSettingsCurrent=()=>{
+   const prior=directSettingsOwner;
+   if(!prior||appUtility?.dialog!==dialog)return false;
+   if(updatesPick){
+    const owner=directStockHost(),pick=nativeLocation('native-zones');
+    if(view==='native-zones'&&location.href===updatesPick.page&&pick?.anchor===updatesPick.location.anchor&&pick.room===null&&
+       appStockDenied&&!nativeFacade&&!appStockAttempt&&owner&&Object.keys(prior).every(key=>owner[key]===prior[key]))return true;
+   }else if(view==='config'&&directSettingsReturnOwner('config')===prior)return true;
+   retireDirectSettingsOwner(prior);return false;
+  };
+
+  // Direct Updates are a navigation-only view of the existing HA App.
+  // An unbound cold entry can link to the installed Apps list, never a
+  // Store offer or an App-specific route. No service-principal read.
+  const bindDirectUpdatesMarker=()=>{
+   const owner=directSettingsOwner,page=location.href,routeView=view,doc=document,ancestry=[],off=[];
+   let stopped=false,admittedChild=null,observer=null,closeRetired=false,historyEntry=null,consumedEntry=null;
+   const sameUtility=()=>appUtility?.dialog===dialog&&appUtility.frame===frame&&appUtility.route==='maintenance'&&appUtility.section==='#maintenance-updates';
+   for(let node=main;node&&node!==doc&&ancestry.length<128;node=node.parentNode??node.host)ancestry.push([node,node.parentNode??node.host]);
+   const physicalComplete=ancestry.length>0&&ancestry.at(-1)[1]===doc;
+   const removed=records=>Array.from(records).some(record=>record.type==='childList'&&Array.from(record.removedNodes??[]).some(node=>node===frame||node===dialog||ancestry.some(([child])=>child===node)));
+   // Only the exact current History entry belonging to this utility may
+   // lose its two utility markers. Consume it before a queued close can
+   // be overtaken by a later utility, so Forward/Back never reopens the
+   // revoked one. Other state fields and entries are untouched.
+   const ownEntry=state=>!!state&&typeof state==='object'&&Object.hasOwn(state,'psAppUtility')&&
+    Object.hasOwn(state,'psAppUtilitySection')&&state.psAppUtility==='maintenance'&&state.psAppUtilitySection==='#maintenance-updates';
+   const consumeEntry=()=>{
+    try{
+     if(!closeRetired||!sameUtility()||location.href!==page||!historyEntry||history.state!==historyEntry||!ownEntry(historyEntry))return;
+     const {psAppUtility,psAppUtilitySection,...previous}=historyEntry;
+     history.replaceState(previous,'',page);consumedEntry=history.state;
+    }catch{}
+   };
+   const captureHistory=()=>{
+    try{const state=history.state;if(sameUtility()&&location.href===page&&ownEntry(state))historyEntry=state;}catch{}
+    consumeEntry();
+   };
+   const stop=close=>{
+    if(stopped)return;stopped=true;observer?.disconnect();observer=null;admittedChild=null;
+    for(const detach of off.splice(0))try{detach();}catch{}
+    if(!close)return;
+    closeRetired=true;consumeEntry();
+    retireDirectSettingsOwner(owner);
+    // Exact current owned entry has been neutralized. Use the existing
+    // return semantics only while that same entry remains current after
+    // close; a later utility or an already completed Back is not ours.
+    queueMicrotask(()=>{
+     if(!sameUtility())return;
+     const owned=()=>!!consumedEntry&&history.state===consumedEntry&&location.href===page;
+     const back=owned();closeAppUtility();
+     if(back&&!appUtility&&owned())history.back();
+    });
+   };
+   const mounted=child=>physicalComplete&&observer&&!removed(observer.takeRecords())&&sameUtility()&&view===routeView&&location.href===page&&
+        !doc.hidden&&main.ownerDocument===doc&&main.isConnected&&main.contains(dialog)&&dialog.isConnected&&!dialog.hidden&&
+        ancestry.every(([node,parent])=>(node.parentNode??node.host)===parent)&&
+        frame.ownerDocument===doc&&frame.isConnected&&!frame.hidden&&dialog.contains(frame)&&frame.parentNode===dialog&&
+        frame.dataset.psMaintenancePanel==='true'&&frame.src===target.href&&
+        child&&frame.contentDocument===child&&frame.contentWindow===child.defaultView&&child.defaultView?.frameElement===frame&&
+        !child.hidden&&child.visibilityState!=='hidden'&&(!admittedChild||admittedChild===child);
+   const check=child=>{
+    if(stopped)return false;
+    try{
+     if(mounted(child)&&child.URL===target.href&&(owner?directSettingsOwner===owner&&directSettingsCurrent()===true:directSettingsOwner===null)&&
+        !stopped&&mounted(child)&&child.URL===target.href&&(owner?directSettingsOwner===owner:directSettingsOwner===null)){
+      if(!admittedChild){
+       admittedChild=child;
+       const observe=()=>{check(child);},lose=()=>stop(!!owner);
+       for(const [node,type,handler] of [[child,'visibilitychange',observe],[child.defaultView,'hashchange',observe],[child.defaultView,'pagehide',lose]]){
+        node.addEventListener(type,handler);off.push(()=>node.removeEventListener(type,handler));
+       }
+      }
+      return !!owner&&!stopped;
+     }
+    }catch{}
+    stop(!!owner);return false;
+   };
+   // Stock HA compact entity rows omit unique_id. The already-loaded full
+   // device registry preserves the canonical hassio add-on slug identifier.
+   // Join those current maps, never display names or the App-server report.
+   const own=(object,key)=>{
+    if(!object||typeof object!=='object')throw Error('stock update identity');
+    const d=Object.getOwnPropertyDescriptor(object,key);
+    if(!d){if(key in object)throw Error('stock update identity');return undefined;}
+    if(!d.enumerable||!Object.hasOwn(d,'value'))throw Error('stock update identity');
+    return d.value;
+   };
+   const version=value=>typeof value==='string'&&/^[0-9A-Za-z.+_-]{1,80}$/.test(value)?value:null;
+   const addonUpdateBinding=(registry,devices)=>{
+    const all=Object.getOwnPropertyNames(registry),uid=borrowedSlug+'_version_latest',updates=[],exact=[];
+    if(all.length>8192)return null;
+    let device=null,deviceId=null;
+    if(devices!==undefined&&devices!==null){
+     const keys=Object.getOwnPropertyNames(devices);
+     if(typeof devices!=='object'||Array.isArray(devices)||keys.length>8192)return null;
+     for(const key of keys){
+      const candidate=own(devices,key),identifiers=own(candidate,'identifiers');
+      if(!Array.isArray(identifiers)||identifiers.length>256||Object.getOwnPropertyNames(identifiers).length!==identifiers.length+1)return null;
+      let hits=0,hassio=0;
+      for(let i=0;i<identifiers.length;i++){
+       const pair=own(identifiers,String(i));
+       if(!Array.isArray(pair)||pair.length!==2||Object.getOwnPropertyNames(pair).length!==3)return null;
+       const domain=own(pair,'0'),value=own(pair,'1');
+       if(typeof domain!=='string'||typeof value!=='string')return null;
+       if(domain==='hassio'){hassio++;if(value===borrowedSlug)hits++;}
+      }
+      if(!hits)continue;
+      if(device||hits!==1||hassio!==1||!/^[a-f0-9]{32}$/.test(key)||own(candidate,'id')!==key||
+         own(candidate,'disabled_by')!==null||own(candidate,'parent_device_id')!==null)return null;
+      device=candidate;deviceId=key;
+     }
+    }
+    for(const id of all){
+     if(!id.startsWith('update.'))continue;
+     const row=own(registry,id),supplied=own(row,'unique_id'),linked=!!device&&own(row,'device_id')===deviceId;
+     if((supplied===uid||linked)&&!/^update\.[a-z0-9_]{1,128}$/.test(id))return null;
+     if(supplied===uid)exact.push([id,row]);
+     if(linked)updates.push([id,row]);
+    }
+    if(device){
+     // Count hidden or foreign-platform competing rows too. A supplied
+     // full-registry UID must agree; it cannot overrule the device witness.
+     if(updates.length!==1||exact.length>1)return null;
+     const [id,row]=updates[0],supplied=own(row,'unique_id');
+     if(exact.length===1&&exact[0][0]!==id||supplied!==undefined&&supplied!==uid||
+        own(row,'translation_key')!=='update')return null;
+     return {id,row,device,deviceId};
+    }
+    // Preserve the prior exact full-record UID witness only in the absence
+    // of explicit conflicting device data. Compact rows alone cannot bind.
+    if(exact.length!==1)return null;
+    const [id,row]=exact[0],linked=own(row,'device_id'),kind=own(row,'translation_key');
+    if(kind!==undefined&&kind!=='update'||linked!==undefined&&
+       (typeof linked!=='string'||!/^[a-f0-9]{32}$/.test(linked)||devices!==undefined&&devices!==null))return null;
+    return {id,row,device:null,deviceId:null};
+   };
+   const updateReport=()=>{
+    try{
+     if(!owner)return null;
+     const hass=owner.root.hass,registry=hass.entities,devices=hass.devices,states=hass.states,binding=addonUpdateBinding(registry,devices);
+     if(!binding)return null;
+     const {id,row,device,deviceId}=binding,sample=own(states,id),attrs=own(sample,'attributes'),state=own(sample,'state');
+     if(own(row,'entity_id')!==id||own(row,'platform')!=='hassio'||['hidden','hidden_by','disabled','disabled_by'].some(key=>!!own(row,key))||
+        own(sample,'entity_id')!==id||!['on','off'].includes(state)||['restored','assumed_state'].some(key=>{const value=own(attrs,key);return value!==undefined&&value!==false;}))return null;
+     const installed=version(own(attrs,'installed_version')),latest=version(own(attrs,'latest_version')),progress=own(attrs,'in_progress'),skipped=own(attrs,'skipped_version');
+     if(!installed||!latest||!(progress===true||progress===false||typeof progress==='number'&&Number.isFinite(progress)&&progress>=0&&progress<=100)||
+        !(skipped===undefined||skipped===null||version(skipped)))return null;
+     const equal=installed===latest;
+     const status=progress===true||typeof progress==='number'&&progress>0?'installing':
+      !equal&&skipped===latest?'skipped':state==='off'&&equal?'current':
+      state==='on'&&!equal?(M.releaseVersionNewer(installed,latest)===true?'available':'other_offer'):'unknown';
+     if(status==='unknown')return null;
+     // Identity and State are current only for this synchronous read. The
+     // child rechecks before navigation and labels this an at-read report.
+     const still=addonUpdateBinding(registry,devices);
+     if(hass!==owner.root.hass||registry!==hass.entities||devices!==hass.devices||states!==hass.states||
+        !still||still.id!==id||still.row!==row||still.device!==device||still.deviceId!==deviceId||
+        own(states,id)!==sample||own(sample,'attributes')!==attrs)return null;
+     return {installed,latest,status};
+    }catch{return null;}
+   };
+   const routeVisible=()=>{
+    try{
+     const positiveRect=node=>Array.from(node.getClientRects()).some(rect=>
+      Number.isFinite(rect.width)&&rect.width>0&&Number.isFinite(rect.height)&&rect.height>0);
+     if(!positiveRect(frame))return false;
+     const nodes=[frame,dialog,...ancestry.map(([node])=>node)];
+     for(const node of nodes){
+      if(node.ownerDocument!==doc||!node.isConnected||node.hidden||node.inert||node.getAttribute?.('aria-hidden')==='true')return false;
+      const style=doc.defaultView.getComputedStyle(node);if(style.display==='none'||style.visibility!=='visible')return false;
+     }
+     if(owner)for(const node of [owner.source,owner.panel]){
+      if(!node.isConnected||node.hidden||node.inert||node.closest?.('[hidden],[aria-hidden="true"]')||!positiveRect(node))return false;
+      const style=owner.parentDoc.defaultView.getComputedStyle(node);if(style.display==='none'||style.visibility!=='visible')return false;
+     }
+     return true;
+    }catch{return false;}
+   };
+   const info=child=>{
+    const bound=check(child);
+    if(stopped||admittedChild!==child||!bound&&owner)return null;
+    if(!routeVisible()){stop(!!owner);return null;}
+    const running=version(doc.getElementById?.('app-installed-version')?.textContent);
+    const report=bound?updateReport():null;
+    const path=bound?'/config/app/'+borrowedSlug+'/info':'/config/apps/installed';
+    const stillBound=check(child);
+    if(!routeVisible()){stop(!!owner);return null;}
+    return !stopped&&admittedChild===child&&stillBound===bound?
+     Object.freeze({running,installed:report?.installed??null,latest:report?.latest??null,status:report?.status??'unknown',path}):null;
+   };
+   // Exact non-replaceable callbacks before src; no raw stock row or
+   // credential reaches the child. Both old and new cues lose on retirement.
+   try{Object.defineProperties(frame,{psDirectUpdatesCurrent:{value:check},psDirectUpdatesInfo:{value:info}});}catch{stop(!!owner);return null;}
+   if(!stopped){
+    try{
+     observer=new window.MutationObserver(records=>{if(removed(records))stop(true);});
+     for(const parent of new Set([dialog,main,...ancestry.map(([,parent])=>parent)]))if(parent)observer.observe(parent,{childList:true});
+    }catch{stop(!!owner);}
+   }
+   if(updatesPick)appUtility.directUpdatesReturn=()=>{
+    try{
+     if(stopped||dirty()||history.state?.psAppUtility||!routeVisible())return null;
+     const child=frame.contentDocument;
+     // Back before load can restore navigation only. Never admit the blank document.
+     const pending=!admittedChild&&child?.URL==='about:blank';
+     const valid=pending?mounted(child)&&directSettingsCurrent():check(child);
+     if(valid&&!stopped&&directSettingsOwner===owner&&routeVisible()&&mounted(child)&&
+        (pending?!admittedChild&&child.URL==='about:blank':admittedChild===child&&child.URL===target.href))return updatesPick.location;
+    }catch{}
+    return null;
+   };
+   return {retire:()=>stop(!!owner),cleanup:()=>stop(false),observe:()=>check(frame.contentDocument),captureHistory};
+  };
+  appRulesChooser=null;
+  appUtility={route,section:utilitySection,dialog,opener,frame,label,back,inFlow,navigation,localStyx:null,localStyxOpener:null,swagger,borrowedReturn,chatOwnerBasis,maintenanceOwnerBasis,directZoneContext,directPage};
+  retireDirectOriginal();retireBorrowedFacade(view==='config'?(maintenanceOwnerBasis??settingsOwner):null,updatesPick?null:directSettingsOwner);
+  if(navigationPick){
+   const {basis,page,location:hint}=navigationPick,utility=appUtility,off=[],parent=inFlow?main:document.body;
+   let stopped=false,observer=null,child=null;
+   const stop=()=>{if(stopped)return;stopped=true;observer?.disconnect();for(const detach of off.splice(0))try{detach();}catch{}};
+   const watch=(node,type,fn)=>{node.addEventListener(type,fn);off.push(()=>node.removeEventListener(type,fn));};
+   const removed=records=>records.some(r=>Array.from(r.removedNodes??[]).some(n=>n===frame||n===dialog));
+   const same=()=>{
+    try{
+     const owner=directStockHost(),pick=nativeLocation(view);
+     return owner&&Object.keys(basis).every(k=>basis[k]===owner[k])&&view===directPage&&location.href===page&&
+      (pick?.anchor??null)===hint.anchor&&pick?.room==null&&appStockDenied&&!appStockAttempt&&!nativeFacade&&!dirty();
+    }catch{return false;}
+   };
+   const current=()=>{
+    try{
+     const doc=frame.contentDocument;
+     if(!stopped&&same()&&appUtility===utility&&dialog.parentNode===parent&&(inFlow||dialog.open)&&
+        frame.parentNode===dialog&&frame.src===target.href&&doc&&frame.contentWindow===doc.defaultView&&doc.defaultView?.frameElement===frame&&
+        !doc.hidden&&doc.visibilityState!=='hidden'&&(child?doc===child&&doc.URL===target.href:doc.URL==='about:blank'||doc.URL===target.href)&&
+        [basis.source,basis.panel,dialog,frame].every(node=>{
+         const style=(node===dialog||node===frame?document:basis.parentDoc).defaultView.getComputedStyle(node);
+         return node.isConnected&&!node.hidden&&!node.inert&&!node.closest?.('[hidden],[aria-hidden="true"]')&&
+          style.display!=='none'&&style.visibility==='visible'&&Array.from(node.getClientRects()).some(r=>Number.isFinite(r.width)&&r.width>0&&Number.isFinite(r.height)&&r.height>0);
+        })&&observer&&!removed(observer.takeRecords())&&!stopped)return true;
+    }catch{}
+    stop();return false;
+   };
+   try{
+    observer=new document.defaultView.MutationObserver(records=>{if(removed(records))stop();});
+    observer.observe(parent,{childList:true});observer.observe(dialog,{childList:true});
+    watch(basis.conn,'ready',stop);watch(basis.conn,'disconnected',stop);watch(basis.parent,'pagehide',stop);watch(window,'pagehide',stop);
+    watch(basis.parentDoc,'visibilitychange',current);watch(document,'visibilitychange',current);
+    watch(frame,'load',()=>{
+     if(!current()||child||frame.contentDocument.URL==='about:blank')return;
+     child=frame.contentDocument;watch(child.defaultView,'pagehide',stop);watch(child,'visibilitychange',current);
+    });
+   }catch{stop();}
+   utility.directNavigation={stop,take(){
+    if(history.state?.psAppUtility||!current())return null;
+    stop();return ()=>same()&&hint;
+   },peer:doc=>child===doc&&history.state?.psAppUtility===route&&current()?navigationPick:null};
+  }
+  if(directChatPick){
+   // A navigation witness, not a facade, registry or permission receipt.
+   const utility=appUtility,{basis,page,location:hint,local}=directChatPick,off=[];
+   let stopped=false,child=null;
+   const control=B('Lokale Zonenauskunft',event=>{
+    if(event?.isTrusted!==true||event.currentTarget!==control||event.defaultPrevented||event.button!==0||
+       event.ctrlKey||event.metaKey||event.altKey||event.shiftKey||control.disabled||control.hidden||!visible(control,document))return;
+    if(toLocal())event.preventDefault();
+   });
+   control.hidden=control.disabled=true;if(local)header.append(control);
+   const visible=(node,doc)=>{
+    try{
+     if(!node||node.ownerDocument!==doc||!node.isConnected||
+        !Array.from(node.getClientRects()).some(r=>Number.isFinite(r.width)&&r.width>0&&Number.isFinite(r.height)&&r.height>0))return false;
+     for(let at=node;at&&at!==doc;at=at.parentNode??at.host){
+      if(at.hidden||at.inert||at.getAttribute?.('aria-hidden')==='true')return false;
+      if(typeof at.tagName==='string'){
+       const style=doc.defaultView.getComputedStyle(at);
+       if(style.display==='none'||style.visibility!=='visible')return false;
+      }
+     }
+     return node.getRootNode()===doc;
+    }catch{return false;}
+   };
+   // The owning HA iframe lives in the stock panel's shadow root. Its
+   // identity/containment is already checked by borrowedHost, not inferred
+   // from a light-DOM root comparison.
+   const outerVisible=node=>{
+    try{
+     const style=basis.parentDoc.defaultView.getComputedStyle(node);
+     return node.isConnected===true&&!node.hidden&&!node.inert&&style.display!=='none'&&style.visibility==='visible'&&
+      !node.closest?.('[hidden],[aria-hidden="true"]')&&Array.from(node.getClientRects()).some(r=>
+       Number.isFinite(r.width)&&r.width>0&&Number.isFinite(r.height)&&r.height>0);
+    }catch{return false;}
+   };
+   const stop=()=>{
+    if(stopped)return;stopped=true;control.hidden=control.disabled=true;
+    for(const detach of off.splice(0))try{detach();}catch{}
+   };
+   const sameChild=()=>!child||frame.contentDocument===child&&frame.contentWindow===child.defaultView&&child.defaultView?.frameElement===frame;
+   const current=()=>{
+    if(stopped)return false;
+    try{
+     const owner=directStockHost(),pick=nativeLocation('native-zones');
+     if(appUtility===utility&&utility.route==='chat'&&!utility.section&&!utility.localStyx&&view==='native-zones'&&
+        location.href===page&&pick?.anchor===hint.anchor&&pick.room===null&&appStockDenied===true&&!nativeFacade&&!appStockAttempt&&
+        owner&&Object.keys(basis).every(key=>owner[key]===basis[key])&&
+        outerVisible(basis.source)&&outerVisible(basis.panel)&&
+        dialog.open===true&&dialog.parentNode===document.body&&header.parentNode===dialog&&frame.parentNode===dialog&&(!local||control.parentNode===header)&&
+        utility.frame===frame&&frame.src===target.href&&visible(frame,document)&&sameChild())return true;
+    }catch{}
+    stop();return false;
+   };
+   const childVisible=()=>{try{return !!child&&sameChild()&&child.location.origin===target.origin&&child.location.pathname===target.pathname&&
+    !child.location.search&&['','#chat-dialog'].includes(child.location.hash)&&child.hidden!==true&&child.visibilityState==='visible'&&
+    child.body?.dataset.chatProduct==='true';}catch{return false;}};
+   const sync=()=>{
+    const available=current()&&local&&childVisible()&&control.parentNode===header;
+    control.hidden=control.disabled=!available;return available;
+   };
+   const take=(kind,originCurrent=null)=>{
+    if((kind!=='return'&&kind!=='local')||!current()||dirty()||
+       (kind==='local'?!local||!childVisible()||history.state?.psAppUtility!=='chat':!!history.state?.psAppUtility)||
+       (originCurrent!==null&&originCurrent()!==true))return null;
+    stop();return hint;
+   };
+   function toLocal(originCurrent=null){
+    const pick=take('local',originCurrent);if(!pick)return false;
+    closeAppUtility({switching:true});
+    appStockDenied=false;
+    if(!navigate('native-styx',{focus:true,nativeZone:{anchor:pick.anchor}})){appStockDenied=true;return false;}
+    return true;
+   }
+   const openLocalReply=(next,link,event)=>{
+    // The existing conversation reply is navigation only, not a local
+    // measurement request. Keep the actual clicked reply in its own log.
+    let log,parent;try{log=next.getElementById('chat-log');parent=link.parentNode;}catch{return false;}
+    const originCurrent=()=>{try{
+     const dest=new URL(link.href);
+     return next===child&&childVisible()&&event.isTrusted===true&&event.currentTarget===child&&
+      (event.target===link||link.contains(event.target))&&!event.defaultPrevented&&event.button===0&&
+      !event.ctrlKey&&!event.metaKey&&!event.altKey&&!event.shiftKey&&!link.target&&
+      link.dataset.psStyxLocal==='true'&&dest.origin===location.origin&&dest.pathname===location.pathname&&!dest.search&&dest.hash===localStyxHash&&
+      !!log&&next.getElementById('chat-log')===log&&!!parent&&link.parentNode===parent&&log.contains(link)&&visible(link,child);
+    }catch{return false;}};
+    return originCurrent()&&toLocal(originCurrent);
+   };
+   const on=(node,type,handler,options)=>{node.addEventListener(type,handler,options);off.push(()=>node.removeEventListener(type,handler,options));};
+   const bindChild=next=>{
+    if(!current())return;
+    if(child&&child!==next){stop();return;}
+    if(child){sync();return;}
+    child=next;
+    try{
+     if(!sameChild()||child.location.origin!==target.origin||child.location.pathname!==target.pathname||child.location.search||
+        child.body?.dataset.chatProduct!=='true'){stop();return;}
+     const form=child.getElementById('chat-form'),input=child.getElementById('chat-prompt'),submit=child.getElementById('chat-send');
+     if(form&&input&&submit)on(form,'submit',event=>{
+      // Existing local prompt classification only opens the typed route.
+      // It does not interpret a free prompt as a stock read or model turn.
+      if(event.isTrusted!==true||event.currentTarget!==form||event.target!==form||event.submitter!==submit||
+         event.defaultPrevented||submit.disabled||!form.contains(input)||!form.contains(submit)||
+         child.getElementById('chat-form')!==form||child.getElementById('chat-prompt')!==input||child.getElementById('chat-send')!==submit||
+         !visible(form,child)||!visible(submit,child)||!M.localStyxMeasurementIntent(input.value.trim())||!sync())return;
+      if(toLocal()){event.preventDefault();event.stopImmediatePropagation();}
+     },true);
+     on(child,'visibilitychange',sync);on(child.defaultView,'hashchange',sync);on(child.defaultView,'pagehide',stop);
+     sync();
+    }catch{stop();}
+   };
+   try{
+    for(const [node,type,handler] of [[basis.conn,'ready',stop],[basis.conn,'disconnected',stop],[basis.parent,'pagehide',stop],
+     [window,'pagehide',stop],[basis.parentDoc,'visibilitychange',sync],[document,'visibilitychange',sync]])on(node,type,handler);
+   }catch{stop();}
+   utility.directStockChat=Object.freeze({take,stop,bindChild,openLocalReply,current:()=>{const ok=current();if(ok)sync();return ok;}});
+  }
+  if(ingressNative&&maintenanceSection==='#maintenance-updates'){
+   directUpdatesMarker=bindDirectUpdatesMarker();
+   if(!directUpdatesMarker){closeAppUtility({switching:true});return false;}
+   appUtility.directUpdatesCleanup=directUpdatesMarker.cleanup;
+  }
+  if(directSettingsOwner){
+   const prior=directSettingsOwner,off=[];
+   const lose=()=>{if(appUtility?.dialog===dialog)retireDirectSettingsOwner(prior);};
+   const observe=()=>{directSettingsCurrent();};
+   // Existing physical owner events only; no registry watch or request.
+   try{
+    for(const [node,type,handler] of [[prior.conn,'ready',lose],[prior.conn,'disconnected',lose],
+     [prior.parent,'pagehide',lose],[window,'pagehide',lose],[prior.parentDoc,'visibilitychange',observe],[document,'visibilitychange',observe]]){
+     node.addEventListener(type,handler);off.push(()=>node.removeEventListener(type,handler));
+    }
+   }catch{lose();for(const remove of off.splice(0))try{remove();}catch{}}
+   appUtility.directSettingsCleanup=()=>{observe();for(const remove of off.splice(0))try{remove();}catch{}};
+  }
   if(inFlow){
    for(const [link] of navigation){
     if(link.getAttribute('href')===route+maintenanceSection)link.setAttribute('aria-current','page');else link.removeAttribute('aria-current');
    }
+   if(view==='native-zones'&&nativePanel?.isConnected)markNativeZoneSidebar();
   }
   updateSwaggerHandoff();updateMaintenanceAttestation();
   if(push){const {psAppUtilitySection,psChatLocalStyx,...previous}=history.state??{};history.pushState({...previous,psAppUtility:route,...(utilitySection?{psAppUtilitySection:utilitySection}:{})},'',location.href);}
+  directUpdatesMarker?.captureHistory();
   dialog.addEventListener('cancel',event=>{event.preventDefault();returnFromAppUtility();});
   frame.addEventListener('load',()=>{
    if(appUtility?.dialog!==dialog)return;
+   if(directUpdatesMarker&&!directUpdatesMarker.observe())return;
+   if(directSettingsOwner)directSettingsCurrent();
    appUtility.maintenanceCleanup?.();
    try{
     const child=frame.contentDocument;if(!child)return;
     const here=new URL(child.URL);
     if(here.origin===location.origin&&here.pathname===location.pathname){returnFromAppUtility();return;}
     if(here.origin!==location.origin||!here.pathname.startsWith(location.pathname))return;
-    if(maintenanceOwnerBasis&&here.href===target.href)bindMaintenanceUpdate(appUtility,child,target);
-    if(route==='chat'&&here.pathname===target.pathname){appUtility.hermesCleanup?.();appUtility.measurementCleanup?.();bindNativeHermesSettings(appUtility,child,target);bindOwningStyxMeasurement(appUtility,child,target);}
+    if(!directUpdatesMarker&&maintenanceOwnerBasis&&here.href===target.href)bindMaintenanceUpdate(appUtility,child,target);
+    if(route==='chat'&&here.pathname===target.pathname){
+     appUtility.hermesCleanup?.();appUtility.measurementCleanup?.();
+     appUtility.directStockChat?.bindChild(child);
+     // A loss observed by this load permanently retires this Settings lineage.
+     // Do not erase a different witness or revive this one on a later load.
+     if(settingsOwner&&(view!=='config'||settingsReturnOwner('config')!==settingsOwner))retireSettingsOwner(settingsOwner);
+     bindNativeHermesSettings(appUtility,child,target,settingsOwner??appUtility.chatOwnerBasis,settingsOwner?retireSettingsOwner:null,settingsOwner?settingsOwnerCurrent:null);
+     bindOwningStyxMeasurement(appUtility,child,target);
+    }
+    if(setupOwner&&here.pathname===target.pathname)bindHermesSetup(appUtility,child,target,setupOwner,
+     setupOwner===directSettingsOwner?directSettingsCurrent:appUtility.directStockChat?.current??null);
     if(route==='dokumentation'&&here.pathname===target.pathname&&here.hash==='#aenderungsverlauf'){
      const historySection=child.getElementById('aenderungsverlauf');
      const details=historySection?.querySelector('details');
@@ -3498,8 +8881,18 @@
     }
     child.addEventListener('click',event=>{
      const link=event.target.closest('a[href]');
-     if(!link||link.target||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;
+     if(!link)return;
+     const external=link.target||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey;
+     if(external&&!directZoneContext)return;
      const dest=new URL(link.href);
+     if(directZoneContext&&route==='chat'&&here.pathname===target.pathname&&link.dataset.psStyxLocal==='true'&&
+        dest.origin===location.origin&&dest.pathname===location.pathname&&!dest.search&&dest.hash===localStyxHash){
+      // Never fall back to the old Native local pane for a direct stock
+      // reply, including a stale or unqualified owner/click.
+      if(appUtility?.dialog===dialog&&appUtility.directStockChat?.openLocalReply(child,link,event))event.stopImmediatePropagation();
+      event.preventDefault();return;
+     }
+     if(external)return;
      // A Wiki contents jump is local to the already-open document. A child
      // hash navigation would create a joint session-history entry, causing
      // the modal's single Back action to traverse the iframe instead of close.
@@ -3513,9 +8906,10 @@
       // These two internal pages share the App's modal. Update the modal route
       // along with its document so the native capability stays on Swagger only.
       event.preventDefault();
-      const opener=appUtility.opener;
+      if(appUtility?.dialog!==dialog||frame.contentDocument!==child)return;
+      const opener=appUtility.opener,transfer=event.isTrusted===true&&event.currentTarget===child?appUtility.directNavigation?.peer(child):null;
       closeAppUtility({switching:true});
-      if(openAppUtility(peer,opener,{push:false})){
+      if(openAppUtility(peer,opener,{push:false,helpReturn:transfer})){
        const {psAppUtilitySection,...saved}=history.state??{};history.replaceState({...saved,psAppUtility:peer},'',location.href);
       }
       return;
@@ -3547,28 +8941,26 @@
   return true;
  }
 
- const toggle=B('Menü öffnen',()=>{
-  const opening=toggle.getAttribute('aria-expanded')!=='true';
-  setMenu(opening);
-  // The sidebar precedes this toggle in the DOM. Move focus inside so
-  // a keyboard user's next Tab reaches the navigation, not page content.
-  if(opening&&canonical)close.focus();
- });
+ const toggle=B('Menü öffnen',()=>setMenu(toggle.getAttribute('aria-expanded')!=='true',{focus:true}));
  toggle.className='ps-menu-toggle';toggle.setAttribute('aria-controls','ps-sidebar');
- const close=B('Menü schließen',()=>setMenu(false,{focus:true}));
- close.className='ps-menu-close';
  sidebar.id='ps-sidebar';
  function setMenu(open,{focus=false}={}){
   if(!canonical)return;
+  const retainedFocus=document.activeElement===toggle;
   sidebar.hidden=!open;document.body.classList.toggle('ps-sidebar-collapsed',!open);
+  // One physical control: place it inside the open drawer so it remains
+  // reachable over the mobile overlay and Tab enters the navigation.
+  // Keep the node itself: existing dialog/history return targets use it.
+  toggle.classList.toggle('ps-menu-close',open);
   toggle.setAttribute('aria-expanded',String(open));toggle.textContent=open?'Menü schließen':'Menü öffnen';
-  if(focus)toggle.focus();
+  const parent=open?sidebar:topbar;
+  if(toggle.parentElement!==parent)parent.prepend(toggle);
+  if(focus||retainedFocus)toggle.focus();
  }
  sidebar.append(nav);
  let styxNav=null;
  if(canonical){
   document.body.classList.add('ps-sidebar-navigation');
-  topbar.prepend(toggle);sidebar.prepend(close);
   const styx=document.querySelector('[data-ps-primary-styx]')??link('Styx','chat');
   styx.classList.remove('mode');
   if(ingressNative){
@@ -3605,12 +8997,12 @@
   nav.append(settingsNav,link('Diagnose','maintenance'));
   productEvidence.remove();
   setMenu(!smallScreen.matches);
-  smallScreen.addEventListener('change',()=>setMenu(!smallScreen.matches));
+  smallScreen.addEventListener('change',()=>setMenu(!smallScreen.matches,{focus:smallScreen.matches&&sidebar.contains(document.activeElement)}));
   sidebar.addEventListener('keydown',event=>{
    if(event.key==='Escape'){event.preventDefault();setMenu(false,{focus:true});}
   });
   window.addEventListener('pageshow',event=>{
-   if(event.persisted&&smallScreen.matches)setMenu(false);
+   if(event.persisted&&smallScreen.matches)setMenu(false,{focus:sidebar.contains(document.activeElement)});
   });
  }else for(const id of ['cockpit','config'])nav.append(A(names[id],id));
  const foot=E('div','','ps-sidebar-foot'),theme=E('select');theme.setAttribute('aria-label','Farbschema');
@@ -3625,6 +9017,46 @@
  document.querySelector('footer').textContent='PilotSuite · Habituszonen nachvollziehbar aufbauen.';
  const heading=E('div','','ps-page-heading'),title=E('h2');title.id='ps-view-title';title.tabIndex=-1;
  const subtitle=E('p','Bereiche und Tags zu einer klaren Zonenstruktur verbinden.','ps-muted');heading.append(title,subtitle);
+ // Existing shell routes and actual mounted headings, never a hash jump.
+ function currentWorkspaceContentHeading(){
+  if(document.hidden||document.querySelector('dialog[open]')||customElements.get('ps-zone-action')?.appOwnedOriginalHostFocusPending?.(document.defaultView)===true)return null;
+  if(appUtility)return appUtility.inFlow&&appUtility.dialog.parentElement===main&&appUtility.label?.tagName==='H2'&&
+    appUtility.label.parentElement?.parentElement===appUtility.dialog?appUtility.label:null;
+  if(nativeHost&&!nativeHost.hidden&&nativePanel?.isConnected&&nativePanel.parentElement===nativeHost){
+   if(!Object.hasOwn(nativeRoutes,view)||nativePanel.workspace!==true||nativePanel.embedded||nativePanel.dialog||
+      (nativePanel.nativeView??'zones')!==nativeRoutes[view]||
+      nativeRoutes[view]==='rules'&&(view==='native-scenes')!==(nativePanel.nativeSection==='scenes')||
+      nativePanel.nativeOriginalPresentation||nativePanel.shadowRoot.querySelector('dialog[open]'))return null;
+   const actual=nativePanel.currentWorkspaceContentHeading?.();
+   if(actual)return actual.getRootNode()===nativePanel.shadowRoot?actual:null;
+   // An actual but hidden/ambiguous heading must not fall through. During
+   // loading with no mounted heading the visible App title is still current.
+   if(nativePanel.shadowRoot.querySelector('[data-ps-workspace-content-heading],.brain-panel[data-brain-layout="primary"]'))return null;
+  }
+  return title.parentElement===heading&&heading.parentElement===main?title:null;
+ }
+ function workspaceContentHeadingVisible(node,doc){
+   if(!node?.isConnected||node.ownerDocument!==doc||doc.hidden||!node.textContent?.trim())return false;
+   const rect=node.getBoundingClientRect();
+   if(!Number.isFinite(rect.width)||!Number.isFinite(rect.height)||rect.width<=0||rect.height<=0)return false;
+   for(let current=node;current;current=current.parentElement??current.getRootNode()?.host){
+     if(current.matches('[hidden],[inert],[aria-hidden=true]'))return false;
+     const style=doc.defaultView.getComputedStyle(current);
+     if(style.display==='none'||style.visibility!=='visible'||style.opacity==='0'||style.contentVisibility==='hidden')return false;
+   }
+   return true;
+ }
+ function focusCurrentWorkspaceContent(){
+  const skip=contentSkip;
+  if(!skip?.isConnected||skip.parentElement!==document.body||document.activeElement!==skip)return false;
+  const target=currentWorkspaceContentHeading();
+  if(!workspaceContentHeadingVisible(target,document))return false;
+  target.tabIndex=-1;target.focus({preventScroll:true});
+  if(target.getRootNode().activeElement!==target)return false;
+  target.scrollIntoView({block:'start',inline:'nearest'});
+  return true;
+ }
+ const contentSkip=document.querySelector('body > button.skip-link');
  for(const child of [...main.children])child.hidden=true;
  main.prepend(heading,notice);heading.hidden=false;
  const context=$('zone-overview');context.hidden=false;
@@ -4321,6 +9753,8 @@
   const settingsIntro=E('section','','ps-settings-intro');settingsIntro.setAttribute('aria-label','Einstellungen in PilotSuite');
   const links=E('ul');
   const engine=E('li');
+  if(ingressNative)engine.append(A('Habitus-Engine','native-settings'),E('p','Vorhandene Helfer und Einstellungen pro Habitus-Zone in derselben Home-Assistant-Sitzung öffnen.','ps-muted'));
+  else{
   const engineDetails=E('details');engineDetails.append(E('summary','Habitus-Engine'));
   const runtimeResult=E('div');runtimeResult.setAttribute('role','status');
   const runtimeRead=B('Lernstatus prüfen',async()=>{
@@ -4370,6 +9804,7 @@
   });
   engineDetails.append(E('p','Lokale Lernprofile und historische Lichtbefunde sind getrennte Quellen.','ps-muted'),runtimeRead,runtimeResult,E('p','Ergänzte Lampen und Gegenbeispiele ansehen. Diese Ansicht ist rein lesend.','ps-muted'),reviewEngine,engineStatus,engineResult);
   engine.append(engineDetails);
+  }
   links.append(engine);
   for(const [label,href,help] of [
    ['Styx','chat#styx-settings','Lokale oder externe Textanbieter, Modelle und bestehende Online-Zugänge in Styx verwalten.'],
@@ -4382,7 +9817,7 @@
   }
   if(ingressNative){
    const profiles=E('li');
-   profiles.append(A('Gespeicherte PilotSuite-Profile','cockpit'),E('p','Eigene Profile und ihre gespeicherten Zuordnungen verwalten. Die Habituszonen zur täglichen Bedienung bleiben im Hauptmenü.','ps-muted'));
+   profiles.append(A('Geräte und Labels verwalten','native-editor'),E('p','Aktuelle HA-Zuordnungen suchen und im Home-Assistant-Original bearbeiten. Bestehende lokale Altprofile werden hier nicht als HA-Zuordnung ausgegeben.','ps-muted'));
    links.append(profiles);
    const section=E('section','','panel ps-access-summary');
    connectionSection=section;section.id='ps-connection-settings';section.hidden=true;
@@ -4392,16 +9827,25 @@
    section.append(E('h3','Verbindung und Freigaben'),connectionStatusNode,connectionHintNode,backgroundStatusNode,
     E('p','Die Bestandsmeldung des Hintergrunddienstes meldet diese Ansicht nicht an und bestätigt keine gemeinsame Sitzung.','ps-muted'),
     connectionZonesLink=A('Habituszonen öffnen','native-zones'));
-   const sidebarGuide=E('details');
-   sidebarGuide.append(E('summary','Zwei PilotSuite-Einträge?'),
-    E('p','Die PilotSuite-App ist der gemeinsame Bedienweg. Die zusätzliche Integration liefert derzeit noch technische Funktionen im Hintergrund. Bis der vollständige Wechsel geprüft ist, bleibt der vorhandene Eintrag unverändert.'),
-    E('p','Bis dahin lass deine Seitenleiste unverändert. PilotSuite blendet nichts aus und deinstalliert nichts.','ps-muted'));
+   const sidebarGuide=E('details'),legacyNotice=E('p','Alter PilotSuite-Einstieg beim Öffnen nicht geprüft. Keine Aussage über die Installation oder eine Entfernung.','ps-muted');
+   sidebarGuide.append(E('summary','Ein PilotSuite-Bedienweg'),
+    E('p','Die PilotSuite-App mit dem Brain-Symbol ist der gemeinsame Bedienweg. Sie verwendet deine bestehende Home-Assistant-Sitzung. Keine zusätzliche PilotSuite-Native-Integration für die direkte Ansicht installieren.'),
+    legacyNotice,
+    E('p','Vorhandene alte Einträge bleiben unverändert, bis der Wechsel vollständig geprüft ist. PilotSuite blendet nichts aus und deinstalliert nichts.','ps-muted'),
+    E('p','Den Umstieg erst nach geprüftem Datenübergang, Sicherung und Wiederherstellungstest vorbereiten. Config-Entry oder YAML, native Szenen und abhängige Automationen getrennt prüfen. Erst danach in Home Assistant unter Einstellungen → Geräte & Dienste den Altbestand ausdrücklich prüfen und über eine Entfernung entscheiden; YAML getrennt behandeln. Kein automatischer Core-Neustart.','ps-muted'));
+   sidebarGuide.addEventListener('toggle',()=>{
+    legacyNotice.textContent='Alter PilotSuite-Einstieg beim Öffnen nicht geprüft. Keine Aussage über die Installation oder eine Entfernung.';
+    if(sidebarGuide.open&&view==='config'&&connectionSection===section&&section.isConnected&&!section.hidden&&
+       sidebarGuide.parentNode===section&&legacyNotice.parentNode===sidebarGuide)
+     legacyNotice.textContent=readDirectLegacyPanelNotice(appStockSettingsReturn,directStockHost);
+   });
    section.append(sidebarGuide);
    main.append(section);updateConnectionSettings();
   }
   settingsIntro.append(E('h3','Zonen und Dienste'),
-   E('p','Wähle oben eine Habituszone und öffne „Struktur bearbeiten“, um ihre Bereiche, Mitglieder und Tags anzupassen.'));
-  setupSourceNote=E('p','Vorhandene Zonen werden aus Home Assistant gelesen.','ps-muted');
+   E('p',ingressNative?'Wähle „Geräte und Labels verwalten“, um aktuelle Home-Assistant-Zuordnungen zu öffnen.':'Wähle oben eine Habituszone und öffne „Struktur bearbeiten“, um ihre Bereiche, Mitglieder und Tags anzupassen.'));
+  if(ingressNative){$('zone-editor').hidden=true;configIntro.hidden=true;}
+  setupSourceNote=E('p',ingressNative?'Aktuelle direkte Zuordnungen öffnest du im Zonen-Editor.':'Vorhandene Zonen werden aus Home Assistant gelesen.','ps-muted');
   settingsIntro.append(setupSourceNote,links);
   setup.prepend(settingsIntro);
  }
@@ -5129,7 +10573,7 @@
  }
  function renderConnection(){
   const ha=dashboardStatus?.home_assistant;
-  const summary=ingressNative?M.appConnectionSummary(nativeFacade?.connection?.connected===true,dashboardStatus):null;
+  const summary=ingressNative?mainStockConnectionSummary():null;
   if(summary&&backgroundStatusNode&&backgroundStatusNode.textContent!==summary.background)backgroundStatusNode.textContent=summary.background;
   const message=operatorPreview?(ha?.connected?'Mit Home Assistant verbunden · letzter Bestand '+formatTime(ha.last_refresh_at):'HA-Verbindung derzeit nicht bestätigt'):
    summary?.background??M.connectionSummary(dashboardStatus);
@@ -5192,7 +10636,7 @@
   const url=URL.createObjectURL(new Blob([JSON.stringify(doc,null,2)],{type:'application/json'})),a=E('a');a.href=url;a.download='pilotsuite-zone-'+selectionZone+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
  }
  function markNativeRoute(next,locationHint=nativeLocation(next)){
-  retireDirectOriginal();if(!borrowedReadRoutes.has(next)||borrowedPending&&next!==view)retireBorrowedFacade();else if(next!==view&&nativeFacade?.panelContract?.borrowedOriginalOnly===true)nativeFacade.withdrawBorrowedReadScope?.();
+  retireDirectOriginal();if(nativeFacade?.panelContract?.appDirect!==true&&(!borrowedReadRoutes.has(next)||borrowedPending&&next!==view))retireBorrowedFacade();else if(next!==view&&nativeFacade?.panelContract?.borrowedOriginalOnly===true)nativeFacade.withdrawBorrowedReadScope?.();
   if(view==='native-zones'&&next!==view){nativePanel?.withdrawScheduleWindows?.();nativePanel?.withdrawSensorReportTimes?.();nativePanel?.withdrawSensorHealth?.();nativePanel?.withdrawHousePresence?.();}
   if(['native-zones','native-scenes','native-rules'].includes(view)&&next!==view)nativePanel?.withdrawDepartureScope?.();
   const labels=next==='native-editor'&&locationHint?.section==='labels';
@@ -5219,6 +10663,7 @@
   markNativeZoneSidebar();
  }
  function navigate(next,{focus=false,hash=true,openZone,restoreNative=false,nativeZone=null,connectionReturn=false}={}){
+  if(ingressNative&&next==='cockpit')next='native-zones';
   if(ingressNative&&Object.hasOwn(nativeRoutes,next)){
    if(next!==view&&dirty()){say('Offene Änderungen zuerst speichern oder abbrechen.');return false;}
    // A normal settings round-trip used to leave borrowedAttempted sticky,
@@ -5226,6 +10671,21 @@
    // Consume only the exact, already-confirmed owner witness. New authority
    // still comes from normal owning attestation and fresh selected reads.
    const savedOwner=borrowedSettingsReturn;borrowedSettingsReturn=null;
+   if(view==='config'){
+    const saved=appStockSettingsReturn;appStockSettingsReturn=null;
+    const explicit=next==='native-zones'&&connectionReturn===true&&connectionSection?.isConnected&&!connectionSection.hidden;
+    const owner=(explicit||saved)&&directStockHost();
+    const brainAnchor=saved&&Object.getOwnPropertyDescriptor(saved,'psDirectBrainReturnAnchor')?.value;
+    const styxAnchor=saved&&Object.getOwnPropertyDescriptor(saved,'psDirectStyxReturnAnchor')?.value;
+    // A selected Brain or Styx origin admits only its exact Back destination.
+    const selected=brainAnchor||styxAnchor;
+    const back=selected&&next===(brainAnchor?'native-brain':'native-styx')&&restoreNative===true&&nativeZone===null&&
+     location.hash==='#ps-'+next&&nativeLocation(next)?.anchor===selected;
+    const same=owner&&saved&&(selected?back:['native-zones','native-rules','native-scenes','native-settings','native-editor'].includes(next))&&
+     Object.keys(saved).every(key=>owner[key]===saved[key]);
+    if(explicit&&owner)appStockDenied=false;
+    else if(appStockStarted&&!same)appStockDenied=true;
+   }
    if(next==='native-zones'&&view==='config'&&!nativeFacade&&!nativeConnecting&&!borrowedPending){
     const explicit=connectionReturn===true&&connectionSection?.isConnected&&!connectionSection.hidden;
     const owner=(explicit||savedOwner)&&borrowedHost();
@@ -5233,7 +10693,9 @@
    }
    if(appUtility?.inFlow)closeAppUtility({switching:true});
    if(next!==view){cancelNativeRecovery();nativeFacade?.cancelLegacyHabitusObservation?.();}
-   const restore=nativeZone??(restoreNative?nativeLocation(next):null);
+   const restore=nativeZone??(restoreNative?nativeLocation(next):null)??(next==='native-zones'?{anchor:null,room:null}:
+    next==='native-styx'&&(nativeFacade?.panelContract?.appDirect===true||!nativeFacade&&!nativePanel)?{anchor:null}:
+     next==='native-settings'&&(nativeFacade?.panelContract?.appDirect===true||!nativeFacade&&!nativePanel)?{anchor:null,section:'habitus'}:null);
    markNativeRoute(next,restore);
    context.hidden=cockpit.hidden=setup.hidden=docs.hidden=true;nativeHost.hidden=false;if(connectionSection)connectionSection.hidden=true;
    updateSceneEditorHandoff();
@@ -5245,8 +10707,8 @@
   if(appUtility?.inFlow)closeAppUtility({switching:true});
   if(next==='cockpit'&&ingressNative&&!nativeFacade)enableDirectAppOverview();
   if(next!=='cockpit')retireDirectOriginal();
-  retireBorrowedFacade(settingsReturnOwner(next));cancelNativeRecovery();nativePanel?.sceneAftercheckFlow?.clear();nativePanel?.ruleOperationProof?.clear();nativePanel?.pendingRuleFeedback?.clear();nativePanel?.ruleBlueprints?.clear();nativePanel?.pauseBrainActivity?.();nativeFacade?.cancelLegacyHabitusObservation?.();clearStockView();
-  nativePanel?.withdrawScheduleWindows?.();nativePanel?.withdrawSensorReportTimes?.();nativePanel?.withdrawSensorHealth?.();nativePanel?.withdrawHousePresence?.();nativePanel?.withdrawDepartureScope?.();nativeHost.hidden=true;updateSceneEditorHandoff();context.hidden=false;subtitle.textContent='Bereiche und Tags zu einer klaren Zonenstruktur verbinden.';if(connectionSection)connectionSection.hidden=next!=='config';if(next==='config')updateConnectionSettings();
+  retireBorrowedFacade(settingsReturnOwner(next),directSettingsReturnOwner(next));cancelNativeRecovery();nativePanel?.sceneAftercheckFlow?.clear();nativePanel?.ruleOperationProof?.clear();nativePanel?.pendingRuleFeedback?.clear();nativePanel?.ruleBlueprints?.clear();nativePanel?.pauseBrainActivity?.();nativeFacade?.cancelLegacyHabitusObservation?.();clearStockView();
+  nativePanel?.withdrawScheduleWindows?.();nativePanel?.withdrawSensorReportTimes?.();nativePanel?.withdrawSensorHealth?.();nativePanel?.withdrawHousePresence?.();nativePanel?.withdrawDepartureScope?.();nativeHost.hidden=true;updateSceneEditorHandoff();context.hidden=ingressNative&&next==='config';subtitle.textContent=ingressNative&&next==='config'?'PilotSuite-Einstellungen und bestehende Home-Assistant-Sitzung.':'Bereiche und Tags zu einer klaren Zonenstruktur verbinden.';if(connectionSection)connectionSection.hidden=next!=='config';if(next==='config')updateConnectionSettings();
   if(next!==view)say('');if(next!=='documentation')clearGraphReturn();view=next;prefs.view=view;savePrefs();title.textContent=canonical&&view==='config'?'Einstellungen':names[view];cockpit.hidden=view!=='cockpit';setup.hidden=view!=='config';docs.hidden=view!=='documentation';
   $('zone-tabs').hidden=view==='cockpit';$('zone-heading').hidden=view==='cockpit';
   for(const a of sidebar.querySelectorAll('a')){if(a.hash==='#ps-'+view)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current');}
@@ -5267,8 +10729,14 @@
  }
  function route(hash){const next=hash.slice(4);return hash.startsWith('#ps-')&&(M.views.includes(next)||ingressNative&&Object.hasOwn(nativeRoutes,next))?next:(ingressNative?'native-zones':'cockpit');}
  document.addEventListener('click',event=>{
+  const a=event.target.closest('a'),href=a?.getAttribute('href'),fallbackLink=a?.dataset?.psNativeUnavailableUpdate==='true'||!!a&&a===nativeHost?.psNativeUnavailableUpdateLink,
+   fallbackMaintenance=fallbackLink&&localUtilities&&href==='maintenance#maintenance-updates'&&a.isConnected&&a===nativeHost?.psNativeUnavailableUpdateLink&&
+   a.dataset?.psNativeUnavailableUpdate==='true'&&a.parentElement?.dataset?.psNativeUnavailableActions===view&&a.parentElement?.dataset?.psNativeUnavailableSerial===String(nativeOpenSerial)&&
+   a.parentElement.parentElement===nativeHost&&nativeHost?.isConnected&&!nativeHost.hidden&&view!=='native-zones'&&Object.hasOwn(nativeRoutes,view)&&
+   !event.metaKey&&!event.ctrlKey&&!event.shiftKey&&!event.altKey;
+  if(fallbackLink&&!fallbackMaintenance){event.preventDefault();event.stopImmediatePropagation();return;}
   if(event.target.closest('#org-run-result a[data-org-evidence-jump]'))return; // Inline evidence, not workspace navigation.
-  const a=event.target.closest('a');if(a?.getAttribute('href')?.startsWith('#')){
+  if(href?.startsWith('#')){
    event.preventDefault();event.stopImmediatePropagation();const next=route(a.hash);
    const opensDocumentation=next==='documentation'&&view!==next&&nav.contains(a);
    if(a===zoneNavOverview&&dirty()){say('Offene Änderungen zuerst speichern oder abbrechen.');return;}
@@ -5279,46 +10747,36 @@
       nativeFacade?.panelContract?.mode!=='native'||!nativeFacade.user?.id||!nativeFacade.connection?.connected))return;
    // A management picker can move to B while the last workspace still holds A.
    const selected=(next==='native-editor'||ruleTarget)&&managing?nativePanel?.navigationLocation?.(nativeRoutes[view]):null;
-   const editorAnchor=next==='native-editor'?(selected&&Object.hasOwn(selected,'anchor')?selected.anchor:
+   const editorAnchor=next==='native-editor'?(nativeFacade?.panelContract?.appDirect===true?directStockSelectedAnchor():selected&&Object.hasOwn(selected,'anchor')?selected.anchor:
     view==='native-editor'?null:nativePanel?.workspaceLocation?.()?.anchor):null;
    // In-panel settings can change zone without a new hash. Preserve the source on Back.
    const settingsReturn=ruleTarget&&view==='native-settings'&&selected&&location.hash==='#ps-native-settings'&&
     nativeLocation(view)?.anchor!==selected.anchor?zoneHistory(view,selected):null;
    const destination=a===zoneNavOverview?{anchor:null,room:null}:
     next==='native-editor'?{anchor:exactZone(editorAnchor),...(a===zoneLabelsMenuLink?{section:'labels'}:{})}:
-    next==='native-settings'?{anchor:null,section:'habitus'}:
+    next==='native-settings'?{anchor:nativeFacade?.panelContract?.appDirect===true?directStockSelectedAnchor():null,section:'habitus'}:
+    next==='native-styx'&&nativeFacade?.panelContract?.appDirect===true?{anchor:directStockSelectedAnchor()}:
     next==='native-styx'&&view==='native-brain'?{anchor:exactZone(nativePanel?.workspaceLocation?.()?.anchor)}:
+    next==='native-brain'&&nativeFacade?.panelContract?.appDirect===true?{anchor:directStockSelectedAnchor()}:
     ruleTarget?{
-      anchor:exactZone(managing?selected?.anchor:nativePanel?.workspaceLocation?.()?.anchor),
+      anchor:nativeFacade?.panelContract?.appDirect===true?directStockSelectedAnchor():exactZone(managing?selected?.anchor:nativePanel?.workspaceLocation?.()?.anchor),
       section:next==='native-scenes'?'scenes':'rules'}:null;
    const enter=()=>{
     if(navigate(next,{focus:true,hash:false,nativeZone:destination,connectionReturn:a===connectionZonesLink})){
      if(settingsReturn)history.replaceState(settingsReturn,'',location.href);
-     history.pushState(view===next?zoneHistory(next,destination??undefined):null,'','#ps-'+view);
+     history.pushState(view===next?(next==='native-brain'&&nativeFacade?.panelContract?.appDirect===true&&destination?
+      {psNativeSensor:destination}:zoneHistory(next,destination??undefined)):null,'','#ps-'+view);
      if(sidebar.contains(a)&&smallScreen.matches)setMenu(false);
      if(opensDocumentation&&!operatorPreview)readBrief();
     }
    };
-   if(view==='native-rules'&&(ruleTarget||next==='native-settings'&&sidebar.contains(a))&&nativePanel&&nativeFacade?.panelContract?.mode==='native'){
-    // Revalidate the mounted rule editor and actor after its leave decision.
-    const panel=nativePanel,facade=nativeFacade,connection=facade.connection,actor=facade.user?.id,admin=facade.user?.is_admin,
-      sequence=panel.seq,scope=panel.historyScopeGeneration??0,anchor=panel.rulesAnchor,section=panel.nativeSection,
-      guard=panel.nativeZoneJumpLeave,hash=location.hash;
-    const current=()=>a.isConnected&&panel.isConnected&&nativeHost.contains(panel)&&!nativeHost.hidden&&
-      nativePanel===panel&&nativeFacade===facade&&panel.ha===facade&&facade.panelContract?.mode==='native'&&
-      !!actor&&facade.user?.id===actor&&facade.user?.is_admin===admin&&facade.connection===connection&&connection?.connected===true&&
-      view==='native-rules'&&location.hash===hash&&panel.nativeView==='rules'&&panel.offline!==true&&panel.seq===sequence&&
-      (panel.historyScopeGeneration??0)===scope&&panel.rulesAnchor===anchor&&panel.nativeSection===section&&panel.nativeZoneJumpLeave===guard;
-    if(!current())return;
-    let entered=false;
-    const leave=()=>{if(!entered&&current()){entered=true;enter();}};
-    if(guard){const narrow=sidebar.contains(a)&&smallScreen.matches;if(narrow)setMenu(false);guard(narrow?toggle:a,leave);}
-    else if(!panel.shadowRoot.querySelector('[data-rule-saving],[data-rule-draft]'))leave();
-   }else enter();
+   if(view==='native-rules'&&nativePanel&&nativeFacade?.panelContract?.mode==='native'&&
+      (ruleTarget||next==='native-settings'&&sidebar.contains(a)||a===zoneNavOverview&&next==='native-zones'&&pendingRuleEditor(nativePanel)))
+    leaveNativeRules(a,enter);
+   else enter();
    return;
   }
-  const href=a?.getAttribute('href'),sidebarUtility=a&&sidebar.contains(a),maintenanceSection=
-   sidebarUtility||view==='config'&&a?.closest('.ps-settings-intro')?settingsMaintenanceLinks.get(href):null;
+  const sidebarUtility=a&&sidebar.contains(a),maintenanceSection=sidebarUtility||view==='config'&&a?.closest('.ps-settings-intro')||fallbackMaintenance?settingsMaintenanceLinks.get(href):null;
   const wikiSection=sidebarUtility&&href==='dokumentation#aenderungsverlauf'?'#aenderungsverlauf':null;
   const styxSettingsSection=view==='config'&&a?.closest('.ps-settings-intro')&&href==='chat#styx-settings'?'#styx-settings':null;
   const section=maintenanceSection??wikiSection??styxSettingsSection;
@@ -5328,7 +10786,10 @@
    event.preventDefault();event.stopImmediatePropagation();
    if(dirty()){say('Offene Änderungen zuerst speichern oder abbrechen.');return;}
    if(sidebarUtility&&smallScreen.matches)setMenu(false);
-   openAppUtility(utility,sidebarUtility&&smallScreen.matches?toggle:a,{section});
+   openAppUtility(utility,sidebarUtility&&smallScreen.matches?toggle:a,{section,
+    directMenuIntent:!!sidebarUtility&&event.isTrusted===true&&event.currentTarget===document,
+    ...(sidebarUtility&&href==='maintenance#maintenance-updates'&&event.isTrusted===true&&event.currentTarget===document?{directUpdatesIntent:true}:{}),
+    ...(utility==='chat'&&sidebarUtility&&href==='chat'&&event.isTrusted===true&&event.currentTarget===document?{directChatIntent:true}:{})});
    return;
   }
   if(dirty()&&event.target.closest('#zone-new,#zone-edit,#zone-tabs button,#refresh,#ps-sidebar a,a[href="maintenance"]')){event.preventDefault();event.stopImmediatePropagation();say('Offene Änderungen zuerst speichern oder abbrechen.');}
@@ -5337,6 +10798,11 @@
   if(view==='native-rules')for(const card of nativePanel?.shadowRoot?.querySelectorAll('[data-rule-draft]')??[])card.keepNativeHistoryDraft?.();
  }
  window.addEventListener('popstate',event=>{
+  if(view==='native-brain'&&(stockView?.miniBack||stockView?.miniReturn)){
+   const back=stockView.miniBack;stockView.miniBack=null;stockView.miniReturn=null;
+   back?.(event);
+  }
+  appRulesChooser=null;
   // A utility shares its underlying workspace hash. Restoring it after a
   // different normal sidebar route must also restore that underlying view.
   const destination=route(location.hash);
@@ -5363,12 +10829,18 @@
    void openNativeView(view,event.state.psNativeZone);
   else if(ingressNative&&view==='native-brain'&&location.hash==='#ps-native-brain')
    void openNativeView(view,event.state?.psNativeSensor??null);
-  else if(ingressNative&&['native-editor','native-rules','native-scenes','native-settings'].includes(view)&&location.hash==='#ps-'+view){
+  else if(ingressNative&&(['native-editor','native-rules','native-scenes','native-settings'].includes(view)||view==='native-styx'&&nativeFacade?.panelContract?.appDirect===true)&&location.hash==='#ps-'+view){
+   // This traversal already landed on the same selected Scene. Keep the live draft in place.
+   if(view==='native-scenes'&&!appUtility&&nativeFacade?.panelContract?.appDirect===true&&
+      stockView?.appDirect===true&&stockView.route===view&&stockView.anchor&&
+      [event.state,history.state].every(s=>!s?.psAppUtility&&s?.psNativeRules?.section==='scenes'&&
+       s.psNativeRules.anchor===stockView.anchor)&&stockView.keepSceneHistoryDraft?.()===true)return;
    keepRuleHistoryDraft();
    const restored=nativeLocation(view);markNativeRoute(view,restored);void openNativeView(view,restored);
   }
  });
  window.addEventListener('hashchange',()=>{
+  appRulesChooser=null;
   const next=route(location.hash);
   // popstate restored the matching utility before this hashchange. Navigating
   // again would close Diagnose and lose the utility's history entry.
@@ -5379,13 +10851,13 @@
  });
  for(const id of ['zone-new','zone-edit'])$(id).addEventListener('click',event=>{if(!navigate('config')){event.preventDefault();event.stopImmediatePropagation();}},true);
  document.addEventListener('visibilitychange',()=>{
-  if(document.hidden){borrowedSettingsReturn=null;nativeFacade?.cancelLegacyHabitusObservation?.();if(nativeRecovery?.pending){cancelNativeRecovery();if(Object.hasOwn(nativeRoutes,view))void openNativeView(view);}}
+  if(document.hidden){appRulesChooser=null;borrowedSettingsReturn=null;if(appStockSettingsReturn){appStockSettingsReturn=null;appStockDenied=true;}nativeFacade?.cancelLegacyHabitusObservation?.();if(nativeRecovery?.pending){cancelNativeRecovery();if(Object.hasOwn(nativeRoutes,view))void openNativeView(view);}}
   else{continueNativeRecovery();syncNativeRender(nativeFacade);}
-  if(nativeFacade?.panelContract.mode!=='stock'||!Object.hasOwn(nativeRoutes,view))return;
+  if(ingressNative||nativeFacade?.panelContract.mode!=='stock'||!Object.hasOwn(nativeRoutes,view))return;
   if(document.hidden)clearStockView();
   else if(!appUtility)void openNativeView(view);
  });
- window.addEventListener('pagehide',()=>{retireDirectOriginal();retireBorrowedFacade();cancelNativePopupAuth();cancelNativeRecovery();forgetNativeSession();});
+ window.addEventListener('pagehide',()=>{appRulesChooser=null;retireDirectOriginal();retireBorrowedFacade();cancelNativePopupAuth();cancelNativeRecovery();forgetNativeSession();});
  window.addEventListener('beforeunload',event=>{if(dirty()){event.preventDefault();event.returnValue='';}});
  search.addEventListener('input',()=>{cardKey='';renderCards();});matchMedia('(prefers-color-scheme: dark)').addEventListener('change',appearance);
  $('refresh').addEventListener('click',()=>{detailRead=null;},true);
@@ -5395,11 +10867,22 @@
  const oldLoad=load;load=function(...args){return busy||plan||zoneFormOpen||lightEditing||audioEditing?Promise.resolve():oldLoad(...args);};
  const errors=new MutationObserver(()=>{if(!$('error').hidden){window.PilotSuiteOrganization?.invalidate();verification=null;docKey='';say($('error').textContent);render();}});errors.observe($('error'),{attributes:true,attributeFilter:['hidden']});
  window.PilotSuiteWorkspaceBusy=()=>busy||!!plan||lightEditing||audioEditing;
+ if(ingressNative)window.PilotSuiteRefreshDirectStock=event=>{
+  if(event?.isTrusted!==true||event.currentTarget!==$('refresh')||document.hidden||appUtility||dirty())return false;
+  if(!Object.hasOwn(nativeRoutes,view)){say('Bestand direkt in den Habitus-Zonen aktualisieren.');return false;}
+  const next=view,locationHint=nativeLocation(view);
+  retireDirectOriginal();retireAppStockOwner(false);appStockDenied=false;void openAppDirectStockView(next,locationHint);return true;
+ };
  if(!operatorPreview)window.PilotSuiteRenderConnection=()=>{renderConnection();renderDocument();renderZoneEvidence();};
  appearance();document.body.classList.add('ps-workspace-ready');
+ if(contentSkip){contentSkip.addEventListener('click',focusCurrentWorkspaceContent);contentSkip.hidden=false;}
  const returningFromBrain=canonical&&location.hash==='#logic-visualization';
- if(ingressNative&&(new URLSearchParams(location.search).has('code')||new URLSearchParams(location.search).has('error'))){
-  nativeConnecting=resumeNativeAuth().catch(error=>{nativeAuthError=error.message;return null;});
+ if(ingressNative){
+  const query=new URLSearchParams(location.search);
+  if(query.has('code')||query.has('error')){
+   for(const key of ['code','state','error','error_description'])query.delete(key);
+   history.replaceState(history.state,'',location.pathname+(query.size?'?'+query.toString():'')+location.hash);
+  }
  }
  navigate(route(location.hash||'#ps-'+(ingressNative?'native-zones':operatorPreview?'cockpit':prefs.view)),{focus:returningFromBrain,restoreNative:true});
  if(returningFromBrain)requestAnimationFrame(()=>{if(document.activeElement===document.body)title.focus({preventScroll:true});});

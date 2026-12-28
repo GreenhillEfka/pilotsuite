@@ -64,4 +64,20 @@ The separate genuine Core tests remain unchanged.
 `--list` lists public case labels without running a browser. `--shard 2 3`
 runs only the second third for local debugging, not full acceptance.
 The parallel parent requires every expected case result exactly once and every
-return code zero; each worker has its own temporary directory and log.
+return code zero; each worker has its own temporary directory and log. The
+current reviewed PR208 roster has 177 labels (59 each in three shards), not
+177 duplicate invocations of the same fixture. An early failed case now emits
+its public label, shard, elapsed seconds and exit status immediately, without
+waiting for a slower sibling's terminal raw log. Raw logs and exact final
+receipt checks remain unchanged. The scheduler channel is closed for actual
+fixture processes; command arguments and environment values are not copied
+into progress records. The version and scheduler canaries run in the existing
+source/unit gate, without browser, HA, or network activity.
+
+The repository variable still defaults to one. Use the existing opt-in value
+2 for a controlled same-candidate comparison of actual WebKit wall time and
+resource peaks, with all 177 exact receipts and teardown verified. Try 3 only
+if two workers are resource-safe and the observed improvement warrants it. A
+stub scheduler test proves early failure visibility and unchanged coverage,
+not browser throughput. Do not claim a speedup or change the default before
+an actual runner benchmark. No new top-level jobs or release-gate changes.

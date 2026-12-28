@@ -26,7 +26,7 @@ from homeassistant.helpers import area_registry as ar, device_registry as dr, en
 from custom_components.pilotsuite_single_action import native
 
 
-async def run(expected_core):
+async def run(expected_core, *, right_edge=False):
     assert version("homeassistant") == expected_core
     with tempfile.TemporaryDirectory(prefix="ps-r4-core-recorder-") as directory:
         path=Path(directory)
@@ -89,11 +89,35 @@ async def run(expected_core):
             await change(x,"off")
             await change(y,"off")
             await change(x,"on")
+            if right_edge:pair_x=hass.states.get(x)
             await change(y,"on")
+            if right_edge:pair_y=hass.states.get(y)
             await change(c,"on")
             await change(d,"on")
+            if right_edge:
+                # The cutoff is an actual new Recorder rise, not an invented
+                # event timestamp. The preceding A→B pair lies just inside.
+                await change(x,"off")
+                cutoff_off=hass.states.get(x)
+                await change(x,"on")
+                cutoff_on=hass.states.get(x)
+                assert [row.state for row in (pair_x,pair_y,cutoff_off,cutoff_on)]==["on","on","off","on"]
+                assert all(row.last_changed==row.last_updated for row in (pair_x,pair_y,cutoff_off,cutoff_on))
+                end=cutoff_on.last_changed
+                assert pair_x.last_changed < pair_y.last_changed < cutoff_off.last_changed < end
+                assert 0 < (end-pair_x.last_changed).total_seconds() < 1
             await recorder.async_block_till_done()
-            end=start+timedelta(hours=6)
+            if right_edge:
+                start=end-timedelta(hours=6)
+                # Reuse the existing one direct six-hour witness read. Its
+                # natural current end is just later than the endpoint cutoff,
+                # so the actual persisted boundary rise must be present there.
+                raw_end=datetime.now(timezone.utc)
+                raw_start=raw_end-timedelta(hours=6)
+                assert start < raw_start < pair_x.last_changed and end < raw_end
+            else:
+                end=start+timedelta(hours=6)
+                raw_start,raw_end=start,end
             policy=PolicyPermissions({"entities":{"entity_ids":{
                 key:{POLICY_READ:True} for key in (a,b,x,y,c)
             }}},PermissionLookup(registry,dr.async_get(hass)))
@@ -113,12 +137,28 @@ async def run(expected_core):
             exec(compile(ast.Module(body=nodes,type_ignores=[]),native.__file__,"exec"),scope)
             assignments=await scope["route_assignments"](hass,principal)
             assert set(assignments)=={x,y,c},assignments
-            # Verify actual Core API output is full lazy State rows, with
-            # start snapshot and explicitly filtered Recorder input absent.
+            # Verify actual Core API output is full lazy State rows. In the
+            # ordinary case retain the exact left-edge snapshot; in the opt-in
+            # case witness the genuine extra rise through the later cutoff.
             found=await recorder.async_add_executor_job(history.get_significant_states,
-                hass,start,end,sorted(assignments),None,True,False,False,False,False)
+                hass,raw_start,raw_end,sorted(assignments),None,True,False,False,False,False)
             assert set(found)=={x,y},found
-            assert found[x][0].state=="on" and found[x][0].last_changed<=start
+            if right_edge:
+                def identity(row):
+                    return row.entity_id,row.state,row.last_changed,row.last_updated
+                assert [identity(row) for row in found[x][-3:]]==[identity(row) for row in (pair_x,cutoff_off,cutoff_on)]
+                assert identity(found[y][-1])==identity(pair_y)
+                assert all(raw_start < found[key][0].last_changed for key in (x,y))
+                # Same real Recorder rows, no extra query: prove the right-edge
+                # event is discriminating, not simply missing from storage.
+                before_cutoff=native.recorded_motion_routes(found,assignments,start.timestamp(),end.timestamp())
+                after_cutoff=native.recorded_motion_routes(found,assignments,raw_start.timestamp(),raw_end.timestamp())
+                assert before_cutoff["sensor_sequences"]==[
+                    {"from":x,"to":y,"count":1},{"from":y,"to":x,"count":1}]
+                assert after_cutoff["sensor_sequences"]==[
+                    {"from":x,"to":y,"count":1},{"from":y,"to":x,"count":2}]
+            else:
+                assert found[x][0].state=="on" and found[x][0].last_changed<=start
             assert any(row.state=="unavailable" for row in found[y])
             reply=[]
             conn=SimpleNamespace(send_result=lambda *args:reply.append(("result",*args)),
@@ -126,6 +166,9 @@ async def run(expected_core):
             await scope["brain_motion_routes"](hass,conn,{"id":7})
             assert len(reply)==1 and reply[0][:2]==("result",7),reply
             report=reply[0][2]
+            if right_edge:
+                assert report["window_start"]==start.timestamp() and report["window_end"]==end.timestamp()
+                assert report["window_hours"]==6
             assert (report["assigned_inputs"],report["recorded_inputs"])==(3,2),report
             assert report["sensor_sequences"]==[
                 {"from":x,"to":y,"count":1},{"from":y,"to":x,"count":1},
@@ -162,10 +205,15 @@ async def run(expected_core):
         finally:
             remove()
             await hass.async_stop()
-    print(f"PASS Core {expected_core} SQLite Recorder → native Wegkarte: baseline, unavailable, permission denial, excluded input; zero commands")
+    if right_edge:
+        print(f"PASS Core {expected_core} SQLite Recorder → native Wegkarte: natural pair just inside cutoff, persisted rise at cutoff excluded, both directions, unverified proposals; zero commands")
+    else:
+        print(f"PASS Core {expected_core} SQLite Recorder → native Wegkarte: baseline, unavailable, permission denial, excluded input; zero commands")
 
 
 if __name__=="__main__":
     parser=argparse.ArgumentParser()
     parser.add_argument("--expected-core", choices=("2026.12.2","2026.12.3"),default="2026.12.2")
-    asyncio.run(asyncio.wait_for(run(parser.parse_args().expected_core),60))
+    parser.add_argument("--right-edge",action="store_true",help="separate ordinary Recorder right-edge fixture")
+    args=parser.parse_args()
+    asyncio.run(asyncio.wait_for(run(args.expected_core,right_edge=args.right_edge),60))

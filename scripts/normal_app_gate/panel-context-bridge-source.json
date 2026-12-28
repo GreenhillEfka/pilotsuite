@@ -1,0 +1,371 @@
+{
+  "archiveFullOriginalFixture": {
+    "command": [
+      "node",
+      "--test",
+      "pilotsuite/tests/native_styx_contextual_temperature_draft.test.cjs"
+    ],
+    "countSourceOnly": 31,
+    "executionContext": "archived-native",
+    "historicalOnlyForPriorAppSide": true,
+    "mustRunAllActualMethods": true,
+    "noSkips": true,
+    "sourceExpectedRegistrationNames": [
+      "confirmed selected temperature template inserts exact scoped area as draft only",
+      "unknown or changed scoped receipt leaves template manual and emits no dialog",
+      "existing explicit presence draft remains available for edited question",
+      "exact receipt text is literal, malformed or placeholder-bearing area never fills temperature",
+      "all existing measured/device presets preserve the chosen intent when inserting current zone",
+      "custom_components/pilotsuite_single_action/zone.js current settings \u2192 Native Styx uses only live navigation-selected B, null never falls back to A",
+      "custom_components/pilotsuite_single_action/zone.js current rules \u2192 Native Styx uses only live navigation-selected B, null never falls back to A",
+      "custom_components/pilotsuite_single_action/zone.js current editor \u2192 Native Styx uses only live navigation-selected B, null never falls back to A",
+      "custom_components/pilotsuite_single_action/zone.js management \u2192 direct/borrowed App Styx preserves navigation only, no contextual read",
+      "custom_components/pilotsuite_single_action/zone.js existing Brain selected arrival and ordinary workspace Styx still use the same one or zero native read",
+      "pilotsuite/pilotsuite/web/app-panel/zone-v27.js current settings \u2192 Native Styx uses only live navigation-selected B, null never falls back to A",
+      "pilotsuite/pilotsuite/web/app-panel/zone-v27.js current rules \u2192 Native Styx uses only live navigation-selected B, null never falls back to A",
+      "pilotsuite/pilotsuite/web/app-panel/zone-v27.js current editor \u2192 Native Styx uses only live navigation-selected B, null never falls back to A",
+      "pilotsuite/pilotsuite/web/app-panel/zone-v27.js management \u2192 direct/borrowed App Styx preserves navigation only, no contextual read",
+      "pilotsuite/pilotsuite/web/app-panel/zone-v27.js existing Brain selected arrival and ordinary workspace Styx still use the same one or zero native read",
+      "one canonical Styx local mount is byte-identical across the two classic entrypoints and both module assets",
+      "direct local intent is only one trusted explicit selected preset and exact real submit, no legacy or raw prompt callback",
+      "typed reselect focuses the exact Temperatur preset without reading or reusing intent",
+      "typed reselect focuses the exact Lux preset without reading or reusing intent",
+      "typed reselect focuses the exact Pr\u00e4senzsignal preset without reading or reusing intent",
+      "typed reselect rejects a reinserted old result button after a new presence answer",
+      "typed reselect rejects an entire old outcome even when its message and preset match again",
+      "typed reselect ignores a lost owner or withdrawn preset",
+      "legacy edit keeps the free question and focuses the input",
+      "direct local edited, programmatically filled, replaced or moved intent cannot become a raw/free prompt or issue a second read",
+      "direct current loss during exact callback or malformed result never renders a current answer and never falls back to native",
+      "typed stock owner sees physically displayed enabled form and controls through synchronous read, then existing result replaces form",
+      "typed synchronous owner loss of form visibility or submitter eligibility cannot render a current result",
+      "typed synchronous current failure hides form only after the owner turn and keeps neutral edit action",
+      "Observed in-flight form or submit/preset withdrawal cannot revalidate the same synchronous reading after restoration",
+      "fresh deliberate typed preset and submit recover after only the previous flight observed a temporary form or control loss"
+    ],
+    "wholeOriginalFixture": "pilotsuite/tests/native_styx_contextual_temperature_draft.test.cjs"
+  },
+  "archivedComparatorSource": {
+    "commit": "6afcf3a2e47b0e628ff87d8761f41c8edcd399b3",
+    "fixtureSHA256": "a9915846316c5d9b7c4e9bdffaf46397817140f084c53232cf99b12a0fc04abb",
+    "fourWaySHA256": "e9be8196ad1efb11e4230d4e3f62091068dc382d2f4bee7adc25a8867484eed9",
+    "nativeTree": "e1bbd2dd339f15c5360abead2e58590e87a30429",
+    "sourcePins": {
+      "custom_components/pilotsuite_single_action/styx_conversation_workspace.js": "6548ed579be60b3fa88fad23ca86c466be27a86663483514861b9445168efdce",
+      "custom_components/pilotsuite_single_action/zone.js": "885f905d286a3ab3ee3090513e40b303d65fe9a5896a91018a05d393a6698383",
+      "pilotsuite/pilotsuite/app_asset_identity.json": "595fb6328e0f2fe3200da8484b5c8eeec0772c428a99c3f75abd035ac3634fdd",
+      "pilotsuite/pilotsuite/web/app-panel/styx_conversation_workspace.js": "6548ed579be60b3fa88fad23ca86c466be27a86663483514861b9445168efdce",
+      "pilotsuite/pilotsuite/web/app-panel/zone-v27.js": "a0a41860b704a4d4c0023cbd447686b1a3fafdd89f738d7060b8609a9e01f493",
+      "pilotsuite/pilotsuite/web/workspace-model.js": "3eaa00477bd3fc137a47555a70a48d311d4715af9d2814fd2b58065200dc0aa2",
+      "pilotsuite/tests/native_styx_contextual_temperature_draft.test.cjs": "a9915846316c5d9b7c4e9bdffaf46397817140f084c53232cf99b12a0fc04abb",
+      "scripts/app_panel_identity.py": "14550f04329ef43e758709dd39625a59d9b9c89925b3335ae1edd5ecb788b1e2",
+      "scripts/entity_glyphs_shared.js": "7ada44ca205affc4ca98c76009f60743429e27d4ca2044d847fd662c1f6d67cf",
+      "scripts/native_package_members.py": "fbb0505b179d4ecae1bc8c23499eddf989b91a1bb102241d44af45b6067877b2",
+      "scripts/sync_app_panel_assets.py": "1c443e8b2e59b395f3a21129ec204d5234d319cf2d7a966f5473651522425a1e",
+      "scripts/sync_hermes_native_transport.py": "af49627224687b83d8e046fcd0a7b4aa7bc50482653c99de9bbf0bfae09a39ef",
+      "scripts/sync_native_build_identity.py": "dea07a7de37fa688ff06ecf3ea0a6396043c5aedbae8774ef97c6faa2321691d"
+    },
+    "tree": "f72bd8ad9b3d85697ab723425037af64d375ba1a"
+  },
+  "artifactDelivery": false,
+  "currentMethodClassification": {
+    "allCurrentSourceCount": 34,
+    "context": "mixed-comparator",
+    "currentRootMustNotContainNative": true,
+    "expectedSourceDeclarationsOnly": true,
+    "fixture": "pilotsuite/tests/native_styx_contextual_temperature_draft.test.cjs",
+    "historicalMethodMappings": [
+      {
+        "archiveSourceRegistrationLineHint": 39,
+        "bodySHA256": "ee65b9f8e3b578b15465ea3529985b8dc89c23599196434f9f38139fb80e2b6b",
+        "name": "confirmed selected temperature template inserts exact scoped area as draft only",
+        "originScope": "archive",
+        "sourceRegistrationLineHint": 39
+      },
+      {
+        "archiveSourceRegistrationLineHint": 53,
+        "bodySHA256": "6a8c873127acfd1a85392ec325fd1fc8cbf3efe872280b0552a34af8b4740009",
+        "name": "unknown or changed scoped receipt leaves template manual and emits no dialog",
+        "originScope": "archive",
+        "sourceRegistrationLineHint": 53
+      },
+      {
+        "archiveSourceRegistrationLineHint": 64,
+        "bodySHA256": "09301b0d3a6a4243ab3a4f080b487aaa9538361be6f1886c0612bcae0836467b",
+        "name": "existing explicit presence draft remains available for edited question",
+        "originScope": "archive",
+        "sourceRegistrationLineHint": 64
+      },
+      {
+        "archiveSourceRegistrationLineHint": 69,
+        "bodySHA256": "67d41ea2e26cf235f683037e8ec0abb20e370de65168d0513b117b7d92591908",
+        "name": "exact receipt text is literal, malformed or placeholder-bearing area never fills temperature",
+        "originScope": "archive",
+        "sourceRegistrationLineHint": 69
+      },
+      {
+        "archiveSourceRegistrationLineHint": 85,
+        "bodySHA256": "456813c2018bab34bac35ae456d4a15e1c7e92f2e103f79b4cf61201a7bab63e",
+        "name": "all existing measured/device presets preserve the chosen intent when inserting current zone",
+        "originScope": "archive",
+        "sourceRegistrationLineHint": 85
+      },
+      {
+        "archiveSourceRegistrationLineHint": 131,
+        "bodySHA256": "115cbd2095959c04ecc128450b17dc9d56f915631b37a0bccca6f33a268e8f4a",
+        "name": "custom_components/pilotsuite_single_action/zone.js current settings \u2192 Native Styx uses only live navigation-selected B, null never falls back to A",
+        "originScope": "archive",
+        "sourceRegistrationLineHint": 131
+      },
+      {
+        "archiveSourceRegistrationLineHint": 131,
+        "bodySHA256": "115cbd2095959c04ecc128450b17dc9d56f915631b37a0bccca6f33a268e8f4a",
+        "name": "custom_components/pilotsuite_single_action/zone.js current rules \u2192 Native Styx uses only live navigation-selected B, null never falls back to A",
+        "originScope": "archive",
+        "sourceRegistrationLineHint": 131
+      },
+      {
+        "archiveSourceRegistrationLineHint": 131,
+        "bodySHA256": "115cbd2095959c04ecc128450b17dc9d56f915631b37a0bccca6f33a268e8f4a",
+        "name": "custom_components/pilotsuite_single_action/zone.js current editor \u2192 Native Styx uses only live navigation-selected B, null never falls back to A",
+        "originScope": "archive",
+        "sourceRegistrationLineHint": 131
+      },
+      {
+        "archiveSourceRegistrationLineHint": 143,
+        "bodySHA256": "115cbd2095959c04ecc128450b17dc9d56f915631b37a0bccca6f33a268e8f4a",
+        "name": "custom_components/pilotsuite_single_action/zone.js management \u2192 direct/borrowed App Styx preserves navigation only, no contextual read",
+        "originScope": "archive",
+        "sourceRegistrationLineHint": 143
+      },
+      {
+        "archiveSourceRegistrationLineHint": 149,
+        "bodySHA256": "115cbd2095959c04ecc128450b17dc9d56f915631b37a0bccca6f33a268e8f4a",
+        "name": "custom_components/pilotsuite_single_action/zone.js existing Brain selected arrival and ordinary workspace Styx still use the same one or zero native read",
+        "originScope": "archive",
+        "sourceRegistrationLineHint": 149
+      },
+      {
+        "archiveSourceRegistrationLineHint": 157,
+        "bodySHA256": "802de834f45a456b98f4d4dbfd0a806e83cf46a4789701417bdb6c20fed416ce",
+        "name": "one canonical Styx local mount is byte-identical across the two classic entrypoints and both module assets",
+        "originScope": "archive",
+        "sourceRegistrationLineHint": 157
+      },
+      {
+        "archiveSourceRegistrationLineHint": 268,
+        "bodySHA256": "087b5761b6725d380174a758c7834144437d2e8d40f5fee0a8d36fb0709247d5",
+        "name": "legacy edit keeps the free question and focuses the input",
+        "originScope": "archive",
+        "sourceRegistrationLineHint": 283
+      }
+    ],
+    "newCurrentNames": [
+      "current App Styx classic and module share the same local-only mount bytes",
+      "direct humidity preset remains explicit, trusted and selected, with no free prompt or legacy call",
+      "typed reselect focuses the exact Luftfeuchtigkeit preset without reading or reusing intent"
+    ],
+    "nodeProducerRequired": "Use independently qualified actual event source/name/declaration/ordinal inventory; never fabricate IDs from static names. Exact selected22; excluded12 matched to full archived original actual receipt and source body map, not skips or current App positives.",
+    "selectedCurrentAppMethods": [
+      {
+        "name": "pilotsuite/pilotsuite/web/app-panel/zone-v27.js current settings \u2192 Native Styx uses only live navigation-selected B, null never falls back to A",
+        "originScope": "mixed-current-app",
+        "sourceRegistrationLineHint": 131
+      },
+      {
+        "name": "pilotsuite/pilotsuite/web/app-panel/zone-v27.js current rules \u2192 Native Styx uses only live navigation-selected B, null never falls back to A",
+        "originScope": "mixed-current-app",
+        "sourceRegistrationLineHint": 131
+      },
+      {
+        "name": "pilotsuite/pilotsuite/web/app-panel/zone-v27.js current editor \u2192 Native Styx uses only live navigation-selected B, null never falls back to A",
+        "originScope": "mixed-current-app",
+        "sourceRegistrationLineHint": 131
+      },
+      {
+        "name": "pilotsuite/pilotsuite/web/app-panel/zone-v27.js management \u2192 direct/borrowed App Styx preserves navigation only, no contextual read",
+        "originScope": "mixed-current-app",
+        "sourceRegistrationLineHint": 143
+      },
+      {
+        "name": "pilotsuite/pilotsuite/web/app-panel/zone-v27.js existing Brain selected arrival and ordinary workspace Styx still use the same one or zero native read",
+        "originScope": "mixed-current-app",
+        "sourceRegistrationLineHint": 149
+      },
+      {
+        "name": "current App Styx classic and module share the same local-only mount bytes",
+        "originScope": "mixed-current-app",
+        "sourceRegistrationLineHint": 169
+      },
+      {
+        "name": "direct local intent is only one trusted explicit selected preset and exact real submit, no legacy or raw prompt callback",
+        "originScope": "mixed-current-app",
+        "sourceRegistrationLineHint": 207
+      },
+      {
+        "name": "direct humidity preset remains explicit, trusted and selected, with no free prompt or legacy call",
+        "originScope": "mixed-current-app",
+        "sourceRegistrationLineHint": 226
+      },
+      {
+        "name": "typed reselect focuses the exact Temperatur preset without reading or reusing intent",
+        "originScope": "mixed-current-app",
+        "sourceRegistrationLineHint": 238
+      },
+      {
+        "name": "typed reselect focuses the exact Luftfeuchtigkeit preset without reading or reusing intent",
+        "originScope": "mixed-current-app",
+        "sourceRegistrationLineHint": 238
+      },
+      {
+        "name": "typed reselect focuses the exact Lux preset without reading or reusing intent",
+        "originScope": "mixed-current-app",
+        "sourceRegistrationLineHint": 238
+      },
+      {
+        "name": "typed reselect focuses the exact Pr\u00e4senzsignal preset without reading or reusing intent",
+        "originScope": "mixed-current-app",
+        "sourceRegistrationLineHint": 238
+      },
+      {
+        "name": "typed reselect rejects a reinserted old result button after a new presence answer",
+        "originScope": "mixed-current-app",
+        "sourceRegistrationLineHint": 252
+      },
+      {
+        "name": "typed reselect rejects an entire old outcome even when its message and preset match again",
+        "originScope": "mixed-current-app",
+        "sourceRegistrationLineHint": 267
+      },
+      {
+        "name": "typed reselect ignores a lost owner or withdrawn preset",
+        "originScope": "mixed-current-app",
+        "sourceRegistrationLineHint": 274
+      },
+      {
+        "name": "direct local edited, programmatically filled, replaced or moved intent cannot become a raw/free prompt or issue a second read",
+        "originScope": "mixed-current-app",
+        "sourceRegistrationLineHint": 289
+      },
+      {
+        "name": "direct current loss during exact callback or malformed result never renders a current answer and never falls back to native",
+        "originScope": "mixed-current-app",
+        "sourceRegistrationLineHint": 308
+      },
+      {
+        "name": "typed stock owner sees physically displayed enabled form and controls through synchronous read, then existing result replaces form",
+        "originScope": "mixed-current-app",
+        "sourceRegistrationLineHint": 324
+      },
+      {
+        "name": "typed synchronous owner loss of form visibility or submitter eligibility cannot render a current result",
+        "originScope": "mixed-current-app",
+        "sourceRegistrationLineHint": 344
+      },
+      {
+        "name": "typed synchronous current failure hides form only after the owner turn and keeps neutral edit action",
+        "originScope": "mixed-current-app",
+        "sourceRegistrationLineHint": 359
+      },
+      {
+        "name": "Observed in-flight form or submit/preset withdrawal cannot revalidate the same synchronous reading after restoration",
+        "originScope": "mixed-current-app",
+        "sourceRegistrationLineHint": 372
+      },
+      {
+        "name": "fresh deliberate typed preset and submit recover after only the previous flight observed a temporary form or control loss",
+        "originScope": "mixed-current-app",
+        "sourceRegistrationLineHint": 389
+      }
+    ],
+    "topLevelSourceLoadRequiresArchiveNativeZone": true
+  },
+  "currentProductSource": {
+    "appGeneration": "da4567feee9b6c927e09d489219543760ad961b0518b3ab981e675d49aca2613",
+    "appPairSHA256": "73ebb20744c58b16d3750252b1767e9f19959c929b250db5e4b52b4e9f982ae0",
+    "appTree": "45e17324435bc697cc81e6d904a75adf76970b8e",
+    "commit": "212946e8d554940d1aa817aae5ae1d4cebbcdb20",
+    "fixtureSHA256": "890984b9835af45cb565fd4ed9fe0f51be65f1fdb38e2f9f9c6fabcbadc0c97d",
+    "sourcePins": {
+      "pilotsuite/config.yaml": "476248a1928a79bb4c3223b995f454cb633b6d609e4d859803f9b99c873bb132",
+      "pilotsuite/pilotsuite/app_asset_identity.json": "f44a72aecd5078430a5b91dcc8013c993bbd966d8b255cc84aff70c5dd76908d",
+      "pilotsuite/pilotsuite/panel_assets.py": "fd8130ebbd051ddbe487a70aafdec6c2ef5834d35ee6269242d2db2c0bb22f00",
+      "pilotsuite/pilotsuite/web/app-panel/brain-scene-v5.js": "54eaec470296ebfd1946ec142cb3f6ef8e70c46d2db3c903a361d4ad983e8043",
+      "pilotsuite/pilotsuite/web/app-panel/brain-v7.js": "87c2cc23f71003878101fcb17d945517e35faf5b2ecbbdb7929d3c1c12647704",
+      "pilotsuite/pilotsuite/web/app-panel/styx_conversation_workspace.js": "f74fb425a5c6862ecb67587b5de0b5492f0d25b33ffac0bffad93338662b8f26",
+      "pilotsuite/pilotsuite/web/app-panel/zone-v27.js": "92d6af224abff0886b33446fabe72aaed6c88c59e9c4abc2f8973d8c2434884f",
+      "pilotsuite/pilotsuite/web/brain-scene.js": "86aa3eebe66f6cd1207b94b5bfe2a41da1776fa603caf95280a351cb5491c57f",
+      "pilotsuite/pilotsuite/web/styles.css": "56d1b0a5232ba0e13aa731a13d8e8b0f0232f889059087f11d9ebce6041bc5ce",
+      "pilotsuite/pilotsuite/web/workspace-model.js": "03416549c842c4056078dad97e29e45f4b52b5bfee652ffa71f8529be9e16221",
+      "pilotsuite/pilotsuite/web/workspace.css": "988a294ee9e7d2351486f80260f82c315523e0a8a7e9522bd2638fa08ec33dee",
+      "pilotsuite/pilotsuite/workspace_api.py": "2be62fa44c4fabf5114185cd16276453ee03740b9cd881bb3aedb776905673eb",
+      "pilotsuite/tests/native_styx_contextual_temperature_draft.test.cjs": "890984b9835af45cb565fd4ed9fe0f51be65f1fdb38e2f9f9c6fabcbadc0c97d",
+      "scripts/app_panel_identity.py": "14550f04329ef43e758709dd39625a59d9b9c89925b3335ae1edd5ecb788b1e2",
+      "scripts/entity_glyphs_shared.js": "7ada44ca205affc4ca98c76009f60743429e27d4ca2044d847fd662c1f6d67cf",
+      "scripts/sync_app_panel_assets.py": "747a4df96d88c92792f8ecb1999e8a73794c611548fa0b491f31e660cae6ad45",
+      "scripts/test_app_web_identity.py": "1c904ff69cf98dc2f4d4c77dc2115a33944203fc0ec7f00e80851e5ecdb57df2"
+    },
+    "tree": "eaef36818d9dc6f3d732a7e02d7cf507393be303"
+  },
+  "custodyFoundation": {
+    "commit": "3eba79ea8fd32b5ae1ac5deb3dacd2551fbcc430",
+    "requiresFinalCandidateRepin": true,
+    "requiresNonShallowPublicArchiveAncestry": true,
+    "requiresTrackedNativeRootsRetiredInFinalCandidate": true,
+    "tree": "e7f76735bb69d86d91c7388b59d768ea43228eb2"
+  },
+  "executionOrder": [
+    "Prepare verified separate contexts only from final exact App-only candidate after repin/history qualification. Keep archived-native full historical source, current-app no Native, mixed-comparator final current source plus exact archived native subtree only. Do not copy Native into product.",
+    "Use current harness custody --prepare and --check-context before command in its immutable cwd, re-check after; preserve exact argv, interpreter, exit, raw log SHA, per-method identity and no-skip terminals before cleanup. No --write, no package, no providers, no HA, no current root native import.",
+    "Archive execute full original31 plus original source sync; preserve all archive assertions. Current source check both App-only modes +10 quality tests. Mixed select exactly22 via qualified Node producer; historical12 are re-proven by archive old body/occurrence receipts.",
+    "Do not count archived old App methods as current. Existing current mixed exact raw earlier33/34 RED four-way remains evidence, not edited or green. Final normal aggregate HOLD until actual full one-candidate receipt closure."
+  ],
+  "runtimeAcceptance": false,
+  "schema": "pilotsuite-panel-context-bridge-source-plan/1",
+  "sourceCommands": [
+    {
+      "command": [
+        "python",
+        "-B",
+        "scripts/sync_app_panel_assets.py",
+        "--check"
+      ],
+      "context": "archived-native",
+      "note": "Execute archived script inside exact immutable full archive root; invokes original native stamp/Hermes/theme/glyph/module/data checks. Original direct sync_native_build_identity.py check nested, no --write."
+    },
+    {
+      "command": [
+        "python",
+        "-B",
+        "scripts/sync_app_panel_assets.py",
+        "--check-app-owned-panel"
+      ],
+      "context": "current-app",
+      "note": "Current App internal source pair, literal route, data, glyph/theme and exact own stamps/137 metadata, no native read."
+    },
+    {
+      "command": [
+        "python",
+        "-B",
+        "scripts/sync_app_panel_assets.py",
+        "--check-app-identity"
+      ],
+      "context": "current-app",
+      "note": "Retain existing original App identity proof separately; current App-only context."
+    },
+    {
+      "command": [
+        "python",
+        "-B",
+        "-m",
+        "unittest",
+        "-v",
+        "scripts.test_app_web_identity"
+      ],
+      "context": "current-app",
+      "expectedMethods": 10,
+      "note": "Current standalone source-quality methods, not part protected537 old roster."
+    }
+  ],
+  "status": "HOLD_FINAL_APP_ONLY_SOURCE_CUSTODY_QUALIFIED_NODE_RECEIPTS_AND_NORMAL_GATE"
+}

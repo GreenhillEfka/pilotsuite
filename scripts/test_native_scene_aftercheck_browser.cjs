@@ -5,8 +5,8 @@ const assert=require('node:assert/strict'),path=require('node:path'),fs=require(
 const workspace=fs.readFileSync(path.resolve(__dirname,'../pilotsuite/pilotsuite/web/workspace.js'),'utf8');
 const utilitySource=workspace.slice(workspace.indexOf(' function openAppUtility('),workspace.indexOf(' const toggle=B('));
 const navigateSource=workspace.slice(workspace.indexOf(' function navigate(next,'),workspace.indexOf(' function route(hash)'));
-const retirementSource=workspace.slice(workspace.indexOf(' function retireBorrowedFacade('),workspace.indexOf(' function beginBorrowedHost('))+workspace.slice(workspace.indexOf(' function retireDirectOriginal('),workspace.indexOf(' function enableDirectAppOverview('));
-assert(retirementSource.includes('directOriginalOperation=null')&&retirementSource.includes('borrowedGeneration++'));
+const retirementSource=workspace.slice(workspace.indexOf(' function retireBorrowedFacade('),workspace.indexOf(' function beginBorrowedHost('))+workspace.slice(workspace.indexOf(' function retireDirectOriginal('),workspace.indexOf(' function enableDirectAppOverview('))+workspace.slice(workspace.indexOf(' const directStockRuleRoute='),workspace.indexOf(' async function nativeAvailability('));
+assert(retirementSource.includes('directOriginalOperation=null')&&retirementSource.includes('borrowedGeneration++')&&retirementSource.includes(' function directSettingsReturnOwner(')&&retirementSource.includes(' function retireAppStockOwner('));
 assert(utilitySource.includes('nativePanel?.pauseBrainActivity?.()')&&navigateSource.includes('nativeHost.hidden=true'));
 const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
 const comparisonOnly=process.argv.includes('--preview-comparison');
@@ -133,23 +133,28 @@ try{for(const app of [false,true])for(const width of [320,1280]){
  if(app)await page.evaluate(({utilitySource,navigateSource,retirementSource})=>{
   window.sceneShellController=new Function('nativePanel',`
    let appUtility=null,view='native-scenes',directOriginalOperation=null,borrowedGeneration=0,pendingDirectOverview=null,borrowedPending=null,nativeConnecting=null;
+   // This is the legacy renderer lifecycle fixture, not a direct stock owner.
+   let appStockAttempt=null,appStockDenied=false,appStockStarted=false,appStockSettingsReturn=null,directMiniPoseOffer=null;
+   let borrowedSettingsReturn=null,appRulesChooser=null;
+   const noOwner=()=>{throw Error('scene lifecycle fixture cannot acquire an owner');};
+   const directStockHost=noOwner,borrowedHost=noOwner;
    const localUtilities=true,appUtilityRoutes={dokumentation:'Dokumentation'},nativeBase=location.origin+'/';
    const settingsMaintenanceLinks=new Map(),nativeRoutes={'native-scenes':'rules'},ingressNative=true;
    const E=(tag,text='',css='')=>{const el=document.createElement(tag);el.textContent=text;el.className=css;return el;};
    const B=(label,click)=>{const el=E('button',label);el.onclick=click;return el;};
    const sidebar=E('nav'),main=E('main'),nativeHost=nativePanel,context=E('div'),cockpit=E('div'),setup=E('div'),docs=E('div'),subtitle=E('p');
-   const title=E('h1'),prefs={},names={cockpit:'Cockpit'},canonical=true,operatorPreview=false,connectionSection=null,productEvidence=false;
+   const title=E('h1'),prefs={},names={config:'Einstellungen'},canonical=true,operatorPreview=false,connectionSection=null,productEvidence=false;
    const M={primaryView:next=>next},els=new Map(),$=key=>{if(!els.has(key))els.set(key,E('div'));return els.get(key);};
    const cancelNativeRecovery=()=>{},clearStockView=()=>{},nativeFacade={},updateSwaggerHandoff=()=>{},updateMaintenanceAttestation=()=>{};
-   const updateSceneEditorHandoff=()=>{},clearGraphReturn=()=>{},savePrefs=()=>{},say=()=>{},render=()=>{},dirty=()=>false;
+   const updateSceneEditorHandoff=()=>{},updateConnectionSettings=()=>{},clearNativeZoneSidebar=()=>{},clearGraphReturn=()=>{},savePrefs=()=>{},say=()=>{},render=()=>{},dirty=()=>false;
    const markNativeRoute=next=>{view=next;},markNativeZoneSidebar=()=>{},openNativeView=()=>{},nativeLocation=()=>null;
    const returnFromAppUtility=()=>closeAppUtility(),closeAppUtility=()=>{appUtility?.dialog.remove();appUtility=null;};
    const zoneHistory=()=>({}),openNativeSwagger=()=>{};
    ${retirementSource}
    ${utilitySource}
    ${navigateSource}
-   return {utility:()=>openAppUtility('dokumentation',document.body,{push:false}),leave:()=>navigate('cockpit',{hash:false}),
-           returned:()=>{closeAppUtility();return navigate('native-scenes',{hash:false});},isUtilityOpen:()=>!!appUtility?.dialog.open};
+   return {utility:()=>openAppUtility('dokumentation',document.body,{push:false}),leave:()=>navigate('config',{hash:false})&&view==='config'&&nativeHost.hidden,
+           returned:()=>{closeAppUtility();return navigate('native-scenes',{hash:false})&&view==='native-scenes'&&!nativeHost.hidden;},isUtilityOpen:()=>!!appUtility?.dialog.open};
   `)(panel);
  },{utilitySource,navigateSource,retirementSource});
  const read=()=>page.evaluate(()=>calls);

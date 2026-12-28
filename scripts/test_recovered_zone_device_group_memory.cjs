@@ -20,7 +20,7 @@ for(const file of ['custom_components/pilotsuite_single_action/zone.js','pilotsu
  const reveal=run.call(panel,document,false,{current:()=>true},ha,'binary_sensor.fixture',1,{},admitted,()=>outer,()=>true,orig,mediaMap,new Set(),mountGroup,()=>{},groups);
  assert.deepEqual(controls.map(c=>c.entity),[primary,ungrouped,helper]);assert(!sections.has('media'),'secondary must not cause another full domain card');
  const container=sections.get('light').children[0],primaryNode=container.children[0],disclosure=container.children[1],extra=disclosure.children[1];
- assert.equal(container.dataset.psGroupedDevice,id);assert.equal(disclosure.open,false);assert.equal(extra.children.length,0);
+ assert.equal(container.dataset.psGroupedDevice,id);assert.equal(container.attrs['aria-label'],'Gerät: Same name');assert.equal(disclosure.children[0].textContent,'Weitere Entitäten (2)');assert.equal(disclosure.open,false);assert.equal(extra.children.length,0);
  assert.equal(reveal.get(secondary)(()=>false),false);assert.equal(extra.children.length,0);
  assert.equal(reveal.get(secondary)(()=>true),true);assert.equal(disclosure.open,true);assert.equal(extra.children.length,2);
  const previous=controls.filter(row=>[media,secondary].includes(row.entity));const oldStock=stock.filter(row=>[media,secondary].includes(row.entity));

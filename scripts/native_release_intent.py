@@ -1,7 +1,7 @@
-"""Dormant, offline-testable gate for one canonical main-push native release.
+"""Native publication retired. Pure historical pair and draft receipt replay.
 
-No network client, CLI or import-time action. This module cannot publish a
-release until a separately reviewed workflow supplies a trusted adapter.
+The active validator cannot issue a native publication intent. Historical
+helpers are retained for offline compatibility evidence, not new delivery.
 """
 from dataclasses import dataclass
 import json
@@ -64,14 +64,9 @@ def intent_at(root: Path, commit: str):
     return raw
 
 
-def validate_intent(root: Path, event: dict, *, event_name: str, candidate: str,
-                    current_main: str, needs: dict):
-    """Return None on ordinary main pushes; otherwise bind intent and six gates.
-
-    `event_name`, `candidate`, and `needs` must come from the trusted Actions
-    runner context, and `current_main` from a fresh canonical remote read.
-    Caller cannot use a PR payload or untrusted artifact as any of those.
-    """
+def _new_main_intent(root: Path, event: dict, *, event_name: str, candidate: str,
+                     current_main: str):
+    """Read only the exact trusted-main marker transition; shared with archival replay."""
     need(event_name == "push" and isinstance(event, dict) and
          isinstance(event.get("repository"), dict) and event["repository"].get("full_name") == REPOSITORY and
          event.get("ref") == "refs/heads/main" and
@@ -84,7 +79,15 @@ def validate_intent(root: Path, event: dict, *, event_name: str, candidate: str,
     need(git(root, "rev-parse", "HEAD") == candidate, "release checkout differs from candidate")
     raw = intent_at(root, candidate)
     previous_raw = intent_at(root, before)
-    if raw is None or raw == previous_raw:
+    return (None if raw is None or raw == previous_raw else raw), before
+
+
+def validate_historical_pair_intent(root: Path, event: dict, *, event_name: str,
+                                    candidate: str, current_main: str, needs: dict):
+    """Pure historical pair receipt replay; never the active delivery entry."""
+    raw, before = _new_main_intent(root, event, event_name=event_name, candidate=candidate,
+                                   current_main=current_main)
+    if raw is None:
         return None
     marker = strict_json(raw)
     need(isinstance(marker, dict) and set(marker) == FIELDS and marker["schema"] == "pilotsuite-release-intent/1"
@@ -120,8 +123,24 @@ def validate_intent(root: Path, event: dict, *, event_name: str, candidate: str,
     return Intent(candidate, before, marker["app_version"], marker["native_version"], changed)
 
 
+def validate_intent(root: Path, event: dict, *, event_name: str, candidate: str,
+                    current_main: str, needs: dict):
+    """Retired active native delivery: no new intent can authorize publication.
+
+    Ordinary development/identical intent still has no native publication.
+    A deliberate changed marker is not a request for this retired publisher,
+    including an App-only intent. App evidence has its own separate validator.
+    """
+    raw, _ = _new_main_intent(root, event, event_name=event_name, candidate=candidate,
+                              current_main=current_main)
+    if raw is not None:
+        raise ValueError("Native publication retired; use App-only release evidence")
+    return None
+
+
 def verified_asset_pair(intent: Intent, asset: Path, receipt: Path):
     """Use the existing exact committed-byte verifier, not supplied receipt claims."""
+    need(type(intent) is Intent, "historical pair receipt required")
     from build_native_marketplace_zip import verify_candidate, receipt_bytes
     result = verify_candidate(asset, receipt, intent.commit)
     need(result["app_version"] == intent.app_version and result["integration_version"] == intent.native_version,

@@ -30,6 +30,19 @@ for(const [surface,file] of [['Native','../../custom_components/pilotsuite_singl
   const scenePage=page(sceneProjection,'automations',0,0),sceneView=inspect(sceneProjection,mode,scenePage,sceneRules,names,new Map([[scene,'Abendlicht']]));
   assert.deepEqual(sceneView.disclosure.children[1].children.find(row=>row.dataset.brainCoverageTo===scene).children.map(x=>x.textContent),['Regel → Abendlicht','Ziel']);
   assert(!names.has(scene),'original scoped name roster untouched');
+  // One admitted device may be both the literal source and target; retain
+  // each directed configured role without manufacturing another identity.
+  const actualDevice='media_player.fixture',deviceRules=[{...rules[0],sources:[{kind:'state',entity:light},{kind:'state',entity:actualDevice}],conditions:[]}];
+  delete deviceRules[0].conditions;
+  const deviceProjection=project({anchor,entities:[light,actualDevice],rules:deviceRules,coverage});
+  assert.deepEqual(deviceProjection.links.map(row=>[row.from,row.to,row.roles]),[[ruleId,light,['target']],[light,ruleId,['trigger']],[actualDevice,ruleId,['trigger']]]);
+  const devicePage=page(deviceProjection,'automations',0,0),deviceView=inspect(deviceProjection,mode,devicePage,deviceRules,new Map([[light,'Leuchte'],[actualDevice,'Sonos']]));
+  assert.equal(deviceView.disclosure.children[1].children.length,3);
+  assert.deepEqual(deviceView.disclosure.children[1].children.map(row=>row.children[1].textContent),['Ziel','Auslöser','Auslöser']);
+  const bad=[{...deviceRules[0],sources:[{kind:'numeric_state',entity:light}]}];
+  const rejected=project({anchor,entities:[light],rules:bad,coverage});assert.equal(rejected.coverage.topology,'partial');assert.deepEqual(rejected.links,[]);
+  const unknown=project({anchor,entities:[light],rules:[{...deviceRules[0],sources:[{kind:'state',entity:actualDevice}]}],coverage});
+  assert.deepEqual(unknown.links.map(row=>[row.from,row.to]),[[ruleId,light]],'non-admitted endpoint remains absent');
   // More than 16 distinct context endpoints creates multiple relation pages.
   const ids=Array.from({length:20},(_,i)=>'sensor.context_'+i),many=[{entity:ruleId,name:'Regel',sources:ids.map(entity=>({kind:'state',entity})),targets:[],incomplete:false}];
   const q=project({anchor,entities:ids,rules:many,coverage});const first=page(q,'automations',0,0),second=page(q,'automations',0,1);assert(first&&second);assert(first.knownOffPageIncidentLinkCount>0);

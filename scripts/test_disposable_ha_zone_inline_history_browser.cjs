@@ -56,10 +56,10 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||process.env.PLAYWRIGHT
    await host.getByRole('heading',{name:'native presence 0',exact:true}).waitFor();
    const grid=host.locator('.metric-grid[aria-label="Zusammengefasste Zonenwerte"]');
    const firstPlot=grid.locator('[data-ps-metric-kind="temperature"] .ps-inline-history-plot svg');
-   // The asynchronously populated Mini-Brain above this grid can push it
-   // below the viewport after the initial scroll, especially after resize.
-   // Keep the intended region in view like a user; do not require a query
-   // for an offscreen card or relax the Recorder assertions below.
+   assert.deepEqual(await grid.locator(':scope > div').evaluateAll(cards=>cards.map(c=>c.dataset.psMetricKind)),['illuminance','temperature','humidity','coverage']);
+   // Keep the intended region in view through asynchronous layout and
+   // resize. Native summary is above Mini-Brain; the existing Recorder
+   // batch/one read per entity assertions below remain unchanged.
    for(let attempt=0;attempt<5;attempt++){
     await grid.scrollIntoViewIfNeeded();
     try{await firstPlot.waitFor({timeout:6000});break;}

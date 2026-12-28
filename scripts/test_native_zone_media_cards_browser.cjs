@@ -31,12 +31,18 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
   const tv=page.locator('[data-ps-zone-media-card="media_player.fixture_tv"]'),other=page.locator('[data-ps-zone-media-card="media_player.fixture_receiver"]');
   await tv.getByText('Wiedergabe · Quelle: HDMI 1',{exact:true}).waitFor();await other.getByText('Aus',{exact:true}).waitFor();
   const mediaGroup=page.getByRole('region',{name:'Mediengeräte',exact:true});assert.equal(await mediaGroup.count(),1);assert.equal(await mediaGroup.locator('[data-ps-zone-media-card]').count(),2);
-  assert(await mediaGroup.evaluate(section=>{const context=section.getRootNode().querySelector('.ps-zone-summary');return !!context&&!!(section.compareDocumentPosition(context)&Node.DOCUMENT_POSITION_FOLLOWING);}));
+  // The current intentional zone order is presence → summary → primary
+  // controls (including media) → Mini-Brain, not media before status.
+  assert(await mediaGroup.evaluate(section=>{const root=section.getRootNode(),context=root.querySelector('.ps-zone-summary'),presence=root.querySelector('.ps-zone-presence-first');
+   return !!presence&&!!context&&!!(presence.compareDocumentPosition(context)&Node.DOCUMENT_POSITION_FOLLOWING)&&!!(context.compareDocumentPosition(section)&Node.DOCUMENT_POSITION_FOLLOWING);}),
+   'presence and the exact zone summary precede the regular media controls');
   const commands=()=>page.evaluate(()=>calls.filter(row=>row.type.endsWith('/zone_media_command')));
   assert.deepEqual(await commands(),[]);
   const scopeReads=()=>page.evaluate(()=>calls.filter(row=>row.type.endsWith('/workspace')&&row.include_device_scope).map(row=>row.anchor));
   const mini=page.locator('[data-ps-mini-brain]');
-  if(!legacy)await mini.getByRole('heading',{name:'Zonenkarte: Fixture Zone',exact:true}).waitFor();
+  if(!legacy){await mini.getByRole('heading',{name:'Zonenkarte: Fixture Zone',exact:true}).waitFor();
+   assert(await mediaGroup.evaluate(section=>{const mini=section.getRootNode().querySelector('[data-ps-mini-brain]');return !!mini&&!!(section.compareDocumentPosition(mini)&Node.DOCUMENT_POSITION_FOLLOWING);}),
+    'the existing primary media section still precedes Mini-Brain');}
   assert.deepEqual(await scopeReads(),legacy?[]:['binary_sensor.fixture_zone']);
   assert.equal(await other.getByRole('group',{name:'Mediensteuerung',exact:true}).count(),0);
   const tvOriginal=tv.getByRole('button',{name:'Details in Home Assistant: Fixture TV',exact:true});

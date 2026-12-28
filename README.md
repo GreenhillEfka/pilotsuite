@@ -9,12 +9,21 @@ Ausführung. Dieses Repository ist die einzige weitergeführte Implementierung.
 
 ## Stand und Grenzen
 
-Die Quellversion steht in [VERSION](VERSION), historische Installationsbelege
-in [docs/RELEASE_STATE.json](docs/RELEASE_STATE.json). Dessen `published_source` nennt die verifizierte öffentliche Alpha-142-Quelle;
-der [aktuelle Stand](CURRENT_STATE.md) trennt sie vom vorbereiteten Zusatzkandidaten.
-Ein Release-Receipt ersetzt keine aktuelle Live-Prüfung. [CURRENT_STATE.md](CURRENT_STATE.md) nennt den nächsten
-Schritt; [IMPLEMENTATION_STATUS.md](docs/IMPLEMENTATION_STATUS.md) trennt vorhandene
-Funktionen von offenen Abnahmen.
+Die veröffentlichte Basis ist [Alpha 144](https://github.com/GreenhillEfka/pilotsuite/commit/3a072b114738e74d46cd29054014f649753a8b06)
+mit der separat veröffentlichten [nativen Integration 0.1.16](https://github.com/GreenhillEfka/pilotsuite/releases/tag/0.1.16).
+[VERSION](VERSION) nennt die Quellversion. [CURRENT_STATE.md](CURRENT_STATE.md)
+trennt die veröffentlichte Basis von der unveröffentlichten Weiterentwicklung.
+
+**Alpha 145 ist eine ausdrücklich vorgesehene Testversion nur für die PilotSuite-App.**
+Der bestehende HA-App-Store dient der realen Erprobung; keine vollständige
+Produktabnahme und keine neue native Veröffentlichung oder Installation. Die
+sechs offiziellen CI-Prüfungen bleiben verpflichtend.
+
+[docs/RELEASE_STATE.json](docs/RELEASE_STATE.json) enthält historische Installationsbelege.
+Der Eintrag `published_source` [im Quellstand von Alpha 144](https://github.com/GreenhillEfka/pilotsuite/blob/3a072b114738e74d46cd29054014f649753a8b06/docs/RELEASE_STATE.json)
+dokumentiert Alpha 143. Welche Version aktuell installiert und geladen ist,
+muss separat geprüft werden. [IMPLEMENTATION_STATUS.md](docs/IMPLEMENTATION_STATUS.md)
+führt offene Abnahmen auf.
 
 Das passive Profil liest aus Home Assistant; Öffnen und Anzeigen ändern keine
 Geräte, Regeln, Rollen oder Tags. Vorhandene eng begrenzte native Bedien- und

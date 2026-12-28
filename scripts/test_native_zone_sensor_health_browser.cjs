@@ -23,7 +23,8 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
    const user={id:'fixture',is_admin:true};
    const watches=new Set();window.healthWatchMode='ready';window.invalidateHealth=()=>{for(const t of [...watches])t.invalidate();};
    const watch=invalidate=>{const t={invalidate,live:true};watches.add(t);return {ready:healthWatchMode==='held'?new Promise(resolve=>window.releaseHealthWatch=resolve):Promise.resolve(healthWatchMode==='ready'),current:()=>t.live,stop(){t.live=false;watches.delete(t);}};};
-   el.ha={user,states,connection,...(app?{panelContract:{mode:'native',legacy:false},watchNativeBrainScope:watch}:{})};el.offline=false;el.anchor=anchor;
+   const nativeRegistry=Object.fromEntries([[anchor,{entity_id:anchor,area_id:'fixture_area',labels:['habitus_zone','zone']}],...rows.map(row=>[row.entity,{entity_id:row.entity,labels:['zone']}])]);
+   el.ha={user,states,connection,...(app?{panelContract:{mode:'native',legacy:false},watchNativeBrainScope:watch}:{entities:nativeRegistry,areas:{fixture_area:{area_id:'fixture_area',labels:['zone']}}})};el.offline=false;el.anchor=anchor;
    window.calls=[];window.routes=[];
    el.call=(...args)=>{calls.push(args);throw Error('no extra read');};
    el.showNativeBrain=(...args)=>routes.push(args);
@@ -31,8 +32,13 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
    const {context,evidence}=el.workspaceZoneContext(anchor,{zone:'Fixture Zone'},null,{defer:true});
    el.shadowRoot.append(context);
    const data={visual_id:'registry:'+'a'.repeat(32),label_membership:{truncated:false,items:rows.map(r=>({entity:r.entity,relation:'assignment',label_ids:['zone']}))}};
+   const nativeHealth=(zone,seq)=>{
+    const authority=el.workspaceHistoryAuthority(seq),entities=el.ha.entities,registry=el.nativeZoneMenuRegistry??0;let withdrawn=false;
+    const current=()=>{if(!authority.current()||el.ha.entities!==entities||(el.nativeZoneMenuRegistry??0)!==registry)withdrawn=true;return !withdrawn;};
+    return el.captureNativeWorkspaceHealthScope(zone,seq,{entities,current});
+   };
    window.mount=async(roster={items:rows,truncated:false},payload=data,held=false)=>{
-     const scope=app?el.captureAppWorkspaceStateScope(anchor,el.seq,{current:()=>true},'health'):null;
+     const scope=app?el.captureAppWorkspaceStateScope(anchor,el.seq,{current:()=>true},'health'):nativeHealth(anchor,el.seq);
      if(scope?.ready)await scope.ready;if(held)await new Promise(resolve=>window.releaseHealthResponse=resolve);const result=el.mountZoneSensorHealth(anchor,roster,el.seq,context,evidence,{scope,data:payload});
      if(scope&&!scope.taken())scope.dispose();return result;
    };
@@ -61,14 +67,16 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
      el.ha.states={...el.ha.states,[ordinary]:sample('unavailable','unknown')};
      const sharedState=el.ha.states[shared],ordinaryState=el.ha.states[ordinary];
      const currentStates=el.ha.states;let aShared=true;
+     if(!app){el.ha.areas={a:{area_id:'a',labels:['zone_a']},b:{area_id:'b',labels:['zone_b']}};el.ha.entities={...nativeRegistry,[a]:{entity_id:a,area_id:'a',labels:['habitus_zone','zone_a']},[b]:{entity_id:b,area_id:'b',labels:['habitus_zone','zone_b']},
+       [shared]:{entity_id:shared,labels:['zone_a','zone_b']},[ordinary]:{entity_id:ordinary,labels:['zone_a']}};}
      const reads=[];let active=null,activeContext=null;
      const open=async(zone,held=false)=>{
        el.withdrawSensorHealth();active?.remove();activeContext?.remove();
        el.anchor=zone;el.seq++;const seq=el.seq;
        const {context,evidence}=el.workspaceZoneContext(zone,{zone},null,{defer:true});
        el.shadowRoot.append(context);activeContext=context;
-       const scope=el.captureAppWorkspaceStateScope(zone,seq,{current:()=>el.anchor===zone&&el.seq===seq},'health');
-       if(!scope||await scope.ready!==true)throw Error('health witness not ready');
+       const scope=app?el.captureAppWorkspaceStateScope(zone,seq,{current:()=>el.anchor===zone&&el.seq===seq},'health'):nativeHealth(zone,seq);
+       if(!scope||app&&await scope.ready!==true)throw Error('health witness not ready');
        reads.push(zone);const ids=zone===a?(aShared?[shared,ordinary]:[ordinary]):[shared];
        const payload={visual_id:'registry:'+(zone===a?'a':'b').repeat(32),label_membership:{truncated:false,items:ids.map(entity=>({entity,relation:entity===shared&&aShared?'shared_assignment':'assignment',label_ids:[zone===a?'zone_a':'zone_b']}))}};
        const roster={truncated:false,items:ids.map(entity=>({entity,state:currentStates[entity].state,unit:'W',name:entity}))};
@@ -82,7 +90,9 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
      // Wait for the stale A response to be captured, then publish the existing
      // shared registry invalidation without replacing either State object.
      while(!window.releaseTwoZoneResponse)await new Promise(resolve=>setTimeout(resolve,0));
-     aShared=false;invalidateHealth();window.releaseTwoZoneResponse();
+     aShared=false;
+     if(app)invalidateHealth();else{el.ha.entities={...el.ha.entities,[shared]:{entity_id:shared,labels:['zone_b']}};el.pendingHealthScope?.sync();}
+     window.releaseTwoZoneResponse();
      if(await pending!==null)throw Error('stale A roster revived');
      if(reads.length!==2)throw Error('unexpected automatic read after A removal');
      if(el.ha.states!==currentStates||el.ha.states[shared]!==sharedState||el.ha.states[ordinary]!==ordinaryState)throw Error('state identity changed');
@@ -143,11 +153,11 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
     await page.evaluate(()=>sharedHealth());await health.getByText('2 gemeldet · 0 nicht verfügbar · 5 unbekannt (7 zugeordnete Sensoren).',{exact:true}).waitFor();
     await page.evaluate(()=>invalidateHealth());
     for(const kind of ['owner','label','identity','hidden','contradictory-id'])assert.equal(await page.evaluate(kind=>contradiction(kind),kind),false,kind);
-    const twoZone=await page.evaluate(()=>twoZoneHealth());
-    assert.deepEqual(twoZone.reads,['binary_sensor.demo_a','binary_sensor.demo_a','binary_sensor.demo_a','binary_sensor.demo_b']);
-    assert.equal(twoZone.sameSharedState,true);assert.match(twoZone.retainedB,/1 gemeldet · 0 nicht verfügbar · 0 unbekannt/);
-    assert.deepEqual(await page.evaluate(()=>calls),[]);
   }
+  const twoZone=await page.evaluate(()=>twoZoneHealth());
+  assert.deepEqual(twoZone.reads,['binary_sensor.demo_a','binary_sensor.demo_a','binary_sensor.demo_a','binary_sensor.demo_b']);
+  assert.equal(twoZone.sameSharedState,true);assert.match(twoZone.retainedB,/1 gemeldet · 0 nicht verfügbar · 0 unbekannt/);
+  assert.deepEqual(await page.evaluate(()=>calls),[]);
   console.log(width+': '+(app?'packaged App':'native')+' scoped sensor-status counts, unknown distinct, permission/registry invalidation, existing exact detail route, zero reads/actions');await page.close();
  }
 }finally{await browser.close();}})().catch(err=>{console.error(err);process.exitCode=1;});

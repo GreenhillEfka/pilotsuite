@@ -1,9 +1,89 @@
 'use strict';
 (() => {
   const byId = id => document.getElementById(id);
+  // Exact direct App child: no maintenance/zones request, native Store
+  // diagnostic or App updater. HA's existing App page owns installation.
+  function mountDirectUpdates(frame){
+    const owner=frame.ownerDocument,check=frame.psDirectUpdatesCurrent,info=frame.psDirectUpdatesInfo;
+    const panel=byId('maintenance-updates'),main=panel.parentElement,list=byId('maintenance-version').parentElement;
+    const heading=panel.querySelector('h2'),version=byId('maintenance-version'),label=version.previousElementSibling;
+    const installed=byId('maintenance-store-installed'),latest=byId('maintenance-store-latest'),status=byId('update-message');
+    const link=byId('native-install'),actions=link.parentElement,note=byId('maintenance-version-note');
+    const appInfo='/config/app/0d79c5e8_pilotsuite/info',apps='/config/apps/installed';
+    const validVersion=value=>value===null||typeof value==='string'&&/^[0-9A-Za-z.+_-]{1,80}$/.test(value);
+    const read=()=>{
+      try{
+        if(!frame.isConnected||frame.hidden||frame.contentDocument!==document||frame.ownerDocument!==owner||
+           frame.dataset.psMaintenancePanel!=='true'||frame.src!==document.URL||
+           new URL('maintenance#maintenance-updates',owner.URL).href!==document.URL||
+           frame.psDirectUpdatesCurrent!==check||frame.psDirectUpdatesInfo!==info||typeof check!=='function'||typeof info!=='function')return null;
+        const value=info(document),keys=['running','installed','latest','status','path'];
+        if(!value||!Object.isFrozen(value)||Reflect.ownKeys(value).length!==keys.length||
+           keys.some(key=>{const d=Object.getOwnPropertyDescriptor(value,key);return !d?.enumerable||!Object.hasOwn(d,'value');})||
+           ![value.running,value.installed,value.latest].every(validVersion)||![appInfo,apps].includes(value.path)||
+           !['unknown','current','available','other_offer','skipped','installing'].includes(value.status)||
+           value.status!=='unknown'&&(!value.installed||!value.latest||value.path!==appInfo)||
+           value.status==='unknown'&&(value.installed!==null||value.latest!==null)||
+           value.path===appInfo&&check(document)!==true||value.path===apps&&check(document)!==false)return null;
+        return value;
+      }catch{return null;}
+    };
+    let shown=null;
+    const render=value=>{
+      shown=value;
+      label.textContent='App-Version dieser Ansicht';
+      version.textContent=value?.running??'Nicht bestätigt';
+      installed.textContent=value?.installed??'Nicht bestätigt';
+      latest.textContent=value?.latest??'Nicht bestätigt';
+      const descriptions={unknown:'HA-Store: Stand nicht bekannt.',current:'Beim letzten Abgleich laut Home Assistant aktuell.',
+        available:'Beim letzten Abgleich laut Home Assistant: Update verfügbar.',other_offer:'Beim letzten Abgleich meldete Home Assistant ein abweichendes Angebot. Neuere Version nicht bestätigt.',
+        skipped:'Beim letzten Abgleich meldete Home Assistant ein übersprungenes Angebot.',installing:'Beim letzten Abgleich meldete Home Assistant eine laufende Installation.'};
+      status.textContent=descriptions[value?.status??'unknown']+
+       (value?.running&&value.installed&&value.running!==value.installed?' Diese Ansicht zeigt eine andere PilotSuite-Version als die in Home Assistant installierte App.':'');
+      actions.replaceChildren();
+      if(value){
+        link.setAttribute('href',value.path);link.target='_top';
+        link.textContent=value.path===appInfo?'PilotSuite in Home Assistant öffnen':'Installierte Apps in Home Assistant öffnen';
+        actions.append(link);
+        note.textContent='Home Assistant zeigt den tatsächlichen App-Stand und entscheidet, ob ein Update angeboten wird. Erst deine Bestätigung dort startet eine Installation. Prüfe vorher eine aktuelle PilotSuite-App-Sicherung.';
+      }else note.textContent='Öffne in Home Assistant Einstellungen → Apps → PilotSuite. Diese Ansicht ist nicht mehr mit einer aktuellen App-Verwaltung verbunden.';
+    };
+    const physical=()=>{
+      try{
+        if(link.ownerDocument!==document||!link.isConnected||link.parentNode!==actions||actions.parentNode!==panel||
+           panel.parentNode!==main||main.parentNode!==document.body||
+           !Array.from(link.getClientRects()).some(rect=>Number.isFinite(rect.width)&&rect.width>0&&
+            Number.isFinite(rect.height)&&rect.height>0))return false;
+        for(let node=link;node&&node!==document;node=node.parentNode)if(node.hidden||node.inert||node.getAttribute?.('aria-hidden')==='true')return false;
+        const style=document.defaultView.getComputedStyle(link);
+        return style.display!=='none'&&style.visibility==='visible';
+      }catch{return false;}
+    };
+    link.addEventListener('click',event=>{
+      const intent=event.isTrusted===true&&event.currentTarget===link&&!event.defaultPrevented&&event.button===0&&
+       !event.ctrlKey&&!event.metaKey&&!event.altKey&&!event.shiftKey&&physical()&&shown&&
+       link.target==='_top'&&link.getAttribute('href')===shown.path;
+      const fresh=read();
+      if(!intent||!fresh||!['running','installed','latest','status','path'].every(key=>fresh[key]===shown[key])){
+        event.preventDefault();
+        // An observed withdrawal never revives this old link. A changed
+        // report requires a fresh deliberate click on the new presentation.
+        if(physical()){
+          const changedOffer=intent&&shown.status==='available'&&fresh?.status==='available'&&shown.latest!==fresh.latest;
+          render(fresh);
+          if(changedOffer)status.textContent+=' Das Angebot hat sich geändert. Prüfe die neue Version und wähle „'+link.textContent+'“ erneut.';
+        }
+      }
+    });
+    panel.replaceChildren(heading,list,status,actions,note);
+    main.replaceChildren(panel);document.body.replaceChildren(main);
+    render(read());
+  }
   // The host's modal already owns the return to the exact App view.
   if(window.frameElement?.dataset.psMaintenancePanel==='true'){
     document.body.classList.add('ps-maintenance-in-app');
+    const frame=window.frameElement;
+    if(Object.hasOwn(frame,'psDirectUpdatesCurrent')){mountDirectUpdates(frame);return;}
     const contents=document.querySelector('.ps-sidebar .ps-nav');
     if(contents){
       contents.className='ps-maintenance-contents';
@@ -40,7 +120,7 @@
   const invalidReceipt = Symbol('invalid write receipt');
   const isSavepointId = id => typeof id === 'string' && /^[0-9a-f]{32}$/.test(id);
   class HttpError extends Error {}
-  const updateLabels = {current:'Laut Home Assistant aktuell.', available:'Neue Version verfügbar.',
+  const updateLabels = {current:'Laut Home Assistant aktuell.', available:'Neue Version verfügbar.', other_offer:'Home Assistant meldet ein abweichendes Angebot. Neuere Version nicht bestätigt.',
     installing:'Home Assistant meldet eine laufende Installation.', unknown:'Updateinformation derzeit nicht bestätigt.',
     skipped:'Die angebotene Version ist in Home Assistant übersprungen.', version_mismatch:'Versionsabweichung: App und HA-Metadaten erneut prüfen.'};
   async function api(path, payload, validateReceipt, signal) {
@@ -166,14 +246,23 @@
     const state=frame?.dataset.psMaintenancePanel==='true'?frame.dataset.psNativeState:null;
     const version=versionString(frame?.dataset.psNativeVersion),protocol=frame?.dataset.psNativeProtocol;
     const confirmed=state==='confirmed'&&version&&/^[1-9][0-9]{0,2}$/.test(protocol??'');
-    byId('maintenance-native-version').textContent=confirmed?version+' · native Laufzeit bestätigt':
+    const expectedVersion=versionString(frame?.dataset.psExpectedNativeVersion);
+    byId('maintenance-native-version').textContent=confirmed&&expectedVersion&&version!==expectedVersion?
+      'Geladen '+version+' · Diese App erwartet '+expectedVersion:
+      confirmed?version+' · native Laufzeit bestätigt':
       state==='legacy'?'Native Anbindung erkannt · Laufzeitversion nicht bestätigt':'Native Anbindung nicht bestätigt';
     byId('maintenance-native-protocol').textContent=confirmed?protocol:'Nicht bestätigt';
     const build=byId('maintenance-native-build'),actual=frame?.dataset.psNativeBuild,expected=frame?.dataset.psExpectedNativeBuild;
     const id=value=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value);
     const known=confirmed&&id(actual)&&id(expected);
-    if(build){build.textContent=known?(frame.dataset.psNativeBuildState==='expected'&&actual===expected?'Nativer Backend-Build entspricht der App-Erwartung · Frontend nicht geprüft':'Nativer Backend-Build weicht ab · Alter nicht belegt')+' · '+actual.slice(0,12):'Nativer Backend-Build nicht bestätigt · Frontend nicht geprüft';
-    build.title=known?'Backend: '+actual+' · Erwartet: '+expected+' · Frontend nicht geprüft':'';}
+    if(build){
+      const diagnosis=frame?.dataset.psNativeBuildState;
+      const label=actual!==expected?'Nativer Backend-Build weicht ab · Alter nicht belegt':
+        diagnosis==='expected'?'Nativer Backend-Build entspricht der App-Erwartung · Frontend nicht geprüft':
+        diagnosis==='different'?'Backend-ID stimmt überein · Native Version oder Protokoll weicht ab · Frontend nicht geprüft':null;
+      build.textContent=known&&label?label+' · '+actual.slice(0,12):'Nativer Backend-Build nicht bestätigt · Frontend nicht geprüft';
+      build.title=known?'Backend: '+actual+' · Erwartet: '+expected+' · Frontend nicht geprüft':'';
+    }
     byId('maintenance-native-action').hidden=!!confirmed;
   }
   document.addEventListener('ps-native-attestation',renderNativeAttestation);
@@ -190,17 +279,19 @@
     renderAssistSetup(value.assist_setup);
     byId('maintenance-version').textContent = value.version;
     if(byId('maintenance-version-card'))byId('maintenance-version-card').textContent=value.version || '—';
-    const shortLabels={current:'Aktuell',available:'Update verfügbar',installing:'Installation läuft',skipped:'Übersprungen',version_mismatch:'Stand prüfen'};
+    const shortLabels={current:'Aktuell',available:'Update verfügbar',other_offer:'Abweichendes Angebot',installing:'Installation läuft',skipped:'Übersprungen',version_mismatch:'Stand prüfen'};
     const store=renderStoreObservation(value.update);
-    if(byId('maintenance-update-card'))byId('maintenance-update-card').textContent=store?shortLabels[store.state]||'Stand prüfen':shortLabels[value.update?.state]||'Ungeprüft';
+    const offer=store||value.update;
+    const displayState=offer?.state==='available'&&window.PilotSuiteWorkspaceModel?.releaseVersionNewer?.(store?store.installed_version:value.version,offer.latest_version)!==true?'other_offer':offer?.state;
+    if(byId('maintenance-update-card'))byId('maintenance-update-card').textContent=shortLabels[displayState]||(store?'Stand prüfen':'Ungeprüft');
     if(byId('maintenance-point-count'))byId('maintenance-point-count').textContent=value.savepoint_error?'Nicht lesbar':String((value.savepoints||[]).filter(point=>point.valid===true).length);
     if(byId('maintenance-read-at'))byId('maintenance-read-at').textContent='Abruf: '+new Date().toLocaleString('de-DE');
     byId('rescue-warning').hidden = !value.rescue_mode;
-    byId('update-message').textContent = store?'Store-Eintrag: '+(updateLabels[store.state]||updateLabels.unknown)+
-      (store.installed_version!==value.version?' Laufzeit und Store-Meldung weichen voneinander ab.':''):
-      (updateLabels[value.update.state] || updateLabels.unknown)+(value.update.latest_version?' Angebot: '+value.update.latest_version:'');
+    byId('update-message').textContent = store?'Store-Eintrag: '+(updateLabels[displayState]||updateLabels.unknown)+
+      (store.installed_version!==value.version?' App-Laufzeit und Store-Meldung weichen ab. Prüfe die installierte Version mit „Status neu lesen“.':''):
+      (updateLabels[displayState] || updateLabels.unknown)+(value.update.latest_version?' Angebot: '+value.update.latest_version:'');
     byId('native-install').textContent = value.update.source==='home_assistant_apps'?'Installierte Apps in Home Assistant öffnen':
-      value.update.install_available ? 'App-Update in Home Assistant öffnen' : 'PilotSuite in Home Assistant öffnen';
+      value.update.install_available&&displayState==='available' ? 'App-Update in Home Assistant öffnen' : 'PilotSuite in Home Assistant öffnen';
     const history = byId('release-history'); history.replaceChildren();
     for (const row of value.release_history || []) {
       const details = document.createElement('details');

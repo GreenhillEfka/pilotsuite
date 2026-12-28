@@ -190,6 +190,9 @@ async function assertSeparateAppConnection(section){
    throw Error('bounded existing scoped read warmup did not settle: '+name);
   };
   const deviceWrites=[];
+  // Scoped House assertions observe existing traffic only, with no raw payload retention.
+  let houseCueWire=null,houseCueHttp=null,houseCueLastTraffic=performance.now();
+  context.on('request',()=>{houseCueLastTraffic=performance.now();if(houseCueHttp!==null)houseCueHttp++;});
   let holdConfig=false,heldConfig=0,failHistory=false,historyCalls=0,failBrainRead=null,failedBrainReads=0,failZoneEvidence=null;
   let failZoneEditorRead=false,failEditorTopology=false,zoneEditorReads=0,holdHistory=false,heldHistory=null;
   const historyRequests=[];
@@ -197,6 +200,7 @@ async function assertSeparateAppConnection(section){
    const server=socket.connectToServer(),socketNumber=++traceSocket,registrySubscriptions=new Map();
    socket.onMessage(message=>{
     const request=typeof message==='string'?JSON.parse(message):null;
+    if(request?.type!=='ping'){houseCueLastTraffic=performance.now();if(houseCueWire!==null)houseCueWire++;}
     if(request?.type==='subscribe_events'&&request.event_type==='entity_registry_updated'&&Number.isSafeInteger(request.id))registrySubscriptions.set(request.id,false);
     if(request?.type==='call_service'||request?.type?.match(/config\/(?:entity|device|area|label)_registry\/(?:create|update|delete|remove)/)||
        /^pilotsuite_single_action\/(?:preview|confirm|parameter|temperature|zone_media_command|vacuum|scene_existing|scene_preview|scene_save|end_preview|confirm_grants|automation_yaml|native_zone_buttons|managed_scene_device_setup|managed_scene_device_grant|managed_scene_automation_link)$/.test(request?.type??''))browserMutationAudit.push(request.type);
@@ -1476,7 +1480,7 @@ async function assertSeparateAppConnection(section){
   const groupStatus=music.locator('.ps-media-group');
   const groupDetails=music.locator('.ps-media-group-details');
   const groupSummary=groupDetails.getByText('Wiedergabedetails',{exact:true});
-  const switchStatus=music.getByText(/Geteilter Sonos · SoundCloud-Schalter: Aus$/);
+  const switchStatus=music.getByText(/Gemeinsamer SoundCloud-Schalter · kann Wiedergabe in anderen Zonen beeinflussen · Schalterstatus: Aus$/);
   await groupSummary.waitFor();
   assert.equal(await groupDetails.evaluate(el=>el.open),false,'switch and group details start collapsed');
   assert.equal(await switchStatus.isVisible(),false,'the switch is not confused with live playback');
@@ -1549,7 +1553,7 @@ async function assertSeparateAppConnection(section){
   const confirmMusic=music.getByRole('button',{name:'SoundCloud starten bestätigen',exact:true});
   const mediaPreview=async()=>{
    await soundcloud.click();await confirmMusic.waitFor();
-   await music.getByText(/Sonos spielt bereits.*in mehreren Habitus-Zonen.*Weitere Lautsprecher/).waitFor();
+   await music.getByText(/Sonos spielt bereits.*Gemeinsamer SoundCloud-Schalter · kann Wiedergabe in anderen Zonen beeinflussen.*Weitere Lautsprecher/).waitFor();
   };
   await mediaPreview();
   const cancelMusic=music.getByRole('button',{name:'Abbrechen',exact:true});
@@ -2523,6 +2527,68 @@ async function assertSeparateAppConnection(section){
   await primary.emulateMedia({colorScheme:'light'});
   const observation=value=>fixture.ask({operation:'native_light_observation',value},'native_light_observation');
   const badge=permitted.locator('.device-state');
+  // Existing real owning House route, already-admitted State feed and the same
+  // disposable light. No extra browser read, action or second owner.
+  const housePanel=appFrame.locator('ps-zone-action').first();
+  const houseCard=id=>appFrame.locator('ul.ps-zone-list>li').filter({has:appFrame.locator('[data-ps-presence-anchor="'+id+'"]')});
+  const houseCue=id=>houseCard(id).locator('.ps-zone-light-status');
+  const ownerAnchor=data.native[0].anchor,ownerLight=data.native[0].light,foreignAnchor=data.native[1].anchor,foreignLight=data.native[1].light;
+  const ownerMarker=houseCard(ownerAnchor).locator('[data-ps-presence-anchor="'+ownerAnchor+'"]');
+  const checkHouseState=async(entity,state,flag=null)=>{
+   const delivered=await housePanel.evaluate(async(el,{entity,state,flag})=>{
+    const deadline=performance.now()+5000;
+    while(performance.now()<deadline){
+     const sample=el.ha?.states?.[entity],attributes=sample?.attributes;
+     if(sample?.entity_id===entity&&sample.state===state&&attributes&&typeof attributes==='object'&&!Array.isArray(attributes)&&
+        ['restored','assumed_state'].every(key=>key===flag?Object.hasOwn(attributes,key)&&attributes[key]===true:
+         !(key in attributes)||Object.hasOwn(attributes,key)&&attributes[key]===false))return true;
+     await new Promise(resolve=>setTimeout(resolve,25));
+    }
+    return false;
+   },{entity,state,flag});
+   assert.equal(delivered,true,'exact existing House State delivery');
+  };
+  const checkHouseCue=async(id,on)=>{
+   const cue=houseCue(id);
+   await cue.waitFor({state:'attached'});
+   assert.equal(await cue.count(),1);
+   if(on)await cue.filter({hasText:/^Licht an gemeldet$/}).waitFor({state:'visible'});
+   else{await cue.waitFor({state:'hidden'});assert.equal(await cue.textContent(),'');}
+  };
+  const housePresence=async(value,label)=>{
+   assert.equal((await fixture.ask({operation:'native_workspace_presence',value},'native_workspace_presence')).native_workspace_presence,value);
+   await ownerMarker.filter({hasText:new RegExp('^'+label+'$')}).waitFor();
+  };
+  const settleHouseTraffic=async()=>{
+   const deadline=performance.now()+8000;
+   while(performance.now()<deadline){
+    if(!scopedPending.size&&performance.now()-houseCueLastTraffic>=300)return;
+    await new Promise(resolve=>setTimeout(resolve,25));
+   }
+   assert.fail('existing House traffic did not settle');
+  };
+  const houseCueWindow=async exercise=>{
+   await zone.waitFor();await houseCue(ownerAnchor).waitFor({state:'attached'});
+   // Normal House read/watch mounting precedes this passive measurement.
+   // Observe quiescence without changing the existing stock diagnostic phase.
+   await settleHouseTraffic();
+   const witness=await housePanel.evaluateHandle(el=>({el,doc:el.ownerDocument,actor:el.ha?.user?.id,connection:el.ha?.connection,seq:el.seq}));
+   const current=()=>housePanel.evaluate((el,w)=>el===w.el&&el.isConnected&&el.ownerDocument===w.doc&&!w.doc.hidden&&
+    !!w.actor&&el.ha?.user?.id===w.actor&&el.ha?.user?.is_admin===true&&el.ha?.connection===w.connection&&w.connection?.connected===true&&
+    el.dataset.pilotAppShell==='true'&&el.ha?.panelContract?.mode==='native'&&el.ha?.panelContract?.legacy!==true&&el.ha?.panelContract?.borrowedOriginalOnly!==true&&
+    el.seq===w.seq&&!el.anchor&&!el.nativeView,witness);
+   const before=[traceSocket,deviceWrites.length,browserMutationAudit.length,scopedReadAudit.length,context.pages().length];
+   try{
+    assert.equal(await current(),true);
+    houseCueWire=0;houseCueHttp=0;
+    await exercise();
+    await settleHouseTraffic();
+    assert.equal(await current(),true);
+    assert.deepEqual([traceSocket,deviceWrites.length,browserMutationAudit.length,scopedReadAudit.length,context.pages().length],before);
+    assert.equal(houseCueWire,0,'passive House cue/filter does not issue a WS request (except ping)');
+    assert.equal(houseCueHttp,0,'passive House cue/filter does not issue HTTP');
+   }finally{houseCueWire=null;houseCueHttp=null;await witness.dispose();}
+  };
   for(const [value,status] of [['restored','Status unbekannt'],['assumed','Status unbekannt'],
     ['unavailable','Nicht erreichbar'],['removed','Status unbekannt']]){
     assert.equal((await observation(value)).calls,0);
@@ -2538,6 +2604,35 @@ async function assertSeparateAppConnection(section){
   const currentZoneName=await wholeHeading.textContent();
   await appFrame.getByRole('button',{name:'Alle Zonen',exact:true}).click();
   await checkZoneNavigation(null);
+  await houseCueWindow(async()=>{
+   await housePresence('off','Nicht anwesend');
+   await checkHouseState(ownerLight,'unavailable');await checkHouseCue(ownerAnchor,false);
+   for(const flag of ['restored','assumed']){
+    assert.equal((await observation(flag)).calls,0);
+    await checkHouseState(ownerLight,'on',flag==='restored'?'restored':'assumed_state');
+    await checkHouseCue(ownerAnchor,false);
+   }
+   assert.equal((await observation('unavailable')).calls,0);
+   await checkHouseState(ownerLight,'unavailable');await checkHouseCue(ownerAnchor,false);
+   assert.equal((await fixture.ask({operation:'native_inventory_observation',value:'unknown'},'native_inventory_observation')).calls,0);
+   await checkHouseState('light.native_inventory_light_7','unknown');await checkHouseCue(ownerAnchor,false);
+   assert.equal((await fixture.ask({operation:'native_inventory_observation',value:'off'},'native_inventory_observation')).calls,0);
+   await checkHouseState('light.native_inventory_light_7','off');
+   assert.equal(await occupiedFilter.getAttribute('aria-pressed'),'false');
+   assert.equal(await zoneSearch.inputValue(),'');
+   await occupiedFilter.press('Enter');
+   await zoneSearch.fill('LÉUCHTE 7');
+   const hiddenMatch=appFrame.locator('.ps-zone-search').getByRole('status').filter({hasText:/Passende Gerätekarten sind durch Filter ausgeblendet\. Filter zurücksetzen\./});
+   await hiddenMatch.waitFor();assert.equal(await visibleZoneCards.count(),0);
+   const reset=appFrame.getByRole('button',{name:'Filter zurücksetzen',exact:true});await reset.press('Enter');
+   assert.equal(await zoneSearch.inputValue(),'LÉUCHTE 7');
+   assert.equal(await zoneSearch.evaluate(el=>el.getRootNode().activeElement===el),true);
+   assert.equal(await occupiedFilter.getAttribute('aria-pressed'),'false');
+   await hiddenMatch.waitFor({state:'hidden'});await globalLight.waitFor();
+   assert.equal(await globalLight.count(),1);assert.equal(await visibleZoneCards.count(),1);
+   await clearZones.click();assert.equal(await zoneSearch.inputValue(),'');
+   await housePresence('on','Anwesend');await zone.waitFor();
+  });
   await appFrame.getByRole('button',{name:new RegExp(currentZoneName)}).first().click();
   await badge.filter({hasText:/^Nicht erreichbar$/}).waitFor();
   assert.equal(await turnOn.count(),0,'already-offline device stays visible but cannot be controlled');
@@ -2661,6 +2756,17 @@ async function assertSeparateAppConnection(section){
   assert.match(await connectionPanel.evaluate(async el=>(await el.ha.callWS({type:'get_config'})).version),/^2026\.12\./);
   await appFrame.getByRole('button',{name:'Alle Zonen',exact:true}).click();
   await zone.waitFor();
+  // Same natural return after the sole existing admitted light action/readback.
+  // Its current ON is foreign to the other confirmed OFF-light zone.
+  await houseCueWindow(async()=>{
+   await checkHouseState(ownerLight,'on');await checkHouseCue(ownerAnchor,true);
+   await checkHouseState(foreignLight,'off');await houseCard(foreignAnchor).waitFor();await checkHouseCue(foreignAnchor,false);
+   await housePresence('off','Nicht anwesend');
+   await checkHouseState(ownerLight,'on');await checkHouseCue(ownerAnchor,true);await checkHouseCue(foreignAnchor,false);
+   await housePresence('on','Anwesend');await checkHouseCue(ownerAnchor,true);
+  });
+  assert.deepEqual(await fixture.ask({operation:'native_light_audit'},'native_light_calls'),
+    {native_light_calls:1,matching_readback:true});
   await zone.click();
   await appFrame.getByRole('button',{name:'Automationen und Szenen dieser Zone',exact:true}).click();
   await filter.fill('fixture editable yaml');

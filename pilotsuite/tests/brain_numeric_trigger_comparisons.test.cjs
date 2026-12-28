@@ -7,7 +7,8 @@ for(const [surface,file] of [['Native','../../custom_components/pilotsuite_singl
   const a=s.indexOf('export function brainConfiguredTriggerComparisons('),b=s.indexOf('export function brainSelectedAnatomyMatches(',a);assert(a>=0&&b>a,'existing shared caption helper must project literal numeric triggers');
   const helper=new Function(s.slice(a,b).replaceAll('export function','function')+';return brainConfiguredTriggerComparisons;')();
   const c=s.indexOf("    const triggerRows=elem('ul','brain-condition-list');"),d=s.indexOf("    section.append(elem('h4','','Konfigurierte Auslöser'),",c);assert(c>=0&&d>c);
-  const render=new Function('rule','elem','virtual','memberName','brainConfiguredTriggerComparisons', s.slice(c,d)+';return triggerRows;');
+  const sourceGuards=['coverageSourceId','coverageTargetId','coverageTriggerSourceId'].map(name=>{const guard=s.match(new RegExp('^const '+name+'=.*?;$','m'));assert(guard,name);return guard[0];});
+  const render=new Function('rule','elem','virtual','memberName','brainConfiguredTriggerComparisons', sourceGuards.join('\n')+'\n'+s.slice(c,d)+';return triggerRows;');
   return {helper,render};
  }
  test(surface+' distinct literal numeric trigger clauses and existing configured list, unchanged source node',()=>{
@@ -18,6 +19,18 @@ for(const [surface,file] of [['Native','../../custom_components/pilotsuite_singl
   assert.deepEqual(list.children.map(row=>row.text),['Grenzwert · Raumhelligkeit','Grenzwert · Raumhelligkeit · Auslöser 1 · unter 30','Grenzwert · Raumhelligkeit · Auslöser 3 · über 300','Grenzwert · Raumhelligkeit · Auslöser 4 · über -2,125 · unter 30']);
   assert(list.children.every(row=>row.tag==='li'));assert.equal(rule.sources.length,1);
   assert.match(s,/const sources=\(rule.sources\?\?\[\]\).slice\(\);/);
+ });
+ test(surface+' configured state/helper trigger rows retain admitted identities without inventing virtual or unknown ones',()=>{
+  const {helper,render}=extract();
+  const elem=(tag,kind,text)=>({tag,kind,text,children:[],append(x){this.children.push(x);}});
+  const names=new Map([['binary_sensor.occupied','Anwesenheit'],['input_boolean.presence','Anwesenheit-Helfer'],['input_number.threshold','Helligkeitsschwelle'],['input_select.room_mode','Raummodus'],['timer.linger','Nachlauf'],['light.room','Licht'],['switch.socket','Steckdose'],['media_player.sonos','Sonos']]);
+  const sources=[...names.keys()].map((entity,i)=>({kind:i===2?'numeric_state':'state',entity}));
+  const called=[];
+  const model={sources:[...sources,{kind:'state',entity:'weather.unknown'},{kind:'numeric_state',entity:'light.room'},{kind:'state',entity:'input_boolean.INVALID'},{kind:'template',entity:'input_boolean.presence'},{kind:'time'}]};
+  const list=render(model,elem,{state:'Zustand',numeric_state:'Grenzwert',template:'Vorlage',time:'Zeit'},id=>{called.push(id);return names.get(id)||id;},helper);
+  assert.deepEqual(list.children.map(row=>row.text),['Zustand · Anwesenheit','Zustand · Anwesenheit-Helfer','Grenzwert · Helligkeitsschwelle','Zustand · Raummodus','Zustand · Nachlauf','Zustand · Licht','Zustand · Steckdose','Zustand · Sonos','Zustand','Grenzwert','Zustand','Vorlage','Zeit']);
+  assert.deepEqual(called,[...names.keys()]);
+  assert.equal(model.sources.length,13);
  });
  test(surface+' malformed, foreign, ambiguous and accessor comparison receipts stay neutral',()=>{
   const {helper}=extract(),base={index:0,entity:sensor,below:30};

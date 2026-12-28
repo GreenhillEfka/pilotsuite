@@ -2,9 +2,24 @@
 
 Diese Übersicht beschreibt die **lokal geprüfte Folgeentwicklung nach dem eingefrorenen Alpha-134-Kandidaten**. Sie ist keine Aussage darüber, was im Home-Assistant-Store angeboten wird oder tatsächlich installiert ist. Die browserseitige Oberfläche kommt aus der bestehenden PilotSuite-App. Ein App-Update installiert, ersetzt oder entfernt keine Home-Assistant-Integration und blendet keinen vorhandenen Eintrag automatisch aus.
 
-Innerhalb der offenen PilotSuite bleiben Menüwechsel im selben Dokument und in derselben Home-Assistant-Verbindung. Nach einem vollständigen Neuladen kann die normale Anmeldung erneut nötig sein. Die gewählte Zone bleibt beim normalen Anmeldeversuch und bei der ausdrücklichen Wiederholung nach einer abgebrochenen Anmeldung erhalten, jetzt auch in **Automationen & Szenen**. Die App prüft die Zone danach erneut. Kein neuer Schlüssel, keine automatische Anmeldung und keine gespeicherten Zugriffstoken. Das native Labelregister öffnet für bestätigte Administrierende in einem eigenen Tab, damit der gewählte PilotSuite-Editor offen bleibt. Das Register prüft seine Berechtigungen weiterhin selbst.
+**Historischer Bedienstand:** Innerhalb der offenen PilotSuite bleiben Menüwechsel im selben Dokument und in derselben Home-Assistant-Verbindung. Nach einem vollständigen Neuladen kann die normale Anmeldung erneut nötig sein. Die gewählte Zone bleibt beim normalen Anmeldeversuch und bei der ausdrücklichen Wiederholung nach einer abgebrochenen Anmeldung erhalten, jetzt auch in **Automationen & Szenen**. Die App prüft die Zone danach erneut. Kein neuer Schlüssel, keine automatische Anmeldung und keine gespeicherten Zugriffstoken. Das native Labelregister öffnet für bestätigte Administrierende in einem eigenen Tab, damit der gewählte PilotSuite-Editor offen bleibt. Das Register prüft seine Berechtigungen weiterhin selbst.
 
-## Funktionsmatrix
+## Historische Funktionsmatrix (Stand der damaligen Folgeentwicklung)
+
+Die [Zielentscheidung vom 27.12.2026](VISION.md#eine-oberfläche-eine-quelle)
+verlangt eine einzige vollständige PilotSuite-App direkt in Home Assistant,
+ohne zusätzliche oder versteckte PilotSuite-Core-Integration. Die Spalten
+dokumentieren die damaligen unterschiedlichen Implementierungs- und
+Prüfstände; keine davon beschreibt die bereits vollständig abgenommene
+direkte App. Insbesondere ist der historische lesende Standard-HA-Pfad
+keine akzeptierte reduzierte Zielfunktion. Der gesamte vereinbarte
+Funktionsumfang und die Sicherheitsgrenzen gelten für die vollständige
+direkte App weiter. Frühere native Prüfungen zählen als historische
+Komponentenbelege, nicht als Nachweis des neuen Ziels.
+Die [gültige Zielabnahme](NEXT_COMBINED_RELEASE_ACCEPTANCE.md#gültige-zielabnahme-seit-27122026)
+verlangt vor einem Release vollständige tatsächliche Produktabnahme
+ohne PilotSuite-Core-Integration.
+
 
 | Vereinbarter Funktionsumfang | Kompatible native Anbindung | Ältere Anbindung 0.1.7 | Nur Standard-HA |
 | --- | --- | --- | --- |

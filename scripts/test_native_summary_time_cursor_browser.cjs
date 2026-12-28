@@ -53,6 +53,11 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
   });
   const cursor=host.getByRole('region',{name:'Gemeinsamer Messzeitpunkt'}),toggle=cursor.getByRole('button',{name:'Messzeitpunkt vergleichen',exact:true});
   const range=cursor.getByRole('slider',{name:'Aufgezeichneter Messzeitpunkt'}),card=kind=>host.locator(`[data-ps-metric-kind="${kind}"]`);
+  // Compare readings by their metric identity, and assert the current
+  // intentional visual order separately (the shared cursor is not ordering authority).
+  const expectedOrder=['illuminance','temperature','humidity','coverage'];
+  const pointValues=rows=>Object.fromEntries(Object.entries(rows).map(([kind,row])=>[kind,row.value]));
+  const latestValues={illuminance:42,temperature:21,humidity:57,coverage:62};
   const points=()=>host.evaluate(el=>Object.fromEntries([...el.shadowRoot.querySelectorAll('.metric-grid [data-ps-metric-kind]')].map(c=>{
    const line=c.querySelector('[data-ps-history-cursor-line]'),point=c.querySelector('[data-ps-history-cursor-point]'),end=c.querySelector('[data-ps-history-end-point]'),note=c.querySelector('[data-ps-history-cursor-note]');
    return [c.dataset.psMetricKind,{line:line?Number(line.dataset.time):null,value:point?Number(point.dataset.value):null,end:end?[end.dataset.time,end.dataset.value]:null,note:note?.textContent??'',live:c.querySelector('[data-ps-sensor-reading]')?.textContent??''}];
@@ -64,6 +69,8 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
   await card('coverage').locator('[data-ps-history-end-point]').waitFor();await cursor.locator(':scope > button:not([disabled])').waitFor();
   assert.deepEqual(await toolbarGeometry(),initialToolbar,'ready state does not insert or move the toolbar/chart grid');
   const start=await page.evaluate(()=>historyStarts['sensor.temp']);const before=await points(),calls=await page.evaluate(()=>fixtureCalls.slice());
+  assert.deepEqual(await host.locator('.metric-grid [data-ps-metric-kind]').evaluateAll(cards=>cards.map(c=>c.dataset.psMetricKind)),expectedOrder,'exact current Lux-first metric order without duplicate cards');
+  assert.deepEqual(Object.keys(before),expectedOrder);
   assert.equal(await host.locator('[data-ps-history-cursor-line]').count(),0,'no automatic comparison');
   const temperatureLink=card('temperature').getByRole('button',{name:'Verlauf: Temperatur',exact:true});
   const summary=await temperatureLink.evaluate(el=>{
@@ -76,24 +83,28 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
   if(width===320)await toggle.tap();else await toggle.press('Enter');
   assert.equal(await range.evaluate(el=>el.getRootNode().activeElement===el),true);
   assert.equal(await toggle.getAttribute('aria-expanded'),'true');
-  assert.deepEqual(Object.values(await points()).map(p=>p.value),[21,57,42,62],'selected latest exact values');
+  assert.deepEqual(pointValues(await points()),latestValues,'selected latest exact values by metric identity');
   await range.press('Home');const first=await points();
   assert(Object.values(first).every(p=>p.line===start.at),'all reference charts use the same absolute timestamp');
-  assert.deepEqual(Object.values(first).map(p=>p.value),[20,null,41,null],'conflicting and absent exact samples are never guessed');
+  assert.deepEqual(pointValues(first),{illuminance:41,temperature:20,humidity:null,coverage:null},'conflicting and absent exact samples are never guessed');
   assert(first.humidity.note.includes('Kein eindeutiger Messwert')&&first.coverage.note.includes('Kein eindeutiger Messwert'));
   assert.equal(first.temperature.note,'Gewählter Messzeitpunkt: 20 °C');
   const combined=await temperatureLink.evaluate(el=>{
    const note=el.querySelector('[data-ps-history-summary-note]'),cursor=el.querySelector('[data-ps-history-cursor-note]');
    return {tokens:(el.getAttribute('aria-describedby')??'').split(/\s+/).filter(Boolean),same:note===window.initialSummaryNote,text:note?.textContent,cursor:cursor?.id,linked:!!note&&el.getRootNode().getElementById(note.id)===note&&!!cursor&&el.getRootNode().getElementById(cursor.id)===cursor};
   });
-  assert.deepEqual(combined,{tokens:[summary.id,'ps-summary-cursor-note-1'],same:true,text:summary.text,cursor:'ps-summary-cursor-note-1',linked:true});
+  // The actual renderer registers the four reference charts in this order.
+  // Temperature is the second reference, not the former first chart.
+  const ids=await host.locator('.metric-grid [data-ps-metric-kind]').evaluateAll(cards=>cards.map(c=>[c.dataset.psMetricKind,c.querySelector('[data-ps-history-cursor-note]')?.id]));
+  assert.deepEqual(ids,expectedOrder.map((kind,i)=>[kind,'ps-summary-cursor-note-'+(i+1)]),'one distinct exact cursor note per reference');
+  assert.deepEqual(combined,{tokens:[summary.id,'ps-summary-cursor-note-2'],same:true,text:summary.text,cursor:'ps-summary-cursor-note-2',linked:true});
   await range.press('ArrowRight');const mid=await points();
-  assert(Object.values(mid).every(p=>p.line===start.mid));assert.deepEqual(Object.values(mid).map(p=>p.value),[null,null,null,0],'in-between and unavailable samples are not interpolated');
-  assert(Object.values(mid).every((p,i)=>JSON.stringify(p.end)===JSON.stringify(Object.values(before)[i].end)&&p.live===Object.values(before)[i].live),'current value/endpoint untouched');
+  assert(Object.values(mid).every(p=>p.line===start.mid));assert.deepEqual(pointValues(mid),{illuminance:null,temperature:null,humidity:null,coverage:0},'in-between and unavailable samples are not interpolated');
+  assert.deepEqual(Object.keys(mid),expectedOrder);assert(Object.entries(mid).every(([kind,p])=>JSON.stringify(p.end)===JSON.stringify(before[kind].end)&&p.live===before[kind].live),'current value/endpoint untouched for the exact same metric');
   const dateTime=await cursor.locator('time').getAttribute('datetime');assert.equal(dateTime,new Date(Math.floor(start.mid)*1000).toISOString().replace('.000Z','.'+String(start.mid).split('.')[1]+'Z'));
   assert((await range.getAttribute('aria-valuetext')).includes(','+String(start.mid).split('.')[1]),'exact fractional timestamp exposed to keyboard users');
   if(process.env.PILOTSUITE_VISUAL_SCREENSHOTS)await host.locator('.ps-zone-summary').screenshot({path:path.join(process.env.PILOTSUITE_VISUAL_SCREENSHOTS,`cursor-${packaged?'app':'native'}-${width}.png`)});
-  if(width===320){const bounds=await range.boundingBox();await range.tap({position:{x:bounds.width-3,y:bounds.height/2}});assert.deepEqual(Object.values(await points()).map(p=>p.value),[21,57,42,62],'touch chooses actual endpoint timestamp');}
+  if(width===320){const bounds=await range.boundingBox();await range.tap({position:{x:bounds.width-3,y:bounds.height/2}});assert.deepEqual(pointValues(await points()),latestValues,'touch chooses actual endpoint timestamp');}
   await range.press('Escape');assert.equal(await range.isVisible(),false);assert.equal(await toggle.evaluate(el=>el.getRootNode().activeElement===el),true);
   assert.equal(await host.locator('[data-ps-history-cursor-note]').count(),0);assert.equal(await host.locator('[data-ps-history-cursor-line]').count(),0);
   assert.deepEqual(await temperatureLink.evaluate(el=>{

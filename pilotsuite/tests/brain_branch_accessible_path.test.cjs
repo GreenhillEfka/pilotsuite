@@ -126,6 +126,63 @@ for(const [surface,file] of [['Native','../../custom_components/pilotsuite_singl
   assert.equal(api.brainCurrentOutputStep(path,old),old.steps[0]);
   assert.deepEqual([...api.brainCurrentPathPairs([path],old)],[...coarse,JSON.stringify([path.rule,branch]),JSON.stringify([branch,path.output])]);
  });
+ test(surface+' admitted ordinary two-action receipt retains the exact selected output branch, never guesses it',()=>{
+  const cut=(a,b)=>{const first=s.indexOf(a),last=s.indexOf(b,first+a.length);assert(first>=0&&last>first);return s.slice(first,last);};
+  const pure=cut('export function brainRuleDetailBinding(','export function brainConfiguredTriggerComparisons(').replaceAll('export function ','function ');
+  const actualGraph=cut('  const source=(row,rule)=>','  const completeZoneGraph=');
+  const helpers=cut('function brainStrictPathState(','export function brainTimerRemaining(');
+  const markers=cut('  const snapshotMarker=state=>[','  const clearOnHidden=');
+  const admission=cut('      const knownRules=new Set(rules.map(rule=>rule.entity)),seen=new Set();','      activePathsStartup=startup;');
+  const pairCode=cut('function brainCurrentPathPairs(paths,selected){','// One presentation channel');
+  const ruleId='automation.fixture',input='binary_sensor.fixture',timer='timer.fixture',output='light.fixture';
+  const rule={entity:ruleId,name:'Fixture',sources:[{kind:'state',entity:input}],targets:[timer,output],timer_targets:[timer],
+    steps:[{path:'action/0',targets:[timer]},{path:'action/1',targets:[output],configured_operation:'turn_on'}]};
+  const graph=new Function('rule',pure+
+    'const zone={key:"binary_sensor.anchor"},clean=[],memberName=id=>id,virtual={},receipt=null,selected=rule,stepPage=0,stepPageSize=8,inlineRuleParameters=[],embedded=false,passiveConfiguredAssociations=true,onRuleHelper=null;'+
+    actualGraph+';return graph([rule],true,[],[]);');
+  const now=Date.parse('2026-12-26T00:00:05.000Z'),reported='2026-12-26T00:00:02.123456+00:00',due='2026-12-26T00:02:00+00:00';
+  const states={
+    [ruleId]:{entity_id:ruleId,state:'on',last_changed:'2026-12-26T00:00:01.100Z',attributes:{id:'fixture',current:0}},
+    [timer]:{entity_id:timer,state:'active',last_updated:'2026-12-26T00:00:02.123Z',context:{id:'run'},attributes:{finishes_at:due}},
+    [output]:{entity_id:output,state:'on',last_updated:'2026-12-26T00:00:02.123Z',context:{id:'run'},attributes:{}}
+  },coarse={input,rule:ruleId,timer,light:output,finishes_at:due,timer_updated:reported,light_updated:reported,timer_context:'run',light_context:'run'};
+  const clock=class extends Date{static now(){return now;}};
+  const admit=new Function('latestStates','rows','rules','anchor','Date','performance','exactPassiveTimerIdentity','passiveTimerIdentities',helpers+markers+'let activePaths=[];'+admission+'return activePaths;');
+  const currentPairs=new Function('paths','selected',pure+pairCode+';return brainCurrentPathPairs(paths,selected);');
+  const runLine=cut('    const running=executionEdges.filter(pair=>currentPairs.has(JSON.stringify(pair)));','    const focused=');
+  const run=new Function('executionEdges','currentPairs',runLine+';return running;');
+  const logical=graph(rule).links;
+  const visible=(row,selected=rule)=>{
+    const paths=admit(states,[row],[rule],'binary_sensor.anchor',clock,{now:()=>1000},()=>null,null);
+    assert.equal(paths.length,1);return run(graph(selected).links,currentPairs(paths,selected));
+  };
+  assert.deepEqual(logical,[[input,ruleId],[ruleId,'branch:action/0'],['branch:action/0',timer],[ruleId,'branch:action/1'],['branch:action/1',output]]);
+  assert.deepEqual(visible(coarse),[[input,ruleId]],'no step can be inferred from a legacy receipt');
+  const exact={...coarse,step_number:2,output_step:'action/1'};
+  const outputOnly=[[input,ruleId],[ruleId,'branch:action/1'],['branch:action/1',output]];
+  assert.deepEqual(visible(exact),outputOnly,'old receipt retains only the exact output branch');
+  const full={...exact,timer_step_number:1,timer_step:'action/0'};
+  assert.deepEqual(visible(full),logical,'the same admitted current timer now has its exact running step');
+  for(const bad of [{timer_step_number:2},{timer_step:'action/1',timer_step_number:2},{timer_step:'action/0/then/0'},
+    {timer_step:'action/9',timer_step_number:10},{timer_step_number:'1'},{timer_step:undefined},{timer_step_number:undefined}])
+    assert.deepEqual(visible({...full,...bad}),outputOnly,'invalid or incomplete timer step must not create another running branch');
+  for(const bad of [{...rule.steps[0],targets:['timer.foreign']},{...rule.steps[0],targets:[timer,output]},
+    {...rule.steps[0],configured_operation:'delay'},{...rule.steps[0],configured_operation:'wait_template'}])
+    assert.deepEqual(visible(full,{...rule,steps:[bad,rule.steps[1]]}),outputOnly);
+  assert.deepEqual(visible(full,{...rule,steps:[...rule.steps,rule.steps[0]]}),outputOnly,'duplicate timer path is ambiguous');
+  assert.deepEqual(visible(full,{...rule,timer_targets:[]}),outputOnly);
+  const reverse={...rule,steps:[{...rule.steps[1],path:'action/0'},{...rule.steps[0],path:'action/1'}]};
+  assert.deepEqual(visible({...full,step_number:1,output_step:'action/0',timer_step_number:2,timer_step:'action/1'},reverse),graph(reverse).links);
+  for(const prefix of ['action/0/then/','action/0/choose/1/sequence/']){
+    const guarded={...rule,steps:rule.steps.map((step,i)=>({...step,path:prefix+i}))};
+    const observed={...full,output_step:prefix+'1',timer_step:prefix+'0'};
+    assert.deepEqual(visible(observed,guarded),graph(guarded).links);
+    assert.deepEqual(visible({...observed,timer_step:'action/0'},guarded),[[input,ruleId],[ruleId,'branch:'+prefix+'1'],['branch:'+prefix+'1',output]],'other branch cannot supply the timer');
+  }
+  assert.deepEqual(visible({...exact,output_step:'action/0',step_number:1}),[[input,ruleId]],'timer step is not the output step');
+  assert.deepEqual(visible({...exact,step_number:1}),[[input,ruleId]],'mismatched ordinal never maps a branch');
+  assert.deepEqual(visible(exact,{...rule,steps:[rule.steps[0],{path:'action/1',targets:[output],configured_operation:'wait_template'}]}),[[input,ruleId]],'configured wait never receives a synthetic target');
+ });
  test(surface+' actual recent receipt list disclaims current configuration at old path now a delay',()=>{
   const a=s.indexOf('export function brainConfiguredPathLabel(path){'),b=s.indexOf('export function brainSelectedAnatomyMatches(',a);
   const c=s.indexOf('    const run=receipt&&receipt.anchor===zone?.key?receipt.run:null,'),d=s.indexOf('    if(!links){',c);

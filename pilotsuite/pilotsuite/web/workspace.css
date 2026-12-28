@@ -289,7 +289,38 @@ body[data-ps-foundation] .ps-sidebar-foot select{max-width:100%;}
 .ps-app-utility-frame{width:100%;flex:1 1 auto;min-height:0;border:0;background:var(--ps-bg,#fff)}
 @media(max-width:600px){.ps-app-utility{width:100vw;height:100dvh;border:0;border-radius:0}}
 
+.ps-stock-inventory details[open]+[data-ps-stock-light-state]{display:none}
+.ps-stock-inventory [data-ps-stock-favorites]{display:grid;grid-template-columns:minmax(0,1fr) 44px;column-gap:.4rem;align-items:start}
+.ps-stock-inventory [data-ps-stock-favorites]>:not(details,button){grid-column:1/-1}
+.ps-stock-inventory [data-ps-stock-favorites]>.ps-zone-favorite-toggle{width:44px;height:44px;padding:0;font-size:1.25rem}
+.ps-stock-inventory [data-ps-stock-favorites]>.ps-zone-favorite-toggle[hidden]{display:none}
+.ps-stock-inventory [data-ps-stock-search]{align-items:end}
+.ps-stock-inventory [data-ps-stock-search] [hidden]{display:none}
+.ps-stock-inventory [data-ps-stock-search] :is(input,label,button){min-width:0;max-width:100%;overflow-wrap:anywhere;white-space:normal}
+.ps-stock-inventory [data-ps-stock-search] input{box-sizing:border-box;min-height:44px;width:100%}
+.ps-stock-inventory [data-ps-stock-search] [aria-pressed=true]{background:var(--ps-accent);color:var(--ps-accent-ink)}
+.ps-stock-inventory [data-ps-stock-search] [aria-live]{flex-basis:100%}
+/* Keep the selected open card, its Original opener and Mini focus target in place. */
+.ps-stock-inventory li[data-ps-stock-miss=true]:not(:has(details[open]),:focus-within){display:none}
+
+/* Direct Stock inventory with populated zone navigation only. */
+body.ps-sidebar-navigation:has(#ps-main-navigation .ps-sidebar-zones button[data-zone-anchor]){
+ @media(max-width:800px){
+  &:has(#ps-native-workspace:not([hidden])>.ps-stock-inventory:not(.ps-stock-brain-workspace,[hidden])>div>p[role=status]+div>details) #ps-main-navigation a{font-size:.88rem;justify-content:flex-start;overflow-wrap:anywhere}
+ }
+ & #ps-native-workspace:not([hidden])>.ps-stock-inventory:not(.ps-stock-brain-workspace,[hidden])>div>p[role=status]+div>details{
+  overflow-wrap:anywhere;
+  &>summary,&>ul>li>details>summary{min-height:44px;font-size:var(--ps-card-title);font-weight:var(--ps-weight-action)}
+  &[open]>ul:not([hidden]){display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,15rem),1fr));align-items:start;gap:var(--ps-gap);list-style:none;margin:.4rem 0;padding:0}
+  &>ul>li{min-width:0;padding:.65rem .8rem;border:1px solid var(--ps-line);border-radius:var(--ps-radius-inset);background:var(--ps-soft)}
+  &>ul>li>details>button{width:100%;min-height:44px;white-space:normal;overflow-wrap:anywhere;margin-top:.4rem}
+  @media(max-width:600px){&[open]>ul:not([hidden]){grid-template-columns:minmax(0,1fr)}}
+ }
+}
+
 /* Stock Brain uses the App stylesheet so the Ingress CSP stays self-only. */
+/* Camera transforms own spatial motion; focusing an edge marker must not scroll the stage itself. */
+.ps-stock-brain-renderer>.brain-panel>.brain-figure[data-brain-primary-viewport]{overflow:clip}
 .stock-brain [hidden]{display:none!important}.stock-brain .brain-figure{position:relative;min-height:250px;overflow:hidden;touch-action:none;border-radius:1rem;background:#11243a;width:100%;box-sizing:border-box;min-height:clamp(320px,68vh,720px);min-height:clamp(320px,68svh,720px)}
 @media(max-width:600px){.ps-workspace-ready .panel.ps-stock-brain-workspace{padding-inline:8px}.stock-brain .brain-figure{min-height:clamp(300px,54vh,480px);min-height:clamp(300px,54svh,480px)}}
     .stock-brain .brain-drawing,.stock-brain .stock-brain-pins{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}

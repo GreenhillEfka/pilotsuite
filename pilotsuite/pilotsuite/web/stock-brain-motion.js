@@ -11,48 +11,167 @@ export function motionPair(zones,a,b){
   const ai=one(a),bi=one(b);
   return ai&&bi&&ai!==bi?{a:ai,b:bi}:null;
 }
+// The owner supplies the already admitted stock inventory and Recorder rows.
+function overviewInputs(zones){
+  if(!Array.isArray(zones)||zones.length>128)return null;
+  const binary=id=>typeof id==='string'&&/^binary_sensor\.[a-z0-9_]{1,192}$/.test(id);
+  const anchors=new Set(),seen=new Set(),inputs=new Map();
+  let members=0;
+  for(const zone of zones){
+    if(!binary(zone?.id)||anchors.has(zone.id)||!Array.isArray(zone.members))return null;
+    anchors.add(zone.id);
+    for(const row of zone.members){
+      if(++members>2048||typeof row?.id!=='string'||inputs.has(row.id))return null;
+      if(row.motionEligible===true){
+        if(!binary(row.id)||seen.has(row.id)||inputs.size>=48)return null;
+        inputs.set(row.id,zone.id);
+      }
+      seen.add(row.id);
+    }
+  }
+  for(const id of anchors)if(inputs.has(id))return null;
+  return inputs;
+}
 export function summarizeStockMotion(raw,pair,start,end){
-  if(!raw||typeof raw!=='object'||Array.isArray(raw)||!pair||
-      !Number.isFinite(start)||!Number.isFinite(end)||end-start!==WINDOW)return null;
-  const marks=[];
-  for(const [side,id] of Object.entries(pair)){
-    const rows=raw[id];
-    if(!Object.hasOwn(raw,id)||!Array.isArray(rows)||!rows.length||rows.length>LIMIT)return null;
+  if(!raw||typeof raw!=='object'||Array.isArray(raw)||!pair||typeof pair!=='object'||Array.isArray(pair)||
+      !Number.isFinite(start)||!Number.isFinite(end))return null;
+  const overview=Object.hasOwn(pair,'zones');
+  if(end-start!==(overview?21600000:WINDOW))return null;
+  if(overview&&(!Number.isSafeInteger(start)||start<0||end>8.64e15||'a' in pair||'b' in pair))return null;
+  const inputs=overview?overviewInputs(pair.zones):new Map([[pair.a,'a'],[pair.b,'b']]);
+  if(!inputs||(overview?Object.keys(raw).some(id=>!inputs.has(id)):inputs.size!==2))return null;
+  const marks=[],coverage=new Map(),edges=new Map(),known=new Map();
+  const time=v=>typeof v==='number'?v*1000:typeof v==='string'&&(!overview||/(?:Z|[+-]\d\d:\d\d)$/.test(v))?Date.parse(v):NaN;
+  let recorded=0,total=0;
+  for(const [id,zone] of inputs){
+    const rows=Object.hasOwn(raw,id)?raw[id]:[];
+    if(!Array.isArray(rows))return null;
+    total+=rows.length;
+    if(overview?total>25000:rows.length>LIMIT)return null;
     const points=new Map();
     for(const row of rows){
-      const rawTime=row?.lu??row?.last_updated;
-      const at=typeof rawTime==='number'?rawTime*1000:typeof rawTime==='string'?Date.parse(rawTime):NaN;
+      const rawTime=row?.lu??row?.last_updated,at=time(rawTime);
       if(!Number.isFinite(at))return null;
-      if(at<start||at>end)continue;
-      const native=row.s??row.state;
-      const state=native==='on'||native==='off'?native:null;
-      points.set(at,points.has(at)&&points.get(at)!==state?null:state);
+      if(overview&&((row.ei!==undefined&&row.ei!==id)||(row.entity_id!==undefined&&row.entity_id!==id)||
+          ('s' in row&&'state' in row)||('a' in row&&'attributes' in row)||
+          ('lu' in row&&'last_updated' in row)||('lc' in row&&'last_changed' in row)))return null;
+      if(at<start||at>=end)continue;
+      const native=row.s??row.state,attrs=row.a??row.attributes;
+      const changed=overview?time('lc' in row?row.lc:'last_changed' in row?row.last_changed:rawTime):at;
+      const valid=(native==='on'||native==='off')&&(overview?
+        attrs?.device_class==='motion'&&!Object.hasOwn(attrs,'entity_id')&&
+        (!Object.hasOwn(attrs,'restored')||attrs.restored===false)&&
+        (!Object.hasOwn(attrs,'assumed_state')||attrs.assumed_state===false)&&
+        Number.isFinite(changed)&&changed<=at:
+        !row.a?.restored&&!row.a?.assumed_state&&!row.attributes?.restored&&!row.attributes?.assumed_state);
+      const old=points.get(at);
+      points.set(at,valid&&(old===undefined||(old?.state===native&&old.changed===changed))?{state:native,changed}:null);
     }
-    if(!points.size)return null;
-    for(const [at,state] of points)marks.push({side,at,state});
+    if(!overview&&!points.size)return null;
+    if(points.size)recorded++;
+    if(overview){
+      const row=coverage.get(zone)??{anchor:zone,assigned:0,recorded:0,usable:0};
+      row.assigned++;
+      if(points.size)row.recorded++;
+      if([...points.values()].some(Boolean))row.usable++;
+      coverage.set(zone,row);
+    }
+    for(const [at,point] of points)marks.push({at,id,point});
   }
+  // Missing series count towards coverage. Every recorded series must be
+  // known on both sides of the timestamp before a rise can join a sequence.
   marks.sort((a,b)=>a.at-b.at);
-  const known={a:null,b:null};
-  let previous=null,aToB=0,bToA=0,gaps=false,covered=false;
+  let previous=null,gaps=recorded<inputs.size,covered=false;
   for(let i=0;i<marks.length;){
-    const at=marks[i].at,rises=[];
+    const at=marks[i].at,rises=[],wasKnown=known.size===recorded;
     do{
-      const {side,state}=marks[i++];
-      if(state===null){gaps=true;previous=null;}
-      if(known[side]==='off'&&state==='on')rises.push(side);
-      known[side]=state;
+      const {id,point}=marks[i++],old=known.get(id);
+      if(!point||(overview&&old&&(old.state===point.state?old.changed!==point.changed:point.changed!==at))){
+        gaps=true;known.delete(id);continue;
+      }
+      if(old?.state==='off'&&point.state==='on')rises.push(inputs.get(id));
+      known.set(id,point);
     }while(i<marks.length&&marks[i].at===at);
-    if(known.a===null||known.b===null||rises.length>1){previous=null;continue;}
+    if(overview&&rises.length&&(!wasKnown||rises.length>1))gaps=true;
+    if(known.size!==recorded||rises.length>1){previous=null;continue;}
     covered=true;
-    if(rises.length===1){
-      const side=rises[0];
-      if(previous&&previous.side!==side&&at-previous.at<=GAP){
-        if(previous.side==='a')aToB++;else bToA++;
-        previous=null;
-      }else previous={side,at};
+    if(wasKnown&&rises.length===1){
+      const zone=rises[0];
+      if(previous&&previous.zone!==zone&&at-previous.at<=GAP){
+        const [a,b]=[previous.zone,zone].sort(),key=a+'\0'+b;
+        const edge=edges.get(key)??{a,b,confirmed:false,a_to_b:0,b_to_a:0};
+        if(previous.zone===a)edge.a_to_b++;else edge.b_to_a++;
+        edges.set(key,edge);
+      }
+      // Adjacent pairs share a rise. A second sensor in the same zone advances it.
+      previous={zone,at};
     }
   }
-  return covered?{aToB,bToA,gaps,fullCoverage:false}:null;
+  if(!overview){
+    const edge=edges.get('a\0b');
+    return covered?{aToB:edge?.a_to_b??0,bToA:edge?.b_to_a??0,gaps,fullCoverage:false}:null;
+  }
+  const ordered=map=>[...map.keys()].sort().map(key=>map.get(key));
+  return {schema:'pilotsuite-motion-routes/1',window_start:start/1000,window_end:end/1000,window_hours:6,
+    max_gap_seconds:GAP/1000,assigned_inputs:inputs.size,recorded_inputs:recorded,
+    zone_coverage:ordered(coverage),zones:ordered(edges),places:[],gaps:gaps||!covered,fullCoverage:false};
+}
+// Dormant until the direct owner issues a frozen snapshot for an explicit read.
+// active(facade) synchronously returns that same object, or permanently null on
+// loss of the actor, socket, visible view, registry or selection revision.
+// The owner proves exclusive membership against the full inventory and binds
+// each relevant decision to the current platform + unique_id before filtering.
+export async function readStockMotionOverview(facade,active,end=Date.now()){
+  if(!Number.isSafeInteger(end)||end<21600000||end>8.64e15||typeof active!=='function')return null;
+  let timer;
+  try{
+    // Freezing leaves accessors callable. Check descriptors before reading or iterating.
+    const data=(obj,key)=>{
+      const d=Object.getOwnPropertyDescriptor(obj,key);
+      return d&&Object.hasOwn(d,'value')?d:null;
+    };
+    const record=(obj,...keys)=>obj&&typeof obj==='object'&&!Array.isArray(obj)&&
+      [null,Object.prototype].includes(Object.getPrototypeOf(obj))&&Object.isFrozen(obj)&&
+      keys.every(k=>Object.hasOwn(obj,k))&&Reflect.ownKeys(obj).every(k=>data(obj,k));
+    const dense=(list,max)=>{
+      if(!Array.isArray(list)||Object.getPrototypeOf(list)!==Array.prototype||list.length>max||
+         !Object.isFrozen(list)||Reflect.ownKeys(list).length!==list.length+1)return false;
+      for(let i=0;i<list.length;i++)if(!data(list,i))return false;
+      return true;
+    };
+    const sender=()=>data(facade,'callWS')?.value,send=sender();
+    if(typeof send!=='function')return null;
+    const grant=active(facade);
+    if(sender()!==send||!record(grant,'facade','zones')||grant.facade!==facade)return null;
+    const {zones}=grant,identities=new Set();
+    if(!dense(zones,128))return null;
+    for(const zone of zones){
+      if(!record(zone,'id','members')||!dense(zone.members,48))return null;
+      for(const row of zone.members){
+        if(!record(row,'id','motionEligible','decision','platform','unique_id')||
+           row.motionEligible!==true||row.decision!=='relevant'||
+           typeof row.platform!=='string'||!row.platform.trim()||
+           typeof row.unique_id!=='string'||!row.unique_id.trim())return null;
+        const key=JSON.stringify([row.platform,row.unique_id]);
+        if(identities.has(key))return null;
+        identities.add(key);
+      }
+    }
+    const inputs=overviewInputs(zones);
+    if(!inputs||new Set(inputs.values()).size<2)return null;
+    const start=end-21600000;
+    const request={type:'history/history_during_period',
+      start_time:new Date(start).toISOString(),end_time:new Date(end).toISOString(),
+      entity_ids:[...inputs.keys()],include_start_time_state:true,minimal_response:false,
+      no_attributes:false,significant_changes_only:false};
+    const current=()=>active(facade)===grant&&sender()===send;
+    const timeout=new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('timeout')),12000);});
+    if(!current())return null;
+    const raw=await Promise.race([Reflect.apply(send,facade,[request]),timeout]);
+    if(!current())return null;
+    // Recorder can omit restored even with attributes. Coverage stays limited.
+    return summarizeStockMotion(raw,{zones},start,end);
+  }catch{return null;}finally{clearTimeout(timer);}
 }
 export async function readStockMotionComparison(facade,active,a,b,now=Date.now()){
   if(!active()||!a||!b||a===b||!Number.isFinite(now))return null;

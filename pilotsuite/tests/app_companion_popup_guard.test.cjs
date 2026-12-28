@@ -10,6 +10,7 @@ const popup=range(' function popupAuthorization(', ' async function resumeNative
  lifecycle=source.match(/^ window\.addEventListener\('pagehide'.*$/m)[0],
  authState=source.match(/^ let nativeAuthWindow=.*$/m)[0],
  diagnostic=range(' function canNativeSessionHandoff(', ' async function requirePanelCapability('),
+ directView=range(' function appStockUnavailable(', ' async function showStockView('),
  disconnected=range(' async function openNativeView(', "  const loading=E('p',nativeFacade?");
 const base='https://ha.fixture/api/hassio_ingress/disposable/',origin='https://ha.fixture';
 const marker='Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15 Home Assistant/2026.12.1 (io.robbie.HomeAssistant; build:20261201; iOS 26.0.0) Mobile/HomeAssistant, like Safari';
@@ -21,7 +22,7 @@ function fixture(userAgent,{embedded=true,secure=true,block=false,holdCallback=f
  const notify=(kind,count)=>milestones.get(kind+':'+count)?.();
  const waitFor=async(kind,count)=>{const current=()=>kind==='assign'?audit.assign.length:kind==='token'?audit.exchange.length:audit.socket;const key=kind+':'+count;assert(current()<=count,'Fixture milestone overshot: '+key);if(current()<count)await new Promise((resolve,reject)=>{const deadline=setTimeout(()=>{milestones.delete(key);reject(new Error('Fixture milestone timed out: '+key));},10000);milestones.set(key,()=>{clearTimeout(deadline);milestones.delete(key);resolve();});});assert.equal(current(),count,'Fixture milestone exact: '+key);};
  const create=(tag,text='',classes='')=>({tag,textContent:text,className:classes,children:[],dataset:{},attrs:{},hidden:false,isConnected:true,
-  append(...children){this.children.push(...children);},replaceChildren(...children){this.children=children;},setAttribute(k,v){this.attrs[k]=v;}});
+  append(...children){this.children.push(...children);},replaceChildren(...children){this.children=children;},contains(node){return walk(this).includes(node);},setAttribute(k,v){this.attrs[k]=v;}});
  const host=create('div');
  const location={origin,pathname:'/api/hassio_ingress/disposable/',assign:url=>audit.assign.push(url)};
  const parent={location:{origin:parentOrigin,pathname:ownerPath},postMessage:(...args)=>audit.messages.push(args)};
@@ -45,26 +46,28 @@ function fixture(userAgent,{embedded=true,secure=true,block=false,holdCallback=f
   E:create,B:(label,action)=>Object.assign(create('button',label),{onclick:action}),
   fetch:async(url,request)=>{audit.fetch.push({path:new URL(url).pathname,method:request.method,marker:request.headers['X-PilotSuite-Session-Handoff']});return {ok:true,json:async()=>({status:'available'})};}};
  const evaluate=vm.runInNewContext(`(env)=>{const {window,location,navigator,crypto,TextEncoder,URL,URLSearchParams,btoa,document,sessionStorage,host,audit,entry,attempted,E,B,fetch,token,socket}=env;
- const ingressNative=true,nativeBase=location.origin+location.pathname,oauthClient=nativeBase,popupStatePrefix='pilot-',nativeAuthKey='fixture';
+ const ingressNative=true,localUtilities=true,nativeBase=location.origin+location.pathname,oauthClient=nativeBase,popupStatePrefix='pilot-',nativeAuthKey='fixture';
  ${authState}
  let nativeSession=null,nativeFacade=null,nativeConnecting=null,nativeAuthError=null,nativeCloseDetail=null,nativeOpenSerial=0;
- const nativePanel=null,stockView=null,nativeHost=host,view=entry,nativeRoutes={'native-zones':'zones','native-settings':'settings'},nativeLocation=()=>null,authReturnLocation=()=>null;
+ let nativePanel=null,stockView=null,appRulesChooser=null,appUtility=null;
+ const nativeHost=host,view=entry,nativeRoutes={'native-zones':'zones','native-settings':'settings'},nativeLocation=()=>null,authReturnLocation=()=>null;
  const zoneNavOverview=E('a'),zoneNavStatus=E('p'),zoneNavList=E('div'),zoneEditorMenuLink=E('a'),appScopedEditor=()=>false;
- const A=(label,target)=>Object.assign(E('a',label),{href:'#ps-'+target});
+ const A=(label,target)=>Object.assign(E('a',label),{href:'#ps-'+target}),link=(label,href)=>Object.assign(E('a',label),{href});
  const navigate=(next,options)=>{audit.navigation.push([next,options.focus]);return true;};
- const clearStockView=()=>{},updateConnectionSettings=()=>{},randomUrl=n=>btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(n)))).replace(/=/g,'').replace(/\\+/g,'-').replace(/\\//g,'_');
+ const clearStockView=()=>{stockView?.dispose?.();stockView=null;},clearNativeZoneSidebar=()=>{},updateConnectionSettings=()=>{},randomUrl=n=>btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(n)))).replace(/=/g,'').replace(/\\+/g,'-').replace(/\\//g,'_');
  const cancelNativeRecovery=()=>{},forgetNativeSession=()=>{nativeSession=null;audit.forgotten++;};
  const nativeTokenRequest=token,nativeSocket=socket,nativeSocketClosers={get:()=>()=>{audit.socketClose++;}};
- ${exchange}${popup}${diagnostic}${disconnected}\n }\n ${lifecycle}\n borrowedAttempted=attempted;\n return {startNativeAuth,openNativeView,mountNativeSessionHandoff,hasSession:()=>!!nativeSession,hasFacade:()=>!!nativeFacade};}`,env);
+ ${exchange}${popup}${diagnostic}${directView}${disconnected}\n }\n ${lifecycle}\n borrowedAttempted=attempted;\n return {startNativeAuth,openNativeView,mountNativeSessionHandoff,hasSession:()=>!!nativeSession,hasFacade:()=>!!nativeFacade};}`,env);
  return {audit,host,waitFor,api:evaluate(env),pagehide:()=>listeners.get('pagehide')(),release:()=>release?.(),releaseToken:()=>releaseToken?.(),releaseSocket:()=>releaseSocket?.(),releaseDigest:()=>releaseDigest?.(),closePopup:()=>{lastPopup.closed=true;},popupClosed:()=>lastPopup?.closed===true};
 }
-test('marked Companion embedded: neutral canonical settings and no popup/auth/navigation; diagnostic helper remains deliberate',async()=>{
+test('marked Companion embedded: neutral direct App settings and no popup/auth/navigation; legacy diagnostic helper remains deliberate',async()=>{
  const {api,audit,host}=fixture(marker);
  await api.openNativeView('native-settings');
  const elements=walk(host),labels=elements.map(e=>e.textContent);
- assert.equal(elements.filter(e=>e.tag==='button').length,0);
- assert(labels.some(label=>label.includes('bestehende Home-Assistant-Sitzung noch nicht bestätigt')));
- assert.equal(elements.filter(e=>e.tag==='a'&&e.href==='#ps-native-zones'&&e.textContent==='Zu den Habitus-Zonen').length,1);
+ assert.deepEqual(elements.filter(e=>e.tag==='button').map(e=>e.textContent),['Bestehende HA-Sitzung erneut prüfen']);
+ assert(labels.some(label=>label.includes('Die bestehende Home-Assistant-Sitzung oder der aktuelle Zonenbestand konnte nicht bestätigt werden.')));
+ assert(labels.some(label=>label.includes('Es wird keine zweite Anmeldung geöffnet.')));
+ assert.deepEqual(elements.filter(e=>e.tag==='a').map(e=>[e.href,e.textContent]),[['#ps-config','PilotSuite & Verbindung']]);
  await assert.rejects(api.startNativeAuth(),/kein weiteres Fenster.*PilotSuite-Zonenübersicht/);
  assert.equal(audit.popups,0);assert.deepEqual(audit.assign,[]);assert.deepEqual(audit.exchange,[]);assert.deepEqual(audit.storage,[]);assert.deepEqual(audit.messages,[]);assert.deepEqual(audit.fetch,[]);assert.deepEqual(audit.navigation,[]);
  // The disconnected card no longer mounts this fallback on canonical deep
@@ -75,27 +78,30 @@ test('marked Companion embedded: neutral canonical settings and no popup/auth/na
  assert(walk(host).some(e=>e.textContent.includes('Die Prüfung meldet dich nicht an')));
  assert.equal(audit.popups,0);assert.deepEqual(audit.assign,[]);assert.deepEqual(audit.exchange,[]);assert.deepEqual(audit.messages,[]);assert.deepEqual(audit.navigation,[]);
 });
-test('default direct inventory branch for marked embedded, insecure, foreign or already failed exact owning host',async()=>{
+test('canonical direct inventory stays neutral for marked embedded, insecure, foreign or failed exact owning host',async()=>{
  for(const [userAgent,options] of [[marker,{}],[marker,{embedded:false}],[safari,{secure:false}],[safari,{parentOrigin:'https://foreign.fixture'}],[safari,{ownerPath:'/0d79c5e8_pilotsuite',attempted:true}]]){
   const {api,audit,host}=fixture(userAgent,{...options,entry:'native-zones'});
   await api.openNativeView('native-zones');
-  assert.equal(audit.navigation.length,1);assert.equal(audit.navigation[0].length,2);assert.equal(audit.navigation[0][0],'cockpit');assert.equal(audit.navigation[0][1],false);
-  assert.equal(walk(host).filter(e=>e.tag==='button').length,0);
+  assert.deepEqual(audit.navigation,[]);
+  assert.deepEqual(walk(host).filter(e=>e.tag==='button').map(e=>e.textContent),['Bestehende HA-Sitzung erneut prüfen']);
+  assert(walk(host).some(e=>e.textContent.includes('Es wird keine zweite Anmeldung geöffnet.')));
+  assert.deepEqual(walk(host).filter(e=>e.tag==='a').map(e=>e.href),['#ps-config']);
   assert.equal(audit.popups,0);assert.deepEqual(audit.assign,[]);assert.deepEqual(audit.exchange,[]);assert.deepEqual(audit.storage,[]);assert.deepEqual(audit.messages,[]);assert.deepEqual(audit.fetch,[]);
   assert.equal(api.hasSession(),false);assert.equal(api.hasFacade(),false);
   if(options.embedded!==false)await assert.rejects(api.startNativeAuth());
   assert.equal(audit.popups,0);assert.deepEqual(audit.assign,[]);assert.deepEqual(audit.exchange,[]);
  }
 });
-test('secure ordinary no-owner compatibility keeps one explicit same-App connection, no automatic authorization or migration',async()=>{
+test('secure ordinary no-owner canonical route offers no login; isolated legacy authorization remains explicitly testable',async()=>{
  for(const [userAgent,embedded] of [[safari,true],[safari,false]]){
   const {api,audit,host}=fixture(userAgent,{embedded,entry:'native-zones'});
   await api.openNativeView('native-zones');
-  const elements=walk(host),connect=elements.filter(e=>e.tag==='button'&&e.textContent==='Mit Home Assistant verbinden');
-  assert.equal(connect.length,1);assert(elements.some(e=>e.textContent==='Home Assistant nicht verbunden'));
-  assert.equal(elements.filter(e=>e.tag==='a').length,0);
-  assert.equal(elements.filter(e=>e.tag==='button'&&e.textContent==='Nativen Einstieg prüfen (keine Anmeldung)').length,embedded?1:0);
+  const elements=walk(host);
+  assert.deepEqual(elements.filter(e=>e.tag==='button').map(e=>e.textContent),['Bestehende HA-Sitzung erneut prüfen']);
+  assert(elements.some(e=>e.textContent.includes('Es wird keine zweite Anmeldung geöffnet.')));
+  assert.deepEqual(elements.filter(e=>e.tag==='a').map(e=>e.href),['#ps-config']);
   assert.equal(audit.popups,0);assert.deepEqual(audit.navigation,[]);assert.deepEqual(audit.assign,[]);assert.deepEqual(audit.exchange,[]);assert.deepEqual(audit.messages,[]);assert.deepEqual(audit.fetch,[]);
+  // Historical explicit helper exercised in isolation, not a canonical UI action.
   await api.startNativeAuth();
   assert.equal(audit.popups,embedded?1:0);assert.equal(audit.assign.length,1);
   const url=new URL(audit.assign[0]);assert.equal(url.pathname,'/auth/authorize');assert.equal(url.searchParams.get('redirect_uri'),base);
@@ -115,7 +121,7 @@ test('unmarked blocked popup preserves existing single attempt and no auth',asyn
 for(const [name,userAgent] of [['ordinary iPhone Safari',safari],['unmarked partial lookalike',safari+' Home Assistant/2026.12.1']]){
  test(name+' retains explicit ordinary popup PKCE handler',async()=>{
   const {api,audit,host}=fixture(userAgent);
-  await api.openNativeView('native-settings');assert.equal(walk(host).filter(e=>e.tag==='button').length,0);assert.equal(walk(host).filter(e=>e.tag==='a'&&e.href==='#ps-native-zones').length,1);
+  await api.openNativeView('native-settings');assert.deepEqual(walk(host).filter(e=>e.tag==='button').map(e=>e.textContent),['Bestehende HA-Sitzung erneut prüfen']);assert.deepEqual(walk(host).filter(e=>e.tag==='a').map(e=>e.href),['#ps-config']);
   await api.startNativeAuth();assert.equal(audit.popups,1);assert.equal(audit.assign.length,1);assert.equal(audit.exchange.length,1);
   const url=new URL(audit.assign[0]);assert.equal(url.origin,origin);assert.equal(url.pathname,'/auth/authorize');
   assert.equal(url.searchParams.get('client_id'),base);assert.equal(url.searchParams.get('redirect_uri'),base);
@@ -128,7 +134,7 @@ for(const [name,userAgent] of [['ordinary iPhone Safari',safari],['unmarked part
 }
 test('top-level known marker does not change explicit in-place PKCE handler',async()=>{
  const {api,audit,host}=fixture(marker,{embedded:false});
- await api.openNativeView('native-settings');assert.equal(walk(host).filter(e=>e.tag==='button').length,0);assert.equal(walk(host).filter(e=>e.tag==='a'&&e.href==='#ps-native-zones').length,1);
+ await api.openNativeView('native-settings');assert.deepEqual(walk(host).filter(e=>e.tag==='button').map(e=>e.textContent),['Bestehende HA-Sitzung erneut prüfen']);assert.deepEqual(walk(host).filter(e=>e.tag==='a').map(e=>e.href),['#ps-config']);
  await api.startNativeAuth();assert.equal(audit.popups,0);assert.equal(audit.assign.length,1);assert.equal(audit.storage.length,1);assert.deepEqual(audit.exchange,[]);
  const url=new URL(audit.assign[0]),draft=audit.storage[0][1];assert.equal(url.pathname,'/auth/authorize');
  assert.equal(url.searchParams.get('state'),draft.state);assert(!draft.state.startsWith('pilot-'));assert.equal(draft.base,base);
@@ -172,5 +178,7 @@ test('ordinary user closed popup remains retryable with explicit new window',asy
   const retry=f.api.startNativeAuth().then(()=>true,()=>false);
   await f.waitFor('assign',2);f.release();assert.equal(await retry,true);
   assert.equal(f.audit.popups,2);assert.equal(f.audit.exchange.length,1);assert(f.api.hasSession());assert(f.api.hasFacade());
+  // Even the retained legacy helper session does not authorize the canonical direct owner.
+  assert.deepEqual(walk(f.host).filter(e=>e.tag==='button').map(e=>e.textContent),['Bestehende HA-Sitzung erneut prüfen']);
  }finally{retire(f);}
 });

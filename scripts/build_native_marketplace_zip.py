@@ -57,16 +57,50 @@ REVIEWED_APP_MODULES = {
 }
 
 
+def committed_regular(commit, path, error):
+    """One exact tracked regular blob, never worktree bytes or a symlink."""
+    listing = git("ls-tree", "-z", commit, "--", path)
+    match = re.fullmatch(rb"100(?:644|755) blob ([a-f0-9]{40})\t" +
+                         re.escape(path.encode()) + rb"\x00", listing)
+    if not match:
+        raise ValueError(f"{error}: {path}")
+    return git("cat-file", "blob", match[1].decode())
+
+
+def committed_app_panel_records(commit, app, error):
+    """Exact committed inputs to the App-owned panel generation.
+
+    This is the complete reviewed panel subtree plus its two other digest
+    inputs, not a read of arbitrary worktree or runtime App web assets.
+    The separate App-only checker covers the complete App web identity.
+    """
+    prefix = app + "web/app-panel/"
+    required = set(REVIEWED_APP_MODULES) | set(REVIEWED_DATA_SHA256)
+    oids = {}
+    for row in git("ls-tree", "-r", "-z", commit, "--", prefix).split(b"\0"):
+        if not row:
+            continue
+        match = re.fullmatch(rb"100(?:644|755) blob ([a-f0-9]{40})\t" +
+                             re.escape(prefix.encode()) + rb"([A-Za-z0-9_][A-Za-z0-9_.-]*)", row)
+        if not match:
+            raise ValueError(f"{error}: non-regular or unexpected App panel path")
+        name = match[2].decode("ascii")
+        if name not in required or name in oids:
+            raise ValueError(f"{error}: unlisted or duplicate App panel asset")
+        oids[name] = match[1].decode("ascii")
+    if set(oids) != required:
+        raise ValueError(f"{error}: incomplete App panel inventory")
+    web = {"app-panel/" + name: git("cat-file", "blob", oid) for name, oid in oids.items()}
+    for name in ("workspace-model.js", "brain-scene.js"):
+        web[name] = committed_regular(commit, app + "web/" + name, error)
+    return web
+
+
 def verify_committed_app_brain(commit, records):
     app = "pilotsuite/pilotsuite/"
     error = "stale or missing committed App Brain asset"
     def regular(path):
-        listing = git("ls-tree", "-z", commit, "--", path)
-        match = re.fullmatch(rb"100(?:644|755) blob ([a-f0-9]{40})\t" +
-                             re.escape(path.encode()) + rb"\x00", listing)
-        if not match:
-            raise ValueError(f"{error}: {path}")
-        return git("cat-file", "blob", match[1].decode())
+        return committed_regular(commit, path, error)
     # Read the candidate's declaration as literal data; never execute code from
     # a different Git ref while proving source identity.
     try:
@@ -97,19 +131,61 @@ def verify_committed_app_brain(commit, records):
             raise ValueError("overlapping or incomplete asset mapping")
     except (SyntaxError, UnicodeError, TypeError, ValueError) as exc:
         raise ValueError(f"{error}: panel_assets.py") from exc
+    web = committed_app_panel_records(commit, app, error)
     for target, canonical in REVIEWED_APP_MODULES.items():
+        # The App-owned zone has exactly the canonical decorated projection
+        # verified below. Every other mirror keeps the literal old contract.
+        if target == "zone-v27.js":
+            continue
         expected = records[canonical].replace(b"import('/pilotsuite-single-action/", b"import('./")
-        if modules.get(target) != canonical or regular(app + "web/app-panel/" + target) != expected:
+        if modules.get(target) != canonical or web["app-panel/" + target] != expected:
             raise ValueError(f"{error}: {target}")
     for target, digest in REVIEWED_DATA_SHA256.items():
         if (data.get(target) != target or hashes.get(target) != digest
-                or regular(app + "web/app-panel/" + target) != records[target]):
+                or web["app-panel/" + target] != records[target]):
             raise ValueError(f"{error}: {target}")
     export = b"\nexport {BrainScene,brainZoneColors};\n"
     canonical_scene = records["shared_brain_scene.js"]
     if (not canonical_scene.endswith(export) or canonical_scene.count(export) != 1
-            or regular(app + "web/brain-scene.js") != canonical_scene[:-len(export)]):
+            or web["brain-scene.js"] != canonical_scene[:-len(export)]):
         raise ValueError(f"{error}: classic brain-scene.js")
+    try:
+        versions = re.findall(rb'^VERSION = "(0\.1\.0-alpha\.[1-9][0-9]*)"$', regular(app + "__init__.py"), re.M)
+        if len(versions) != 1:
+            raise ValueError("Missing canonical App package version")
+        version = versions[0].decode("ascii")
+        helper = runpy.run_path(str(Path(__file__).with_name("app_panel_identity.py")))
+        # Current packages must have their own already current generation;
+        # removing both App markers cannot downgrade a current ref to legacy.
+        if helper["app_panel_generation"](web)["version"] != version:
+            raise ValueError("App package and generation version differ")
+        model, zone = helper["project_decorated_app_panel"](
+            records["zone.js"], web["workspace-model.js"], web["app-panel/zone-v27.js"], web, version)
+        if model != web["workspace-model.js"] or zone != web["app-panel/zone-v27.js"]:
+            raise ValueError("App-owned canonical presentation differs")
+    except (OSError, KeyError, ValueError, UnicodeError, TypeError) as exc:
+        raise ValueError(f"{error}: zone-v27.js") from exc
+
+
+def verify_committed_source_identity(commit, records):
+    """Pure committed-source guard, separate from ZIP assembly."""
+    historical_commit = commit if commit in MEMBERS["HISTORICAL_INVENTORIES"] else None
+    generator = runpy.run_path(str(Path(__file__).with_name("sync_native_build_identity.py")))
+    expected_native, stamp = generator['source_stamps'](records, historical_commit=historical_commit)
+    replace = generator['replace_once']; pattern = generator['TUPLE']
+    zone = records['zone.js']
+    error = 'stale committed native source build identity'
+    app_model = committed_regular(commit, "pilotsuite/pilotsuite/web/workspace-model.js", error)
+    app_zone = committed_regular(commit, "pilotsuite/pilotsuite/web/app-panel/zone-v27.js", error)
+    if (records['native.py'] != expected_native or zone != replace(zone, pattern, stamp) or
+            app_model != replace(app_model, pattern, stamp)):
+        raise ValueError(error)
+    if historical_commit is None:
+        verify_committed_app_brain(commit, records)
+    elif app_zone != zone.replace(b"import('/pilotsuite-single-action/", b"import('./"):
+        # Only the exact pinned predecessor reproduces the historical plain
+        # mirror. The current App projection does not alter historical bytes.
+        raise ValueError(error)
 
 
 def build(ref):
@@ -135,19 +211,7 @@ def build(ref):
         raise ValueError("manifest would change integration domain or has invalid version")
     # New packages must match the v2 identity. Only the exact documented
     # predecessor can reproduce its old v1 ZIP, not a same-version successor.
-    generator=runpy.run_path(str(Path(__file__).with_name("sync_native_build_identity.py")))
-    expected_native,stamp=generator['source_stamps'](records,
-        historical_commit=historical_commit)
-    replace=generator['replace_once'];pattern=generator['TUPLE']
-    zone=records['zone.js']
-    app_model=git("show",f"{commit}:pilotsuite/pilotsuite/web/workspace-model.js")
-    app_zone=git("show",f"{commit}:pilotsuite/pilotsuite/web/app-panel/zone-v27.js")
-    if (records['native.py']!=expected_native or zone!=replace(zone,pattern,stamp) or
-            app_model!=replace(app_model,pattern,stamp) or
-            app_zone!=zone.replace(b"import('/pilotsuite-single-action/",b"import('./")):
-        raise ValueError('stale committed native source build identity')
-    if historical_commit is None:
-        verify_committed_app_brain(commit, records)
+    verify_committed_source_identity(commit, records)
     output = io.BytesIO()
     with zipfile.ZipFile(output, mode="w") as archive:
         for name, content in sorted(records.items()):

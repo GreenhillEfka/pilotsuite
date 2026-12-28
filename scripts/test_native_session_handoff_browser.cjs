@@ -1,4 +1,137 @@
 'use strict';
+// The current App does not expose a native migration probe or its own PKCE.
+// This explicit current mode proves both denied mock shapes and a genuine
+// stock HA owning session. Do not count the former as the positive test.
+// The exact historical routine diagnostic/PKCE oracle remains below.
+if(process.argv.includes('--current-direct')){
+ const assert=require('node:assert/strict'),{webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
+ const {spawn,spawnSync}=require('node:child_process'),{once}=require('node:events'),readline=require('node:readline'),fs=require('node:fs'),path=require('node:path'),os=require('node:os');
+ assert.deepEqual(process.argv.slice(2),['--current-direct']);
+ assert(process.env.HA_PROTOCOL_PYTHON&&process.env.PYTHON,'current test requires already provisioned pinned HA Core and App Python');
+ const root=path.resolve(__dirname,'..'),meta=JSON.parse(fs.readFileSync(path.join(root,'pilotsuite/pilotsuite/app_asset_identity.json'),'utf8'));
+ assert.equal(meta.schema,'pilotsuite-app-web-assets-v1');assert.equal(meta.app_panel_generation?.version,'0.1.0-alpha.145');
+ const generation=meta.app_panel_generation?.generation;
+ assert(/^[a-f0-9]{64}$/.test(generation??'')&&!/^0+$/.test(generation));
+ if(process.env.PILOTSUITE_QA_WEB_GENERATION)assert.equal(process.env.PILOTSUITE_QA_WEB_GENERATION,generation);
+ const sha=bytes=>require('node:crypto').createHash('sha256').update(bytes).digest('hex');
+ const names=['styles.css','workspace.css','rooms.css','workspace-model.js','selections.js','release-header.js','app.js','learning-entry.js','light-dependencies.js','rooms.js','native-habitus-layout.js','workspace.js'];
+ const pins=new Map(names.map(name=>{
+  const rows=meta.files.filter(row=>row.path===name);assert.equal(rows.length,1);
+  const raw=fs.readFileSync(path.join(root,'pilotsuite/pilotsuite/web',name));
+  assert.deepEqual({path:name,bytes:raw.length,sha256:sha(raw)},rows[0]);
+  return ['assets/'+name+'?v=0.1.0-alpha.145',rows[0]];
+ }));
+ const genuine=path.join(__dirname,'test_app_direct_stock_cockpit_browser.cjs');
+ assert(fs.readFileSync(genuine,'utf8').includes("const directAuthContract=process.argv.includes('--direct-auth-contract');"),'genuine direct auth V2 fixture must be integrated');
+ const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'ps-current-direct-handoff-'));
+ const child=spawn(process.env.PYTHON,['scripts/stock_entry_browser_fixture.py',tmp,'empty'],{cwd:root,env:{...process.env,PYTHONPATH:path.join(root,'pilotsuite')},stdio:['pipe','pipe','inherit']});
+ const actor='a'.repeat(32),hostPath='/0d79c5e8_pilotsuite';
+ (async()=>{
+  let browser,deniedCount=0;
+  try{
+   const reader=readline.createInterface({input:child.stdout});
+   const info=await new Promise((ok,no)=>{const timeout=setTimeout(()=>no(Error('App startup timeout')),15000);child.once('exit',()=>no(Error('App exited')));reader.on('line',line=>{if(line.startsWith('{"workspace"')){clearTimeout(timeout);ok(JSON.parse(line));}});});
+   const app=new URL(info.workspace),prefix=app.pathname;browser=await webkit.launch({executablePath:process.env.PILOTSUITE_WEBKIT_PATH});
+   for(const protocol of ['http','https'])for(const width of [320,1280])for(const trusted of [false,true]){
+    const context=await browser.newContext({viewport:{width,height:900}}),origin=protocol+'://handoff.fixture';
+    const blocked=[],auth=[],inventory=[],handoff=[],attest=[],sockets=[],requests=[],seen=new Set();
+    let page,documentFrame=null,parents=0,documents=0;
+    try{
+     await context.addInitScript(()=>{window.open=()=>{window.popupAttempt=(window.popupAttempt||0)+1;return null;};});
+     await context.routeWebSocket(()=>true,socket=>{sockets.push(true);socket.close();});
+     await context.route('**/*',async route=>{
+      const request=route.request(),url=new URL(request.url()),kind=url.pathname,f=request.frame();
+      if(url.origin!==origin){blocked.push('foreign origin');return route.abort();}
+      if(kind===hostPath||kind==='/host'){
+       if(request.method()!=='GET'||url.search||kind!==(trusted?hostPath:'/host')||f!==page.mainFrame()||!request.isNavigationRequest()||request.redirectedFrom()||++parents!==1){blocked.push('host method or navigation');return route.abort();}
+       return route.fulfill({contentType:'text/html',body:`<main id="view"></main><script>
+        window.messages=[];window.frameMounts=0;
+        const native={url_path:'pilotsuite-zone',component_name:'custom',title:'PilotSuite',require_admin:true,default_visible:true,show_in_sidebar:true,config:{pilotsuite_control_protocol:3,_panel_custom:{name:'ps-zone-action',module_url:'/pilotsuite-single-action/zone-v27.js',embed_iframe:false,trust_external:false}}};
+        const root=document.createElement('home-assistant');root.attachShadow({mode:'open'});document.body.append(root);
+        root.hass={connection:{connected:true},user:{id:${JSON.stringify(actor)},is_admin:true},config:{version:'2026.12.3'},panels:{'pilotsuite-zone':native}};
+        window.identity=root.hass;
+        const frame=document.createElement('iframe');frame.title='PilotSuite';frame.style='width:100%;height:800px';frame.src=${JSON.stringify(prefix)};
+        const view=document.querySelector('#view');
+        if(${trusted}){const app=document.createElement('ha-panel-app');app.panel={url_path:'0d79c5e8_pilotsuite',component_name:'app',config:{addon:'0d79c5e8_pilotsuite'}};app.attachShadow({mode:'open'}).append(frame);view.append(app);}
+        else view.append(frame);
+        window.source=frame;window.frameMounts++;
+        addEventListener('message',e=>{if(e.source!==window.source?.contentWindow||e.origin!==location.origin)return;window.messages.push(e.data);});
+       </script>`});
+      }
+      if(/(?:^|\/)auth(?:\/|$)/.test(kind))auth.push({method:request.method(),path:kind});
+      if(kind===prefix+'api/v1/habitus-inventory'||kind===prefix+'assets/stock-habitus-inventory.js')inventory.push(request.method());
+      if(kind===prefix+'api/v1/native-session-handoff')handoff.push(request.method());
+      if(kind===prefix+'api/v1/app-host-session')attest.push(request.method());
+      if(request.method()!=='GET'||request.postDataBuffer()?.length||request.redirectedFrom()){blocked.push('out-of-scope request');return route.abort();}
+      if(kind===prefix&&!url.search&&request.isNavigationRequest()&&f.parentFrame()===page.mainFrame()&&!documentFrame&&++documents===1)documentFrame=f;
+      else if(!documentFrame||f!==documentFrame||request.isNavigationRequest()||!pins.has((kind+url.search).slice(prefix.length))||!kind.startsWith(prefix)){
+       blocked.push('non-bootstrap');return route.abort();
+      }
+      const asset=kind===prefix?null:(kind+url.search).slice(prefix.length);
+      if(asset&&seen.has(asset)){blocked.push('duplicate bootstrap');return route.abort();}
+      const response=await fetch(app.origin+kind+url.search,{redirect:'manual'}),headers=Object.fromEntries(response.headers),body=Buffer.from(await response.arrayBuffer());
+      if(response.status!==200){blocked.push('bootstrap response');return route.abort();}
+      if(asset){const pin=pins.get(asset);if(body.length!==pin.bytes||sha(body)!==pin.sha256){blocked.push('bootstrap bytes');return route.abort();}seen.add(asset);}
+      requests.push(kind);delete headers['content-encoding'];delete headers['content-length'];
+      return route.fulfill({status:response.status,headers,body});
+     });
+     page=await context.newPage();page.setDefaultTimeout(7500);page.on('websocket',()=>sockets.push(true));
+     await page.goto(origin+(trusted?hostPath:'/host'));
+     const frame=page.frameLocator('iframe[title="PilotSuite"]'),close=frame.locator('#app-release-notice[open] #app-release-close');
+     const panel=frame.locator('#ps-native-workspace'),retry=panel.getByRole('button',{name:'Bestehende HA-Sitzung erneut prüfen',exact:true});
+     const neutral='Die bestehende Home-Assistant-Sitzung oder der aktuelle Zonenbestand konnte nicht bestätigt werden. Es wird keine zweite Anmeldung geöffnet.';
+     await panel.getByRole('status').filter({hasText:neutral}).waitFor();if(await close.count())await close.click();
+     const check=async()=>{
+      await retry.waitFor();assert.equal(await retry.count(),1);
+      assert.equal(await panel.getByRole('status').textContent(),neutral);
+      assert.equal(await panel.getByRole('link',{name:'PilotSuite & Verbindung',exact:true}).getAttribute('href'),'#ps-config');
+      assert.equal(await frame.locator('#ps-cockpit:visible').count(),0);
+      assert.deepEqual(await documentFrame.evaluate(()=>({hash:location.hash,state:history.state,search:location.search})),{hash:'#ps-native-zones',state:{psNativeZone:{anchor:null,room:null}},search:''});
+      assert.equal(await panel.evaluate(el=>el.ownerDocument.defaultView.isSecureContext),protocol==='https');
+      assert.equal(await panel.evaluate(el=>el.ownerDocument.defaultView.popupAttempt||0),0);
+      for(const name of ['Nativen Einstieg prüfen (keine Anmeldung)','Nativen PilotSuite-Einstieg öffnen','Mit Home Assistant verbinden'])assert.equal(await frame.getByRole('button',{name,exact:true}).count(),0,name);
+      assert.equal(await frame.getByRole('heading',{name:'Home Assistant nicht verbunden',exact:true}).count(),0);
+      assert.deepEqual([auth,inventory,handoff,attest,sockets,blocked],[[],[],[],[],[],[]]);
+      assert.equal(await page.evaluate(()=>messages.length),0);assert.equal(await page.evaluate(()=>window.frameMounts),1);
+      assert.equal(await page.locator('iframe[title="PilotSuite"]').count(),1);assert.equal(context.pages().length,1);
+      assert.equal(new URL(page.url()).pathname,trusted?hostPath:'/host');
+     };
+     await check();const prior=await panel.evaluate(el=>{el.ownerDocument.handoffDocMarker={};return true;});assert(prior);
+     const baseline=requests.length;
+     const explicitRetry=async()=>{
+      const old=await retry.elementHandle();assert(old);
+      try{await retry.click();await documentFrame.waitForFunction(button=>!button.isConnected,old);await check();}
+      finally{await old.dispose();}
+      assert.equal(requests.length,baseline,'retry must not read or authenticate an unverified owner');assert(await panel.evaluate(el=>!!el.ownerDocument.handoffDocMarker));
+     };
+     await explicitRetry();
+     await page.evaluate(()=>identity.user={id:'b'.repeat(32),is_admin:false});await explicitRetry();
+     await page.evaluate(actor=>{identity.user={id:actor,is_admin:true};delete identity.panels['pilotsuite-zone'];},actor);await explicitRetry();
+     await page.waitForTimeout(800);await check();assert.equal(requests.length,baseline);
+     assert.equal(parents,1);assert.equal(documents,1);
+     for(const name of ['workspace.js','workspace-model.js','app.js'])assert(seen.has('assets/'+name+'?v=0.1.0-alpha.145'));
+     deniedCount++;console.log(`${protocol} ${width} ${trusted?'owner-shaped host':'generic iframe'}: exact denied current App, three explicit retries, zero inventory, native migration, OAuth, or popup`);
+    }finally{await context.close();}
+   }
+  }finally{
+   await browser?.close();
+   if(child.exitCode===null){const exited=once(child,'exit');child.stdin.end();const timer=setTimeout(()=>child.kill('SIGKILL'),15000);try{const [code,signal]=await exited;assert.deepEqual([code,signal],[0,null]);}finally{clearTimeout(timer);}}
+   fs.rmSync(tmp,{recursive:true,force:true});
+  }
+  assert.equal(deniedCount,8);
+  // The actual owner is independently authenticated in real isolated stock
+  // Home Assistant Core. Its exact physical App frame and existing-session
+  // attestation must pass; a denied mock cannot fulfill this requirement.
+  let passed=0;
+  for(const width of ['320','1280']){
+   const run=spawnSync(process.execPath,[genuine,'--main-app','--direct-auth-contract'],{cwd:root,env:{...process.env,PROBE_WIDTH:width,PILOTSUITE_QA_WEB_GENERATION:generation},stdio:'inherit'});
+   if(!run.error&&!run.signal&&run.status===0)passed++;
+  }
+  assert.equal(passed,2,'both genuine current stock HA owner widths must pass independently of denied mocks');
+  console.log('Current Ingress no second login: denied mocks 8/8; genuine current stock owner 2/2; no native migration');
+ })().catch(error=>{console.error(error);process.exitCode=1;});
+}else{
+'use strict';
 // Actual App HTML/JS with exact stock-host-shaped mock (not genuine HA or
 // Supervisor) and explicit mock availability receipt. Server protocol and
 // actual stock HA host navigation are independently exercised.
@@ -121,3 +254,5 @@ const actor='a'.repeat(32),hostPath='/0d79c5e8_pilotsuite';
   }
  }finally{await browser?.close();if(child.exitCode===null){const exited=once(child,'exit');child.stdin.end();const timer=setTimeout(()=>child.kill('SIGKILL'),15000);try{await exited;}finally{clearTimeout(timer);}}fs.rmSync(tmp,{recursive:true,force:true});}
 })().catch(err=>{console.error(err);process.exitCode=1;});
+
+}

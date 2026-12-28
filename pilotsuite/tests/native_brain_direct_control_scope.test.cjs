@@ -152,11 +152,14 @@ test('Full actual accepted ticket pins mutable contract values and lets the exis
 // withdrawal guard will not retire even an already mounted direct card.
 function renderFixture(source,{embedded=false,adapter=true,selected=true,legacy=false,acceptedSelection=null}={}){
   const dense=slice(source,'  function denseScopeCurrent(projection=null){','  function changeDenseMode(');
-  const projection=slice(source,'      scopedDevices=(Array.isArray(deviceScope?.devices)','      const grouped=new Set(scopedDevices');
+  // Keep the actual producer's lexical prerequisite and exact pure helper.
+  const coverMembers=slice(source,'function psStockCoverMembers(members,enabled){','function psStockCoverDetails(');
+  const projection=slice(source,'      const stockCovers=psStockCoverMembers(members,','      const grouped=new Set(scopedDevices');
   const mount=slice(source,'      mountDeviceEnergyReadings(controls,selectedDevice);','      for(const row of scopedCovers.filter').split(';').slice(1).join(';');
   const helpers=slice(source,'  const denseScopeCurrentForInventory=anchor=>','  function showZone(')+
-    slice(source,'  function inventoryNameCollisions(rows){','  function inventoryAccessibleName');
-  const draw=slice(source,'  function drawLevel(focus){','    focusedStep=null;');
+    slice(source,'  function inventoryNameCollisions(rows){','  function inventoryAccessibleName')+
+    slice(source,'  function refreshSelectedSegmentPresence(){','  function resetActivePaths(');
+  const draw=slice(source,'  function drawLevel(focus,deferCameraPreview=false){','    focusedStep=null;');
   const feed=slice(source,'  const updateSensors=states=>{','checkHitChoice();');
   const init=slice(source,'    const fullZone=!embedded&&!selected&&!selectedDevice?completeZoneGraph(deviceNodes):null;','    const denseAvailable=');
   return vm.runInNewContext(`;((embedded,adapter,chosen,legacy,acceptedSelection)=>{
@@ -178,6 +181,7 @@ function renderFixture(source,{embedded=false,adapter=true,selected=true,legacy=
     const reset=()=>{scope.resets++;cardConnected=false;};
     const init=()=>{${init}};init();
     if(chosen){selectedDevice={entities:['light.local']};cardConnected=adapter;}
+    ${coverMembers}
     ${helpers}
     ${dense}
     ${draw}scope.draws++;}\n${feed}scope.feeds++;};
@@ -192,7 +196,8 @@ function renderFixture(source,{embedded=false,adapter=true,selected=true,legacy=
     function gateway(rows,index,standalone=[],registryCurrent){
       withdrawDenseCoverage(false);
       if(registryCurrent)inventoryCoverage.gatewayCurrent=registryCurrent;
-      const rawDevices=rows,deviceScope={devices:rows,standalone},anchor=zone.key;
+      const rawDevices=rows,deviceScope={devices:rows,standalone},anchor=zone.key,
+        members=null,inlineEntityDetailsMode=null; // actual showZone / mountNativeBrain defaults, not a stock-direct grant
       ${projection}
       selectedDevice=scopedDevices[index];return remount();
     }

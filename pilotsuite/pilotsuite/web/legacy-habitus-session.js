@@ -252,17 +252,98 @@ export function createReturnGapObservation({initial,deadline,grid}){
   };
 }
 
+// Direct normalized input has no authority of its own. A future stock
+// owner must verify the compact wire, exact anchor/helper and current scope
+// before supplying these integer microsecond rows. The legacy wire parser
+// and its historical defaults remain unchanged.
+const OBSERVED_GAP_CONTRACT='pilotsuite/afterrun-observed-gaps/1';
+function gapOwnRecord(value,allowed,required=allowed){
+  if(!ordinary(value)||![Object.prototype,null].includes(Object.getPrototypeOf(value)))return null;
+  const keys=Reflect.ownKeys(value),out=Object.create(null);
+  if(keys.some(key=>!allowed.includes(key))||required.some(key=>!Object.hasOwn(value,key)))return null;
+  for(const key of keys){
+    const d=Object.getOwnPropertyDescriptor(value,key);
+    if(!d?.enumerable||!Object.hasOwn(d,'value'))return null;
+    out[key]=d.value;
+  }
+  return out;
+}
+function gapOwnArray(value,max){
+  if(!Array.isArray(value)||value.length>max||Reflect.ownKeys(value).length!==value.length+1)return null;
+  const out=[];
+  for(let i=0;i<value.length;i++){
+    const d=Object.getOwnPropertyDescriptor(value,String(i));
+    if(!d?.enumerable||!Object.hasOwn(d,'value'))return null;
+    out.push(d.value);
+  }
+  return out;
+}
+const gapMicrosecond=value=>Number.isSafeInteger(value)&&value>=0;
+function directGapInput(raw,options){
+  try{
+    const o=gapOwnRecord(options,['contract','anchor','start_us','end_us','baseline','grid','candidate']);
+    if(!o||o.contract!==OBSERVED_GAP_CONTRACT||
+       !anchorId(o.anchor)||!gapMicrosecond(o.start_us)||!gapMicrosecond(o.end_us)||
+       o.end_us-o.start_us!==7200000000)return null;
+    const limits=gapOwnArray(o.grid,3);
+    if(!limits||limits.length!==3||!limits.every(Number.isSafeInteger))return null;
+    const [min,max,step]=limits;
+    const eligible=n=>Number.isSafeInteger(n)&&step>0&&n>=Math.max(5,min)&&n<=Math.min(30,max)&&
+      Number.isSafeInteger(n-min)&&(n-min)%step===0;
+    if(!eligible(o.baseline)||!eligible(o.candidate))return null;
+    const closed=gapOwnRecord(raw,[o.anchor],[]);
+    if(!closed)return null;
+    const samples=Object.hasOwn(closed,o.anchor)?gapOwnArray(closed[o.anchor],1500):[];
+    if(!samples)return null;
+    const grid=[-2,-1,0,1,2].map(offset=>({offset,minutes:o.baseline+offset,eligible:eligible(o.baseline+offset)}));
+    grid.push({minutes:o.candidate,eligible:true});
+    return {anchor:o.anchor,start:o.start_us,end:o.end_us,grid,limits,baseline:o.baseline,samples};
+  }catch{return null;}
+}
+function directGapPoint(sample,anchor){
+  try{
+    const row=gapOwnRecord(sample,['entity_id','state','last_updated_us','last_changed_us','attributes']);
+    if(!row||row.entity_id!==anchor||!gapMicrosecond(row.last_updated_us)||!gapMicrosecond(row.last_changed_us)||
+       row.last_changed_us>row.last_updated_us||
+       !(row.state===null||typeof row.state==='string'&&row.state.length<=96))return null;
+    const attrs=row.attributes===null?null:gapOwnRecord(row.attributes,['device_class','restored','assumed_state'],[]);
+    if(!attrs&&row.attributes!==null||attrs&&(
+       Object.hasOwn(attrs,'device_class')&&!(attrs.device_class===null||typeof attrs.device_class==='string'&&attrs.device_class.length<=64)||
+       ['restored','assumed_state'].some(key=>Object.hasOwn(attrs,key)&&typeof attrs[key]!=='boolean')))return null;
+    const state=attrs&&!attrs.restored&&!attrs.assumed_state&&['occupancy','presence'].includes(attrs.device_class)&&
+      ['on','off'].includes(row.state)?row.state:null;
+    return {updatedAt:row.last_updated_us,changedAt:row.last_changed_us,state};
+  }catch{return null;}
+}
+function gapUtc(us){
+  const fraction=us%1000000,date=new Date((us-fraction)/1000).toISOString().slice(0,19);
+  return date+(fraction?'.'+String(fraction).padStart(6,'0'):'')+'+00:00';
+}
+
 // Compare timestamps of closed Recorder observations, not the underlying timer,
 // historical helper configuration, or continuity across unrecorded interruptions.
-export function compareRecordedReturnGaps(raw,{anchor,start,end,grid}={}){
-  if(!anchorId(anchor)||!ordinary(raw)||Object.keys(raw).some(key=>key!==anchor)||
-     !Number.isSafeInteger(start)||!Number.isSafeInteger(end)||end-start!==7200000||
-     !Array.isArray(grid)||grid.length!==5)return null;
-  const samples=Object.hasOwn(raw,anchor)?raw[anchor]:[];
-  if(!Array.isArray(samples)||samples.length>1500)return null;
+export function compareRecordedReturnGaps(raw,options={}){
+  const strict=options&&Object.getOwnPropertyDescriptor(Object(options),'contract')?.value===OBSERVED_GAP_CONTRACT;
+  const direct=strict?directGapInput(raw,options):null;
+  if(strict&&!direct)return null;
+  let anchor,start,end,grid,samples;
+  if(direct)({anchor,start,end,grid,samples}=direct);
+  else{
+    ({anchor,start,end,grid}=options);
+    if(!anchorId(anchor)||!ordinary(raw)||Object.keys(raw).some(key=>key!==anchor)||
+       !Number.isSafeInteger(start)||!Number.isSafeInteger(end)||end-start!==7200000||
+       !Array.isArray(grid)||grid.length!==5)return null;
+    samples=Object.hasOwn(raw,anchor)?raw[anchor]:[];
+    if(!Array.isArray(samples)||samples.length>1500)return null;
+  }
   const points=[];
   let previousStamp=-1;
   for(const sample of samples){
+    if(direct){
+      const point=directGapPoint(sample,anchor);
+      if(!point||point.updatedAt>end||point.updatedAt<previousStamp)return null;
+      previousStamp=point.updatedAt;points.push(point);continue;
+    }
     if(!ordinary(sample)||(sample.entity_id!==undefined&&sample.entity_id!==anchor)||
        (sample.ei!==undefined&&sample.ei!==anchor))return null;
     const updated=sample.lu??sample.last_updated;
@@ -279,7 +360,8 @@ export function compareRecordedReturnGaps(raw,{anchor,start,end,grid}={}){
       ['occupancy','presence'].includes(attr.device_class)&&['on','off'].includes(value)?value:null;
     points.push({updatedAt,changedAt,state});
   }
-  let observed=0,gaps=0,previous=null,left=null;
+  let observed=0,gaps=0,previous=null,previousChanged=null,left=null,initialSample=false;
+  const minute=direct?60000000:60000;
   const counts=grid.map(()=>0);
   for(let i=0;i<points.length;){
     const point=points[i++];
@@ -288,20 +370,34 @@ export function compareRecordedReturnGaps(raw,{anchor,start,end,grid}={}){
       const other=points[i++];if(other.state!==point.state||other.changedAt!==point.changedAt)unambiguous=false;
     }
     const {state,changedAt,updatedAt}=point;
-    if(!unambiguous){gaps++;previous=null;left=null;continue;}
-    if(previous===state)continue;
-    if(previous!==null&&changedAt!==updatedAt){gaps++;previous=state;left=null;continue;}
+    if(direct&&updatedAt<=start){
+      previous=unambiguous?state:null;previousChanged=unambiguous?changedAt:null;
+      initialSample=unambiguous;left=null;continue;
+    }
+    if(direct&&updatedAt>=end)break;
+    if(!unambiguous){gaps++;previous=null;previousChanged=null;left=null;continue;}
+    if(previous===state){
+      // A new last_changed on the same recorded state is a missing state
+      // transition, not an attributes-only update. Do not bridge that gap.
+      if(changedAt!==previousChanged){gaps++;left=null;previousChanged=changedAt;}
+      continue;
+    }
+    if(previous!==null&&changedAt!==updatedAt){gaps++;previous=state;previousChanged=changedAt;left=null;continue;}
     if(state==='off')left=previous==='on'?changedAt:null;
     else if(previous==='off'&&left!==null){
       const gap=changedAt-left;left=null;
       if(gap>0){
-        observed++;grid.forEach(({eligible,minutes},i)=>{if(eligible&&gap<=minutes*60000)counts[i]++;});
-      }
+        observed++;grid.forEach(({eligible,minutes},i)=>{if(eligible&&gap<=minutes*minute)counts[i]++;});
+      }else if(direct)gaps++;
     }
-    previous=state;
+    previous=state;previousChanged=changedAt;
   }
-  return Object.freeze({observed,gaps,variants:Object.freeze(grid.map((row,i)=>
-    Object.freeze({...row,covered:observed&&row.eligible?counts[i]:null})))});
+  const variants=Object.freeze(grid.map((row,i)=>
+    Object.freeze({...row,covered:observed&&row.eligible?counts[i]:null})));
+  if(!direct)return Object.freeze({observed,gaps,variants});
+  return Object.freeze({schema:OBSERVED_GAP_CONTRACT,source:'ha_recorder',start:gapUtc(start),end:gapUtc(end),
+    observed,gaps,initial_sample:initialSample,baseline:direct.baseline,grid:Object.freeze(direct.limits),
+    variants:Object.freeze(variants.slice(0,5)),selected:variants[5]});
 }
 
 async function inspectReturnGapBasis({anchor,rule,helper,current,callWS,getState}){

@@ -147,8 +147,10 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||process.env.PLAYWRIGHT
    assert.equal(await mini.locator('.brain-overview-swatch[data-zone-key="'+row.anchor+'"] circle').getAttribute('fill'),exactFill);
    await page.waitForTimeout(300);const miniDraw=(await draws()).at(-1);assert.notEqual(miniDraw.context,fullContext);
    const miniFrames=(await draws()).filter(entry=>entry.context===miniDraw.context);
-   assert(miniFrames.length>0&&miniFrames.every(entry=>entry.offset===0&&entry.count===selectedCounts[slot]&&entry.mode===4&&entry.type===5123&&entry.present===0&&same(entry.tint,base)),
-    'Mini paints the exact closed R48 volume of the same stable slot (all exterior and interface triangles), static');
+   const firstOccupied=miniFrames.findIndex(entry=>entry.present===1);
+   assert(firstOccupied>=0&&miniFrames.every((entry,index)=>entry.offset===0&&entry.count===selectedCounts[slot]&&entry.mode===4&&entry.type===5123&&
+     entry.present===(index<firstOccupied?0:1)&&same(entry.tint,index<firstOccupied?base:present)),
+    'Mini paints the same occupied closed R48 volume (all exterior and interface triangles), only neutral before ready, static');
    await clearDraws();await page.waitForTimeout(600);assert.deepEqual(await draws(),[],'retired Full and stable Mini have no animation work');
    assert.equal(route(),'/pilotsuite-zone');assert.equal(page.context().pages().length,1);
    console.log(`PASS genuine Core ${data.version} ${width}px: steady exact presence tint, restored/assumed/unknown/off and historical static, reduced-motion static, bounded draws and disposal; Mini same slot static; zero extra reads`);

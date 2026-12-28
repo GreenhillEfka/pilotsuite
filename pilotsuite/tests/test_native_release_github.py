@@ -1,4 +1,5 @@
 """Offline process-contract and dormant workflow validation. No real gh call."""
+import hashlib
 import json
 import os
 import tempfile
@@ -15,9 +16,37 @@ import native_release_github as delivery
 from native_release_github import GitHubNativeRelease, PREFIX
 from native_release_intent import ASSETS, FIELDS, Intent, JOBS, exact_sha, strict_json, publish_verified_draft
 from release_preflight import ALPHA, resolve_control_protocol
+from app_release_intent import validate_app_workflow_yaml
 
 COMMIT='a'*40
 TAG='0.1.11'
+
+HISTORICAL_NATIVE_COMMIT='3a072b114738e74d46cd29054014f649753a8b06'
+HISTORICAL_NATIVE_FILES={
+    '.github/workflows/ci.yml':('98b9c855b4278fd532e187a0abc76da5376ce191','aec294b586988fe31d9dee27ad6719eab44371de834fac256e12ade7fd70c70e'),
+    'docs/RELEASE_INTENT.json':('10b0569567669757db0bc7348388d906a6f2862d','7c5a121c6f1721ac2d0f87796308cb75ac1e0c79c3f5a4b5d2b5ba8c5ebc7b5a'),
+    'VERSION':('a253fd096a94955f768f22c428809888d3466454','11dd4d9416868c78acef97a6ecbbf6a2a1cd231e15ce2b63f0c4f012b4e394ee'),
+    'custom_components/pilotsuite_single_action/manifest.json':('7e2e25338be061d1b0e9b54b27e1565acd733656','00ce02b2e40ba3107e7b47c685951aca62d82a43212e283e99b1fb2378f555b1'),
+    'custom_components/pilotsuite_single_action/native.py':('c0e3eff5969d0b3c49043882f60c48d81b74f5a7','eb19c4038587579d53d2980ae0c76114f94f256f31f34f5c02e005b9ba8e4132'),
+}
+
+
+def historical_git(*args):
+    # Complete local history only; never fetch an absent historical fixture.
+    return subprocess.check_output(
+        ['git','--no-replace-objects','--no-optional-locks','-C',str(ROOT),*args],
+        stderr=subprocess.PIPE,env={**os.environ,'GIT_NO_LAZY_FETCH':'1'})
+
+
+def historical_native_source(test,path):
+    oid,digest=HISTORICAL_NATIVE_FILES[path]
+    listing=historical_git('ls-tree','-z',HISTORICAL_NATIVE_COMMIT,'--',path)
+    test.assertEqual(listing,f'100644 blob {oid}\t{path}\0'.encode())
+    raw=historical_git('cat-file','blob',oid)
+    test.assertEqual(hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\0'+raw).hexdigest(),oid)
+    test.assertEqual(hashlib.sha256(raw).hexdigest(),digest)
+    return raw.decode('utf-8')
+
 
 class FakeGH:
     def __init__(self):
@@ -196,30 +225,32 @@ class GitHubAdapterTests(unittest.TestCase):
         self.assertNotIn('HTTP',delivery._failure_message(type('Invalid',(),{'stage':'upload','http_status':999})()))
 
     def test_conditional_workflow_preserves_six_checks_and_least_privilege(self):
-        workflow=yaml.load((ROOT/'.github/workflows/ci.yml').read_text(),Loader=yaml.BaseLoader)
+        # Exact previously active public workflow; never the current App marker.
+        self.assertEqual(historical_git('rev-parse','--is-shallow-repository'),b'false\n')
+        self.assertEqual(historical_git('rev-parse','--verify',HISTORICAL_NATIVE_COMMIT+'^{commit}'),(HISTORICAL_NATIVE_COMMIT+'\n').encode())
+        self.assertEqual(historical_git('merge-base','--is-ancestor',HISTORICAL_NATIVE_COMMIT,'HEAD'),b'')
+        workflow=yaml.load(historical_native_source(self,'.github/workflows/ci.yml'),Loader=yaml.BaseLoader)
         jobs=workflow['jobs']; self.assertEqual(set(jobs)-{'native-release-delivery'},JOBS)
         self.assertEqual(workflow['permissions'],{'contents':'read'})
         delivery=jobs['native-release-delivery'];self.assertEqual(set(delivery['needs']),JOBS)
         self.assertEqual(delivery['permissions'],{'contents':'write'})
         self.assertIn("github.event_name == 'push'",delivery['if']);self.assertIn("refs/heads/main",delivery['if'])
         self.assertIn('!github.event.forced',delivery['if']);self.assertIn('success()',delivery['if'])
-        # Ordinary development has no marker (or retains the prior marker).
-        # A deliberately stamped candidate must carry the exact current schema
-        # and versions; the main-push gate separately proves prior commit ancestry.
-        intent_path=ROOT/'docs/RELEASE_INTENT.json'
-        if intent_path.exists():
-            raw=intent_path.read_text();self.assertLessEqual(len(raw.encode()),2048)
-            marker=strict_json(raw);self.assertEqual(set(marker),FIELDS)
-            self.assertEqual(marker['schema'],'pilotsuite-release-intent/1')
-            self.assertIn(marker['mode'],('manual','daily'))
-            self.assertIsNotNone(ALPHA.fullmatch(marker['app_version']))
-            self.assertEqual(marker['app_version'],(ROOT/'VERSION').read_text().strip())
-            native=ROOT/'custom_components/pilotsuite_single_action'
-            self.assertEqual(marker['native_version'],json.loads((native/'manifest.json').read_text())['version'])
-            self.assertIs(type(marker['control_protocol']),int)
-            self.assertEqual(marker['control_protocol'],resolve_control_protocol((native/'native.py').read_text()))
-            self.assertTrue(exact_sha(marker['previous_app_source']))
-            self.assertTrue(exact_sha(marker['previous_native_source']))
+        # This exact public predecessor was deliberately stamped. All the
+        # original paired marker assertions are historical, not an App-only
+        # current release admission or permission to publish the Native pair.
+        raw=historical_native_source(self,'docs/RELEASE_INTENT.json');self.assertLessEqual(len(raw.encode()),2048)
+        marker=strict_json(raw);self.assertEqual(set(marker),FIELDS)
+        self.assertEqual(marker['schema'],'pilotsuite-release-intent/1')
+        self.assertIn(marker['mode'],('manual','daily'))
+        self.assertIsNotNone(ALPHA.fullmatch(marker['app_version']))
+        self.assertEqual(marker['app_version'],historical_native_source(self,'VERSION').strip())
+        native='custom_components/pilotsuite_single_action/'
+        self.assertEqual(marker['native_version'],json.loads(historical_native_source(self,native+'manifest.json'))['version'])
+        self.assertIs(type(marker['control_protocol']),int)
+        self.assertEqual(marker['control_protocol'],resolve_control_protocol(historical_native_source(self,native+'native.py')))
+        self.assertTrue(exact_sha(marker['previous_app_source']))
+        self.assertTrue(exact_sha(marker['previous_native_source']))
         steps=delivery['steps'];self.assertEqual(steps[0]['with']['persist-credentials'],'false')
         self.assertIn('git diff --quiet',steps[1]['run'])
         self.assertIn('if ! git cat-file -e',steps[1]['run'])
@@ -228,3 +259,16 @@ class GitHubAdapterTests(unittest.TestCase):
         self.assertEqual(steps[-2]['with']['name'],'pilotsuite-native-installable')
         self.assertEqual(steps[-1]['env']['GH_TOKEN'],'${{ github.token }}')
         self.assertEqual(steps[-1]['if'],"steps.intent.outputs.changed == 'true'")
+
+
+    def test_current_workflow_preserves_six_gates_without_native_delivery(self):
+        raw=(ROOT/'.github/workflows/ci.yml').read_bytes()
+        workflow=yaml.load(raw,Loader=yaml.BaseLoader)
+        jobs=workflow['jobs']
+        self.assertEqual(set(jobs),JOBS)
+        self.assertEqual(workflow['permissions'],{'contents':'read'})
+        self.assertNotIn('native-release-delivery',jobs)
+        for job in jobs.values():
+            self.assertEqual(job.get('permissions',{'contents':'read'}),{'contents':'read'})
+        self.assertNotIn(b'native_release_github.py',raw)
+        self.assertEqual(set(validate_app_workflow_yaml(raw)),JOBS)

@@ -1,5 +1,55 @@
 # Abnahme des nächsten gemeinsamen PilotSuite-Kandidaten
 
+## Gültige Zielabnahme seit 27.12.2026
+
+Der Auftrag ist die vollständige [eine PilotSuite-App](VISION.md#eine-oberfläche-eine-quelle)
+direkt in Home Assistant, ohne installierte oder versteckte
+`pilotsuite_single_action`-Integration, deren eigene WebSocket-Kommandos,
+zweite Oberfläche oder Anmeldung. HA bleibt Eigentümer von Zuständen,
+Registern, Regeln, Helfern, Recorder und Ausführung. Zugriffe der App
+nutzen die bestätigte persönliche HA-Sitzung, die vorhandenen Rechte und
+unterstützte HA-Schnittstellen. In der gesamten direkten Bedienrunde sind
+null Aufrufe von `pilotsuite_single_action/*` (auch keine Prüfaufrufe)
+nachzuweisen. Kein Ersatz durch pauschale App-Vollmacht.
+Bestand, Verlauf und Bedienung dieser Runde nutzen keinen App-Systemakteur
+als Stellvertreter der persönlichen Sitzung. Vorhandene ausdrücklich
+freigegebene App-lokale Auswertung und Daten bleiben davon getrennt.
+
+Die unten vereinbarten Funktionen und Sicherheitsgrenzen bleiben
+Abnahmeanforderungen für diese direkte App: vollständiges Brain und
+Zonen, Originale, Gerätebedienung, Automationen und Szenen, Nachlauf,
+Habitus/House State, Wegkarte, Zeitleiste, Zonen-Editor, Einstellungen,
+Styx und Diagnose einschließlich Darstellung, Rückweg und Rechteentzug.
+Eine lesende Teillösung oder frühere Prüfung mit Begleitkomponente
+erfüllt diese Abnahme nicht. Bekannte Lücken werden ausdrücklich benannt.
+
+**Kein Release bis zur vollständigen Produktabnahme ohne PilotSuite-Core-
+Integration.** Der frühere Morgenrhythmus ist keine Freigabe. Der exakte
+App-Quellstand, das installierbare App-Paket, sechs verpflichtende CI-Prüfungen
+mit vollständigem Funktionsumfang und die reale isolierte Abnahme auf den
+unterstützten Core-Ständen müssen zusammenpassen. Die isolierte Abnahme
+weist fehlende PilotSuite-Core-Integration und -Route, denselben HA-Akteur,
+Originaldialoge, bewusst ausgelöste erlaubte Aktionen und den sicheren
+Umgang mit verlorenen Rechten aus. Normale mobile Ansichten, tatsächlicher
+Supervisor-App-Weg und echtes Telefon bleiben eigene Prüfungen; Quelltests,
+Browser-Emulation und historische native Prüfungen ersetzen sie nicht.
+Store-Angebot, tatsächlich installierte App und Haushaltsabnahme bleiben
+getrennte Nachweise.
+
+Vor einer gesondert freigegebenen Entfernung der bisherigen Integration am
+Zielsystem: vorhandene HA-Regeln, Labels, Helfer, Szenen und Daten erhalten,
+tatsächlich genutzte alte Abhängigkeiten inventarisieren, bei Bedarf
+unterstützt und nachvollziehbar ersetzen, Sicherung und Rückweg verifizieren.
+Alte Freigaben werden nicht in neue Ausführungsrechte umgewandelt; keine
+automatische Migration oder doppelte Regelausführung.
+
+## Historische Abnahmebasis des gemeinsamen App-/Integrations-Kandidaten
+
+Die folgenden früheren Liefer- und Testergebnisse bleiben als
+Komponentenbelege erhalten. Der damalige Begleitkomponenten-/Release-Weg
+ist seit der Zielentscheidung vom 27.12.2026 keine neue
+Architektur- oder Veröffentlichungsanforderung.
+
 **Stand 2026-12-25.** Dieser Plan supersediert die frühere Abnahmebasis
 `dbd4c95` / Alpha 125, nicht deren historische Testergebnisse. Öffentliche
 Baseline: [Alpha 142 / native 0.1.14](../CURRENT_STATE.md), exakt veröffentlichte

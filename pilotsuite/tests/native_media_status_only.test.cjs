@@ -74,5 +74,75 @@ for(const [surface,file] of [['Native','../../custom_components/pilotsuite_singl
  ['playing',{supported_features:4096},{stop:true,universal_read_only:true}]]) {
   update(state,attrs,caps);assert(!controls().some(n=>n.dataset.mediaControl==='stop'));stop.onclick();assert.equal(sent.length,2);
  }
- detail.destroy();assert.equal(sent.length,2);assert.equal(host.childNodes.length,0);assert.deepEqual(missing,[]);
+ const muteAttrs={supported_features:8,is_volume_muted:false,group_members:['media_player.test']};
+ const muteCaps={mute:true,sonos_group_singleton:true};
+ update('playing',muteAttrs,muteCaps);
+ const mute=controls().find(n=>n.textContent==='Stumm schalten');assert(mute,'exact current Sonos Boolean exposes explicit mute');
+ mute.onclick();assert.deepEqual(sent[2],{anchor:'work',entity:'media_player.test',revision:'r2',kind:'mute',muted:true});
+ assert.equal(host.childNodes[1].textContent,'Befehl wird geprüft …');finish({submitted:true});await Promise.resolve();await Promise.resolve();
+ assert.equal(host.childNodes[1].textContent,'Befehl gesendet.');
+ assert(controls().some(n=>n.textContent==='Stumm schalten'),'submission is not a changed HA state');
+ update('playing',{...muteAttrs,is_volume_muted:true},muteCaps,'r3');
+ const unmute=controls().find(n=>n.textContent==='Ton einschalten');assert(unmute);mute.onclick();assert.equal(sent.length,3);
+ unmute.onclick();assert.deepEqual(sent[3],{anchor:'work',entity:'media_player.test',revision:'r3',kind:'mute',muted:false});
+ finish({submitted:true});await Promise.resolve();await Promise.resolve();
+ for(const [state,attrs,caps] of [
+ ['standby',muteAttrs,muteCaps],['off',muteAttrs,muteCaps],['unavailable',muteAttrs,muteCaps],
+ ['playing',{...muteAttrs,supported_features:4},muteCaps],['playing',{...muteAttrs,is_volume_muted:0},muteCaps],
+ ['playing',{...muteAttrs,is_volume_muted:null},muteCaps],['playing',{...muteAttrs,restored:null},muteCaps],
+ ['playing',{...muteAttrs,group_members:['media_player.test','media_player.peer']},muteCaps],
+ ['playing',muteAttrs,{mute:true}],['playing',muteAttrs,{...muteCaps,universal_read_only:true}],['playing',muteAttrs,{}]
+ ]){update(state,attrs,caps);assert(!controls().some(n=>n.dataset.mediaControl==='mute'));unmute.onclick();assert.equal(sent.length,4);}
+ detail.destroy();assert.equal(sent.length,4);assert.equal(host.childNodes.length,0);assert.deepEqual(missing,[]);
+ for(const phase of ['standby','off'])for(const timing of ['before','late','rejected']){
+  const panel=new N('main'),target={anchor:'work',entity:'media_player.test'},calls=[];let reply;
+  const card=mountZoneMediaDetail(panel,{...target,onAction:r=>{calls.push(r);return new Promise((ok,fail)=>{reply=()=>timing==='rejected'?fail(Error('late')):ok({submitted:true});});}});
+  const show=(state,revision)=>card.update({...target,readable:true,revision,capabilities:{pause:true,volume:true},
+   state:{entity_id:target.entity,state,attributes:state==='playing'?{volume_level:0}:{}}});
+  const control=kind=>panel.all().find(n=>n.dataset.mediaControl===kind),notice=panel.childNodes[1];
+  show('playing','r1');control('pause').onclick();assert.equal(calls.length,1);
+  if(timing==='before'){reply();await Promise.resolve();assert.equal(notice.textContent,'Befehl gesendet.');}
+  show(phase,'r2');assert.equal(notice.textContent,'');assert.equal(control('volume'),undefined);
+  show('playing','r3');assert.equal(notice.textContent,'');
+  if(timing!=='before'){
+   control('pause').onclick();assert.equal(calls.length,1);reply();await Promise.resolve();
+  }
+  assert.equal(notice.textContent,'');assert.equal(calls.length,1);
+  assert.equal(control('volume').value,'0');assert.equal(control('volume').attrs['aria-valuetext'],'0 Prozent');
+  assert.equal(control('pause').attrs['aria-disabled'],undefined);card.destroy();
+ }
+
+ // Same operating phase retains a deliberate current result; a phase transition
+ // invalidates only its notice, not the existing request lock or readback.
+ for(const phase of ['standby','off'])for(const kind of ['same','transition','reject-same']){
+  const panel=new N('main'),target={anchor:'work',entity:'media_player.test'},calls=[];let reply;
+  const card=mountZoneMediaDetail(panel,{...target,onAction:r=>{calls.push(r);return new Promise((ok,fail)=>{reply=()=>kind==='reject-same'?fail(Error('same phase')):ok({submitted:true});});}});
+  const show=(state,revision)=>card.update({...target,readable:true,revision,capabilities:{turn_on:true,pause:true,volume:true},
+   state:{entity_id:target.entity,state,attributes:state==='playing'?{volume_level:0}:{}}});
+  const control=kind=>panel.all().find(n=>n.dataset.mediaControl===kind),notice=panel.childNodes[1];
+  show(phase,'r1');control('turn_on').onclick();assert.deepEqual(calls,[{...target,revision:'r1',kind:'turn_on'}]);
+  assert.equal(notice.textContent,'Befehl wird geprüft …');
+  const next=kind==='transition'?(phase==='standby'?'off':'standby'):phase;
+  show(next,'r2');assert.equal(notice.textContent,kind==='transition'?'':'Befehl wird geprüft …');
+  control('turn_on').onclick();assert.equal(calls.length,1);reply();await Promise.resolve();await Promise.resolve();
+  assert.equal(notice.textContent,kind==='transition'?'':kind==='reject-same'?'Befehl ohne Bestätigung. Zustand bitte prüfen.':'Befehl gesendet.');
+  show(next,'r3');assert.equal(notice.textContent,kind==='transition'?'':kind==='reject-same'?'Befehl ohne Bestätigung. Zustand bitte prüfen.':'Befehl gesendet.');
+  show('playing','r4');assert.equal(notice.textContent,'');assert.equal(control('volume').value,'0');assert.equal(control('volume').attrs['aria-valuetext'],'0 Prozent');
+  assert.equal(control('pause').attrs['aria-disabled'],undefined);card.destroy();
+ }
+ // Newly admitted explicit Sonos mute shares this same request lifecycle.
+ // The returned result is never an optimistic change to the typed HA state.
+ for(const phase of ['standby','off']){
+  const panel=new N('main'),target={anchor:'work',entity:'media_player.test'},calls=[];let reply;
+  const card=mountZoneMediaDetail(panel,{...target,onAction:r=>{calls.push(r);return new Promise(ok=>{reply=ok;});}});
+  const show=(state,revision)=>card.update({...target,readable:true,revision,capabilities:{...muteCaps,volume:true},
+   state:{entity_id:target.entity,state,attributes:{...muteAttrs,volume_level:0}}});
+  const control=kind=>panel.all().find(n=>n.dataset.mediaControl===kind),notice=panel.childNodes[1];
+  show('playing','r1');control('mute').onclick();assert.deepEqual(calls,[{...target,revision:'r1',kind:'mute',muted:true}]);
+  show(phase,'r2');assert.equal(notice.textContent,'');assert.equal(control('mute'),undefined);
+  show('playing','r3');assert.equal(control('mute').textContent,'Stumm schalten');assert.equal(control('mute').attrs['aria-disabled'],'true');
+  control('mute').onclick();assert.equal(calls.length,1);reply({submitted:true});await Promise.resolve();await Promise.resolve();
+  assert.equal(notice.textContent,'');assert.equal(control('mute').attrs['aria-disabled'],undefined);assert.equal(control('mute').textContent,'Stumm schalten');
+  assert.equal(control('volume').value,'0');assert.equal(control('volume').attrs['aria-valuetext'],'0 Prozent');assert.equal(calls.length,1);card.destroy();
+ }
 });

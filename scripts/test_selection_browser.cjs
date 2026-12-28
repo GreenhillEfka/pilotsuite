@@ -1,5 +1,16 @@
 // Optional browser regression: requires playwright and its Chromium installation.
-const {chromium} = require('playwright');
+const {resolvePinnedPlaywright} = require('./check_app_direct_lab.cjs');
+// Like the other existing Chromium checks, use the common runner's qualified
+// installed module when source is immutable; never silently retry a missing
+// explicit module or require WebKit metadata from a Chromium-only job.
+function selectionPlaywright(){
+  try {
+    const dependency=resolvePinnedPlaywright({PILOTSUITE_PLAYWRIGHT:process.env.PILOTSUITE_PLAYWRIGHT});
+    if (dependency.problem) throw Error();
+    return require(dependency.entry);
+  } catch { throw Error('HOLD: exact Playwright 1.62.1 dependency unavailable for Chromium selection'); }
+}
+const {chromium} = selectionPlaywright();
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const assert = require('node:assert/strict');
