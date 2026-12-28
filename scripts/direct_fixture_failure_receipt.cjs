@@ -3,13 +3,59 @@
 'use strict';
 const path=require('node:path'),fs=require('node:fs');
 const STAGES=new Set(["afterrun-compare","afterrun-configured","audit","stock-main-role-revoke","stock-media-zone","stock-main-media-action","stock-main-media-original","stock-main-media-return","direct-app-cockpit","direct-auth-module-failure","direct-auth-module-return","direct-styx-chooser","direct-styx-selected","existing-recorder-route","journey-back-brain","journey-back-rules","journey-brain","journey-close","journey-condition-back-zone","journey-condition-close","journey-condition-list","journey-condition-original","journey-condition-read","journey-crosslink-back-scenes","journey-crosslink-back-zone","journey-crosslink-scenes","journey-crosslink-select","journey-crosslink-zone","journey-original","journey-original-repeat","journey-rules","journey-rules-crosslink-back-rules","journey-rules-crosslink-back-zone","journey-rules-crosslink-rules","journey-rules-crosslink-zone","journey-scenes","journey-select","m5-current","m5-natural-end","m5-reported-context","m5-rule","m5-trace","m5-trigger","m5-zone","observation","one-stock-owner-login","original-stock-entity-primary","outer","setup","stock-main-","stock-main-audit","stock-main-brain-initial-b","stock-main-brain-original","stock-main-brain-overview","stock-main-brain-return-overview","stock-main-brain-zone-a","stock-main-cleanup","stock-main-climate-original","stock-main-climate-plus","stock-main-current-mini","stock-main-editor-close","stock-main-editor-open","stock-main-editor-original","stock-main-editor-return","stock-main-fan-availability","stock-main-fan-original","stock-main-fan-speed","stock-main-light","stock-main-mini-a","stock-main-mini-b-after-a","stock-main-mini-before-initial-b","stock-main-mini-full-a","stock-main-mini-return-a","stock-main-original","stock-main-return","stock-main-rules","stock-main-scenes","stock-main-selection","stock-main-vacuum-preflight","stock-main-vacuum-core-start","stock-main-vacuum-core-receive","stock-main-vacuum-core-receipt","stock-main-vacuum-app-start","stock-main-vacuum-app-receive","stock-main-vacuum-browser-launch","stock-main-vacuum-original","stock-main-vacuum-return","stock-main-vacuum-start","stock-main-zone-label-close","stock-main-zone-label-editor","stock-main-zone-label-original","stock-main-zone-label-return","stock-main-zone-label-save","stock-main-zone-label-settings","stock-main-zones","stock-sidebar"]);
-const M5_TRACE_SUBSTEPS=new Set(["m5-trace-denied","m5-trace-owner-proof","m5-trace-wire-missing","m5-trace-reply-missing","m5-trace-module-missing","m5-trace-module-pending","m5-trace-probe-unavailable","m5-trace-probe-input","m5-trace-probe-setup","m5-trace-probe-evaluation","m5-trace-probe-timeout","m5-trace-probe-shape","m5-trace-probe-capture","m5-trace-probe-classifier","m5-trace-surface-retired","m5-trace-effect-retired","m5-trace-effect-present","m5-trace-historical-only","m5-trace-unconfirmed","m5-trace-pending","m5-trace-other"]);
+// Local Playwright console events from the exact selected synthetic trace
+// gesture. The ticket is a private ephemeral fixture correlation tag; never
+// return or print it. Only a fixed last-observed label can reach telemetry.
+const M5_OBSERVER_PREFIX='PSQA_M5_OBSERVER_V3:';
+const M5_OBSERVER_EVENTS=new Set(['m5-trace-observer-capture-only','m5-trace-observer-pending','m5-trace-observer-historical-only',
+ 'm5-trace-observer-unconfirmed','m5-trace-observer-effect-present','m5-trace-observer-effect-retired',
+ 'm5-trace-observer-surface-retired','m5-trace-observer-other','m5-trace-observer-setup-failed',
+ 'm5-trace-observer-capture-failed','m5-trace-observer-overflow']);
+const M5_OBSERVER_SUBSTEPS=new Set([...M5_OBSERVER_EVENTS,'m5-trace-observer-none','m5-trace-observer-invalid']);
+function m5ObserverLedger(ticket){
+ if(typeof ticket!=='string'||!/^[a-f0-9]{32}$/.test(ticket))throw Error('Invalid synthetic trace correlation');
+ const prefix=M5_OBSERVER_PREFIX+ticket+':';
+ let count=0,last='m5-trace-observer-none',terminal=false,invalid=false;
+ const reject=()=>{invalid=true;last='m5-trace-observer-invalid';return false;};
+ return Object.freeze({accept(text){
+  // Stock/browser console message text is untrusted. Do not copy it, and
+  // unrelated messages (including a different ticket) cannot become proof.
+  if(typeof text!=='string'||!text.startsWith(prefix))return false;
+  if(invalid)return false;
+  if(text.length>160)return reject();
+  const match=/^([1-9]):(m5-trace-observer-[a-z-]+)$/.exec(text.slice(prefix.length));
+  if(!match||terminal||Number(match[1])!==count+1||!M5_OBSERVER_EVENTS.has(match[2])||
+    (Number(match[1])===9)!==(match[2]==='m5-trace-observer-overflow')||match[2]===last||
+    (count===0?!['m5-trace-observer-capture-only','m5-trace-observer-setup-failed','m5-trace-observer-capture-failed'].includes(match[2]):
+     ['m5-trace-observer-capture-only','m5-trace-observer-setup-failed'].includes(match[2])))return reject();
+  count++;last=match[2];terminal=['m5-trace-observer-setup-failed','m5-trace-observer-capture-failed','m5-trace-observer-overflow'].includes(last);
+  return true;
+ },outcome:()=>last});
+}
+const M5_TRACE_SUBSTEPS=new Set(["m5-trace-denied","m5-trace-owner-proof","m5-trace-wire-missing","m5-trace-reply-missing","m5-trace-module-missing","m5-trace-module-pending","m5-trace-probe-unavailable","m5-trace-probe-input","m5-trace-probe-setup","m5-trace-probe-evaluation","m5-trace-probe-timeout","m5-trace-probe-shape","m5-trace-probe-capture","m5-trace-probe-classifier","m5-trace-surface-retired","m5-trace-effect-retired","m5-trace-effect-present","m5-trace-historical-only","m5-trace-unconfirmed","m5-trace-pending","m5-trace-other",...M5_OBSERVER_SUBSTEPS]);
 // Finite first actual denial in the stock rule/scene Original test. The
 // closed categories do not grant any request or waive the denied[] assertion.
-const EDITOR_ORIGINAL_FRAME_KINDS=new Set(['registry-repeat-id','registry-repeat','registry-selected','registry-other','actor','history','recorder','trace','related','subscription','service','ping','other']);
+// V9 both failed Originals witnessed frame-other. Separate only closed
+// stock bootstrap command classes and packet relation from that old bucket.
+// These exact command names are already recognized by the fixture or pinned
+// stock frontend; none are admitted here, no raw argument is reflected.
+const EDITOR_ORIGINAL_BOOTSTRAP_KINDS=Object.freeze({
+ 'supported_features':'supported-features','get_config':'get-config','get_services':'get-services','get_states':'get-states','get_panels':'get-panels',
+ 'frontend/get_themes':'frontend-themes','frontend/get_user_data':'frontend-user-data','frontend/get_system_data':'frontend-system-data',
+ 'frontend/subscribe_user_data':'frontend-user-subscribe','frontend/subscribe_system_data':'frontend-system-subscribe',
+ 'persistent_notification/subscribe':'notification-subscribe','repairs/list_issues':'repairs-list',
+ 'config/entity_registry/list':'entity-list','config/entity_registry/list_for_display':'entity-list-display','config/device_registry/list':'device-list',
+ 'config/area_registry/list':'area-list','config/floor_registry/list':'floor-list','config/label_registry/list':'label-list',
+ 'supervisor/ingress/info':'ingress-info','supervisor/ingress/session':'ingress-session','supervisor/ingress/validate_session':'ingress-validate','supervisor/api':'supervisor-api'
+});
+// Closed translation category tokens from stock frontend20261125.7 data/translation.ts.
+const EDITOR_ORIGINAL_TRANSLATION_KINDS=Object.freeze({'title':'title','state':'state','entity':'entity','entity_component':'entity-component','exceptions':'exceptions','config':'config','config_subentries':'config-subentries','config_panel':'config-panel','options':'options','device_automation':'device-automation','mfa_setup':'mfa-setup','system_health':'system-health','application_credentials':'application-credentials','issues':'issues','preview_features':'preview-features','selector':'selector','services':'services','triggers':'triggers','conditions':'conditions','integration_category':'integration-category'});
+const EDITOR_ORIGINAL_FRAME_KINDS=new Set(['registry-repeat-id','registry-repeat','registry-selected','registry-other','actor','history','recorder','trace','related','subscription','service','ping','other',
+ ...Object.values(EDITOR_ORIGINAL_BOOTSTRAP_KINDS),...Object.values(EDITOR_ORIGINAL_TRANSLATION_KINDS).map(x=>'translations-'+x),'translations-other',
+ 'batch','packet-invalid','type-invalid','other-id-invalid','other-id-duplicate','other-selected-entity','other-foreign-entity','other-entity-shape','other-selected-entities','other-foreign-entities','other-entities-shape','other-no-entity']);
 const EDITOR_ORIGINAL_SUBSTEPS=new Set([...Array.from(EDITOR_ORIGINAL_FRAME_KINDS,k=>'editor-original-frame-'+k),
  'editor-original-result','editor-original-owner','editor-original-socket','editor-original-actor-response','editor-original-actor-failed','editor-original-http','editor-original-asset','editor-original-other']);
-function editorOriginalFrameKind({command,exactRegistry,priorOriginal,duplicate}={}){
+function editorOriginalFrameKind({command,exactRegistry,priorOriginal,duplicate,packet,selectedEntity}={}){
  if(command==='config/entity_registry/get')return exactRegistry===true?(duplicate===true?'registry-repeat-id':priorOriginal===true?'registry-repeat':'registry-selected'):'registry-other';
  if(command==='auth/current_user'||command==='auth')return 'actor';
  if(['history/stream','history/history_during_period'].includes(command))return 'history';
@@ -19,7 +65,27 @@ function editorOriginalFrameKind({command,exactRegistry,priorOriginal,duplicate}
  if(['subscribe_events','subscribe_entities','unsubscribe_events'].includes(command))return 'subscription';
  if(command==='call_service')return 'service';
  if(command==='ping')return 'ping';
- return 'other';
+ const value=key=>packet&&typeof packet==='object'&&!Array.isArray(packet)?Object.getOwnPropertyDescriptor(packet,key)?.value:undefined;
+ if(command==='frontend/get_translations'){
+  const category=value('category');return 'translations-'+(typeof category==='string'&&Object.hasOwn(EDITOR_ORIGINAL_TRANSLATION_KINDS,category)?EDITOR_ORIGINAL_TRANSLATION_KINDS[category]:'other');
+ }
+ if(typeof command==='string'&&Object.hasOwn(EDITOR_ORIGINAL_BOOTSTRAP_KINDS,command))return EDITOR_ORIGINAL_BOOTSTRAP_KINDS[command];
+ // Unknown request shape: no type string, IDs, entity names or raw payload
+ // cross the receipt boundary. A selected entity relation is only equality.
+ if(packet===undefined)return 'other';
+ if(Array.isArray(packet))return 'batch';
+ if(!packet||typeof packet!=='object')return 'packet-invalid';
+ if(typeof command!=='string'||!command)return 'type-invalid';
+ const id=value('id');if(!Number.isSafeInteger(id)||id<=0)return 'other-id-invalid';
+ if(duplicate===true)return 'other-id-duplicate';
+ if(Object.hasOwn(packet,'entity_id')){
+  const entity=value('entity_id');return typeof entity!=='string'||!entity?'other-entity-shape':typeof selectedEntity==='string'&&entity===selectedEntity?'other-selected-entity':'other-foreign-entity';
+ }
+ if(Object.hasOwn(packet,'entity_ids')){
+  const entities=value('entity_ids');if(!Array.isArray(entities)||entities.length!==1||typeof Object.getOwnPropertyDescriptor(entities,'0')?.value!=='string')return 'other-entities-shape';
+  return typeof selectedEntity==='string'&&Object.getOwnPropertyDescriptor(entities,'0')?.value===selectedEntity?'other-selected-entities':'other-foreign-entities';
+ }
+ return 'other-no-entity';
 }
 function editorOriginalDenialSubstep(first,frameKind,httpReason){
  if(first==='frame')return 'editor-original-frame-'+(EDITOR_ORIGINAL_FRAME_KINDS.has(frameKind)?frameKind:'other');
@@ -92,6 +158,14 @@ function m5TraceSubstep({denied,ownerProof,wires,replies,moduleRequested,moduleT
  if(dom.pending)return 'm5-trace-pending';
  return 'm5-trace-other';
 }
+// The prior transport checks remain independent and take precedence over
+// any asynchronous local observation. An event is evidence only at its read
+// moment, never a proof of presence/absence at the final wait deadline.
+function m5TraceObserverSubstep({observation,...scope}={}){
+ const first=m5TraceSubstep({...scope,dom:null,probe:'timeout'});
+ if(first!=='m5-trace-probe-timeout')return first;
+ return M5_OBSERVER_SUBSTEPS.has(observation)?observation:'m5-trace-observer-invalid';
+}
 function receipt(stage,error,phase,context={},root=__dirname){
  const allowed=(set,v)=>typeof v==='string'&&set.has(v)?v:null;
  const name=allowed(CLASSES,error?.name)??'OtherError';
@@ -101,4 +175,4 @@ function receipt(stage,error,phase,context={},root=__dirname){
   location:knownLocation(error?.stack,root),substep:(M5_TRACE_SUBSTEPS.has(substep)&&!m5Body||EDITOR_ORIGINAL_SUBSTEPS.has(substep)&&!editorOriginalBody)?null:substep,frameReason:allowed(FRAME_REASONS,context.frameReason),
   poseReason:allowed(POSE_REASONS,context.poseReason),httpReason:allowed(HTTP_REASONS,context.httpReason),miniSubstep:allowed(MINI_SUBSTEPS,context.miniSubstep),miniDenial:miniDenial(context.miniDenial)};
 }
-module.exports={receipt,knownLocation,m5TraceSubstep,editorOriginalFrameKind,editorOriginalDenialSubstep,EDITOR_ORIGINAL_SUBSTEPS,EDITOR_ORIGINAL_FRAME_KINDS,STAGES,SUBSTEPS,M5_TRACE_SUBSTEPS,CLASSES,PHASES,FRAME_REASONS,POSE_REASONS,HTTP_REASONS,MESSAGE_CATEGORIES,FILES,MINI_SUBSTEPS,MINI_KINDS,MINI_REASONS,MINI_PHASES};
+module.exports={receipt,knownLocation,m5TraceSubstep,m5TraceObserverSubstep,m5ObserverLedger,M5_OBSERVER_SUBSTEPS,editorOriginalFrameKind,editorOriginalDenialSubstep,EDITOR_ORIGINAL_SUBSTEPS,EDITOR_ORIGINAL_FRAME_KINDS,EDITOR_ORIGINAL_BOOTSTRAP_KINDS,EDITOR_ORIGINAL_TRANSLATION_KINDS,STAGES,SUBSTEPS,M5_TRACE_SUBSTEPS,CLASSES,PHASES,FRAME_REASONS,POSE_REASONS,HTTP_REASONS,MESSAGE_CATEGORIES,FILES,MINI_SUBSTEPS,MINI_KINDS,MINI_REASONS,MINI_PHASES};

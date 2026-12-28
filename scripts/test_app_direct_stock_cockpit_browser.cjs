@@ -1947,7 +1947,7 @@ function emitFailure(stage,error,phase){
      // denial and all transport gates below remain unchanged.
      if(failureTelemetry&&editorCase&&stage==='stock-main-editor-original'&&!denied.length&&editorOriginalFirstFrameKind===null){
       try{editorOriginalFirstFrameKind=require('./direct_fixture_failure_receipt.cjs').editorOriginalFrameKind({command:r?.type,
-       exactRegistry:editorSelectedRead(r,raw,editorCase,'original'),priorOriginal:[...editorWire.values()].some(v=>v.phase==='original'),duplicate});}
+       exactRegistry:editorSelectedRead(r,raw,editorCase,'original'),priorOriginal:[...editorWire.values()].some(v=>v.phase==='original'),duplicate,packet:r===undefined?null:r,selectedEntity:editorCase.entity});}
       catch{editorOriginalFirstFrameKind='other';}
      }
      noteFrame(r,result!==undefined,duplicate);
@@ -3259,59 +3259,72 @@ function emitFailure(stage,error,phase){
      assert(await panel.evaluate((el,a)=>location.hash==='#ps-native-brain'&&history.state?.psNativeSensor?.anchor===a,data.anchor));
      assert(await owner.evaluate(v=>!v.requests.length&&!history.state?.dialog&&!history.state?.dialogData));
     };
-    async function deliberate(target,phase){
+    async function deliberate(target,phase,ticket=null){
      await target.waitFor();assert.equal(await target.count(),1);await assertOwner();
-     gesture=await target.evaluateHandle((el,{anchor,rule,trace,telemetry})=>{
+     gesture=await target.evaluateHandle((el,{anchor,rule,trace,telemetry,ticket})=>{
       const slot=el.parentElement,region=el.closest('section');
       const current=()=>el.isConnected&&el.ownerDocument===document&&el.parentElement===slot&&slot.closest('section')===region&&
        !region.hidden&&el.getClientRects().length>0&&location.hash==='#ps-native-brain'&&history.state?.psNativeSensor?.anchor===anchor&&
        (trace?region.getAttribute('aria-label')==='Direkt gelesene Regelspur'&&region.querySelector('h3')?.textContent==='Direct Effect':
         region.matches('section.ps-stock-brain-info')&&[...slot.querySelectorAll('p')].some(p=>p.textContent===rule));
       // This inert synthetic-run observer owns no product state or transport.
-      // Remember exact note insert/remove records, even if a product render
-      // creates and retires the effect synchronously before the wait sees it.
-      let traceObserver=null,noteSeen=false,traceTimer=null,finishTraceSample=null;
+      // Report bounded, finite local transitions at their read moment. Do not
+      // ask WebKit to deliver a delayed Promise (the prior 4 s sample timed out)
+      // and never use this witness as the positive visible-note predicate.
+      let traceObserver=null,noteSeen=false,armed=false,stopped=false,last=null,count=0,terminal=false;
       const marker='[data-brain-current-stock-effect][role="status"]';
-      const observe=records=>{
+      const isTrace=trace&&telemetry&&typeof ticket==='string'&&/^[a-f0-9]{32}$/.test(ticket);
+      const emit=label=>{
+       if(!isTrace||!armed||stopped||terminal||label===last)return;
+       if(count===8){label='m5-trace-observer-overflow';terminal=true;}
+       if(['m5-trace-observer-setup-failed','m5-trace-observer-capture-failed'].includes(label))terminal=true;
+       last=label;count++;
+       // Private transient test event only. Node accepts only the correlated
+       // finite label from the active fixture; no raw DOM/state/ID is emitted.
+       try{console.log('PSQA_M5_OBSERVER_V3:'+ticket+':'+count+':'+label);}catch{/* diagnostic unavailable, not a product failure */}
+      };
+      const track=records=>{
        for(const record of records)for(const item of [...record.addedNodes,...record.removedNodes])
         if(item.nodeType===1&&(item.matches(marker)||item.querySelector(marker)))noteSeen=true;
       };
-      if(trace&&telemetry){
-       try{traceObserver=new MutationObserver(observe);traceObserver.observe(region,{childList:true,subtree:true});}
-       catch{traceObserver?.disconnect();traceObserver=null;}
-      }
-      const traceSnapshot=()=>{
-       if(!traceObserver)return null;
-       observe(traceObserver.takeRecords());
+      const sample=()=>{
        const present=current(),notes=region.querySelectorAll(marker),status=region.querySelector('p[role="status"]:not([data-brain-current-stock-effect])')?.textContent;
        if(notes.length)noteSeen=true;
-       return {current:present,noteSeen,notePresent:notes.length>0,noteVisible:present&&notes.length===1&&notes[0].isConnected&&notes[0].getClientRects().length>0,
-        historical:status?.startsWith('Historische Regelspur: erreichte Schritte, keine bestätigte Gerätewirkung.')===true,
-        unconfirmed:['Regelspur nicht bestätigt.','Regelspur nicht mehr aktuell.','Regelspurliste nicht mehr aktuell.'].includes(status),
-        pending:status==='Regelspur wird gelesen …'};
+       // Exact retained-note precedence is unchanged. This means observed,
+       // not necessarily still true when the original five-second wait ends.
+       const label=noteSeen&&!notes.length?'effect-retired':!present?'surface-retired':notes.length?'effect-present':
+        status?.startsWith('Historische Regelspur: erreichte Schritte, keine bestätigte Gerätewirkung.')===true?'historical-only':
+        ['Regelspur nicht bestätigt.','Regelspur nicht mehr aktuell.','Regelspurliste nicht mehr aktuell.'].includes(status)?'unconfirmed':
+        status==='Regelspur wird gelesen …'?'pending':'other';
+       emit('m5-trace-observer-'+label);
       };
-      // Capture one finite at-read sample within the existing note wait,
-      // not a second RPC after the browser has reported the timeout.
-      const captureTraceSample=()=>{
-       if(!traceObserver)return Promise.resolve({probe:'setup',dom:null});
-       if(finishTraceSample)return Promise.resolve({probe:'shape',dom:null});
-       return new Promise(resolve=>{
-        finishTraceSample=value=>{
-         clearTimeout(traceTimer);traceTimer=null;finishTraceSample=null;resolve(value);
-        };
-        traceTimer=setTimeout(()=>{
-         try{finishTraceSample({probe:'sampled',dom:traceSnapshot()});}
-         catch{finishTraceSample({probe:'capture',dom:null});}
-        },4000);
-       });
+      const observe=records=>{
+       if(!armed||stopped||terminal)return;
+       try{track(records);sample();}catch{emit('m5-trace-observer-capture-failed');}
       };
-      const g={current,hits:0,valid:false,traceSnapshot,captureTraceSample,stop:()=>{
-       if(finishTraceSample)finishTraceSample({probe:'shape',dom:null});
-       traceObserver?.disconnect();el.removeEventListener('click',capture,true);
+      if(isTrace){
+       try{traceObserver=new MutationObserver(observe);traceObserver.observe(region,{childList:true,subtree:true,characterData:true,attributes:true,attributeFilter:['hidden','role','aria-label','data-brain-current-stock-effect']});}
+       catch{traceObserver?.disconnect();traceObserver=null;}
+      }
+      const g={current,hits:0,valid:false,stop:()=>{
+       stopped=true;traceObserver?.disconnect();el.removeEventListener('click',capture,true);
       }};
-      function capture(e){g.hits++;g.valid=e.isTrusted&&e.currentTarget===el&&e.composedPath().includes(el)&&!el.disabled&&current();}
+      function capture(e){
+       g.hits++;g.valid=e.isTrusted&&e.currentTarget===el&&e.composedPath().includes(el)&&!el.disabled&&current();
+       if(!isTrace||g.hits!==1||!g.valid)return;
+       armed=true;
+       if(!traceObserver){emit('m5-trace-observer-setup-failed');return;}
+       // Discard any pre-click observer records. Only the exact trusted
+       // trace gesture and later current-region changes may report.
+       try{
+        traceObserver.takeRecords();
+        // This capture-only receipt is deliberately not a post-click DOM
+        // observation. A later relevant mutation must provide any status.
+        emit('m5-trace-observer-capture-only');
+       }catch{emit('m5-trace-observer-capture-failed');}
+      }
       el.addEventListener('click',capture,true);return g;
-     },{anchor:data.anchor,rule:ids.rule,trace:phase==='m5-trace',telemetry:failureTelemetry});
+     },{anchor:data.anchor,rule:ids.rule,trace:phase==='m5-trace',telemetry:failureTelemetry,ticket});
      stage=phase;proofNumber++;postRequest=appActor=null;
      attested=actorConfirmed=postFulfilled=postResponse=postDone=false;
      await operate(target);
@@ -3365,33 +3378,38 @@ function emitFailure(stage,error,phase){
      };
      assert(m5.domain!=='switch'||Date.parse(seed.end)<m5.until);
      await view('configured');
-     await deliberate(pick,'m5-trace');
-     const note=proof.locator('[data-brain-current-stock-effect]');
-     let traceSample={probe:'timeout',dom:null};
-     if(failureTelemetry){
-      // Same already-bound child document, one concurrent local sample.
-      // No post-timeout evaluation; if IPC has not returned by the
-      // original deadline, preserve TIMEOUT as the diagnostic outcome.
-      try{void gesture.evaluate(g=>g.captureTraceSample()).then(value=>{
-       traceSample=value;
-      },()=>{traceSample={probe:'evaluation',dom:null};});}
-      catch{traceSample={probe:'evaluation',dom:null};}
-     }
-     try{await note.waitFor({timeout:5000});}
-     catch(error){
-      if(failureTelemetry){
-       const entry=effectAssets.get('assets/stock-brain-trace-projection.js');
-       // Transport and owner classification is independent of the local
-       // DOM probe. A missing note sample must not mask a missing wire.
-       try{brainSubstep=require('./direct_fixture_failure_receipt.cjs').m5TraceSubstep({denied:denied.length>0,ownerProof:!!proofReady(),
-        wires:m5.wires.size,replies:m5.done,moduleRequested:!!entry,moduleTerminal:!!entry?.terminal&&!!entry.delivery,
-        probe:traceSample?.probe??'shape',dom:traceSample?.dom??null});}
-       catch{brainSubstep='m5-trace-probe-classifier';}
+     const traceFrame=appFrame,traceTicket=failureTelemetry?require('node:crypto').randomBytes(16).toString('hex'):null;
+     const traceHelper=failureTelemetry?require('./direct_fixture_failure_receipt.cjs'):null;
+     const traceLedger=traceHelper?.m5ObserverLedger(traceTicket);
+     const traceConsole=message=>{
+      // ConsoleMessage does not expose a frame. Correlate with the private
+      // synthetic tag passed only into the exact gesture in traceFrame,
+      // and accept only within this Page, current Frame and trace phase.
+      // No raw message is copied to the child log or public telemetry.
+      if(!traceLedger||closing||stage!=='m5-trace'||appFrame!==traceFrame)return;
+      try{if(message.page()===p&&message.type()==='log')traceLedger.accept(message.text());}catch{/* preserve the original failure */}
+     };
+     if(traceLedger)p.on('console',traceConsole);
+     try{
+      await deliberate(pick,'m5-trace',traceTicket);
+      const note=proof.locator('[data-brain-current-stock-effect]');
+      try{await note.waitFor({timeout:5000});}
+      catch(error){
+       if(traceLedger){
+        const entry=effectAssets.get('assets/stock-brain-trace-projection.js');
+        // Real owner/wire/module receipts remain authoritative. The last
+        // finite local observer event cannot hide missing transport or
+        // prove a current effect at the deadline.
+        try{brainSubstep=traceHelper.m5TraceObserverSubstep({denied:denied.length>0,ownerProof:!!proofReady(),
+         wires:m5.wires.size,replies:m5.done,moduleRequested:!!entry,moduleTerminal:!!entry?.terminal&&!!entry.delivery,
+         observation:traceLedger.outcome()});}
+        catch{brainSubstep='m5-trace-probe-classifier';}
+       }
+       // Never retry, extend the original wait, or turn missing active
+       // evidence into a pass.
+       throw error;
       }
-      // Never retry, extend the original wait, or turn missing active
-      // evidence into a pass.
-      throw error;
-     }
+     }finally{if(traceLedger)p.off('console',traceConsole);}
      assert.equal(m5.done,3);await release();
      stage='m5-current';await panel.locator('.brain-figure').scrollIntoViewIfNeeded();await view('current');
      let other=null;

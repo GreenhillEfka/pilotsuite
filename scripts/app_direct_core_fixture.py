@@ -63,9 +63,10 @@ def write_editor_seed(temp,config):
 async def prepare_direct_afterrun(hass,temp,registry,area,tag,ancestor,anchor,row):
     """Real disposable Recorder series, THEN load a real closed stock rule."""
     from homeassistant.components.automation.const import DATA_COMPONENT, EVENT_AUTOMATION_TRIGGERED
+    from homeassistant.components.automation.helpers import async_get_blueprints
+    from homeassistant.components.automation.util import async_process_config
     from homeassistant.components.trace.util import async_list_traces
     from homeassistant.config import load_yaml_config_file
-    from homeassistant.setup import async_setup_component
 
     motion=row('binary_sensor','afterrun_motion','Direct Fixture Afterrun Motion')
     helper='input_number.direct_afterrun_minutes'
@@ -74,7 +75,15 @@ async def prepare_direct_afterrun(hass,temp,registry,area,tag,ancestor,anchor,ro
     name='Direct fixture afterrun rule'
     assert motion=='binary_sensor.direct_fixture_afterrun_motion'
     assert anchor=='binary_sensor.direct_fixture_presence'
-    assert 'automation' not in hass.config.components and DATA_COMPONENT not in hass.data
+    # Core 2026.12.3 bootstraps the stock Automation component even without
+    # an automation YAML section. Only the rule must be absent while seeding.
+    assert 'automation' in hass.config.components and DATA_COMPONENT in hass.data
+    component=hass.data[DATA_COMPONENT]
+    def require_empty_automation():
+        assert 'automation' in hass.config.components and hass.data[DATA_COMPONENT] is component
+        assert not component.entities and not hass.states.async_entity_ids('automation')
+        assert all(entry.domain!='automation' for entry in registry.entities.values())
+    require_empty_automation()
     hass.states.async_set(motion,'off',{'device_class':'motion','friendly_name':'Direct Fixture Afterrun Motion'})
     # Independent negative series is present in Recorder, not a zone root.
     foreign=registry.async_get_or_create('binary_sensor','protocol_test','direct_afterrun_foreign',
@@ -103,6 +112,7 @@ async def prepare_direct_afterrun(hass,temp,registry,area,tag,ancestor,anchor,ro
     events=await record(anchor,('on','off','on'),attrs,initial=True)
     foreign_events=await record(foreign,('on','off','on'),{'device_class':'occupancy','friendly_name':'Unassigned Fixture Presence'})
     assert all(0<rows[2]['at_us']-rows[1]['at_us']<300*1000000 for rows in (events,foreign_events))
+    require_empty_automation()
     recipe={'id':key,'alias':name,'mode':'restart',
         'variables':{'base':"{{ states('"+helper+"') | int }}",
                      'seconds':"{{ base * 60 + (30 if is_state('"+motion+"', 'on') else 0) }}"},
@@ -123,7 +133,7 @@ async def prepare_direct_afterrun(hass,temp,registry,area,tag,ancestor,anchor,ro
         loaded=load_yaml_config_file(str(config_path))
         assert loaded=={'automation':[recipe]} and config_path.read_bytes()==raw
         return loaded
-    loaded=await asyncio.to_thread(load)
+    await asyncio.to_thread(load)
     # Observe before setup: no trigger, timer or service follows the history
     # stimulus. No mutation after the rule has been enabled.
     triggers=[];calls=[];timer_events=[]
@@ -131,12 +141,20 @@ async def prepare_direct_afterrun(hass,temp,registry,area,tag,ancestor,anchor,ro
     hass.bus.async_listen('call_service',calls.append)
     for event in ('timer.started','timer.finished','timer.restarted','timer.cancelled'):
         hass.bus.async_listen(event,timer_events.append)
-    assert await async_setup_component(hass,'automation',loaded)
+    # The stock reload handler uses these exact native methods. A repeated
+    # async_setup_component would merely return True for an already set up
+    # component and load nothing. Do not call a service or synthesize a trace.
+    require_empty_automation()
+    await async_get_blueprints(hass).async_reset_cache()
+    processed=await component.async_prepare_reload(skip_reset=True)
+    require_empty_automation()
+    await async_process_config(hass,processed,component)
     await hass.async_block_till_done()
     rule=registry.async_get_entity_id('automation','automation',key)
     assert rule=='automation.direct_fixture_afterrun_rule'
-    actual=hass.data[DATA_COMPONENT].get_entity(rule)
+    actual=component.get_entity(rule)
     assert actual and actual.raw_config==recipe
+    assert list(component.entities)==[actual] and hass.data[DATA_COMPONENT] is component
     for entity in (helper,timer,rule):
         registry.async_update_entity(entity,area_id=area.id,labels={tag})
     await hass.async_block_till_done()
