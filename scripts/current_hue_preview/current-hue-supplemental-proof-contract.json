@@ -1,0 +1,1004 @@
+{
+  "schema": "pilotsuite-future-hue-supplemental-receipt-contract/1",
+  "status": "SOURCE_SUPPLEMENT_ONLY_RUNTIME_AND_NORMAL_GATE_HOLD",
+  "sourceMapSHA256": "afec9d13a1120e54c23a52952b51e4e69099cd2ac0706b688951b2f4f5100b0a",
+  "postTelemetryPinOverlaySHA256": "6477c59df2d364b5a93bd860e510b2643e3a9b9ef2b04991c84ebb6610c490d7",
+  "sourceProducerBasis": {
+    "commit": "c043dfa26c5d406ccb648a0f212ee654de96eb01",
+    "tree": "8cfd3bd1d9570d0d5385610e42196b38ac9e8cb1"
+  },
+  "sourceMobileBasis": {
+    "commit": "7fae58ffc9988934107a768dae4639959236b2f9",
+    "tree": "b195eafef3b9eb15d8eddf55c85fd2604358cb57"
+  },
+  "prospectiveSourceTree": "eadf720faf351b6594a42de4e2d2b5627d12aa05",
+  "sourceTelemetryPatchSHA256": "e208d087474613a2b408758dc27f2cb075bf70f904f86eb961b93431d21cc19a",
+  "sourceFixturePins": {
+    "scripts/test_app_direct_stock_cockpit_browser.cjs": {
+      "bytes": 473075,
+      "sha256": "1f98c86a769aeca690eebbc559945e0988721f7527d633cfce88b01dc43f88fb",
+      "blob": "6bb46242c5dd179a3fdc20a6f1a599b41d1a04a0",
+      "splitLines": 5615
+    },
+    "scripts/app_direct_core_fixture.py": {
+      "bytes": 116534,
+      "sha256": "f634f941a5f556ddbeb047527939d138a1fcc39659bc404fcc0cab1f575f9e56",
+      "blob": "e68e557f61f984f6cabe812231723d9d33f7c249"
+    },
+    "scripts/app_direct_stock_app_fixture.py": {
+      "bytes": 14376,
+      "sha256": "688cab2f6682f15b1ebfa3840c47d7b61498c955f97ba3fe2d4bf87e7906a8f9",
+      "blob": "959d7c47a2577bcbd7450b4471d06741afc9dac1"
+    },
+    "scripts/app_direct_brain_fixture_helpers.cjs": {
+      "bytes": 89652,
+      "sha256": "985c985c39bbf2a76412b0f2f58bd26c798b7f9095bf74804fd185c10653b8c2",
+      "blob": "b2b87f1b12063cedc0af1610635bfff778b6412f"
+    },
+    "scripts/app_direct_hue_scene_fixture.py": {
+      "bytes": 16160,
+      "sha256": "fe8a51f787b8fa5a961c91dac85abcc7cbe0c8423f9e7b6f5a17ebf97b2ef87e",
+      "blob": "3e9b69573a87cd3061c4bfdd7cb660ebaf027381"
+    },
+    "scripts/app_direct_hue_aftercheck_fixture_helpers.cjs": {
+      "bytes": 4894,
+      "sha256": "eae49f17bfd9c9f4140d516d621c4529d3e04722eb2977a6323286e848bb1940",
+      "blob": "dc83b9be0def652684d8b90ab567ed71962fe288"
+    },
+    "scripts/app_direct_hue_original_device_contract.cjs": {
+      "bytes": 5961,
+      "sha256": "8c0e6aa1ef60084171f256cfbacb742cbfcc9ebc7281b736f3f1e002f20858c2",
+      "blob": "1526b16d29b2491e75fedcdb0a36ab9e1be99fc4"
+    },
+    "scripts/direct_fixture_failure_receipt.cjs": {
+      "bytes": 31678,
+      "sha256": "511f402ca018992d0242be69a62696f7b3a811c71096a697950b75695ccfabea",
+      "blob": "b13cef292e87e1a8d781e302fe77d739c0b62c8f",
+      "splitLines": 309
+    },
+    "scripts/check_app_direct_lab.cjs": {
+      "bytes": 10109,
+      "sha256": "4e788c8e5a22e3401163fa4227d7c078b982af5af06733e89fc117d85f9a424d",
+      "blob": "6af1b4fff7da499a24e9d810466a4b35eb7a4b82"
+    },
+    "scripts/test_app_direct_hue_composed_source.test.cjs": {
+      "bytes": 11479,
+      "sha256": "0fe331dbf9d37b97498836f611b5b5b3a406e25b9ccb0a5560a476caed13f3ec",
+      "blob": "3ba725a8487a85f675945c5410aa0b4bbeed897d"
+    },
+    "scripts/test_app_direct_hue_aftercheck_fixture_helpers.test.cjs": {
+      "bytes": 3981,
+      "sha256": "c760160d0762f257cced8c197f11375a58c589a7d2739618c18aecb188fd2530",
+      "blob": "07d304e6c876f5f0259e929dd0a2a5b80dc63600"
+    },
+    "scripts/test_app_direct_hue_device_entry_source.py": {
+      "bytes": 7917,
+      "sha256": "0cf4e8d4795bb1e1d623ef55d61fce53a71b234787d7ebf655cc6180c012adc7",
+      "blob": "55016576a6a8f54ee7a71086a7d41567be374646"
+    },
+    "scripts/test_direct_fixture_failure_receipt.cjs": {
+      "bytes": 71618,
+      "sha256": "0df2b865febfe071788ffb668f3c73a513fa559d7fc11441979969f5c8e1ecb1",
+      "blob": "15675ddee1bb1becfbd3f8232aa3801a961c6727",
+      "splitLines": 639
+    }
+  },
+  "sourceProducerBlockJSONSHA256": {
+    "objs": "84f163acdbca40f58c253c6ac39a7e0949713ba90c95c99bdc27859a20a8ca33",
+    "lines": "ca628ddfe46ac7d9c6622e0a3c41e9d8307c5a22f6919c4f3934eced4367408f",
+    "pins": "9ff211eb659e80cbc66f10ad32b76c2c89687fb0cb8cbf11eeca825384f5b699",
+    "modules": "a1e63c2dc56ede276df62be065469455ef1585d2b5215f230bba2c91d9799b36",
+    "meta": "9c4406147ee300fe7351fddd637c56281845d47d7fe129893fdbdb5d78551244",
+    "geometry": "26589086e8cb881dbc2c9d388d9d643b51d497d690661077a9e15f74c82859fe",
+    "miniFns": "215bb02596eaae54dced44ed01029236e7a1adedd095b9a9001bd586e649a76e",
+    "actualMini": "f2f60e8f7689412035c6be91b4fcc97e4bbd586bbde41aaaca0f14b8d3d44d69"
+  },
+  "app": {
+    "tree": "45e17324435bc697cc81e6d904a75adf76970b8e",
+    "generation": "da4567feee9b6c927e09d489219543760ad961b0518b3ab981e675d49aca2613",
+    "metadataSHA256": "f44a72aecd5078430a5b91dcc8013c993bbd966d8b255cc84aff70c5dd76908d",
+    "manifestSHA256": "3b03cb6925a4aa5d6a8c56ddc6851a2c376ab50b5d4b13b6027b7a5c0e9c9c89",
+    "panelSHA256": "301cf9aa6b29bed08296ae9f4bf47d7e1809139d5dce92d17cc0c9d567ea354c",
+    "assetCount": 137,
+    "currentMiniPins": {
+      "workspace.js": {
+        "bytes": 864336,
+        "sha256": "e957b5f147844bb5d354772e638438819d21b3181b05efed5738141fdbde9f9f"
+      },
+      "stock-habitus-inventory.js": {
+        "bytes": 141377,
+        "sha256": "1afbe96c07fcc8d4da89a905996f4828ec3fd5e7201e2da405c4773a2c7540c0"
+      },
+      "stock-brain.js": {
+        "bytes": 170357,
+        "sha256": "2cc3fb3fc502786f1c7fec756104aae39ab93b5b0be494124336ced5de1c1337"
+      },
+      "app-panel/brain-scene-v5.js": {
+        "bytes": 99479,
+        "sha256": "54eaec470296ebfd1946ec142cb3f6ef8e70c46d2db3c903a361d4ad983e8043"
+      },
+      "stock-brain-motion.js": {
+        "bytes": 17677,
+        "sha256": "8e0c81a3958ee30a42c5e10139625a71a32f990dfb51eb2d5ddd07ebac696a3d"
+      },
+      "stock-scene-preview.js": {
+        "bytes": 66084,
+        "sha256": "4a285b5c592cae10eec730eb84799d2755a107da059e57afd0398bd6f0ec776a"
+      },
+      "app-panel/brain-v7.js": {
+        "bytes": 508816,
+        "sha256": "87c2cc23f71003878101fcb17d945517e35faf5b2ecbbdb7929d3c1c12647704"
+      },
+      "app-panel/brain-anatomy-preferences-v1.js": {
+        "bytes": 6189,
+        "sha256": "46cc5e2ec36006baa809d0e3ccb822d56d26468cde6f6e19dced8422012bf17a"
+      },
+      "app-panel/brain-anatomy-slots-v1.js": {
+        "bytes": 3663,
+        "sha256": "69ee0db199a50588bb38fbb0202d6939a5336ee4df85035a669159f78554f4e7"
+      },
+      "app-panel/brain-anatomy-renderer-v1.js": {
+        "bytes": 55795,
+        "sha256": "434a068b9c88786e21648399bf1cc85d82bc7522c1c997ebedd9fbeb905538fc"
+      },
+      "app-panel/brain-anatomy-paint-v1.js": {
+        "bytes": 2521,
+        "sha256": "ea0ae9238a98b01c0ff1b98c65a7bb6cdca453d021344731d30e457afbee791e"
+      },
+      "app-panel/brain-anatomy-segments-v1.json": {
+        "bytes": 2692,
+        "sha256": "ceedc98fc666f9a9ea5bb1aa06cb33e4d25ab83fdf8e68f3e071806c0a07cd96"
+      },
+      "app-panel/brain-volume-r48-v1-manifest.json": {
+        "bytes": 9737,
+        "sha256": "e0e3b8991b80c711c8542e8c59aac8bdb49e0fbce0cbcd9fb29487fea0092a20"
+      },
+      "app-panel/zone-v27.js": {
+        "bytes": 1329841,
+        "sha256": "92d6af224abff0886b33446fabe72aaed6c88c59e9c4abc2f8973d8c2434884f"
+      },
+      "stock-brain-rule-projection.js": {
+        "bytes": 27329,
+        "sha256": "6315a958047db3676a41e9907f0a51f457a1cde58cd6e586265da54473a2dbb1"
+      },
+      "stock-brain-trace-projection.js": {
+        "bytes": 46114,
+        "sha256": "ad0935e9894b44b997cdaa6a26b4fe903a11105c7da9cad0e81199341d4c8c5b"
+      }
+    }
+  },
+  "sourceComparatorPrimitives": {
+    "DIRECT_PROOF_PREFIXES": "3ccbb002de3dca6a1627bcaa1c5a75164a02a962d161be955b165cb6974e5b0c",
+    "DIRECT_TERMINAL_PREFIXES": "fa7ff402daf42b8a047b706b7ff060fef0c84fc428bf3fe784c0e46945f89394",
+    "HEX64": "c676315555ea1165086dee6e41df577eec8720dc0d8dbc0d31efb72520e7589e",
+    "MAX_RAW": "0b96c80d5ef581699e4377a6417d01e2773419e94550b9dc0d1da168810f96ac",
+    "NEGATIVE_PREFIX": "e0137c12203c4598c72311e5e637fe12f0ff3190c2f2ad3a7196971dba0fc404",
+    "PROCESS_KEYS": "63648f699349434134792c97d882da400b531264c46c85d1b4d4cb1f88ba4194",
+    "bounded_integer": "ccb1dcdb826af7f6b302b09e56b2b122b3f5478fd9639ceb8406bdbed59ac029",
+    "exact_typed": "716f368ead52baeb1e9e86ab991f810ffecd6a47137e05939fdbd4f2e087159f",
+    "physical_receipt_lines": "2ea3523b911b7daf4d5c73de1b10c3ed859517ae4949a1877283ad510096dd93",
+    "require": "f095d1d63bfea8db3cdb24388a3fe8131fa49e9ab714e0ceda799ff0d9c731d6",
+    "secondary": "622d9d390eae59c7009bc773b3205c4333cf83e6b0fee89f5cf1a50d823fb9cf",
+    "sha": "b982bd233c85810c521cadcca10064970241839919eb0af431ee7512034bd15c",
+    "strict_object": "a502eef59819a1815ec4b4072b4b67e1f76bc1f5c8e56b33197d3b0aee3e1c93"
+  },
+  "legacyIdentityCount": 215,
+  "legacyIdentityCanonicalSHA256": "ceab1a1b99c6313085920db435718aa595ef79322c743400ac88b093b825b9eb",
+  "existingNormalCurrentExecutions": 61,
+  "existingNormalCurrentCaseIds": 62,
+  "supplementalExecutionCount": 12,
+  "knownTerminalPrefixes": [
+    "PASS stock Main App ",
+    "PASS M5 ",
+    "PASS isolated direct stock Main App ",
+    "PASS direct stock App ",
+    "Current Ingress no second login:",
+    "PASS isolated stock HA entity Original "
+  ],
+  "knownProofPrefixes": [
+    "STOCK_CURRENT_SINGLETON_MINI ",
+    "STOCK_LABEL_PROOF ",
+    "STOCK_ZONE_OBSERVATION_BACKGROUND ",
+    "STOCK_ZONE_OBSERVATION ",
+    "DIRECT_STYX_MENU ",
+    "DIRECT_AUTH_CONTRACT ",
+    "M6_HOUSE_OVERVIEW_PROOF ",
+    "STOCK_DIRECT_ZONE_ORDER_PROOF ",
+    "M6_HOUSE_SHARED_PROOF ",
+    "M3_MINI_PROOF ",
+    "M3_BRAIN_PROOF ",
+    "CROSSLINK_PROOF ",
+    "B_CONDITION_ORIGINAL_PROOF ",
+    "STOCK_DIRECT_AFTERRUN_PROOF ",
+    "STOCK_DIRECT_ROLE_REVOCATION_PROOF ",
+    "STOCK_HUE_SCENE_ACTIVATION_PROOF ",
+    "STOCK_HUE_SCENE_AFTERCHECK_PROOF ",
+    "STOCK_HUE_ORIGINAL_DEVICE_PROOF "
+  ],
+  "miniPhaseRoster": [
+    {
+      "path": "assets/stock-brain.js",
+      "max": 1,
+      "min": 1
+    },
+    {
+      "path": "assets/app-panel/brain-scene-v5.js",
+      "max": 1,
+      "min": 1
+    },
+    {
+      "path": "assets/stock-brain-motion.js",
+      "max": 1,
+      "min": 1
+    },
+    {
+      "path": "assets/stock-scene-preview.js",
+      "max": 1,
+      "min": 1
+    },
+    {
+      "path": "assets/app-panel/brain-v7.js",
+      "max": 1,
+      "min": 1
+    },
+    {
+      "path": "assets/app-panel/brain-anatomy-preferences-v1.js",
+      "max": 1,
+      "min": 1
+    },
+    {
+      "path": "assets/app-panel/brain-anatomy-slots-v1.js",
+      "max": 2,
+      "min": 1
+    },
+    {
+      "path": "assets/app-panel/brain-anatomy-renderer-v1.js",
+      "max": 1,
+      "min": 1
+    },
+    {
+      "path": "assets/app-panel/brain-anatomy-paint-v1.js",
+      "max": 1,
+      "min": 1
+    },
+    {
+      "path": "assets/app-panel/brain-anatomy-segments-v1.json",
+      "max": 2,
+      "min": 1
+    },
+    {
+      "path": "assets/app-panel/brain-volume-r48-v1-overview.vertices.bin",
+      "max": 1,
+      "min": 1
+    },
+    {
+      "path": "assets/app-panel/brain-volume-r48-v1-overview.indices.bin",
+      "max": 1,
+      "min": 1
+    },
+    {
+      "path": "assets/app-panel/brain-volume-r48-v1-overview.ranges.json",
+      "max": 1,
+      "min": 1
+    }
+  ],
+  "labPrerequisite": {
+    "existingQualifiedRunner": "linux-x64 exact existing lab (CPython3.14.11 both; Node24.24.0; Playwright1.62.1; WebKit2336; Core2026.12.3, HA stock frontend20261125.7; App aiohttp3.13.5, Core aiohttp3.14.5 and exact Recorder deps)",
+    "additionalOnlyHue": "exact existing disposable Core aiohue4.9.3 installed (unique metadata, no new install in this task)",
+    "coreChecks": "require_pinned_hue before new Hue setup; only six Hue modes set skip_pip=True. No real bridge, network, actual HA, provider, credentials, native PilotSuite install or household action.",
+    "HOLD": "Generic lab check does not verify aiohue; next authorized selected Hue run needs dedicated exact package metadata check in existing pinned HA_PROTOCOL_PYTHON and canonical Core assertion; absent or wrong version fail before runtime."
+  },
+  "entries": [
+    {
+      "id": "supplemental-hue-320-scene-hue-activate",
+      "status": "SUPPLEMENTAL_RUNTIME_HOLD",
+      "width": 320,
+      "mode": "--scene-hue-activate",
+      "argv": [
+        "env",
+        "PILOTSUITE_QA_FAILURE_RECEIPT=1",
+        "PILOTSUITE_QA_WEB_GENERATION=da4567feee9b6c927e09d489219543760ad961b0518b3ab981e675d49aca2613",
+        "PROBE_WIDTH=320",
+        "node",
+        "scripts/test_app_direct_stock_cockpit_browser.cjs",
+        "--main-app",
+        "--scene-hue-activate",
+        "--current-mini-stock"
+      ],
+      "primary": "PASS stock Main App 320, selected persisted scene, one actual stock scene.turn_on and real HueLight reproduction over one isolated inert PUT, peer unchanged, same owner/zone Back; no physical effect or native integration claim",
+      "secondary": {
+        "prefix": "STOCK_HUE_SCENE_ACTIVATION_PROOF ",
+        "value": {
+          "width": 320,
+          "oneExistingOwner": true,
+          "configurationRead": 1,
+          "explicitSceneCommand": 1,
+          "untrustedDenied": true,
+          "acknowledgementOnlyInProduct": true,
+          "inertTargetReadback": "on",
+          "peerUnchanged": true,
+          "sameZoneBack": true,
+          "physicalEffectClaimed": false
+        }
+      },
+      "mini": {
+        "prefix": "STOCK_CURRENT_SINGLETON_MINI ",
+        "phases": [
+          "mini"
+        ],
+        "cells": 13
+      },
+      "proofOrder": [
+        "STOCK_CURRENT_SINGLETON_MINI ",
+        "STOCK_HUE_SCENE_ACTIVATION_PROOF ",
+        "PASS stock Main App 320, selected persisted scene, one actual stock scene.turn_on and real HueLight reproduction over one isolated inert PUT, peer unchanged, same owner/zone Back; no physical effect or native integration claim"
+      ],
+      "hueSpecificBodyStages": [
+        "scene-hue-config",
+        "scene-hue-start",
+        "scene-hue-return-rules"
+      ]
+    },
+    {
+      "id": "supplemental-hue-320-scene-hue-aftercheck",
+      "status": "SUPPLEMENTAL_RUNTIME_HOLD",
+      "width": 320,
+      "mode": "--scene-hue-aftercheck",
+      "argv": [
+        "env",
+        "PILOTSUITE_QA_FAILURE_RECEIPT=1",
+        "PILOTSUITE_QA_WEB_GENERATION=da4567feee9b6c927e09d489219543760ad961b0518b3ab981e675d49aca2613",
+        "PROBE_WIDTH=320",
+        "node",
+        "scripts/test_app_direct_stock_cockpit_browser.cjs",
+        "--main-app",
+        "--scene-hue-aftercheck",
+        "--current-mini-stock"
+      ],
+      "primary": "PASS stock Main App 320, --scene-hue-aftercheck, one actual selected scene action and one exact selected Hue State GET; same original actor evidence, no replay, no physical effect or brightness/color claim",
+      "secondary": {
+        "prefix": "STOCK_HUE_SCENE_AFTERCHECK_PROOF ",
+        "value": {
+          "width": 320,
+          "mode": "--scene-hue-aftercheck",
+          "oneExistingOwner": true,
+          "configurationRead": 1,
+          "explicitSceneCommand": 1,
+          "exactTargetStateReads": 1,
+          "untrustedDenied": true,
+          "atReadBinaryMatch": 1,
+          "finalActor": "admin",
+          "lateOrMalformedOrRevokedResultDenied": false,
+          "retiredControlDenied": true,
+          "peerUnchanged": true,
+          "sameZoneBack": true,
+          "physicalEffectClaimed": false,
+          "brightnessColorClaimed": false
+        }
+      },
+      "mini": {
+        "prefix": "STOCK_CURRENT_SINGLETON_MINI ",
+        "phases": [
+          "mini"
+        ],
+        "cells": 13
+      },
+      "proofOrder": [
+        "STOCK_CURRENT_SINGLETON_MINI ",
+        "STOCK_HUE_SCENE_AFTERCHECK_PROOF ",
+        "PASS stock Main App 320, --scene-hue-aftercheck, one actual selected scene action and one exact selected Hue State GET; same original actor evidence, no replay, no physical effect or brightness/color claim"
+      ],
+      "hueSpecificBodyStages": [
+        "scene-hue-config",
+        "scene-hue-start",
+        "scene-hue-aftercheck",
+        "scene-hue-return-rules"
+      ]
+    },
+    {
+      "id": "supplemental-hue-320-scene-hue-aftercheck-stale",
+      "status": "SUPPLEMENTAL_RUNTIME_HOLD",
+      "width": 320,
+      "mode": "--scene-hue-aftercheck-stale",
+      "argv": [
+        "env",
+        "PILOTSUITE_QA_FAILURE_RECEIPT=1",
+        "PILOTSUITE_QA_WEB_GENERATION=da4567feee9b6c927e09d489219543760ad961b0518b3ab981e675d49aca2613",
+        "PROBE_WIDTH=320",
+        "node",
+        "scripts/test_app_direct_stock_cockpit_browser.cjs",
+        "--main-app",
+        "--scene-hue-aftercheck-stale",
+        "--current-mini-stock"
+      ],
+      "primary": "PASS stock Main App 320, --scene-hue-aftercheck-stale, one actual selected scene action and one exact selected Hue State GET; same original actor evidence, no replay, no physical effect or brightness/color claim",
+      "secondary": {
+        "prefix": "STOCK_HUE_SCENE_AFTERCHECK_PROOF ",
+        "value": {
+          "width": 320,
+          "mode": "--scene-hue-aftercheck-stale",
+          "oneExistingOwner": true,
+          "configurationRead": 1,
+          "explicitSceneCommand": 1,
+          "exactTargetStateReads": 1,
+          "untrustedDenied": true,
+          "atReadBinaryMatch": null,
+          "finalActor": "not-sent",
+          "lateOrMalformedOrRevokedResultDenied": true,
+          "retiredControlDenied": true,
+          "peerUnchanged": true,
+          "sameZoneBack": true,
+          "physicalEffectClaimed": false,
+          "brightnessColorClaimed": false
+        }
+      },
+      "mini": {
+        "prefix": "STOCK_CURRENT_SINGLETON_MINI ",
+        "phases": [
+          "mini"
+        ],
+        "cells": 13
+      },
+      "proofOrder": [
+        "STOCK_CURRENT_SINGLETON_MINI ",
+        "STOCK_HUE_SCENE_AFTERCHECK_PROOF ",
+        "PASS stock Main App 320, --scene-hue-aftercheck-stale, one actual selected scene action and one exact selected Hue State GET; same original actor evidence, no replay, no physical effect or brightness/color claim"
+      ],
+      "hueSpecificBodyStages": [
+        "scene-hue-config",
+        "scene-hue-start",
+        "scene-hue-aftercheck",
+        "scene-hue-aftercheck-stale-return"
+      ]
+    },
+    {
+      "id": "supplemental-hue-320-scene-hue-aftercheck-malformed",
+      "status": "SUPPLEMENTAL_RUNTIME_HOLD",
+      "width": 320,
+      "mode": "--scene-hue-aftercheck-malformed",
+      "argv": [
+        "env",
+        "PILOTSUITE_QA_FAILURE_RECEIPT=1",
+        "PILOTSUITE_QA_WEB_GENERATION=da4567feee9b6c927e09d489219543760ad961b0518b3ab981e675d49aca2613",
+        "PROBE_WIDTH=320",
+        "node",
+        "scripts/test_app_direct_stock_cockpit_browser.cjs",
+        "--main-app",
+        "--scene-hue-aftercheck-malformed",
+        "--current-mini-stock"
+      ],
+      "primary": "PASS stock Main App 320, --scene-hue-aftercheck-malformed, one actual selected scene action and one exact selected Hue State GET; same original actor evidence, no replay, no physical effect or brightness/color claim",
+      "secondary": {
+        "prefix": "STOCK_HUE_SCENE_AFTERCHECK_PROOF ",
+        "value": {
+          "width": 320,
+          "mode": "--scene-hue-aftercheck-malformed",
+          "oneExistingOwner": true,
+          "configurationRead": 1,
+          "explicitSceneCommand": 1,
+          "exactTargetStateReads": 1,
+          "untrustedDenied": true,
+          "atReadBinaryMatch": null,
+          "finalActor": "not-sent",
+          "lateOrMalformedOrRevokedResultDenied": true,
+          "retiredControlDenied": true,
+          "peerUnchanged": true,
+          "sameZoneBack": true,
+          "physicalEffectClaimed": false,
+          "brightnessColorClaimed": false
+        }
+      },
+      "mini": {
+        "prefix": "STOCK_CURRENT_SINGLETON_MINI ",
+        "phases": [
+          "mini"
+        ],
+        "cells": 13
+      },
+      "proofOrder": [
+        "STOCK_CURRENT_SINGLETON_MINI ",
+        "STOCK_HUE_SCENE_AFTERCHECK_PROOF ",
+        "PASS stock Main App 320, --scene-hue-aftercheck-malformed, one actual selected scene action and one exact selected Hue State GET; same original actor evidence, no replay, no physical effect or brightness/color claim"
+      ],
+      "hueSpecificBodyStages": [
+        "scene-hue-config",
+        "scene-hue-start",
+        "scene-hue-aftercheck",
+        "scene-hue-return-rules"
+      ]
+    },
+    {
+      "id": "supplemental-hue-320-scene-hue-aftercheck-revoked",
+      "status": "SUPPLEMENTAL_RUNTIME_HOLD",
+      "width": 320,
+      "mode": "--scene-hue-aftercheck-revoked",
+      "argv": [
+        "env",
+        "PILOTSUITE_QA_FAILURE_RECEIPT=1",
+        "PILOTSUITE_QA_WEB_GENERATION=da4567feee9b6c927e09d489219543760ad961b0518b3ab981e675d49aca2613",
+        "PROBE_WIDTH=320",
+        "node",
+        "scripts/test_app_direct_stock_cockpit_browser.cjs",
+        "--main-app",
+        "--scene-hue-aftercheck-revoked",
+        "--current-mini-stock"
+      ],
+      "primary": "PASS stock Main App 320, --scene-hue-aftercheck-revoked, one actual selected scene action and one exact selected Hue State GET; same original actor evidence, no replay, no physical effect or brightness/color claim",
+      "secondary": {
+        "prefix": "STOCK_HUE_SCENE_AFTERCHECK_PROOF ",
+        "value": {
+          "width": 320,
+          "mode": "--scene-hue-aftercheck-revoked",
+          "oneExistingOwner": true,
+          "configurationRead": 1,
+          "explicitSceneCommand": 1,
+          "exactTargetStateReads": 1,
+          "untrustedDenied": true,
+          "atReadBinaryMatch": null,
+          "finalActor": "revoked",
+          "lateOrMalformedOrRevokedResultDenied": true,
+          "retiredControlDenied": true,
+          "peerUnchanged": true,
+          "sameZoneBack": false,
+          "physicalEffectClaimed": false,
+          "brightnessColorClaimed": false
+        }
+      },
+      "mini": {
+        "prefix": "STOCK_CURRENT_SINGLETON_MINI ",
+        "phases": [
+          "mini"
+        ],
+        "cells": 13
+      },
+      "proofOrder": [
+        "STOCK_CURRENT_SINGLETON_MINI ",
+        "STOCK_HUE_SCENE_AFTERCHECK_PROOF ",
+        "PASS stock Main App 320, --scene-hue-aftercheck-revoked, one actual selected scene action and one exact selected Hue State GET; same original actor evidence, no replay, no physical effect or brightness/color claim"
+      ],
+      "hueSpecificBodyStages": [
+        "scene-hue-config",
+        "scene-hue-start",
+        "scene-hue-aftercheck"
+      ]
+    },
+    {
+      "id": "supplemental-hue-320-hue-original-device",
+      "status": "SUPPLEMENTAL_RUNTIME_HOLD",
+      "width": 320,
+      "mode": "--hue-original-device",
+      "argv": [
+        "env",
+        "PILOTSUITE_QA_FAILURE_RECEIPT=1",
+        "PILOTSUITE_QA_WEB_GENERATION=da4567feee9b6c927e09d489219543760ad961b0518b3ab981e675d49aca2613",
+        "PROBE_WIDTH=320",
+        "node",
+        "scripts/test_app_direct_stock_cockpit_browser.cjs",
+        "--main-app",
+        "--hue-original-device",
+        "--current-mini-stock"
+      ],
+      "primary": "PASS isolated stock HA entity Original \u2192 actual Device page \u2192 browser Back same selected zone, one owner, zero config writes or device commands",
+      "secondary": {
+        "prefix": "STOCK_HUE_ORIGINAL_DEVICE_PROOF ",
+        "value": {
+          "width": 320,
+          "entityOriginal": true,
+          "nativeDeviceMenu": true,
+          "exactPhysicalDevice": true,
+          "foreignPeerAbsent": true,
+          "sameOwner": true,
+          "oldAppRetired": true,
+          "oldAppOffs": 4,
+          "nativeContextOffs": 2,
+          "freshApp": true,
+          "sameSelectedZone": true,
+          "returnedMini": true,
+          "returnedFocus": true,
+          "manualReselection": false,
+          "configurationWrites": 0,
+          "deviceCommands": 0,
+          "physicalEffectClaimed": false
+        }
+      },
+      "mini": {
+        "prefix": "STOCK_CURRENT_SINGLETON_MINI ",
+        "phases": [
+          "mini",
+          "device-return-mini"
+        ],
+        "cells": 26
+      },
+      "proofOrder": [
+        "STOCK_CURRENT_SINGLETON_MINI ",
+        "STOCK_HUE_ORIGINAL_DEVICE_PROOF ",
+        "PASS isolated stock HA entity Original \u2192 actual Device page \u2192 browser Back same selected zone, one owner, zero config writes or device commands"
+      ],
+      "hueSpecificBodyStages": [
+        "stock-main-hue-device-original",
+        "stock-main-hue-device-page",
+        "stock-main-hue-device-return"
+      ]
+    },
+    {
+      "id": "supplemental-hue-1280-scene-hue-activate",
+      "status": "SUPPLEMENTAL_RUNTIME_HOLD",
+      "width": 1280,
+      "mode": "--scene-hue-activate",
+      "argv": [
+        "env",
+        "PILOTSUITE_QA_FAILURE_RECEIPT=1",
+        "PILOTSUITE_QA_WEB_GENERATION=da4567feee9b6c927e09d489219543760ad961b0518b3ab981e675d49aca2613",
+        "PROBE_WIDTH=1280",
+        "node",
+        "scripts/test_app_direct_stock_cockpit_browser.cjs",
+        "--main-app",
+        "--scene-hue-activate",
+        "--current-mini-stock"
+      ],
+      "primary": "PASS stock Main App 1280, selected persisted scene, one actual stock scene.turn_on and real HueLight reproduction over one isolated inert PUT, peer unchanged, same owner/zone Back; no physical effect or native integration claim",
+      "secondary": {
+        "prefix": "STOCK_HUE_SCENE_ACTIVATION_PROOF ",
+        "value": {
+          "width": 1280,
+          "oneExistingOwner": true,
+          "configurationRead": 1,
+          "explicitSceneCommand": 1,
+          "untrustedDenied": true,
+          "acknowledgementOnlyInProduct": true,
+          "inertTargetReadback": "on",
+          "peerUnchanged": true,
+          "sameZoneBack": true,
+          "physicalEffectClaimed": false
+        }
+      },
+      "mini": {
+        "prefix": "STOCK_CURRENT_SINGLETON_MINI ",
+        "phases": [
+          "mini"
+        ],
+        "cells": 13
+      },
+      "proofOrder": [
+        "STOCK_CURRENT_SINGLETON_MINI ",
+        "STOCK_HUE_SCENE_ACTIVATION_PROOF ",
+        "PASS stock Main App 1280, selected persisted scene, one actual stock scene.turn_on and real HueLight reproduction over one isolated inert PUT, peer unchanged, same owner/zone Back; no physical effect or native integration claim"
+      ],
+      "hueSpecificBodyStages": [
+        "scene-hue-config",
+        "scene-hue-start",
+        "scene-hue-return-rules"
+      ]
+    },
+    {
+      "id": "supplemental-hue-1280-scene-hue-aftercheck",
+      "status": "SUPPLEMENTAL_RUNTIME_HOLD",
+      "width": 1280,
+      "mode": "--scene-hue-aftercheck",
+      "argv": [
+        "env",
+        "PILOTSUITE_QA_FAILURE_RECEIPT=1",
+        "PILOTSUITE_QA_WEB_GENERATION=da4567feee9b6c927e09d489219543760ad961b0518b3ab981e675d49aca2613",
+        "PROBE_WIDTH=1280",
+        "node",
+        "scripts/test_app_direct_stock_cockpit_browser.cjs",
+        "--main-app",
+        "--scene-hue-aftercheck",
+        "--current-mini-stock"
+      ],
+      "primary": "PASS stock Main App 1280, --scene-hue-aftercheck, one actual selected scene action and one exact selected Hue State GET; same original actor evidence, no replay, no physical effect or brightness/color claim",
+      "secondary": {
+        "prefix": "STOCK_HUE_SCENE_AFTERCHECK_PROOF ",
+        "value": {
+          "width": 1280,
+          "mode": "--scene-hue-aftercheck",
+          "oneExistingOwner": true,
+          "configurationRead": 1,
+          "explicitSceneCommand": 1,
+          "exactTargetStateReads": 1,
+          "untrustedDenied": true,
+          "atReadBinaryMatch": 1,
+          "finalActor": "admin",
+          "lateOrMalformedOrRevokedResultDenied": false,
+          "retiredControlDenied": true,
+          "peerUnchanged": true,
+          "sameZoneBack": true,
+          "physicalEffectClaimed": false,
+          "brightnessColorClaimed": false
+        }
+      },
+      "mini": {
+        "prefix": "STOCK_CURRENT_SINGLETON_MINI ",
+        "phases": [
+          "mini"
+        ],
+        "cells": 13
+      },
+      "proofOrder": [
+        "STOCK_CURRENT_SINGLETON_MINI ",
+        "STOCK_HUE_SCENE_AFTERCHECK_PROOF ",
+        "PASS stock Main App 1280, --scene-hue-aftercheck, one actual selected scene action and one exact selected Hue State GET; same original actor evidence, no replay, no physical effect or brightness/color claim"
+      ],
+      "hueSpecificBodyStages": [
+        "scene-hue-config",
+        "scene-hue-start",
+        "scene-hue-aftercheck",
+        "scene-hue-return-rules"
+      ]
+    },
+    {
+      "id": "supplemental-hue-1280-scene-hue-aftercheck-stale",
+      "status": "SUPPLEMENTAL_RUNTIME_HOLD",
+      "width": 1280,
+      "mode": "--scene-hue-aftercheck-stale",
+      "argv": [
+        "env",
+        "PILOTSUITE_QA_FAILURE_RECEIPT=1",
+        "PILOTSUITE_QA_WEB_GENERATION=da4567feee9b6c927e09d489219543760ad961b0518b3ab981e675d49aca2613",
+        "PROBE_WIDTH=1280",
+        "node",
+        "scripts/test_app_direct_stock_cockpit_browser.cjs",
+        "--main-app",
+        "--scene-hue-aftercheck-stale",
+        "--current-mini-stock"
+      ],
+      "primary": "PASS stock Main App 1280, --scene-hue-aftercheck-stale, one actual selected scene action and one exact selected Hue State GET; same original actor evidence, no replay, no physical effect or brightness/color claim",
+      "secondary": {
+        "prefix": "STOCK_HUE_SCENE_AFTERCHECK_PROOF ",
+        "value": {
+          "width": 1280,
+          "mode": "--scene-hue-aftercheck-stale",
+          "oneExistingOwner": true,
+          "configurationRead": 1,
+          "explicitSceneCommand": 1,
+          "exactTargetStateReads": 1,
+          "untrustedDenied": true,
+          "atReadBinaryMatch": null,
+          "finalActor": "not-sent",
+          "lateOrMalformedOrRevokedResultDenied": true,
+          "retiredControlDenied": true,
+          "peerUnchanged": true,
+          "sameZoneBack": true,
+          "physicalEffectClaimed": false,
+          "brightnessColorClaimed": false
+        }
+      },
+      "mini": {
+        "prefix": "STOCK_CURRENT_SINGLETON_MINI ",
+        "phases": [
+          "mini"
+        ],
+        "cells": 13
+      },
+      "proofOrder": [
+        "STOCK_CURRENT_SINGLETON_MINI ",
+        "STOCK_HUE_SCENE_AFTERCHECK_PROOF ",
+        "PASS stock Main App 1280, --scene-hue-aftercheck-stale, one actual selected scene action and one exact selected Hue State GET; same original actor evidence, no replay, no physical effect or brightness/color claim"
+      ],
+      "hueSpecificBodyStages": [
+        "scene-hue-config",
+        "scene-hue-start",
+        "scene-hue-aftercheck",
+        "scene-hue-aftercheck-stale-return"
+      ]
+    },
+    {
+      "id": "supplemental-hue-1280-scene-hue-aftercheck-malformed",
+      "status": "SUPPLEMENTAL_RUNTIME_HOLD",
+      "width": 1280,
+      "mode": "--scene-hue-aftercheck-malformed",
+      "argv": [
+        "env",
+        "PILOTSUITE_QA_FAILURE_RECEIPT=1",
+        "PILOTSUITE_QA_WEB_GENERATION=da4567feee9b6c927e09d489219543760ad961b0518b3ab981e675d49aca2613",
+        "PROBE_WIDTH=1280",
+        "node",
+        "scripts/test_app_direct_stock_cockpit_browser.cjs",
+        "--main-app",
+        "--scene-hue-aftercheck-malformed",
+        "--current-mini-stock"
+      ],
+      "primary": "PASS stock Main App 1280, --scene-hue-aftercheck-malformed, one actual selected scene action and one exact selected Hue State GET; same original actor evidence, no replay, no physical effect or brightness/color claim",
+      "secondary": {
+        "prefix": "STOCK_HUE_SCENE_AFTERCHECK_PROOF ",
+        "value": {
+          "width": 1280,
+          "mode": "--scene-hue-aftercheck-malformed",
+          "oneExistingOwner": true,
+          "configurationRead": 1,
+          "explicitSceneCommand": 1,
+          "exactTargetStateReads": 1,
+          "untrustedDenied": true,
+          "atReadBinaryMatch": null,
+          "finalActor": "not-sent",
+          "lateOrMalformedOrRevokedResultDenied": true,
+          "retiredControlDenied": true,
+          "peerUnchanged": true,
+          "sameZoneBack": true,
+          "physicalEffectClaimed": false,
+          "brightnessColorClaimed": false
+        }
+      },
+      "mini": {
+        "prefix": "STOCK_CURRENT_SINGLETON_MINI ",
+        "phases": [
+          "mini"
+        ],
+        "cells": 13
+      },
+      "proofOrder": [
+        "STOCK_CURRENT_SINGLETON_MINI ",
+        "STOCK_HUE_SCENE_AFTERCHECK_PROOF ",
+        "PASS stock Main App 1280, --scene-hue-aftercheck-malformed, one actual selected scene action and one exact selected Hue State GET; same original actor evidence, no replay, no physical effect or brightness/color claim"
+      ],
+      "hueSpecificBodyStages": [
+        "scene-hue-config",
+        "scene-hue-start",
+        "scene-hue-aftercheck",
+        "scene-hue-return-rules"
+      ]
+    },
+    {
+      "id": "supplemental-hue-1280-scene-hue-aftercheck-revoked",
+      "status": "SUPPLEMENTAL_RUNTIME_HOLD",
+      "width": 1280,
+      "mode": "--scene-hue-aftercheck-revoked",
+      "argv": [
+        "env",
+        "PILOTSUITE_QA_FAILURE_RECEIPT=1",
+        "PILOTSUITE_QA_WEB_GENERATION=da4567feee9b6c927e09d489219543760ad961b0518b3ab981e675d49aca2613",
+        "PROBE_WIDTH=1280",
+        "node",
+        "scripts/test_app_direct_stock_cockpit_browser.cjs",
+        "--main-app",
+        "--scene-hue-aftercheck-revoked",
+        "--current-mini-stock"
+      ],
+      "primary": "PASS stock Main App 1280, --scene-hue-aftercheck-revoked, one actual selected scene action and one exact selected Hue State GET; same original actor evidence, no replay, no physical effect or brightness/color claim",
+      "secondary": {
+        "prefix": "STOCK_HUE_SCENE_AFTERCHECK_PROOF ",
+        "value": {
+          "width": 1280,
+          "mode": "--scene-hue-aftercheck-revoked",
+          "oneExistingOwner": true,
+          "configurationRead": 1,
+          "explicitSceneCommand": 1,
+          "exactTargetStateReads": 1,
+          "untrustedDenied": true,
+          "atReadBinaryMatch": null,
+          "finalActor": "revoked",
+          "lateOrMalformedOrRevokedResultDenied": true,
+          "retiredControlDenied": true,
+          "peerUnchanged": true,
+          "sameZoneBack": false,
+          "physicalEffectClaimed": false,
+          "brightnessColorClaimed": false
+        }
+      },
+      "mini": {
+        "prefix": "STOCK_CURRENT_SINGLETON_MINI ",
+        "phases": [
+          "mini"
+        ],
+        "cells": 13
+      },
+      "proofOrder": [
+        "STOCK_CURRENT_SINGLETON_MINI ",
+        "STOCK_HUE_SCENE_AFTERCHECK_PROOF ",
+        "PASS stock Main App 1280, --scene-hue-aftercheck-revoked, one actual selected scene action and one exact selected Hue State GET; same original actor evidence, no replay, no physical effect or brightness/color claim"
+      ],
+      "hueSpecificBodyStages": [
+        "scene-hue-config",
+        "scene-hue-start",
+        "scene-hue-aftercheck"
+      ]
+    },
+    {
+      "id": "supplemental-hue-1280-hue-original-device",
+      "status": "SUPPLEMENTAL_RUNTIME_HOLD",
+      "width": 1280,
+      "mode": "--hue-original-device",
+      "argv": [
+        "env",
+        "PILOTSUITE_QA_FAILURE_RECEIPT=1",
+        "PILOTSUITE_QA_WEB_GENERATION=da4567feee9b6c927e09d489219543760ad961b0518b3ab981e675d49aca2613",
+        "PROBE_WIDTH=1280",
+        "node",
+        "scripts/test_app_direct_stock_cockpit_browser.cjs",
+        "--main-app",
+        "--hue-original-device",
+        "--current-mini-stock"
+      ],
+      "primary": "PASS isolated stock HA entity Original \u2192 actual Device page \u2192 browser Back same selected zone, one owner, zero config writes or device commands",
+      "secondary": {
+        "prefix": "STOCK_HUE_ORIGINAL_DEVICE_PROOF ",
+        "value": {
+          "width": 1280,
+          "entityOriginal": true,
+          "nativeDeviceMenu": true,
+          "exactPhysicalDevice": true,
+          "foreignPeerAbsent": true,
+          "sameOwner": true,
+          "oldAppRetired": true,
+          "oldAppOffs": 4,
+          "nativeContextOffs": 2,
+          "freshApp": true,
+          "sameSelectedZone": true,
+          "returnedMini": true,
+          "returnedFocus": true,
+          "manualReselection": false,
+          "configurationWrites": 0,
+          "deviceCommands": 0,
+          "physicalEffectClaimed": false
+        }
+      },
+      "mini": {
+        "prefix": "STOCK_CURRENT_SINGLETON_MINI ",
+        "phases": [
+          "mini",
+          "device-return-mini"
+        ],
+        "cells": 26
+      },
+      "proofOrder": [
+        "STOCK_CURRENT_SINGLETON_MINI ",
+        "STOCK_HUE_ORIGINAL_DEVICE_PROOF ",
+        "PASS isolated stock HA entity Original \u2192 actual Device page \u2192 browser Back same selected zone, one owner, zero config writes or device commands"
+      ],
+      "hueSpecificBodyStages": [
+        "stock-main-hue-device-original",
+        "stock-main-hue-device-page",
+        "stock-main-hue-device-return"
+      ]
+    }
+  ],
+  "remaining": "Exact private fixture source is materialized; qualified Core/aiohue/browser/process-custody and current normal source rebind, real household/Store/native-absent App-only install, complete scene capture/save, causality and brightness/color or physical effect are separate HOLD. Shape only never a release gate.",
+  "runtimeVerified": false,
+  "normalGateAuthorized": false,
+  "releaseAuthorized": false,
+  "materializedFixtureCommit": "c025bb4ca3d4a4b9ca90ebf077c1360739a0dcd1",
+  "materializedFixtureTree": "eadf720faf351b6594a42de4e2d2b5627d12aa05",
+  "materializedPinMapSHA256": "aa9f80187d3f5e50dd3e9f71232ef92343d8b63457df5218ffe5adec42135ca1",
+  "currentSourceRebind": {
+    "previousContractSHA256": "f1977e34f492e0489a60e1ce88bd6e29f34cdf8f179de3d4d6088c3243b611de",
+    "previousFixtureCommit": "c9ae81ddedb71d7cff0eeefe07ec40a3de96bc71",
+    "previousFixtureTree": "b08008fab5685bdf7920d2380eb58986abbc5f9f",
+    "previousDriver": {
+      "bytes": 454100,
+      "sha256": "1f8342946d63682f42fd243698bba1a8d4288f9b5a60a07159b3d9d431e17b57",
+      "blob": "57d24b4a922401276ce661ae3b4e14b82698ab3c",
+      "splitLines": 5379
+    },
+    "reviewedLabelCompositionPatchSHA256": "974647bcf19acea7d2c263920c64d42d7e53b121aa210809a53e641f0b08ddc4",
+    "sourceImpactMapSHA256": "c6d32da62c25ea248df571fd488f4bbc79b5d0a0bb9560ab1e4e426775f47c1f",
+    "priorBlockAndSpecimenDigests": "HISTORICAL_ONLY_UNCHANGED_HUE_PROOF_FORMS"
+  },
+  "priorCumulativeMaterializedFixture": {
+    "materializedFixtureCommit": "7b39c30baed65959b4c059eef636c1b546fa4d8b",
+    "materializedFixtureTree": "673a34d0a9351b8f90a52f56e8ae9fa3920e76f1",
+    "materializedPinMapSHA256": "ca81cda03a11b6473c6063ddf61c55afe1bf3c6305b30c27ba4fe45784c2814b",
+    "currentSourceRebind": {
+      "previousContractSHA256": "f1977e34f492e0489a60e1ce88bd6e29f34cdf8f179de3d4d6088c3243b611de",
+      "previousFixtureCommit": "c9ae81ddedb71d7cff0eeefe07ec40a3de96bc71",
+      "previousFixtureTree": "b08008fab5685bdf7920d2380eb58986abbc5f9f",
+      "previousDriver": {
+        "bytes": 454100,
+        "sha256": "1f8342946d63682f42fd243698bba1a8d4288f9b5a60a07159b3d9d431e17b57",
+        "blob": "57d24b4a922401276ce661ae3b4e14b82698ab3c",
+        "splitLines": 5379
+      },
+      "reviewedLabelCompositionPatchSHA256": "974647bcf19acea7d2c263920c64d42d7e53b121aa210809a53e641f0b08ddc4",
+      "sourceImpactMapSHA256": "c6d32da62c25ea248df571fd488f4bbc79b5d0a0bb9560ab1e4e426775f47c1f",
+      "priorBlockAndSpecimenDigests": "HISTORICAL_ONLY_UNCHANGED_HUE_PROOF_FORMS"
+    }
+  },
+  "currentCumulativeSourceRebind": {
+    "status": "EXACT_PRIVATE_RAW_FIXTURE_SOURCE_RUNTIME_HOLD",
+    "sourceProjectionMapSHA256": "aa9f80187d3f5e50dd3e9f71232ef92343d8b63457df5218ffe5adec42135ca1",
+    "previousContractSHA256": "ac8be59d0727a5e78b74057ea32d603d6ff53cb2f46583ff225f37221ebe515e",
+    "sourceProjectionPatchSHA256": "9c309cefbc02d08dd27633120da6636eb9b13dc8115417c0b964b7a58aab50d8",
+    "unchangedProofForms": true,
+    "normalGateAuthorized": false,
+    "releaseAuthorized": false
+  }
+}
