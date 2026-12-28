@@ -8,7 +8,7 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
  try{for(const app of [false,true])for(const width of [320,1280]){
   const root=path.resolve(__dirname,app?'../pilotsuite/pilotsuite/web/app-panel':'../custom_components/pilotsuite_single_action');
   const child=spawn(process.env.PILOTSUITE_PYTHON||'python',['-B',path.join(__dirname,'edited_scene_save_fixture.py')],{stdio:['pipe','pipe','inherit']});
-  const lines=createInterface({input:child.stdout});const exit=once(child,'close');
+  const lines=createInterface({input:child.stdout});const exit=once(child,'close');let terminal;
   const send=async(method,fields={})=>{const wait=once(lines,'line');child.stdin.write(JSON.stringify({method,...fields})+'\n');return JSON.parse((await wait)[0]);};
   const page=await browser.newPage({viewport:{width,height:900}});page.setDefaultTimeout(7500);
   try{
@@ -54,6 +54,8 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
    assert(await page.evaluate(()=>ws.every(row=>!['call_service','pilotsuite_single_action/confirm','pilotsuite_single_action/managed_scene_prepare','pilotsuite_single_action/managed_scene_confirm','pilotsuite_single_action/scene_preview'].includes(row.type))));
    assert(await draft.evaluate(el=>el.getBoundingClientRect().right<=innerWidth));assert(await edit.evaluate(el=>el.getBoundingClientRect().right<=innerWidth));
    console.log(`${app?'App':'Native'} ${width}: edited new scene, real private SQLite, separate readback, original copy new UID and no device actions`);
-  }finally{await page.close();child.stdin.end();await exit;}
+  }finally{await page.close();child.stdin.end();terminal=await exit;}
+  assert.deepEqual(terminal,[0,null]);
  }}finally{await browser.close();}
+ console.log('RETAINED_OWNER_COMPLETE edited-scene-staged');
 })().catch(err=>{console.error(err);process.exitCode=1;});

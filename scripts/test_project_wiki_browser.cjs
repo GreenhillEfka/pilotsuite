@@ -12,7 +12,7 @@ const {chromium,webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright')
   {env:{...process.env,PYTHONDONTWRITEBYTECODE:'1',PYTHONPATH:path.resolve(__dirname,'../pilotsuite')},stdio:['pipe','pipe','inherit']});
  const done=once(child,'close');
  const lines=createInterface({input:child.stdout})[Symbol.asyncIterator]();
- let browser,timer;
+ let browser,timer,terminal;
  try{
   const {value}=await Promise.race([lines.next(),new Promise((_,no)=>timer=setTimeout(()=>no(Error('Fixture startup')),12000))]);
   clearTimeout(timer);
@@ -113,6 +113,8 @@ const {chromium,webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright')
  }finally{
   clearTimeout(timer);await browser?.close();child.stdin.end();
   const kill=setTimeout(()=>child.kill('SIGKILL'),3000);
-  try{await done;}finally{clearTimeout(kill);await rm(dir,{recursive:true,force:true});}
+  try{terminal=await done;}finally{clearTimeout(kill);await rm(dir,{recursive:true,force:true});}
  }
+ assert.deepEqual(terminal,[0,null]);
+ console.log('RETAINED_OWNER_COMPLETE app-wiki-changelog');
 })().catch(error=>{console.error(error);process.exitCode=1;});

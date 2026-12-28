@@ -63,7 +63,7 @@ async function run(){
   {env:{...process.env,PILOTSUITE_TEST_UNWIRED_RECORDER:'1',PYTHONDONTWRITEBYTECODE:'1',PYTHONPATH:path.resolve(__dirname,'../pilotsuite')},stdio:['pipe','pipe','inherit']});
  const exit=once(child,'close');
  const lines=createInterface({input:child.stdout})[Symbol.asyncIterator]();
- let browser,timer;
+ let browser,timer,terminal;
  try {
   const item=await Promise.race([lines.next(),new Promise((_,fail)=>timer=setTimeout(()=>fail(Error('App did not start')),12000))]);
   clearTimeout(timer);assert(!item.done);
@@ -212,7 +212,9 @@ async function run(){
   }
  } finally {
   clearTimeout(timer);await browser?.close();child.stdin.end();const kill=setTimeout(()=>child.kill('SIGKILL'),3000);
-  try{const terminal=await exit;if(actualDenied)assert.deepEqual(terminal,[0,null]);}finally{clearTimeout(kill);await rm(dir,{recursive:true,force:true});}
+  try{terminal=await exit;}finally{clearTimeout(kill);await rm(dir,{recursive:true,force:true});}
  }
+ assert.deepEqual(terminal,[0,null]);
+ console.log('RETAINED_OWNER_COMPLETE hermes-preset-gated');
 }
 run().catch(error=>{console.error(error);process.exitCode=1;});

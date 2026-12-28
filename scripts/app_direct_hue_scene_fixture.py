@@ -79,7 +79,9 @@ def exact_service(event, domain, service, entity, actor, context=None):
             and (context is None or event.context.id == context))
 
 
-async def prepare(hass, registry, area, tag, owner, stack, *, revocable_actor=None, read_only=False):
+async def prepare(hass, registry, area, tag, owner, stack, *, revocable_actor=None, read_only=False, setup_mark=None):
+    mark=setup_mark if setup_mark is not None else lambda value:None
+    mark('hue-prepare-imports')
     # This fixture never installs dependencies. Its caller also disables pip.
     require_pinned_hue()
     assert hass.config.skip_pip is True and owner.is_owner and owner.is_admin
@@ -107,6 +109,7 @@ async def prepare(hass, registry, area, tag, owner, stack, *, revocable_actor=No
     # As in Core's pinned official Hue tests: real controller objects, but
     # never construct a network API. A single explicit mock PUT emits the
     # actual resource event, not a manually fabricated HA State.
+    mark('hue-controller-create')
     api = Mock(spec=v2.HueBridgeV2)
     api.logger = logging.getLogger(__name__)
     api.initialize = AsyncMock()
@@ -132,11 +135,13 @@ async def prepare(hass, registry, area, tag, owner, stack, *, revocable_actor=No
         return [{'rid': TARGET_UID, 'rtype': 'light'}]
 
     api.request = inert_request
+    mark('hue-resource-init')
     data = resources()
     await asyncio.gather(*(controller.initialize(data) for controller in
                            (api.config, api.devices, api.lights, api.sensors, api.groups, api.scenes)))
     assert api.config.bridge_id == BRIDGE_ID
     assert {light.id for light in api.lights} == {TARGET_UID, PEER_UID}
+    mark('hue-entry-build')
     ctor = stack.enter_context(patch('homeassistant.components.hue.bridge.HueBridgeV2',
                                      return_value=api))
     stack.enter_context(patch('homeassistant.components.hue.bridge.PLATFORMS_v2',
@@ -151,6 +156,7 @@ async def prepare(hass, registry, area, tag, owner, stack, *, revocable_actor=No
                        options={}, version=1, minor_version=2, source=SOURCE_USER,
                        unique_id=bridge_entry_uid, discovery_keys=MappingProxyType({}),
                        subentries_data=None)
+    mark('hue-entry-load')
     await hass.config_entries.async_add(entry)
     await hass.async_block_till_done()
     assert entry.state is ConfigEntryState.LOADED and entry.runtime_data.api is api
@@ -160,12 +166,14 @@ async def prepare(hass, registry, area, tag, owner, stack, *, revocable_actor=No
     devices = device_registry.async_get(hass)
     known = {}
     for entity, uid, dev in ((TARGET, TARGET_UID, TARGET_DEVICE), (PEER, PEER_UID, PEER_DEVICE)):
+        mark('hue-leaf-registry')
         assert registry.async_get_entity_id('light', 'hue', uid) == entity
         bulb = hass.data[DATA_COMPONENT].get_entity(entity)
         assert type(bulb) is HueLight and bulb.unique_id == uid and bulb.resource is api.lights[uid]
         row = registry.async_get(entity)
         assert row is bulb.registry_entry and row.platform == 'hue' and row.translation_key == 'hue_light'
         assert row.unique_id == uid and row.config_entry_id == entry.entry_id and row.device_id
+        mark('hue-device-registry')
         device = devices.async_get(row.device_id)
         # Core 2026.12.3 ordinary devices have singular configuration ownership.
         # Do not call the deprecated multi-entry property from this fixture.
@@ -175,12 +183,14 @@ async def prepare(hass, registry, area, tag, owner, stack, *, revocable_actor=No
         assert row.hidden_by is row.disabled_by is None
         # The target alone is explicitly selected. Peer is genuinely registered
         # but has no Habitus label; no second physical anchored zone is seeded.
+        mark('hue-membership-seed')
         if entity == TARGET:
             row = registry.async_update_entity(entity, area_id=area.id, labels={tag})
         else:
             assert not row.labels and row.area_id != area.id
         known[entity] = {'registry': row.id, 'uid': uid, 'device': row.device_id}
         if read_only:known[entity]['configEntry']=entry.entry_id
+    mark('hue-membership-seed')
     await hass.async_block_till_done()
     assert known[TARGET]['device'] != known[PEER]['device']
 

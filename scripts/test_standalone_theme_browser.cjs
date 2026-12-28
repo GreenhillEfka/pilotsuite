@@ -17,7 +17,7 @@ const values=(el,n)=>n.map(k=>getComputedStyle(el).getPropertyValue(k).trim().to
  if(output)await mkdir(output,{recursive:true});
  const child=spawn(process.env.PYTHON||'python',['scripts/r3_recorder_settings_browser_fixture.py',dir],{cwd:root,env:{...process.env,PILOTSUITE_TEST_UNWIRED_RECORDER:'1',PYTHONDONTWRITEBYTECODE:'1',PYTHONPATH:path.join(root,'pilotsuite')},stdio:['pipe','pipe','inherit']});
  const exit=once(child,'close'),lines=createInterface({input:child.stdout})[Symbol.asyncIterator]();
- let browser;
+ let browser,terminal;
  try{
   const {value}=await lines.next(),{url}=JSON.parse(value),origin=new URL(url).origin;
   browser=process.env.PILOTSUITE_BROWSER_ENGINE==='webkit'?await webkit.launch({executablePath:process.env.PILOTSUITE_WEBKIT_PATH}):await chromium.launch({executablePath:process.env.PILOTSUITE_CHROMIUM_PATH,args:['--no-sandbox']});
@@ -44,5 +44,7 @@ const values=(el,n)=>n.map(k=>getComputedStyle(el).getPropertyValue(k).trim().to
   const fallback=await browser.newPage({viewport:{width:320,height:900},colorScheme:'dark',javaScriptEnabled:false});
   await fallback.goto(new URL('dokumentation',url).href);
   assert.deepEqual(await fallback.locator('html').evaluate(values,names),palette.dark);await fallback.close();
- }finally{await browser?.close();child.stdin.end();const kill=setTimeout(()=>child.kill('SIGKILL'),3000);try{await exit}finally{clearTimeout(kill);await rm(dir,{recursive:true,force:true})}}
+ }finally{await browser?.close();child.stdin.end();const kill=setTimeout(()=>child.kill('SIGKILL'),3000);try{terminal=await exit}finally{clearTimeout(kill);await rm(dir,{recursive:true,force:true})}}
+ assert.deepEqual(terminal,[0,null]);
+ console.log('RETAINED_OWNER_COMPLETE standalone-theme');
 })().catch(err=>{console.error(err);process.exitCode=1;});

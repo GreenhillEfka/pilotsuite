@@ -514,12 +514,12 @@ test('Label Original timeout has closed transport and exact current picker terms
  for(const [fixture,k] of [[{value:[]},'value-keep'],[{labels:[]},'context-labels'],[{duplicate:true},'chip-attached'],
   [{badIdentity:true},'chip-identity'],[{visible:false},'chip-visible'],[{foreign:true},'modal'],[{retired:true},'owner']])
   assert.equal(classify({...clear,snapshot:dom(fixture)}),'label-settings-'+k);
- const run=new Function('chip','failureTelemetry','labelChipDiagnostic','denied','proofReady','labelContextStatus','labelContextDenial','owner','data','slug','labelProof','bounded','require','report',
+ const run=new Function('chip','failureTelemetry','labelChipDiagnostic','denied','proofReady','labelContextStatus','labelContextDenial','labelFirstDeniedFrame','owner','data','slug','labelProof','bounded','require','report',
   'let brainSubstep=null;return (async()=>{try{'+block+'}finally{report(brainSubstep);}})();');
  const failed=Object.assign(Error('private'),{name:'TimeoutError'});
- for(const cfg of [{enabled:true,want:'label-settings-settled-after-timeout',reads:1},{enabled:false,want:null,reads:0},{enabled:true,first:'frame',want:'label-settings-denied-frame',reads:0},{enabled:true,list:'captured',want:'label-settings-list-captured',reads:0}]){
+ for(const cfg of [{enabled:true,want:'label-settings-settled-after-timeout',reads:1},{enabled:false,want:null,reads:0},{enabled:true,first:'frame',want:'label-settings-denied-frame',reads:0},{enabled:true,first:'frame',frameWitness:'label-settings-original-frame-translations-title',want:'label-settings-original-frame-translations-title',reads:0},{enabled:true,list:'captured',want:'label-settings-list-captured',reads:0}]){
   let reads=0,reported,waits=0;
-  await assert.rejects(run({waitFor(){waits++;return Promise.reject(failed);}},true,()=>cfg.enabled,cfg.first?[cfg.first]:[],()=>true,k=>k==='list'?cfg.list??'delivered':'delivered',null,
+  await assert.rejects(run({waitFor(){waits++;return Promise.reject(failed);}},true,()=>cfg.enabled,cfg.first?[cfg.first]:[],()=>true,k=>k==='list'?cfg.list??'delivered':'delivered',null,cfg.frameWitness??null,
    {evaluate(){reads++;return Promise.resolve(dom());}},{owner:'actor',anchor:'zone'},'slug',{entity:'selected',registry:'reg'},(p,ms)=>{assert.equal(ms,1000);return p;},()=>helper,v=>reported=v),err=>err===failed);
   assert.equal(waits,1);assert.equal(reads,cfg.reads);assert.equal(reported,cfg.want);
  }
@@ -540,6 +540,48 @@ test('Label Original timeout has closed transport and exact current picker terms
  }
 });
 
+
+test('Label Original first actually rejected frame keeps finite Original or Settings phase, known label shape/count, and stock frame kind only',()=>{
+ const fs=require('node:fs'),source=fs.readFileSync(path.join(__dirname,'test_app_direct_stock_cockpit_browser.cjs'),'utf8'),helper=require('./direct_fixture_failure_receipt.cjs');
+ const {labelSettingsFirstFrameWitness:witness,labelSettingsSubstep:classify,LABEL_SETTINGS_FRAME_SUBSTEPS:boundedKinds}=helper;
+ const args=['--main-app','--zone-label-original','--current-mini-stock'],selected='inert-selected-entity',privateValue='private-not-a-receipt';
+ const hookStart=source.indexOf('  const labelChipDiagnostic=()=>'),hookEnd=source.indexOf('  const labelProof=data.zone_label;',hookStart);
+ assert(hookStart>=0&&hookEnd>hookStart);
+ const make=new Function('failureTelemetry','width','stage','labelPhase','zoneLabelMode','process','labelOps','labelResults','zoneLabelSame','denied','require','sent','labelProof','labelOriginal','editorExact',
+  source.slice(hookStart,hookEnd)+'return {labelFrameDiagnostic,noteLabelFrameDenial,witness:()=>labelFirstDeniedFrame};');
+ const exact=(r,ks)=>!!r&&Object.keys(r).length===ks.length&&ks.every(k=>Object.hasOwn(r,k));
+ const stage=phase=>'stock-main-zone-label-'+phase;
+ function fixture(phase,{width=1280,mode='--zone-label-original',argv=args,oldDenied=[],labelOps=new Map(),sent=new Map(),stageName=stage(phase)}={}){
+  const h=make(true,width,stageName,phase,mode,{argv:['node','fixture',...argv]},labelOps,new Set(),require('node:util').isDeepStrictEqual,oldDenied,()=>helper,sent,{entity:selected},7,exact);
+  return h;
+ }
+ const list={id:11,type:'config/label_registry/list'},watch={id:12,type:'subscribe_events',event_type:'label_registry_updated'};
+ const capture=(phase,packet,expected,opts={},raw=JSON.stringify(packet),duplicate=false)=>{
+  const h=fixture(phase,opts);h.noteLabelFrameDenial(packet,raw,duplicate);assert.equal(h.witness(),expected);
+  if(expected!==null){assert(boundedKinds.has(expected));h.noteLabelFrameDenial({id:99,type:'get_states'},'{"id":99,"type":"get_states"}',false);assert.equal(h.witness(),expected);assert(!expected.includes(privateValue));}
+ };
+ for(const phase of ['original','settings']){
+  const base='label-settings-'+phase+'-frame-';
+  capture(phase,list,base+'list-denied');capture(phase,watch,base+'watch-denied');
+  capture(phase,{...list,extra:privateValue},base+'list-malformed');capture(phase,{...watch,id:0},base+'watch-malformed');capture(phase,list,base+'list-malformed',{},' '+JSON.stringify(list));
+  capture(phase,list,base+'list-duplicate-id',{},JSON.stringify(list),true);capture(phase,watch,base+'watch-duplicate-id',{},JSON.stringify(watch),true);
+  capture(phase,list,base+'list-count',phase==='settings'?{labelOps:new Map([[3,'context-list']])}:{sent:new Map([[3,'config/label_registry/list']])});
+  capture(phase,watch,base+'watch-count',phase==='settings'?{labelOps:new Map([[4,'context-watch']])}:{sent:new Map([[4,'label_registry_updated']])});
+  capture(phase,{id:5,type:'frontend/get_translations',category:'title',secret:privateValue},base+'translations-title');
+  capture(phase,{id:5,type:'frontend/get_translations',category:privateValue},base+'translations-other');
+  capture(phase,{id:5,type:'config/device_registry/list'},base+'device-list');
+  capture(phase,{id:5,type:'config/entity_registry/get',entity_id:selected},base+'registry-repeat');
+  capture(phase,{id:5,type:privateValue,entity_id:'other-entity'},base+'other-foreign-entity');
+  capture(phase,{id:5,type:'subscribe_events',event_type:privateValue},base+'subscription');
+  for(const opts of [{mode:'--zone-label-save'},{width:320},{argv:[...args,'--foreign']},{oldDenied:['frame']},{stageName:'stock-main-zone-label-editor'}])capture(phase,list,null,opts);
+ }
+ const neutral={proof:true,list:'missing',watch:'missing',snapshot:null,first:'frame',contextDenial:null};
+ for(const frameWitness of boundedKinds){assert.equal(classify({...neutral,frameWitness}),frameWitness);assert.equal(classify({...neutral,first:'owner',frameWitness}),'label-settings-probe-shape');}
+ assert.equal(classify({...neutral,contextDenial:'list-frame',frameWitness:'label-settings-settings-frame-list-count'}),'label-settings-settings-frame-list-count');
+ for(const frameWitness of ['label-settings-original-frame-list-count','label-settings-settings-frame-watch-count','label-settings-settings-frame-translations-title','private'])assert.equal(classify({...neutral,contextDenial:'list-frame',frameWitness}),'label-settings-probe-shape');
+ assert.equal(witness({phase:'save',frameKind:'device-list'}),null);assert.equal(witness({phase:'settings',labelKind:'foreign',frameKind:'device-list'}),null);assert.equal(witness({phase:'original',labelKind:null,frameKind:privateValue}),null);assert.equal(witness({phase:'settings',labelKind:'watch',exactLabel:true,priorCount:17}),null);
+ const rejection=source.indexOf('     noteLabelFrameDenial(r,raw,duplicate);'),oldReject=source.indexOf("     denied.push('frame');return;",rejection);assert(rejection>0&&oldReject>rejection);assert(!source.slice(rejection,oldReject).includes('server.send('));
+});
 
 test('M5 passive stock result and resource witnesses are exact one-shot local observations, never a command or import',()=>{
  const fs=require('node:fs'),source=fs.readFileSync(path.join(__dirname,'test_app_direct_stock_cockpit_browser.cjs'),'utf8');

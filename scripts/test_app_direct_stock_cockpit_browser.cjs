@@ -1532,6 +1532,25 @@ function emitFailure(stage,error,phase){
   const labelChipDiagnostic=()=>failureTelemetry&&width===1280&&stage==='stock-main-zone-label-settings'&&
    labelPhase==='settings'&&zoneLabelMode==='--zone-label-original'&&
    zoneLabelSame(process.argv.slice(2),['--main-app','--zone-label-original','--current-mini-stock']);
+  const labelFrameDiagnostic=()=>labelChipDiagnostic()||failureTelemetry&&width===1280&&stage==='stock-main-zone-label-original'&&
+   labelPhase==='original'&&zoneLabelMode==='--zone-label-original'&&
+   zoneLabelSame(process.argv.slice(2),['--main-app','--zone-label-original','--current-mini-stock']);
+  let labelFirstDeniedFrame=null;
+  const noteLabelFrameDenial=(r,raw,duplicate)=>{
+   if(!labelFrameDiagnostic()||denied.length||labelFirstDeniedFrame!==null)return;
+   try{
+    const h=require('./direct_fixture_failure_receipt.cjs'),labelKind=r?.type==='config/label_registry/list'?'list':
+     r?.type==='subscribe_events'&&r.event_type==='label_registry_updated'?'watch':null;
+    const validId=Number.isSafeInteger(r?.id)&&r.id>0,exactLabel=labelKind!==null&&validId&&JSON.stringify(r)===raw&&
+     editorExact(r,labelKind==='list'?['id','type']:['id','type','event_type']);
+    const priorCount=labelKind===null?0:labelPhase==='settings'?[...labelOps.values()].filter(x=>x==='context-'+labelKind).length:
+     [...sent.values()].filter(x=>x===(labelKind==='list'?'config/label_registry/list':'label_registry_updated')).length;
+    const frameKind=labelKind!==null?null:h.editorOriginalFrameKind({command:r?.type,
+     exactRegistry:validId&&r?.type==='config/entity_registry/get'&&r.entity_id===labelProof.entity&&JSON.stringify(r)===raw&&editorExact(r,['id','type','entity_id']),
+     priorOriginal:labelOriginal!==null,duplicate,packet:r===undefined?null:r,selectedEntity:labelProof.entity});
+    labelFirstDeniedFrame=h.labelSettingsFirstFrameWitness({phase:labelPhase,labelKind,exactLabel,duplicate,priorCount,frameKind});
+   }catch{/* observe only; preserve the real rejection */}
+  };
   const labelContextForwarded=new Set(),labelContextDelivered=new Set();
   let labelContextDenial=null;
   const labelContextKind=id=>labelOps.get(id)==='context-list'?'list':labelOps.get(id)==='context-watch'?'watch':null;
@@ -2403,6 +2422,7 @@ function emitFailure(stage,error,phase){
      // Classify only the first actual denied frame in this exact gesture.
      // No arbitrary command, entity, raw payload or ID is emitted; the old
      // denial and all transport gates below remain unchanged.
+     noteLabelFrameDenial(r,raw,duplicate);
      if(labelChipDiagnostic()&&labelSpecial===false&&Number.isSafeInteger(r?.id)&&r.id>0&&JSON.stringify(r)===raw){
       if(r.type==='config/label_registry/list'&&editorExact(r,['id','type']))noteLabelContextDenial('list','frame');
       if(r.type==='subscribe_events'&&r.event_type==='label_registry_updated'&&editorExact(r,['id','type','event_type']))noteLabelContextDenial('watch','frame');
@@ -4798,7 +4818,7 @@ function emitFailure(stage,error,phase){
           return {owner:!!sameOwner,modal:!!sameModal,picker:samePicker,'value-keep':valueKeep,'context-labels':contextLabels,
            'chip-attached':attached,'chip-identity':identity,'chip-visible':visible};
          },{actor:data.owner,slug,entity:labelProof.entity,registry:labelProof.registry,anchor:data.anchor}),1000).catch(()=>null);
-         brainSubstep=helper.labelSettingsSubstep({first,contextDenial:labelContextDenial,proof,list,watch,snapshot});
+         brainSubstep=helper.labelSettingsSubstep({first,contextDenial:labelContextDenial,frameWitness:labelFirstDeniedFrame,proof,list,watch,snapshot});
         }catch{brainSubstep='label-settings-probe-unavailable';}
        }
        throw error;

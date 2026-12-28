@@ -6,6 +6,7 @@ import asyncio
 from datetime import UTC, datetime, timedelta
 import json
 import logging
+import os
 from pathlib import Path
 from secrets import token_urlsafe
 import socket
@@ -880,7 +881,42 @@ async def prepare_house_mixed_order(hass,registry,area,tag,row,light,temperature
     return proof,entries,unchanged
 
 
-async def main():
+# Same closed failure-only setup phase diagnostic as the vacuum fixture,
+# restricted to one exact future representative. Never emit raw exceptions,
+# credentials, identifiers, service arguments or States.
+HUE_CORE_SETUP_PHASES=('core-fixture-start', 'hue-package-qualification', 'scene-config-seed', 'core-bootstrap', 'core-auth-setup', 'core-start', 'zone-registry-seed', 'hue-prepare-imports', 'hue-controller-create', 'hue-resource-init', 'hue-entry-build', 'hue-entry-load', 'hue-leaf-registry', 'hue-device-registry', 'hue-membership-seed', 'ordinary-entity-seed', 'rule-scene-registry', 'recorder-state-seed', 'rule-scene-receipt', 'hue-audit-arm', 'initial-receipt', 'core-setup-cleanup')
+
+
+class HueSetupWitness:
+    def __init__(self):
+        self.phase='core-fixture-start';self.active=True;self.emitted=False
+
+    def mark(self,value):
+        if self.active and not self.emitted:
+            assert value in HUE_CORE_SETUP_PHASES
+            self.phase=value
+
+    def failed(self):
+        if not self.active or self.emitted or self.phase not in HUE_CORE_SETUP_PHASES:return
+        self.emitted=True
+        try:print('Direct Hue Core fixture failed at '+self.phase,file=sys.stderr,flush=True)
+        except (OSError,ValueError):pass # diagnostic output must not mask original failure
+
+    def cleanup_failed(self):
+        self.mark('core-setup-cleanup');self.failed()
+
+    def complete(self):
+        self.active=False
+
+
+def hue_setup_witness(args,env):
+    if args==['--main-app','--scene-hue-activate'] and env.get('PROBE_WIDTH')=='320' and env.get('PILOTSUITE_QA_FAILURE_RECEIPT')=='1':
+        return HueSetupWitness()
+    return None
+
+
+async def main(hue_setup=None):
+    hue_mark=hue_setup.mark if hue_setup is not None else lambda value:None
     logging.basicConfig(level=logging.WARNING,stream=sys.stderr)
     with tempfile.TemporaryDirectory(prefix='ps-direct-stock-core-') as temp:
         async def no_external_adapters():return []
@@ -934,6 +970,7 @@ async def main():
         scene_hue=sys.argv[1:]==['--main-app','--scene-hue-activate'] or hue_check is not None
         if any(arg.startswith('--scene-hue-') for arg in sys.argv[1:]) and not scene_hue:raise ValueError('Invalid isolated Hue scenario')
         hue_stack=hue_stop=None
+        hue_mark('hue-package-qualification')
         if scene_hue or device_hue:
             from contextlib import ExitStack
             from app_direct_hue_scene_fixture import require_pinned_hue,scene_config,prepare as prepare_hue
@@ -974,6 +1011,7 @@ async def main():
                 'actions':[{'action':'timer.start','target':{'entity_id':timer}},
                            {'action':effect+'.turn_on','target':{'entity_id':output}}]}
             config['automation']=[recipe]
+        hue_mark('scene-config-seed')
         if rules_scenes:
             # Stock route fixture IDs/trigger. Even an accidental trigger can only stop.
             never='pilot_manual_route_never_fired'
@@ -998,9 +1036,11 @@ async def main():
         editor_unchanged=None
         if editor_mode is not None or scene_hue:config,editor_unchanged=await asyncio.to_thread(write_editor_seed,temp,config)
         try:
+            hue_mark('core-bootstrap')
             assert await async_from_config_dict(config,hass) is hass
             frontend.async_register_built_in_panel(hass,'app',frontend_url_path=SLUG,sidebar_title='Fixture PilotSuite App',
                 sidebar_icon='mdi:brain',require_admin=True,config={'addon':SLUG},update=True)
+            hue_mark('core-auth-setup')
             first_owner=await hass.auth.async_create_user('isolated-direct-owner',group_ids=[GROUP_ID_ADMIN])
             assert first_owner.is_owner and first_owner.is_admin and not first_owner.system_generated
             if role_revoke or hue_revoke:
@@ -1019,6 +1059,7 @@ async def main():
             assert service.system_generated and service.id!=owner.id
             refresh=await hass.auth.async_create_refresh_token(service)
             token=hass.auth.async_create_access_token(refresh)
+            hue_mark('core-start')
             await hass.async_start();await hass.async_block_till_done()
             from homeassistant.components.http.config import async_get_and_load_store
             http_store=await async_get_and_load_store(hass)
@@ -1026,6 +1067,7 @@ async def main():
             assert 'pilotsuite_single_action' not in hass.config.components and 'pilotsuite_single_action' not in hass.data
             assert not Path(temp,'custom_components').exists() and not frontend.async_panel_exists(hass,'pilotsuite-zone')
             assert not hass.config_entries.async_entries('pilotsuite_single_action')
+            hue_mark('zone-registry-seed')
             labels=label_registry.async_get(hass)
             ancestor=labels.async_create('Habitus Zone').label_id;tag=labels.async_create('Direct Fixture Zone').label_id
             assert ancestor=='habitus_zone' and tag=='direct_fixture_zone'
@@ -1039,13 +1081,14 @@ async def main():
                     # diagnostics reads or additional native device commands.
                     assert {'frontend','search','diagnostics'} <= hass.config.components and 'logbook' not in hass.config.components
                 if hue_revoke:
-                    hue_proof,hue_arm,hue_stop=await prepare_hue(hass,registry,area,tag,first_owner,hue_stack,revocable_actor=owner)
+                    hue_proof,hue_arm,hue_stop=await prepare_hue(hass,registry,area,tag,first_owner,hue_stack,revocable_actor=owner,setup_mark=hue_mark)
                 else:
-                    hue_proof,hue_arm,hue_stop=await prepare_hue(hass,registry,area,tag,owner,hue_stack,read_only=device_hue)
+                    hue_proof,hue_arm,hue_stop=await prepare_hue(hass,registry,area,tag,owner,hue_stack,read_only=device_hue,setup_mark=hue_mark)
             def row(domain,suffix,name,extra=()):
                 result=registry.async_get_or_create(domain,'protocol_test',f'direct_fixture_{suffix}',suggested_object_id=f'direct_fixture_{suffix}')
                 registry.async_update_entity(result.entity_id,area_id=area.id,labels={tag,*extra},name=name)
                 return result.entity_id
+            hue_mark('ordinary-entity-seed')
             anchor=row('binary_sensor','presence','Direct Fixture Zone',(ancestor,))
             if main_app:
                 from homeassistant.components.light import ColorMode, DATA_COMPONENT, LightEntity
@@ -1157,6 +1200,7 @@ async def main():
             temperature=row('sensor','temperature','Direct Fixture Temperature')
             hass.states.async_set(anchor,'on',{'device_class':'occupancy','friendly_name':'Direct Fixture Zone'})
             if not main_app:hass.states.async_set(light,'off',{'supported_features':0,'friendly_name':'Direct Fixture Light','supported_color_modes':['onoff']})
+            hue_mark('rule-scene-registry')
             if rules_scenes:
                 rule=registry.async_get_entity_id('automation','automation','fixture_manual_route_existing')
                 scene=registry.async_get_entity_id('scene','homeassistant','fixture_manual_route_arrival')
@@ -1164,6 +1208,7 @@ async def main():
                 for entity in (rule,scene):
                     registry.async_update_entity(entity,area_id=area.id,labels={tag})
                 await hass.async_block_till_done()
+            hue_mark('recorder-state-seed')
             start=(datetime.now(UTC)-timedelta(seconds=5)).isoformat()
             for value in ('17.25','unavailable','18.75'):
                 hass.states.async_set(temperature,value,{'device_class':'temperature','unit_of_measurement':'°C','friendly_name':'Direct Fixture Temperature'})
@@ -1268,6 +1313,7 @@ async def main():
                 brain_state_basis={key:hass.states.get(key) for key in [*brain_roots,b_temp]}
                 brain_receipt={'brain':{'mode':brain_mode,'roots':recorded,
                     'member':{'entity':b_temp,'registry_id':b_entry.id,'area':b_entry.area_id,'tag':recorded[1]['tag'],'state':'19.25'}}}
+            hue_mark('rule-scene-receipt')
             light_row=registry.async_get(light)
             light_registry_basis=(light_row.id,light_row.name,light_row.area_id,light_row.device_id,light_row.labels)
             if rules_scenes:
@@ -1360,6 +1406,7 @@ async def main():
                 house_registry_basis={entry.entity_id:entry for entry in registry.entities.values()}
                 house_states={key:hass.states.get(key) for key in [*(v['entity'] for v in roots+controls),temperature]}
                 assert all(state is not None for state in house_states.values()) and not house_attempts
+            hue_mark('hue-audit-arm')
             if scene_hue or device_hue:hue_audit=hue_arm(anchor,light,temperature)
             audit={'services':0,'registry':0}
             role_events=[];role_done=False
@@ -1417,9 +1464,11 @@ async def main():
                     def unexpected_trigger(event):changes.append(event)
                     hass.bus.async_listen(never,unexpected_trigger)
                 hass.bus.async_listen('state_changed',observe)
+            hue_mark('initial-receipt')
             reply({'port':port,'owner':owner.id,'token':token,'browser':{'username':username,'password':password},
                    **({'role_fixture':{'actor':owner.id,'initial_admin':owner.is_admin,'is_owner':owner.is_owner,'group':GROUP_ID_ADMIN}} if role_revoke else {}),
                    'anchor':anchor,'light':light,'temperature':temperature,'area':area.id,'start':start,'end':end,'native_absent':True,**({'scene_hue':hue_proof} if scene_hue else {}),**({'device_hue':hue_proof} if device_hue else {}),**({'hue_check_actor':{'actor':owner.id,'is_admin':owner.is_admin,'is_owner':owner.is_owner}} if hue_check else {}),**brain_receipt,**({'editor':editor} if editor_mode is not None else {}),**({'rules_current':rules_current_proof} if rules_current else {}),**({'zone_label':label_proof} if label_mode else {}),**({'zone_journey':journey_proof} if zone_journey else {}),**({'zone_journey_condition':journey_condition_proof} if zone_condition else {}),**({'zone_observation':observation_receipt} if observation_mode else {}),**({'styx_fixture':styx_receipt} if direct_styx else {}),**({'house_order':house_order_receipt} if house_overview else {}),**({'direct_afterrun':afterrun_receipt} if afterrun else {}),**({'daily_fan':fan_proof} if daily_fan else {}),**({'daily_climate':climate_proof} if daily_climate else {}),**({'daily_media':media_proof} if daily_media else {}),**({'daily_vacuum':vacuum_proof} if daily_vacuum else {}),**({'house_shared':house_receipt} if house_shared else {})})
+            if hue_setup is not None:hue_setup.complete()
             while line:=await asyncio.to_thread(sys.stdin.readline):
                 if role_revoke and json.loads(line)=={'operation':'role-revoke'}:
                     assert not role_done and not role_events and audit=={'services':0,'registry':0} and not changes and not invocations
@@ -1603,12 +1652,27 @@ async def main():
                     assert not hass.config_entries.async_entries('pilotsuite_single_action')
                 reply({'audit':dict(audit),'registry_unchanged':registry_same,'native_absent':'pilotsuite_single_action' not in hass.config.components and not frontend.async_panel_exists(hass,'pilotsuite-zone'),
                        'light_unchanged':hass.states.get(light).state=='off','temperature_unchanged':hass.states.get(temperature).state=='18.75',**extra})
+        except BaseException:
+            # Observe the first setup/body failure before existing cleanup.
+            if hue_setup is not None:hue_setup.failed()
+            raise
         finally:
             try:
-                if hue_stop:await hue_stop()
-            finally:
-                try:await hass.async_stop()
+                try:
+                    if hue_stop:await hue_stop()
                 finally:
-                    if hue_stack:hue_stack.close()
+                    try:await hass.async_stop()
+                    finally:
+                        if hue_stack:hue_stack.close()
+            except BaseException:
+                if hue_setup is not None:hue_setup.cleanup_failed()
+                raise
 
-if __name__=='__main__':asyncio.run(main())
+if __name__=='__main__':
+    setup=hue_setup_witness(sys.argv[1:],os.environ)
+    try:asyncio.run(main(setup))
+    except BaseException:
+        # Includes failures before the existing Core bootstrap try. A prior
+        # body label is never overwritten by a cleanup failure.
+        if setup is not None:setup.failed()
+        raise

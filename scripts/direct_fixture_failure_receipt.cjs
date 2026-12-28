@@ -187,20 +187,37 @@ function afterrunFailureSubstep(substep,{denied,owner,wires,replies}={}){
 const LABEL_SETTINGS_TERMS=Object.freeze(['owner','modal','picker','value-keep','context-labels','chip-attached','chip-identity','chip-visible']);
 const LABEL_SETTINGS_KINDS=Object.freeze(['list','watch']);
 const LABEL_SETTINGS_STATES=Object.freeze(['missing','captured','forwarded','acknowledged','delivered']);
-const LABEL_SETTINGS_SUBSTEPS=new Set([
+// The first actually rejected packet may have preceded Settings. Reuse the
+// existing finite stock frame kinds, adding only closed label list/watch
+// shape/count/duplicate diagnostics. Nothing here changes admission.
+const LABEL_SETTINGS_FRAME_PHASES=Object.freeze(['original','settings']);
+const LABEL_SETTINGS_FRAME_KINDS=new Set([...EDITOR_ORIGINAL_FRAME_KINDS,
+ ...LABEL_SETTINGS_KINDS.flatMap(k=>['malformed','duplicate-id','count','denied'].map(v=>k+'-'+v))]);
+const LABEL_SETTINGS_FRAME_SUBSTEPS=new Set(LABEL_SETTINGS_FRAME_PHASES.flatMap(p=>[...LABEL_SETTINGS_FRAME_KINDS].map(k=>'label-settings-'+p+'-frame-'+k)));
+function labelSettingsFirstFrameWitness({phase,labelKind=null,exactLabel=false,duplicate=false,priorCount=0,frameKind=null}={}){
+ if(!LABEL_SETTINGS_FRAME_PHASES.includes(phase)||!(labelKind===null||LABEL_SETTINGS_KINDS.includes(labelKind))||
+  typeof exactLabel!=='boolean'||typeof duplicate!=='boolean'||!Number.isSafeInteger(priorCount)||priorCount<0||priorCount>16)return null;
+ if(labelKind===null){if(exactLabel||priorCount!==0||!EDITOR_ORIGINAL_FRAME_KINDS.has(frameKind))return null;}
+ else {if(frameKind!==null)return null;frameKind=labelKind+'-'+(!exactLabel?'malformed':duplicate?'duplicate-id':priorCount?'count':'denied');}
+ return 'label-settings-'+phase+'-frame-'+frameKind;
+}
+const LABEL_SETTINGS_SUBSTEPS=new Set([...LABEL_SETTINGS_FRAME_SUBSTEPS,
  ...LABEL_SETTINGS_TERMS.map(k=>'label-settings-'+k),
  ...LABEL_SETTINGS_KINDS.flatMap(k=>['frame','owner','result'].map(v=>'label-settings-'+k+'-denied-'+v)),
  ...LABEL_SETTINGS_KINDS.flatMap(k=>LABEL_SETTINGS_STATES.slice(0,-1).map(v=>'label-settings-'+k+'-'+v)),
  ...['frame','owner','result','socket','other'].map(k=>'label-settings-denied-'+k),
  'label-settings-proof','label-settings-probe-unavailable','label-settings-probe-shape','label-settings-settled-after-timeout']);
-function labelSettingsSubstep({first=null,contextDenial=null,proof,list,watch,snapshot}={}){
+function labelSettingsSubstep({first=null,contextDenial=null,frameWitness=null,proof,list,watch,snapshot}={}){
  const fail='label-settings-probe-shape';
  if(typeof proof!=='boolean'||![list,watch].every(v=>LABEL_SETTINGS_STATES.includes(v)))return fail;
  if(contextDenial!==null){
   if(typeof contextDenial!=='string'||!LABEL_SETTINGS_KINDS.some(k=>['frame','owner','result'].some(v=>contextDenial===k+'-'+v))||
    first!==contextDenial.split('-')[1])return fail;
-  return 'label-settings-'+contextDenial.replace('-','-denied-');
+  if(frameWitness!==null&&(first!=='frame'||!LABEL_SETTINGS_FRAME_SUBSTEPS.has(frameWitness)||
+   !frameWitness.startsWith('label-settings-settings-frame-'+contextDenial.split('-')[0]+'-')))return fail;
+  return frameWitness??'label-settings-'+contextDenial.replace('-','-denied-');
  }
+ if(frameWitness!==null)return first==='frame'&&LABEL_SETTINGS_FRAME_SUBSTEPS.has(frameWitness)?frameWitness:fail;
  if(first!==null)return 'label-settings-denied-'+(['frame','owner','result','socket'].includes(first)?first:'other');
  if(!proof)return 'label-settings-proof';
  if(list!=='delivered')return 'label-settings-list-'+list;
@@ -305,4 +322,4 @@ function receipt(stage,error,phase,context={},root=__dirname){
   location:knownLocation(error?.stack,root),substep:(M5_TRACE_SUBSTEPS.has(substep)&&!m5Body||EDITOR_ORIGINAL_SUBSTEPS.has(substep)&&!editorOriginalBody||CONDITION_ORIGINAL_SUBSTEPS.has(substep)&&!conditionOriginalBody||AFTERRUN_SUBSTEPS.has(substep)&&!afterrunBody||LABEL_SETTINGS_SUBSTEPS.has(substep)&&!labelSettingsBody)?null:substep,frameReason:allowed(FRAME_REASONS,context.frameReason),
   poseReason:allowed(POSE_REASONS,context.poseReason),httpReason:allowed(HTTP_REASONS,context.httpReason),miniSubstep:allowed(MINI_SUBSTEPS,context.miniSubstep),miniDenial:miniDenial(context.miniDenial,hueDeviceBody)};
 }
-module.exports={receipt,knownLocation,labelSettingsSubstep,LABEL_SETTINGS_SUBSTEPS,LABEL_SETTINGS_TERMS,afterrunFailureSubstep,AFTERRUN_PRECLICK_SUBSTEPS,AFTERRUN_SUBSTEPS,conditionOriginalSubstep,CONDITION_ORIGINAL_TERMS,CONDITION_ORIGINAL_SUBSTEPS,m5TraceSubstep,m5TraceObserverSubstep,m5ObserverLedger,M5_OBSERVER_SUBSTEPS,m5BrowserPhaseLedger,M5_PENDING_PHASE_SUBSTEPS,editorOriginalFrameKind,editorOriginalDenialSubstep,EDITOR_ORIGINAL_SUBSTEPS,EDITOR_ORIGINAL_FRAME_KINDS,EDITOR_ORIGINAL_BOOTSTRAP_KINDS,EDITOR_ORIGINAL_TRANSLATION_KINDS,STAGES,SUBSTEPS,M5_TRACE_SUBSTEPS,CLASSES,PHASES,FRAME_REASONS,POSE_REASONS,HTTP_REASONS,MESSAGE_CATEGORIES,FILES,MINI_SUBSTEPS,MINI_KINDS,MINI_REASONS,MINI_PHASES,HUE_STAGES,HUE_STAGES_BY_MODE};
+module.exports={receipt,knownLocation,labelSettingsSubstep,labelSettingsFirstFrameWitness,LABEL_SETTINGS_FRAME_SUBSTEPS,LABEL_SETTINGS_SUBSTEPS,LABEL_SETTINGS_TERMS,afterrunFailureSubstep,AFTERRUN_PRECLICK_SUBSTEPS,AFTERRUN_SUBSTEPS,conditionOriginalSubstep,CONDITION_ORIGINAL_TERMS,CONDITION_ORIGINAL_SUBSTEPS,m5TraceSubstep,m5TraceObserverSubstep,m5ObserverLedger,M5_OBSERVER_SUBSTEPS,m5BrowserPhaseLedger,M5_PENDING_PHASE_SUBSTEPS,editorOriginalFrameKind,editorOriginalDenialSubstep,EDITOR_ORIGINAL_SUBSTEPS,EDITOR_ORIGINAL_FRAME_KINDS,EDITOR_ORIGINAL_BOOTSTRAP_KINDS,EDITOR_ORIGINAL_TRANSLATION_KINDS,STAGES,SUBSTEPS,M5_TRACE_SUBSTEPS,CLASSES,PHASES,FRAME_REASONS,POSE_REASONS,HTTP_REASONS,MESSAGE_CATEGORIES,FILES,MINI_SUBSTEPS,MINI_KINDS,MINI_REASONS,MINI_PHASES,HUE_STAGES,HUE_STAGES_BY_MODE};

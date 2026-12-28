@@ -22,7 +22,7 @@ async function snapshot(page,label){
  if(output)await fs.mkdir(output,{recursive:true});
  const child=spawn(process.env.PYTHON||'python',['scripts/r3_recorder_settings_browser_fixture.py',dir],{cwd:root,env:{...process.env,PILOTSUITE_TEST_UNWIRED_RECORDER:'1',PYTHONDONTWRITEBYTECODE:'1',PYTHONPATH:path.join(root,'pilotsuite')},stdio:['pipe','pipe','inherit']});
  const exit=once(child,'close');const lines=createInterface({input:child.stdout})[Symbol.asyncIterator]();
- let browser;
+ let browser,terminal;
  try{
   const {value}=await lines.next(),{url}=JSON.parse(value),origin=new URL(url).origin;
   browser=process.env.PILOTSUITE_BROWSER_ENGINE==='webkit'?await webkit.launch({executablePath:process.env.PILOTSUITE_WEBKIT_PATH}):await chromium.launch({executablePath:process.env.PILOTSUITE_CHROMIUM_PATH,args:['--no-sandbox']});
@@ -67,5 +67,7 @@ async function snapshot(page,label){
    assert.deepEqual(await host.evaluate(colorValues,names),palette[mode==='light'?'dark':'light']);
    await native.close();console.log(`${width} ${mode}: actual App & native theme, explicit preference, scope-only, zero horizontal overflow`);
   }
- }finally{await browser?.close();child.stdin.end();const kill=setTimeout(()=>child.kill('SIGKILL'),3000);try{await exit}finally{clearTimeout(kill);await fs.rm(dir,{recursive:true,force:true})}}
+ }finally{await browser?.close();child.stdin.end();const kill=setTimeout(()=>child.kill('SIGKILL'),3000);try{terminal=await exit}finally{clearTimeout(kill);await fs.rm(dir,{recursive:true,force:true})}}
+ assert.deepEqual(terminal,[0,null]);
+ console.log('RETAINED_OWNER_COMPLETE premium-theme');
 })().catch(err=>{console.error(err);process.exitCode=1;});

@@ -1,12 +1,13 @@
 'use strict';
 // Actual packaged local App, no HA credentials or service invocation.
 const assert=require('node:assert/strict'),path=require('node:path'),fs=require('node:fs');
-const {spawn}=require('node:child_process'),readline=require('node:readline');
+const {spawn}=require('node:child_process'),readline=require('node:readline'),{once}=require('node:events');
 const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
 (async()=>{
  const root=path.resolve(__dirname,'..'),tmp=fs.mkdtempSync(path.join(process.env.TMPDIR||'/tmp','ps-utility-root-'));
  const child=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixture.py',tmp,'empty'],{cwd:root,env:{...process.env,PYTHONPATH:path.join(root,'pilotsuite')},stdio:['pipe','pipe','inherit']});
- let browser;
+ const exit=once(child,'close');exit.catch(()=>{}); // Await the original promise at cleanup.
+ let browser,terminal;
  try{
   const data=await new Promise((ok,fail)=>{const timeout=setTimeout(()=>fail(Error('Disposable fixture timeout')),15000);child.once('exit',code=>{clearTimeout(timeout);fail(Error('fixture exit '+code));});readline.createInterface({input:child.stdout}).on('line',line=>{if(line.startsWith('{"workspace"')){clearTimeout(timeout);ok(JSON.parse(line));}});});
   const base=new URL(data.root);browser=await webkit.launch({executablePath:process.env.PILOTSUITE_WEBKIT_PATH});
@@ -94,5 +95,7 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
    await showMenu();assert.equal(await sidebar.getByRole('link',{name:'Habituszonen',exact:true}).getAttribute('aria-current'),'page');
    assert.deepEqual(writes,[]);assert.equal(context.pages().length,1);console.log(width+': actual standalone App utilities preserve one document/page and exact return focus, no writes');await context.close();
   }
- }finally{await browser?.close();child.stdin.end();await new Promise(resolve=>{if(child.exitCode!==null)resolve();else child.once('exit',resolve);});fs.rmSync(tmp,{recursive:true,force:true});}
+ }finally{await browser?.close();child.stdin.end();try{terminal=await exit;}finally{fs.rmSync(tmp,{recursive:true,force:true});}}
+ assert.deepEqual(terminal,[0,null]);
+ console.log('RETAINED_OWNER_COMPLETE standalone-utility-navigation');
 })().catch(err=>{console.error(err);process.exitCode=1;});
