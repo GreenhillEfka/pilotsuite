@@ -740,6 +740,40 @@ async function closeHouseMobileDrawer({appFrame,menu,sidebar,summary,operate,cur
   assert.deepEqual(await route(),before);await current();
  }finally{await Promise.allSettled([toggle?.dispose(),selected?.dispose()]);}
 }
+// The direct Zonen-Editor is a separate, initially closed native details.
+// A sidebar drawer being open does not expose a link inside this branch.
+async function openCurrentZoneLabelEditorBranch({branch,summary,link,operate,current}){
+ await summary.waitFor({state:'visible'});
+ assert.equal(await branch.count(),1);assert.equal(await summary.count(),1);assert.equal(await link.count(),1);
+ assert.equal(await summary.innerText(),'Zonen-Editor');assert.equal(await link.isVisible(),false);
+ const witness=await summary.evaluateHandle(el=>{
+  const doc=el.ownerDocument,details=el.parentElement,nav=details?.parentElement;
+  const links=[...details.children].filter(node=>node.matches('a[href="#ps-native-editor"]'));
+  const link=links.length===1?links[0]:null;
+  const current=()=>el.isConnected&&details.isConnected&&nav.isConnected&&link?.isConnected&&
+   [el,details,nav,link].every(node=>node.ownerDocument===doc)&&nav===doc.querySelector('#ps-sidebar #ps-main-navigation')&&
+   details.parentElement===nav&&details.classList.contains('ps-sidebar-zone-editor')&&el.parentElement===details&&
+   details.querySelector(':scope > summary')===el&&el.textContent==='Zonen-Editor'&&link.parentElement===details&&
+   details.querySelectorAll(':scope > a[href="#ps-native-editor"]').length===1&&link.matches('a[href="#ps-native-editor"]')&&
+   link.textContent==='Geräte und Labels verwalten';
+  const g={details,link,current,hits:0,valid:false,stop:()=>el.removeEventListener('click',listen,true)};
+  function listen(e){g.hits++;g.valid=e.isTrusted===true&&e.type==='click'&&e.currentTarget===el&&e.button===0&&
+   !e.defaultPrevented&&e.composedPath().includes(el)&&e.composedPath().includes(details)&&
+   el.getClientRects().length>0&&current()&&details.open===false;}
+  el.addEventListener('click',listen,true);return g;
+ });
+ try{
+  await current();
+  assert(await witness.evaluate(g=>g.current()&&g.details.open===false));
+  await operate(summary);
+  assert(await witness.evaluate(g=>g.hits===1&&g.valid===true&&g.current()&&g.details.open===true));
+  await link.waitFor({state:'visible'});assert.equal(await link.count(),1);
+  assert.equal(await link.innerText(),'Geräte und Labels verwalten');
+  assert(await link.evaluate((el,g)=>el===g.link&&g.current()&&g.details.open===true,witness));
+  await current();
+  assert(await witness.evaluate(g=>g.hits===1&&g.valid===true&&g.current()&&g.details.open===true));
+ }finally{try{await witness.evaluate(g=>g.stop());}finally{await witness.dispose();}}
+}
 function houseMixedOrderWitness(summary,{mode}){
  // A real overview summary (not the selected-zone navigation button) and
  // the exact physical DOM edges. No product plan lookup or synthetic state.
@@ -3990,8 +4024,24 @@ function emitFailure(stage,error,phase){
     const args={entity:labelProof.entity,registry:labelProof.registry,actor:data.owner};
     try{
      if(await menu.getAttribute('aria-expanded')==='false')await operate(menu);
-     const editorLink=sidebar.locator('#ps-main-navigation a[href="#ps-native-editor"]');
-     await editorLink.waitFor();assert.equal(await editorLink.count(),1);assert.equal(await editorLink.innerText(),'Geräte und Labels verwalten');
+     const editorBranch=sidebar.locator('#ps-main-navigation > details.ps-sidebar-zone-editor');
+     const editorSummary=editorBranch.locator(':scope > summary'),editorLink=editorBranch.locator(':scope > a[href="#ps-native-editor"]');
+     const editorFrame=appFrame;
+     const route=()=>editorFrame.evaluate(()=>({hash:location.hash,length:history.length,state:history.state}));
+     const beforeRoute=await route();
+     assert.deepEqual([beforeRoute.hash,beforeRoute.state],['#ps-native-zones',{psNativeZone:{anchor:data.anchor,room:null}}]);
+     assert(Number.isSafeInteger(beforeRoute.length)&&beforeRoute.length>0);
+     // Transport ping and the already admitted keepalive are not additional reads.
+     const readLedger=()=>Object.fromEntries(Object.entries(traffic.frame).filter(([key])=>key!=='ping'&&key!=='supervisor/ingress/validate_session'));
+     const beforeLedger=readLedger();
+     await openCurrentZoneLabelEditorBranch({branch:editorBranch,summary:editorSummary,link:editorLink,operate,current:async()=>{
+      await bounded(queue);await check();
+      assert(appFrame===editorFrame&&await currentOwner()&&await physical(editorFrame)&&proofReady()&&proofNumber===1);
+      assert.deepEqual(await route(),beforeRoute);assert.deepEqual(readLedger(),beforeLedger);
+      assert(labelPhase==='app'&&!labelOps.size&&!labelResults.size&&labelWrite===null&&!serviceID&&!contextID&&!readID);
+      assert.deepEqual([denied,writes,custom],[[],[],[]]);
+      assert(await owner.evaluate(v=>v.requests.length===0&&!history.state?.dialog&&!history.state?.dialogData));
+     }});
      stage='stock-main-zone-label-editor';await operate(editorLink);
      await section.getByRole('heading',{name:'Direct Fixture Zone · HA-Labelzuordnung',exact:true}).waitFor();
      assert.equal(await editorLink.getAttribute('aria-current'),'page');

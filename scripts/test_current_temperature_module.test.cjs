@@ -119,3 +119,47 @@ test('two exact stock label Settings modes at 1280 reuse only the existing selec
  assert(source.includes("assert.deepEqual([denied,writes,custom,customResults],[[],zoneLabelSave?['config/entity_registry/update']:actionService?['call_service']:[],[],[]]);"));
  assert(source.includes("labelWrite=r.id;kind='save';"));
 });
+
+test('current label Original and Save navigate the one genuine closed Zonen-Editor branch before the unchanged stock Original',async()=>{
+ const begin=source.indexOf('async function openCurrentZoneLabelEditorBranch('),end=source.indexOf('function houseMixedOrderWitness(',begin);
+ assert(begin>=0&&end>begin,'SOURCE RED: the exact editor link is inside a closed details, not the opened Habitus-Zonen branch');
+ const open=vm.runInNewContext(source.slice(begin,end)+';openCurrentZoneLabelEditorBranch',{assert});
+ // Inert DOM/locator event model only; actual WebKit remains independently required.
+ function scenario(fault){
+  let listener=null,disposed=false,stopped=false,clicks=0,checks=0,linkWaits=0;
+  const doc={querySelector:q=>q==='#ps-sidebar #ps-main-navigation'?nav:null},nav={isConnected:true,ownerDocument:doc};
+  const linkNode={isConnected:true,ownerDocument:doc,textContent:'Geräte und Labels verwalten',matches:q=>q==='a[href="#ps-native-editor"]'};
+  const details={isConnected:true,ownerDocument:doc,parentElement:nav,open:false,classList:{contains:x=>x==='ps-sidebar-zone-editor'},
+   children:[],querySelector:q=>q===':scope > summary'?summaryNode:null,querySelectorAll:q=>q===':scope > a[href="#ps-native-editor"]'?[linkNode]:[]};
+  const summaryNode={isConnected:true,ownerDocument:doc,parentElement:details,textContent:'Zonen-Editor',matches:()=>false,getClientRects:()=>[{}],
+   addEventListener:(type,fn,capture)=>{assert(type==='click'&&capture===true&&!listener);listener=fn;},
+   removeEventListener:(type,fn,capture)=>{assert(type==='click'&&capture===true&&listener===fn);listener=null;stopped=true;}};
+  linkNode.parentElement=details;details.children=[summaryNode,linkNode];
+  const branch={count:async()=>fault==='duplicate-branch'?2:1},summary={count:async()=>1,innerText:async()=>summaryNode.textContent,waitFor:async()=>{},
+   evaluateHandle:async fn=>{const g=fn(summaryNode);return {evaluate:async cb=>cb(g),dispose:async()=>{disposed=true;},g};}};
+  const link={count:async()=>1,isVisible:async()=>details.open,innerText:async()=>linkNode.textContent,
+   waitFor:async({state})=>{assert.equal(state,'visible');assert(details.open,'closed link would time out');linkWaits++;},
+   evaluate:async(fn,witness)=>fn(fault==='replace-link'?{...linkNode}:linkNode,witness.g)};
+  const current=async()=>{checks++;if(fault==='before-owner'&&checks===1||fault==='after-owner'&&checks===2)throw Error('retired owner/route/ledger');};
+  const operate=async target=>{assert.equal(target,summary);clicks++;if(fault==='reparent-summary')summaryNode.parentElement=nav;
+   listener({isTrusted:fault!=='untrusted',type:'click',button:0,currentTarget:summaryNode,defaultPrevented:false,composedPath:()=>[summaryNode,details,nav]});
+   if(fault!=='no-open')details.open=true;};
+  return {args:{branch,summary,link,operate,current},state:()=>({disposed,stopped,clicks,checks,linkWaits,open:details.open})};
+ }
+ const good=scenario(null);await open(good.args);assert.deepEqual(good.state(),{disposed:true,stopped:true,clicks:1,checks:2,linkWaits:1,open:true});
+ for(const fault of ['duplicate-branch','before-owner','after-owner','reparent-summary','untrusted','no-open','replace-link']){
+  const model=scenario(fault);await assert.rejects(open(model.args));assert(model.state().clicks<=1);
+  if(fault!=='duplicate-branch')assert(model.state().disposed&&model.state().stopped);
+ }
+ const from=source.indexOf('   if(zoneLabelMode){\n    const modal='),to=source.indexOf("     stage='stock-main-zone-label-editor';await operate(editorLink);",from);
+ const routeBlock=source.slice(from,to);
+ for(const literal of [
+  "const editorBranch=sidebar.locator('#ps-main-navigation > details.ps-sidebar-zone-editor');",
+  "const editorSummary=editorBranch.locator(':scope > summary'),editorLink=editorBranch.locator(':scope > a[href=\"#ps-native-editor\"]');",
+  'await openCurrentZoneLabelEditorBranch({branch:editorBranch,summary:editorSummary,link:editorLink,operate,current:async()=>{',
+  'appFrame===editorFrame&&await currentOwner()&&await physical(editorFrame)&&proofReady()&&proofNumber===1',
+  'assert.deepEqual(await route(),beforeRoute);assert.deepEqual(readLedger(),beforeLedger);',
+  "assert(labelPhase==='app'&&!labelOps.size&&!labelResults.size&&labelWrite===null&&!serviceID&&!contextID&&!readID);"
+ ])assert(routeBlock.includes(literal),literal);
+ assert.equal((source.match(/await openCurrentZoneLabelEditorBranch\(/g)||[]).length,1);
+});
