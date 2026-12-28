@@ -16,16 +16,25 @@ class EntryRegistry(Registry):
     def async_get_or_create(self,domain,platform,uid,*,suggested_object_id,original_name=None,device_id=None,config_entry=None):
         e=super().async_get_or_create(domain,platform,uid,suggested_object_id=suggested_object_id)
         e.original_name=original_name;e.device_id=device_id;e.config_entry_id=config_entry.entry_id if config_entry else None;return e
+# Model only the pinned 2026.12.3 ordinary DeviceEntry contract. Its legacy
+# config_entries property is an error outside an integration, not a set field.
+class DeviceRecord(SimpleNamespace):
+    @property
+    def config_entries(self):
+        raise RuntimeError('Deprecated stock DeviceEntry.config_entries is an error for fixture callers')
 class Devices:
-    def __init__(self):self.entries={};self.calls=[]
+    def __init__(self,override=None):self.entries={};self.calls=[];self.override=override or {}
     def async_get_or_create(self,*,config_entry_id,identifiers,name):
-        assert len(self.entries)==0;d=SimpleNamespace(id='a'*32,identifiers=identifiers,name=name,name_by_user=None,disabled_by=None,entry_type=None,config_entries={config_entry_id},area_id=None)
+        assert len(self.entries)==0
+        fields=dict(id='a'*32,identifiers=identifiers,name=name,name_by_user=None,disabled_by=None,entry_type=None,
+            config_entry_id=config_entry_id,config_subentry_id=None,is_composite_device=False,area_id=None)
+        fields.update(self.override);d=DeviceRecord(**fields)
         self.entries[d.id]=d;self.calls.append(('create',config_entry_id));return d
     def async_update_device(self,id,*,area_id):
         self.entries[id].area_id=area_id;self.calls.append(('area',area_id));return self.entries[id]
     def async_get(self,id):return self.entries.get(id)
-async def fixture(mode='complete'):
-    registry=EntryRegistry();states=States();devices=Devices();area=SimpleNamespace(id='fixture-area');tag='direct_fixture_zone';calls=[]
+async def fixture(mode='complete',device_override=None):
+    registry=EntryRegistry();states=States();devices=Devices(device_override);area=SimpleNamespace(id='fixture-area');tag='direct_fixture_zone';calls=[]
     unloaded=object();added={}
     def entry(**kwargs):return SimpleNamespace(**kwargs,entry_id='f'*32,state=unloaded)
     async def add(e):assert e.source=='ignore' and e.state is unloaded;added[e.entry_id]=e;calls.append('entry-add')
@@ -52,6 +61,11 @@ class FixtureSourceTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(all(x['config_entry_id'] is None for x in p['members'] if not x['device_id']))
             self.assertEqual([(x['name'],x['state']) for x in p['members'][-5:]],[('A Akku','100'),('Y Temperatur','21'),('Z Musik','paused'),('Z Thermostat','heat'),('B Kamera','idle')])
             self.assertTrue(f.unchanged())
+    async def test_wrong_device_owner_subentry_or_composite_is_not_admitted(self):
+        for mode in ('complete','partial'):
+            for override in ({'config_entry_id':'foreign'},{'config_subentry_id':'unexpected'},{'is_composite_device':True}):
+                with self.subTest(mode=mode,override=override),self.assertRaises(AssertionError):
+                    await fixture(mode,override)
     async def test_exact_identity_audit_detects_equal_replacement_of_device_entry_state_or_registry(self):
         for kind in ('device','entry','state','entity'):
             f=await fixture();mapping,key=(f.devices.entries,'a'*32) if kind=='device' else (f.added,'f'*32) if kind=='entry' else (f.states.entries,f.temperature) if kind=='state' else (f.registry.entries,f.light)

@@ -835,7 +835,10 @@ async def prepare_house_mixed_order(hass,registry,area,tag,row,light,temperature
     device=devices.async_update_device(device.id,area_id=area.id)
     assert devices.async_get(device.id) is device and device.area_id==area.id and device.name=='A Messgerät'
     assert device.name_by_user is None and device.disabled_by is device.entry_type is None
-    assert device.identifiers=={identifier} and device.config_entries=={entry.entry_id}
+    # Core 2026.12.3 ordinary devices have one owning entry. The deprecated
+    # multi-entry property raises for a fixture caller outside an integration.
+    assert device.identifiers=={identifier} and device.config_entry_id==entry.entry_id
+    assert device.config_subentry_id is None and device.is_composite_device is False
     specs=(('sensor','order_battery','A Akku','100',{'device_class':'battery','unit_of_measurement':'%'},True),
            ('sensor','order_temperature','Y Temperatur','21',{'device_class':'temperature','unit_of_measurement':'°C'},True),
            ('media_player','order_media','Z Musik','paused',{},False),
