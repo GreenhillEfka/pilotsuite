@@ -1,0 +1,320 @@
+{
+  "appGeneration": "da4567feee9b6c927e09d489219543760ad961b0518b3ab981e675d49aca2613",
+  "appPanelTree": "027f16b5482ded2ca9e30496be9818c1944d1163",
+  "appTree": "45e17324435bc697cc81e6d904a75adf76970b8e",
+  "baseTree": "f03d1544a379dac1d09b88a05a7f0754b1a51629",
+  "browser": {
+    "engine": "webkit",
+    "node": "24.24.0",
+    "platform": "linux-x64",
+    "playwright": "1.62.1",
+    "revision": "2336"
+  },
+  "candidateVersion": "0.1.0-alpha.145",
+  "caseTimeoutSeconds": 90,
+  "fixtureSourceSHA256": {
+    "scripts/test_brain_outgoing_groups_browser.cjs": "c2a0e17c1b96340251fab71f0597759abf19882f223f8093d982251ebc82ad44",
+    "scripts/test_brain_semantic_render_gate_browser.cjs": "e9cef658ef8abf752441d019a90f1151d5fc8cbcac28a7c7c53b9b6656b9e00a",
+    "scripts/test_camera_watch_shared_browser.cjs": "1839cd8abc3817f2f52738647a42d6ce677220dfa247d8fe5cff0a3160c70fda",
+    "scripts/test_context_entity_glyphs_browser.cjs": "930b5f3121447d4c8689b75008b9d3c4a38b91716200bde820fcf9699e327108",
+    "scripts/test_native_summary_time_cursor_browser.cjs": "a92b5ccfab735f00f563b49dcca3560b1d60d41a07d9e66f639054b9b38578f3",
+    "scripts/test_native_wiki_changelog_browser.cjs": "08430f21c5080b26a0f7b52df4a9a46dbffc8d1c64fa986bb564da1c2491dac5",
+    "scripts/test_native_zone_media_cards_browser.cjs": "b62e22ae790569a45f0d0c3ddb9db3e87b5abe772a98c787273cd335c9bc7384",
+    "scripts/test_unknown_numeric_inline_history_browser.cjs": "cd48239f204c942d32d513847bdaba9c82d6e1a33d3897ca9ceb422671a3e756"
+  },
+  "gateBoundary": "All 215 historical identities and six required ordinary jobs stay intact. The nine known historical RED cases are the first subset of ninety retained components, not replacements or current App stock acceptance. The other 81 retained, current direct modes, retired-premise substantive mappings and additional normal steps remain HOLD. No old OAuth path in the selected phases. The partial public-facing scheduler always exits 1 even if all selected component cases exit 0. For this opt-in only, the verified parent emits finite per-case label/exit/SHA256 receipts from actual private raw bytes after exact roster validation; no raw case or child-shell output is replayed. The exact selector-only commit or its exact six-leaf diagnostic adapter child may run, while the ordinary gate remains HOLD.",
+  "historicalComparatorTree": "e1bbd2dd339f15c5360abead2e58590e87a30429",
+  "historicalLoaderPolicy": "No native package, install, startup, OAuth, or new App dependency. The paired tree is historical synthetic HTML/module comparison only. Current App fixture bytes are exact same frozen candidate; this is not stock Home Assistant direct end-to-end acceptance. An eventual App-only checkout must use this separately pinned archive and explicitly repin any successor.",
+  "historicalPriorOnly": {
+    "candidate": "642a38be9e515f6cf25092d5c5178b6f452fd352",
+    "mapSHA256": "477fff23414bf02823ac517a4c9ee35ede7f4abf95ab1abe8a2d75ce116c3525",
+    "step15SHA256": "bbec3465ec6955ddee4a8a3ebaffab86b2b0ca39c85ce3ef9aa0d6b9e007b829",
+    "tree": "9d7d369585e768d6ecdebc246893f98ef0f58501"
+  },
+  "killGraceSeconds": 5,
+  "legacyIdentitiesSHA256": "6e1c8e5c16b06730c76320f3f65d9b6cc030b184cea993d57f0885be9772b858",
+  "legacyIdentityCount": 215,
+  "legacyRosterSourceSHA256": "633246973f8798502117c96a38aa152ea5220c5c99e8864facbdfc2a56aaeb42",
+  "normalRequiredJobIds": [
+    "test",
+    "container",
+    "browser",
+    "mobile-webkit",
+    "source",
+    "protocol"
+  ],
+  "ordinaryRunnerRosterCount": 177,
+  "ordinaryRunnerRosterSHA256": "7d8f4029d8b4ca4e3aa300cfdab01d8874b3530b251584a8e3713f4ca918de75",
+  "ordinaryRunnerSourceSHA256": "3fa7a73cfec5467df007753f818dfe04dfe27e931fceea599f8f26bf809594b6",
+  "phases": {
+    "premises": {
+      "cases": [
+        {
+          "argv": [
+            "node",
+            "scripts/test_native_summary_time_cursor_browser.cjs"
+          ],
+          "historicalDurationSeconds": 2,
+          "historicalRedGroup": "fixture-order",
+          "identity": "step15:shared-summary-timecursor",
+          "label": "shared-summary-timecursor",
+          "loaderPartition": {
+            "loaders": [
+              "historical-native-comparator",
+              "current-packaged-app-renderer"
+            ],
+            "variants": [
+              "complete-original-case"
+            ],
+            "widths": [
+              320,
+              1280
+            ]
+          },
+          "sourceSHA256": "a92b5ccfab735f00f563b49dcca3560b1d60d41a07d9e66f639054b9b38578f3",
+          "status": "HOLD_CURRENT_EXECUTION_NOT_RUN",
+          "substantiveAssertions": [
+            "Shared chart cursor, ambiguous/absent points, current endpoints untouched, no query on slider/clear/hide, Back, actor reset"
+          ]
+        },
+        {
+          "argv": [
+            "node",
+            "scripts/test_unknown_numeric_inline_history_browser.cjs"
+          ],
+          "historicalDurationSeconds": 31,
+          "historicalRedGroup": "fixture-health",
+          "identity": "step15:unknown-numeric-inline-history",
+          "label": "unknown-numeric-inline-history",
+          "loaderPartition": {
+            "loaders": [
+              "historical-native-comparator",
+              "current-packaged-app-renderer"
+            ],
+            "variants": [
+              "zone",
+              "subroom"
+            ],
+            "widths": [
+              320,
+              1280
+            ]
+          },
+          "sourceSHA256": "cd48239f204c942d32d513847bdaba9c82d6e1a33d3897ca9ceb422671a3e756",
+          "status": "HOLD_CURRENT_EXECUTION_NOT_RUN",
+          "substantiveAssertions": [
+            "Both zone and subroom, scoped unavailable/unknown history, recovery no extra read, stale scope denial, App without aggregate"
+          ]
+        },
+        {
+          "argv": [
+            "node",
+            "scripts/test_unknown_numeric_inline_history_browser.cjs",
+            "--label-scroll"
+          ],
+          "historicalDurationSeconds": 31,
+          "historicalRedGroup": "fixture-health",
+          "identity": "step15:label-invalidation-scroll",
+          "label": "label-invalidation-scroll",
+          "loaderPartition": {
+            "loaders": [
+              "historical-native-comparator",
+              "current-packaged-app-renderer"
+            ],
+            "variants": [
+              "zone-label-scroll"
+            ],
+            "widths": [
+              320,
+              1280
+            ]
+          },
+          "sourceSHA256": "cd48239f204c942d32d513847bdaba9c82d6e1a33d3897ca9ceb422671a3e756",
+          "status": "HOLD_CURRENT_EXECUTION_NOT_RUN",
+          "substantiveAssertions": [
+            "Same zone only with label-scroll flag; old chart lease clears, scroll position preserved, no extra query"
+          ]
+        },
+        {
+          "argv": [
+            "node",
+            "scripts/test_native_zone_media_cards_browser.cjs"
+          ],
+          "historicalDurationSeconds": 1,
+          "historicalRedGroup": "fixture-order",
+          "identity": "step15:media-capability-cards",
+          "label": "media-capability-cards",
+          "loaderPartition": {
+            "loaders": [
+              "historical-native-comparator"
+            ],
+            "variants": [
+              "modern",
+              "legacy-read-only"
+            ],
+            "widths": [
+              320,
+              1280
+            ]
+          },
+          "sourceSHA256": "b62e22ae790569a45f0d0c3ddb9db3e87b5abe772a98c787273cd335c9bc7384",
+          "status": "HOLD_CURRENT_EXECUTION_NOT_RUN",
+          "substantiveAssertions": [
+            "Native modern scoped TV and legacy read-only control; actual synthetic command receipts/revocation, Original, Mini lifecycle"
+          ]
+        },
+        {
+          "argv": [
+            "node",
+            "scripts/test_native_wiki_changelog_browser.cjs"
+          ],
+          "historicalDurationSeconds": 9,
+          "historicalRedGroup": "fixture-wiki",
+          "identity": "step15:native-wiki-changelog",
+          "label": "native-wiki-changelog",
+          "loaderPartition": {
+            "loaders": [
+              "historical-native-comparator"
+            ],
+            "variants": [
+              "complete-original-case"
+            ],
+            "widths": [
+              320,
+              1280
+            ]
+          },
+          "sourceSHA256": "08430f21c5080b26a0f7b52df4a9a46dbffc8d1c64fa986bb564da1c2491dac5",
+          "status": "HOLD_CURRENT_EXECUTION_NOT_RUN",
+          "substantiveAssertions": [
+            "Historical comparison caption and all four steps; direct App architecture, full changelog, deep return/focus, no extra fetch"
+          ]
+        }
+      ],
+      "maxSecondsIncludingKillGrace": 285
+    },
+    "tdz": {
+      "cases": [
+        {
+          "argv": [
+            "node",
+            "scripts/test_context_entity_glyphs_browser.cjs"
+          ],
+          "historicalDurationSeconds": 1,
+          "historicalRedGroup": "confirmed-TDZ",
+          "identity": "step15:contextual-device-glyphs",
+          "label": "contextual-device-glyphs",
+          "loaderPartition": {
+            "loaders": [
+              "historical-native-comparator",
+              "current-packaged-app-renderer"
+            ],
+            "variants": [
+              "complete-original-case"
+            ],
+            "widths": [
+              320,
+              1280
+            ]
+          },
+          "sourceSHA256": "930b5f3121447d4c8689b75008b9d3c4a38b91716200bde820fcf9699e327108",
+          "status": "HOLD_CURRENT_EXECUTION_NOT_RUN",
+          "substantiveAssertions": [
+            "Zone, Mini and Full glyph parity; exact units, mismatch, mutation negatives, 100 snapshots no writes"
+          ]
+        },
+        {
+          "argv": [
+            "node",
+            "scripts/test_camera_watch_shared_browser.cjs"
+          ],
+          "historicalDurationSeconds": 1,
+          "historicalRedGroup": "confirmed-TDZ",
+          "identity": "step15:shared-camera-registry-watch",
+          "label": "shared-camera-registry-watch",
+          "loaderPartition": {
+            "loaders": [
+              "historical-native-comparator",
+              "current-packaged-app-renderer"
+            ],
+            "variants": [
+              "complete-original-case"
+            ],
+            "widths": [
+              320,
+              1280
+            ]
+          },
+          "sourceSHA256": "1839cd8abc3817f2f52738647a42d6ce677220dfa247d8fe5cff0a3160c70fda",
+          "status": "HOLD_CURRENT_EXECUTION_NOT_RUN",
+          "substantiveAssertions": [
+            "Two synthetic cameras, shared watch lifetime, exact invalidation, last close, disconnect, late pending release"
+          ]
+        },
+        {
+          "argv": [
+            "node",
+            "scripts/test_brain_outgoing_groups_browser.cjs"
+          ],
+          "historicalDurationSeconds": 1,
+          "historicalRedGroup": "confirmed-TDZ",
+          "identity": "step15:brain-outgoing-target-groups",
+          "label": "brain-outgoing-target-groups",
+          "loaderPartition": {
+            "loaders": [
+              "historical-native-comparator",
+              "current-packaged-app-renderer"
+            ],
+            "variants": [
+              "complete-original-case"
+            ],
+            "widths": [
+              320,
+              1280
+            ]
+          },
+          "sourceSHA256": "c2a0e17c1b96340251fab71f0597759abf19882f223f8093d982251ebc82ad44",
+          "status": "HOLD_CURRENT_EXECUTION_NOT_RUN",
+          "substantiveAssertions": [
+            "32 exact configured outbound pairs, two groups, bounded disclosure; unchanged camera, zero reads/actions"
+          ]
+        },
+        {
+          "argv": [
+            "node",
+            "scripts/test_brain_semantic_render_gate_browser.cjs"
+          ],
+          "historicalDurationSeconds": 1,
+          "historicalRedGroup": "confirmed-TDZ",
+          "identity": "step15:brain-derived-render-gate",
+          "label": "brain-derived-render-gate",
+          "loaderPartition": {
+            "loaders": [
+              "historical-native-comparator",
+              "current-packaged-app-renderer"
+            ],
+            "variants": [
+              "complete-original-case"
+            ],
+            "widths": [
+              320,
+              1280
+            ]
+          },
+          "sourceSHA256": "e9cef658ef8abf752441d019a90f1151d5fc8cbcac28a7c7c53b9b6656b9e00a",
+          "status": "HOLD_CURRENT_EXECUTION_NOT_RUN",
+          "substantiveAssertions": [
+            "100 unrelated state maps, no derived SVG churn; target/timer revocation, expiry, full and Mini pulse OS preference and restored neutrality"
+          ]
+        }
+      ],
+      "maxSecondsIncludingKillGrace": 190
+    }
+  },
+  "processes": 2,
+  "retainedComponentCount": 90,
+  "retiredPremiseCount": 125,
+  "schema": "pilotsuite-first9-retained-component-source-selection/v1",
+  "selectorRunnerSourceSHA256": "ab0c2182db9b38a90af3c65ac5d158a1d79e7bceb1780cb6108830480cf93666",
+  "status": "HOLD_PARTIAL_NORMAL_GATE_NO_RUNTIME_RECEIPT"
+}
