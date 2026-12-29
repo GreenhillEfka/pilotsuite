@@ -1,88 +1,94 @@
 configuration:
-  routine_capture_sha256:
-    name: "Erweitert · Prüfsumme für Routinebeobachtung"
-    description: Optional. Nur die privat geprüften Zonen und Eingangs-/Ausgangspaare.
-  native_capture_sha256:
-    name: "Erweitert · Prüfsumme für native Laufaufzeichnungen"
-    description: Optional. Nur die privat geprüften Zonen-, Sensor- und Regelbindungen; leer bedeutet aus.
+  ha_url:
+    name: "Home Assistant · HTTPS-Adresse"
+    description: "Dieselbe HTTPS-Adresse wie beim Öffnen, bei Bedarf mit Port, ohne weiteren Pfad. Die App muss die Adresse erreichen können."
+  zone_marker:
+    name: "Kennzeichen für Habituszonen"
+    description: "ID des gemeinsamen Labels der Anwesenheitssensoren. Die übrigen Zonenlabels bleiben in Home Assistant."
   log_level:
-    name: "Erweitert · Protokollstufe"
-    description: Detailgrad der Laufzeitprotokolle. Zugangsdaten werden immer entfernt.
+    name: Altbestand · Erweitert · Protokollstufe
+    description: Wird in dieser Ansicht nicht verwendet.
   golden_zone_area_ids:
-    name: "Erweitert · Startbereiche (nur Ersteinrichtung)"
-    description: Nur beim allerersten Start verwendet. Bestehende Habitus-Zonen verwaltest du in PilotSuite; diese Option ändert sie nicht.
+    name: Altbestand · Erweitert · Startbereiche (nur Ersteinrichtung)
+    description: Wird in dieser Ansicht nicht verwendet.
   refresh_interval_seconds:
-    name: "Erweitert · Aktualisierungsintervall"
-    description: Sekunden zwischen vollständigen Abgleichen mit Home Assistant.
+    name: Altbestand · Erweitert · Aktualisierungsintervall
+    description: Wird in dieser Ansicht nicht verwendet.
   audit_retention:
-    name: "Erweitert · Audit-Aufbewahrung"
-    description: Maximale Anzahl gespeicherter PilotSuite-Auditereignisse.
-  follow_on_review_sha256:
-    name: "Erweitert · Prüfsumme der geprüften Nachlaufbelege"
-    description: Optional. Nur lokale, geprüfte Episoden; leer bedeutet aus. Keine Schaltung.
-  product_run_catalog_sha256:
-    name: "Erweitert · Prüfsumme des freigegebenen Laufkatalogs"
-    description: Optional. Nur geprüfte lokale Laufbelege; leer bedeutet aus.
-  product_run_instance_id:
-    name: "Erweitert · Geprüfte Home-Assistant-Instanz für Laufbelege"
-    description: Optional. Separat verifizierte Kennung, nicht aus dem Laufkatalog ableiten. Leer bedeutet aus.
+    name: Altbestand · Erweitert · Audit-Aufbewahrung
+    description: Wird in dieser Ansicht nicht verwendet.
   product_atlas_manifest_sha256:
-    name: "Erweitert · Prüfsumme der freigegebenen Wissenspublikation"
-    description: Optional. Nur lokale PilotSuite-Originale; kein externer Atlas-Zugang.
+    name: Altbestand · Erweitert · Prüfsumme der freigegebenen Wissenspublikation
+    description: Wird in dieser Ansicht nicht verwendet.
   product_atlas_current_scope:
-    name: "Erweitert · Wissensatlas: geprüfter Zonenstand"
-    description: "Nur für ein geprüftes Quellenpaket. Sonst leer lassen."
+    name: 'Altbestand · Erweitert · Wissensatlas: geprüfter Zonenstand'
+    description: Wird in dieser Ansicht nicht verwendet.
+  native_capture_sha256:
+    name: Altbestand · Erweitert · Prüfsumme für native Laufaufzeichnungen
+    description: Wird in dieser Ansicht nicht verwendet.
+  routine_capture_sha256:
+    name: Altbestand · Erweitert · Prüfsumme für Routinebeobachtung
+    description: Wird in dieser Ansicht nicht verwendet.
   routine_review_sha256:
-    name: "Erweitert · Prüfsumme geprüfter Routinen"
-    description: "Nur mit einem geprüften lokalen Quellenpaket ausfüllen. Keine Gerätefreigabe."
+    name: Altbestand · Erweitert · Prüfsumme geprüfter Routinen
+    description: Wird in dieser Ansicht nicht verwendet.
+  follow_on_review_sha256:
+    name: Altbestand · Erweitert · Prüfsumme der geprüften Nachlaufbelege
+    description: Wird in dieser Ansicht nicht verwendet.
+  product_run_catalog_sha256:
+    name: Altbestand · Erweitert · Prüfsumme des freigegebenen Laufkatalogs
+    description: Wird in dieser Ansicht nicht verwendet.
+  product_run_instance_id:
+    name: Altbestand · Erweitert · Geprüfte Home-Assistant-Instanz für Laufbelege
+    description: Wird in dieser Ansicht nicht verwendet.
   styx_assist_key:
-    name: "Optional · Styx Assist: Verbindungsschlüssel"
-    description: "Nur für die geprüfte Assist-Verbindung. Nicht für Hermes oder LiteLLM verwenden."
+    name: 'Altbestand · Optional · Styx Assist: Verbindungsschlüssel'
+    description: Wird in dieser Ansicht nicht verwendet.
   styx_assist_peer:
-    name: "Optional · Styx Assist: Gegenstelle"
-    description: "Nur eine verifizierte private Adresse eintragen."
+    name: 'Altbestand · Optional · Styx Assist: Gegenstelle'
+    description: Wird in dieser Ansicht nicht verwendet.
   styx_assist_zone_id:
-    name: "Optional · Styx Assist: Zone"
-    description: "Bindet Assist an eine vorhandene, geprüfte PilotSuite-Zone."
+    name: 'Altbestand · Optional · Styx Assist: Zone'
+    description: Wird in dieser Ansicht nicht verwendet.
   styx_assist_zone_revision:
-    name: "Optional · Styx Assist: Zonenstand"
-    description: "Geprüfter Versionsstand der zugehörigen Zone."
+    name: 'Altbestand · Optional · Styx Assist: Zonenstand'
+    description: Wird in dieser Ansicht nicht verwendet.
   styx_assist_ollama_url:
-    name: "Optional · Styx Assist: Ollama-Adresse"
-    description: "Nur für einen verifizierten lokalen Endpunkt. Für die Zonenbedienung nicht nötig."
+    name: 'Altbestand · Optional · Styx Assist: Ollama-Adresse'
+    description: Wird in dieser Ansicht nicht verwendet.
   styx_assist_model:
-    name: "Optional · Styx Assist: Modell"
-    description: "Modellkennung aus dem Katalog der eingerichteten Verbindung."
+    name: 'Altbestand · Optional · Styx Assist: Modell'
+    description: Wird in dieser Ansicht nicht verwendet.
   styx_assist_provider:
-    name: "Optional · Styx Assist: Anbieter"
-    description: "Lokales Ollama oder separat eingerichtetes Hermes. Eine Auswahl allein verbindet nichts."
+    name: 'Altbestand · Optional · Styx Assist: Anbieter'
+    description: Wird in dieser Ansicht nicht verwendet.
   styx_assist_hermes_url:
-    name: "Erweitert · Hermes Assist (separat): Adresse"
-    description: "Nur für die separat geprüfte Hermes-Anbindung."
+    name: 'Altbestand · Erweitert · Hermes Assist (separat): Adresse'
+    description: Wird in dieser Ansicht nicht verwendet.
   styx_assist_hermes_key:
-    name: "Erweitert · Hermes Assist (separat): Schlüssel"
-    description: "Nur für die separate Assist-Anbindung. Nicht das lokale Hermes API-Passwort aus dem Modellkatalog-Feld wiederverwenden."
+    name: 'Altbestand · Erweitert · Hermes Assist (separat): Schlüssel'
+    description: Wird in dieser Ansicht nicht verwendet.
   styx_hermes_catalog_url:
-    name: "Hermes (lokal) · HTTPS-Adresse"
-    description: "Voreingestellt: https://homeassistant.local:8443. TLS und Erreichbarkeit werden erst durch einen ausdrücklich gestarteten Modelllistentest geprüft."
+    name: Altbestand · Hermes (lokal) · HTTPS-Adresse
+    description: Wird in dieser Ansicht nicht verwendet.
   styx_hermes_catalog_key:
-    name: "Hermes (lokal) · API-Passwort"
-    description: "Hier das eigene Hermes Access Password eingeben (16–512 druckbare ASCII-Zeichen ohne Leerzeichen); leer bedeutet nicht eingerichtet. Ausschließlich diese lokale PilotSuite-App-Konfiguration verwenden. Nicht mit einem Assist-Schlüssel verwechseln. Supervisor speichert diese Option; Sicherungen schützen."
+    name: Altbestand · Hermes (lokal) · API-Passwort
+    description: Wird in dieser Ansicht nicht verwendet.
   styx_hermes_catalog_ca:
-    name: "Erweitert · Hermes (lokal): öffentliches CA-Zertifikat"
-    description: "Nur bei privater CA nötig; vertrauenswürdiges öffentliches PEM-Zertifikat, niemals privater Schlüssel. Hostnamenprüfung bleibt aktiv."
+    name: 'Altbestand · Erweitert · Hermes (lokal): öffentliches CA-Zertifikat'
+    description: Wird in dieser Ansicht nicht verwendet.
   styx_hermes_manual_enabled:
-    name: "Hermes (lokal) · Manuelle Nachrichten erlauben"
-    description: "Eine Auswahl allein aktiviert keinen Chat. Nur mit geprüfter Release-Freigabe, gültiger aktueller Sitzung und TLS. Hermes kann eigene Aktionen ausführen."
+    name: Altbestand · Hermes (lokal) · Manuelle Nachrichten erlauben
+    description: Wird in dieser Ansicht nicht verwendet.
   styx_hermes_manual_profile:
-    name: "Hermes (lokal) · Exakte Modell-ID"
-    description: "Die exakte vom lokalen Hermes gemeldete Modell-ID eintragen. Leer bedeutet nicht ausgewählt. Keine automatische Auswahl."
+    name: Altbestand · Hermes (lokal) · Exakte Modell-ID
+    description: Wird in dieser Ansicht nicht verwendet.
   styx_litellm_key:
-    name: "Optional · LiteLLM: Verbindungsschlüssel"
-    description: "Nur für eine ausdrücklich eingerichtete LiteLLM-Verbindung."
+    name: 'Altbestand · Optional · LiteLLM: Verbindungsschlüssel'
+    description: Wird in dieser Ansicht nicht verwendet.
   styx_litellm_shared_peer:
-    name: "Optional · LiteLLM: Gegenstelle"
-    description: "Nur die verifizierte private Adresse eintragen."
+    name: 'Altbestand · Optional · LiteLLM: Gegenstelle'
+    description: Wird in dieser Ansicht nicht verwendet.
   styx_litellm_mode:
-    name: "Optional · LiteLLM: Modus"
-    description: "Zonenfokus oder Textbetrieb. Voraussetzung ist eine geprüfte Verbindung."
+    name: 'Altbestand · Optional · LiteLLM: Modus'
+    description: Wird in dieser Ansicht nicht verwendet.

@@ -1,8 +1,8 @@
 {
   "info": {
-    "description": "Statischer Stand des kanonischen App-Routers. Verfügbarkeit zur Laufzeit hängt von Konfiguration, Anbieter, Quellen, Zuordnung und Rechten ab. Lab-Routen sind nicht enthalten. Keine Operation ist in dieser Hausansicht ausführbar.",
+    "description": "Historische Referenz des früheren App-Routers. Die direkte PilotSuite-App stellt diese /api/v1-Routen nicht bereit. Lab-Routen sind nicht enthalten. Keine Operation ist in dieser Hausansicht ausführbar.",
     "title": "PilotSuite-App REST · Referenz",
-    "version": "0.1.0-alpha.144"
+    "version": "0.1.0-alpha.146"
   },
   "openapi": "3.0.3",
   "paths": {
@@ -2468,6 +2468,6 @@
     "mode": "reference-only",
     "registered_operations": 115,
     "reviewed_read_tests": 0,
-    "scope": "canonical-app-build"
+    "scope": "legacy-app-router"
   }
 }

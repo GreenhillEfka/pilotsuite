@@ -1,0 +1,475 @@
+/*
+ * PilotSuite · shared passive presentation, V14 ordinary DOM.
+ * One root, one actual House / selected zone / Brain context. This stylesheet
+ * owns appearance only; existing element order, disclosure, messages, state
+ * semantics and references are not changed. No external resource.
+ */
+/* One palette, local to the existing presentation and its companion visual sections. */
+:is(.ps-presentation-root,.ps-connect,.ps-tools) {
+  --ps-bg: #f2f6fa;
+  --ps-panel: #ffffff;
+  --ps-alt: #eaf1f7;
+  --ps-line: #b6c6d6;
+  --ps-evidence-line: #637e93;
+  --ps-text: #152336;
+  --ps-muted: #455d72;
+  --ps-accent: #075f71;
+  --ps-accent-soft: #dceff3;
+  --ps-unknown: #805400;
+  --ps-unknown-soft: #fff3da;
+  --ps-learn: #5d3985;
+  --ps-shadow: 0 1px 5px #1523360d;
+  --ps-gap: clamp(.65rem, 1.4vw, 1.1rem);
+  --ps-space: clamp(.7rem, 1.6vw, 1.15rem);
+  --ps-radius: .8rem;
+  /* Existing inline component styles already refer to these scoped tokens. */
+  --primary-text-color: var(--ps-text);
+  --secondary-text-color: var(--ps-muted);
+  --primary-color: var(--ps-accent);
+  --card-background-color: var(--ps-panel);
+  --divider-color: var(--ps-evidence-line);
+  color-scheme: light;
+}
+.ps-presentation-root {
+  display: grid;
+  gap: var(--ps-gap);
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  padding: clamp(.75rem, 2.2vw, 1.75rem);
+  margin: 0;
+  background: var(--ps-bg);
+  color: var(--ps-text);
+  font: normal 1rem/1.5 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  overflow-wrap: anywhere;
+}
+@media (prefers-color-scheme: dark) {
+  :is(.ps-presentation-root,.ps-connect,.ps-tools) {
+    --ps-bg: #0b111c;
+    --ps-panel: #152234;
+    --ps-alt: #1b2b40;
+    --ps-line: #425d76;
+    --ps-evidence-line: #7390aa;
+    --ps-text: #eef5ff;
+    --ps-muted: #a9bdd3;
+    --ps-accent: #6edce9;
+    --ps-accent-soft: #183c49;
+    --ps-unknown: #f5c780;
+    --ps-unknown-soft: #3a3023;
+    --ps-learn: #c5b4ff;
+    --ps-shadow: 0 1px 5px #00000028;
+    color-scheme: dark;
+  }
+}
+:is(.ps-presentation-root,.ps-connect,.ps-tools),
+:is(.ps-presentation-root,.ps-connect,.ps-tools) *,
+:is(.ps-presentation-root,.ps-connect,.ps-tools) *::before,
+:is(.ps-presentation-root,.ps-connect,.ps-tools) *::after { box-sizing: border-box; }
+.ps-presentation-root :is(h1,h2,h3,h4,h5,h6,p,dl,dd,figure) { margin: 0; }
+.ps-presentation-root :is(h1,h2,h3,h4,h5,h6) {
+  color: var(--ps-text);
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+.ps-presentation-root h1 { font-size: clamp(1.45rem, 3vw, 2rem); font-weight: 720; }
+.ps-presentation-root h2 { font-size: clamp(1.24rem, 2.2vw, 1.5rem); font-weight: 670; }
+.ps-presentation-root h3 { font-size: 1.15rem; font-weight: 670; }
+.ps-presentation-root :is(h4,h5,h6) { font-size: 1rem; font-weight: 650; }
+.ps-presentation-root :is(p,dt,dd,li,summary,figcaption) { overflow-wrap: anywhere; min-width: 0; }
+.ps-presentation-root :is(dt,dd) { max-width: 100%; }
+:is(.ps-presentation-root,.ps-connect,.ps-tools) :is(a,button,input,select,textarea,summary):focus-visible,
+.ps-tools :focus-visible {
+  outline: 3px solid var(--ps-accent);
+  outline-offset: 3px;
+  scroll-margin: .5rem;
+}
+.ps-presentation-root a { color: var(--ps-accent); text-decoration: underline; text-underline-offset: .15em; }
+.ps-presentation-root :is(button,input,select,textarea) { font: inherit; max-width: 100%; }
+.ps-presentation-root :is(button,summary) { min-height: 44px; }
+.ps-presentation-root summary {
+  display: list-item;
+  cursor: pointer;
+  padding: .65rem .5rem;
+  color: var(--ps-text);
+  font-weight: 640;
+}
+.ps-presentation-root summary:hover { background: var(--ps-alt); border-radius: .35rem; }
+/* Native details/summary own disclosure. Do not style closed children away or
+ * replace native markers, and do not synthesize open state. */
+.ps-presentation-root details[open] > summary { border-bottom: 1px solid var(--ps-line); }
+.ps-presentation-root details[open] > :is(section,article,dl,ul,p,details) { margin-block: .55rem; }
+
+/* Existing mounted entry order: header/status, House, selected pane, Brain
+ * context. No navigation item, second app, fixed overlay or alternate route. */
+.ps-presentation-root .ps-app-header {
+  display: grid;
+  gap: .35rem;
+  min-width: 0;
+  max-width: 100%;
+  padding: .1rem 0 .45rem;
+}
+.ps-presentation-root .ps-app-shell {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  gap: var(--ps-gap);
+  min-width: 0;
+  max-width: 100%;
+}
+.ps-presentation-root :is(.ps-presentation-root__house,.ps-presentation-root__selected,.ps-presentation-root__brain,.ps-presentation-root__status) {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.ps-presentation-root :is(.ps-presentation-root__status,.ps-presentation-root__brain) {
+  grid-column: 1 / -1;
+  background: var(--ps-panel);
+  border: 1px solid var(--ps-line);
+  border-radius: var(--ps-radius);
+  padding: var(--ps-space);
+  display: grid;
+  gap: .45rem;
+}
+.ps-presentation-root .ps-presentation-root__status { color: var(--ps-muted); }
+.ps-presentation-root .ps-selected-zone-pane {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--ps-gap);
+  min-width: 0;
+  max-width: 100%;
+}
+@media (min-width: 1100px) {
+  .ps-presentation-root .ps-app-shell:has(> .ps-presentation-root__house):has(> .ps-presentation-root__selected) {
+    grid-template-columns: minmax(0, .95fr) minmax(0, 1.05fr);
+  }
+  .ps-presentation-root :is(.ps-presentation-root__status,.ps-presentation-root__brain) { grid-column: 1 / -1; }
+}
+
+/* Surface language is shared, but each data component retains its own body. */
+.ps-presentation-root :is(.ps-house-overview,.ps-module-detail,.ps-device-inventory) {
+  min-width: 0;
+  max-width: 100%;
+  padding: var(--ps-space);
+  border: 1px solid var(--ps-line);
+  border-radius: var(--ps-radius);
+  background: var(--ps-panel);
+  box-shadow: var(--ps-shadow);
+}
+.ps-presentation-root .ps-house-overview { display: grid; gap: .85rem; }
+.ps-presentation-root :is(.ps-house-overview__note,.ps-module-detail__note,.ps-module-detail__context,
+  .ps-device-inventory__limit,.ps-device-inventory__neutral,.ps-rule-flow__limit,
+  .ps-rule-flow__neutral,.ps-native-helper-meta__note,.ps-module-detail__learning-limit) {
+  color: var(--ps-muted);
+  font-size: .88rem;
+  line-height: 1.5;
+}
+.ps-presentation-root :is(.ps-house-overview__zone,.ps-module-detail__module) {
+  min-width: 0;
+  background: var(--ps-panel);
+  border: 1px solid var(--ps-line);
+  border-radius: .65rem;
+  padding: .75rem;
+}
+.ps-presentation-root .ps-house-overview__zone { display: grid; gap: .65rem; }
+.ps-presentation-root .ps-house-overview__zones {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  align-items: start;
+  gap: .65rem;
+}
+.ps-presentation-root :is(.ps-house-overview__primary,.ps-house-overview__module-summaries,
+  .ps-house-overview__module-summary,.ps-module-detail__modules) {
+  display: grid;
+  gap: .5rem;
+  min-width: 0;
+}
+.ps-presentation-root :is(.ps-house-overview > .ps-house-overview__fields,
+  .ps-house-overview__primary > .ps-house-overview__fields) {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 9.5rem), 1fr));
+  gap: .5rem;
+}
+.ps-presentation-root :is(.ps-house-overview__fields,.ps-module-detail__fields,.ps-native-helper-meta__fields) {
+  display: grid;
+  gap: .4rem;
+  min-width: 0;
+}
+.ps-presentation-root :is(.ps-house-overview__field,.ps-module-detail__field) {
+  min-width: 0;
+  padding: .5rem .6rem;
+  background: var(--ps-alt);
+  border-radius: .4rem;
+}
+.ps-presentation-root :is(.ps-house-overview__field,.ps-module-detail__field,.ps-native-helper-meta__fields) dt {
+  color: var(--ps-muted);
+  font-size: .85rem;
+  line-height: 1.4;
+}
+.ps-presentation-root :is(.ps-house-overview__field,.ps-module-detail__field,.ps-native-helper-meta__fields) dd {
+  color: var(--ps-text);
+  font-weight: 610;
+  line-height: 1.45;
+}
+.ps-presentation-root :is(.ps-house-overview__presence,.ps-house-overview__area-reference-value,
+  .ps-house-overview__role-value,.ps-module-detail__reported-value,.ps-module-detail__area-value,
+  .ps-device-inventory__report-value) {
+  font-variant-numeric: tabular-nums;
+  font-size: 1.1rem;
+  font-weight: 690;
+  overflow-wrap: anywhere;
+}
+.ps-presentation-root .ps-house-overview__module-summary {
+  border-inline-start: .2rem solid var(--ps-line);
+  padding-inline-start: .55rem;
+}
+.ps-presentation-root :is(.ps-house-overview__details,.ps-house-overview__members,
+  .ps-module-detail__disclosure) {
+  border: 1px solid var(--ps-line);
+  border-radius: .55rem;
+  padding: .15rem .55rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.ps-presentation-root :is(.ps-house-overview__member-list,.ps-house-overview__native-list,
+  .ps-module-detail__membership-list,.ps-module-detail__reference-list) {
+  list-style: none;
+  padding-inline-start: 0;
+  margin: 0;
+  display: grid;
+  gap: .45rem;
+}
+.ps-presentation-root :is(.ps-house-overview__member,.ps-house-overview__native) {
+  min-width: 0;
+  padding: .55rem 0;
+  border-bottom: 1px solid var(--ps-line);
+}
+.ps-presentation-root :is(.ps-house-overview__memberships,.ps-module-detail__memberships) {
+  margin-block: .35rem;
+  padding-inline-start: 1.2rem;
+  color: var(--ps-muted);
+}
+.ps-presentation-root :is(.ps-house-overview__member-title,.ps-house-overview__native-title,
+  .ps-house-overview__profile-label,.ps-module-detail__role-title,
+  .ps-module-detail__parameter-binding-label,.ps-device-inventory__member-title) { font-weight: 670; }
+.ps-presentation-root :is(.ps-house-overview__member-status,.ps-house-overview__reference,
+  .ps-house-overview__profile-status,.ps-module-detail__area-reporter,
+  .ps-module-detail__learning-reason,.ps-device-inventory__member-metadata) {
+  color: var(--ps-muted);
+  font-size: .88rem;
+}
+
+/* Real displayed state / report quality. Off, zero and absence are not
+ * interchangeable; color supplements the existing actual caption. */
+.ps-presentation-root :is(.ps-house-overview__presence[data-occupancy-status="unknown"],
+  .ps-house-overview__presence[data-occupancy-status="unavailable"],
+  .ps-house-overview__presence[data-occupancy-status="not_supplied"],
+  .ps-house-overview__area-reference-value[data-report-status="unknown"],
+  .ps-house-overview__area-reference-value[data-report-status="unavailable"],
+  .ps-house-overview__member[data-report-status="conflicting_reports"] .ps-house-overview__member-status,
+  .ps-house-overview__member[data-report-status="not_supplied"] .ps-house-overview__member-status,
+  .ps-module-detail__role[data-status="ambiguous"] .ps-module-detail__reason,
+  .ps-module-detail__role[data-status="unavailable"] .ps-module-detail__reason,
+  .ps-device-inventory__member-row[data-report-status="unknown"] .ps-device-inventory__report-status,
+  .ps-device-inventory__member-row[data-report-status="unavailable"] .ps-device-inventory__report-status,
+  .ps-device-inventory__member-row[data-report-status="not_supplied"] .ps-device-inventory__report-status,
+  .ps-native-helper-meta__report-status,.ps-rule-flow__current-unknown) {
+  color: var(--ps-unknown);
+  background: var(--ps-unknown-soft);
+  border-radius: .3rem;
+  padding: .15rem .35rem;
+}
+.ps-presentation-root :is(.ps-module-detail__role,.ps-module-detail__native-zone-occupancy,
+  .ps-module-detail__area-reference) {
+  display: grid;
+  gap: .45rem;
+  padding: .65rem;
+  border: 1px solid var(--ps-line);
+  border-radius: .5rem;
+  min-width: 0;
+}
+.ps-presentation-root :is(.ps-module-detail__status,.ps-module-detail__reason,
+  .ps-module-detail__parameter-status,.ps-module-detail__parameter-reason,
+  .ps-module-detail__parameter-issue) {
+  font-size: .89rem;
+  overflow-wrap: anywhere;
+}
+.ps-presentation-root :is(.ps-module-detail__parameter-projection,
+  .ps-module-detail__parameter-binding,.ps-module-detail__parameter,
+  .ps-native-helper-meta__helper) {
+  min-width: 0;
+  display: grid;
+  gap: .45rem;
+  padding: .6rem;
+  border-inline-start: .2rem solid var(--ps-line);
+}
+.ps-presentation-root :is(.ps-module-detail__parameter-bindings,.ps-module-detail__parameters,
+  .ps-module-detail__parameter-draft,.ps-module-detail__draft-changes,.ps-native-helper-meta) {
+  min-width: 0;
+  display: grid;
+  gap: .55rem;
+}
+.ps-presentation-root :is(.ps-module-detail__template-offer,.ps-module-detail__parameter-draft) {
+  padding: .7rem;
+  border: 1px dashed var(--ps-accent);
+  border-radius: .5rem;
+  background: var(--ps-accent-soft);
+}
+.ps-presentation-root :is(.ps-module-detail__draft-before,.ps-module-detail__draft-after) {
+  font-variant-numeric: tabular-nums;
+  font-weight: 650;
+}
+.ps-presentation-root .ps-module-detail__learning {
+  border-inline-start: .25rem solid var(--ps-learn);
+  padding-inline-start: .65rem;
+}
+.ps-presentation-root :is(.ps-module-detail__learning-proposal,.ps-module-detail__learning-history,
+  .ps-module-detail__learning-later,.ps-module-detail__learning-feedback) {
+  display: grid;
+  gap: .4rem;
+}
+.ps-presentation-root :is(.ps-module-detail__learning-caption,.ps-module-detail__learning-status) {
+  color: var(--ps-learn);
+  font-weight: 620;
+}
+.ps-presentation-root .ps-native-helper-meta__fields { grid-template-columns: minmax(0, 1fr); }
+@media (min-width: 700px) {
+  .ps-presentation-root .ps-native-helper-meta__fields { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+}
+
+/* Existing device DOM order is direct lighting, compact sensors, other
+ * explicit domains and unknown domain. No duplicate cards or device controls. */
+.ps-presentation-root .ps-device-inventory__member-group-title { color: var(--ps-text); font-weight: 660; }
+.ps-presentation-root .ps-device-inventory__member-group[data-device-group-kind="direct-light"] .ps-device-inventory__member-row {
+  background: var(--ps-alt);
+}
+.ps-presentation-root .ps-device-inventory__member-group[data-device-group-kind="sensors"] .ps-device-inventory__member-row {
+  padding-inline: .35rem;
+}
+.ps-presentation-root :is(.ps-device-inventory__device-group,.ps-device-inventory__domain-group,
+  .ps-device-inventory__role-group,.ps-device-inventory__member-metadata) {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.ps-presentation-root .ps-device-inventory__member-metadata { display: flex; flex-wrap: wrap; }
+.ps-presentation-root :is(.ps-device-inventory__shared-local,.ps-device-inventory__shared-zones) {
+  color: var(--ps-accent);
+  background: var(--ps-accent-soft);
+  border-inline-start: .2rem solid var(--ps-accent);
+  padding: .25rem .4rem;
+  border-radius: .3rem;
+}
+.ps-presentation-root :is(.ps-device-inventory__camera-preview-limit,
+  .ps-device-inventory__original-target,.ps-device-inventory__native-unknown) { color: var(--ps-muted); }
+.ps-presentation-root .ps-device-inventory__history {
+  border-top: 1px solid var(--ps-line);
+  padding-top: .55rem;
+  max-width: 100%;
+  min-width: 0;
+}
+.ps-presentation-root .ps-device-inventory__history-plot {
+  background: var(--ps-alt);
+  border-radius: .35rem;
+  max-width: 100%;
+}
+.ps-presentation-root .ps-device-inventory__history-segment { stroke: var(--ps-text); }
+.ps-presentation-root .ps-device-inventory__history-point { fill: var(--ps-text); }
+.ps-presentation-root .ps-device-inventory__history-latest { fill: var(--ps-accent); stroke: var(--ps-panel); }
+.ps-presentation-root .ps-device-inventory__history-latest-value {
+  color: var(--ps-accent);
+  background: var(--ps-accent-soft);
+  border-radius: .35rem;
+  padding: .3rem .45rem;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Existing literal rule-edge statuses, no visual inference of relationships
+ * or runtime activity. The producer's dashed/dotted patterns stay in place. */
+.ps-presentation-root :is(.ps-rule-flow__rule,.ps-rule-flow__endpoint) { background: var(--ps-alt); }
+.ps-presentation-root :is(.ps-rule-flow__node,.ps-rule-flow__edge) { background: var(--ps-panel); }
+.ps-presentation-root :is(.ps-rule-flow__configured,.ps-rule-flow__historical) { color: var(--ps-muted); }
+.ps-presentation-root .ps-rule-flow__current-active {
+  color: var(--ps-accent);
+  background: var(--ps-accent-soft);
+  /* Keep the producer's 2px dotted outline readable on both surfaces. */
+  border-color: var(--ps-accent) !important;
+}
+.ps-presentation-root :is(.ps-rule-flow__node,.ps-rule-flow__edge)[data-current="unknown"][data-historical-links]:not([data-historical-links="0"]) {
+  /* Only the supplied historical-only dashed evidence border color changes. */
+  border-inline-start-color: var(--ps-evidence-line) !important;
+}
+.ps-presentation-root .ps-rule-flow__edge[data-current="active_evidenced"] .ps-rule-flow__arrow {
+  /* Existing inline active arrow uses a fixed color. Keep it readable
+   * in both palettes. */
+  color: var(--ps-accent) !important;
+}
+
+/* Narrow slots keep all labels and measurements visible; not a horizontal
+ * carousel. Native summary/tap target remains at least 44 CSS pixels. */
+@media (max-width: 393px) {
+  .ps-presentation-root :is(.ps-house-overview,.ps-module-detail,.ps-device-inventory) { padding: .6rem; }
+  .ps-presentation-root :is(.ps-house-overview__zone,.ps-module-detail__module) { padding: .55rem; }
+  .ps-presentation-root .ps-house-overview__zones { grid-template-columns: minmax(0, 1fr); }
+}
+@media (prefers-reduced-motion: reduce) {
+  :is(.ps-presentation-root,.ps-connect,.ps-tools),
+  :is(.ps-presentation-root,.ps-connect,.ps-tools) * {
+    animation: none;
+    transition: none;
+    scroll-behavior: auto;
+  }
+}
+@media (forced-colors: active) {
+  :is(.ps-presentation-root,.ps-connect,.ps-tools) {
+    --ps-bg: Canvas;
+    --ps-panel: Canvas;
+    --ps-alt: Canvas;
+    --ps-line: CanvasText;
+    --ps-evidence-line: CanvasText;
+    --ps-text: CanvasText;
+    --ps-muted: CanvasText;
+    --ps-accent: LinkText;
+    --ps-accent-soft: Canvas;
+    --ps-unknown: CanvasText;
+    --ps-unknown-soft: Canvas;
+    --ps-learn: CanvasText;
+    --ps-shadow: none;
+  }
+  :is(.ps-presentation-root,.ps-connect,.ps-tools) :is(a,button,input,select,textarea,summary):focus-visible,
+  .ps-tools :focus-visible { outline-color: Highlight; }
+}
+
+/* Existing companion visual sections use the shared palette without styling the host body. */
+.ps-connect {
+  font:1rem/1.5 system-ui,sans-serif;
+  color:var(--ps-text); background:var(--ps-panel);
+  padding:clamp(.85rem,2.2vw,1.75rem);
+  border-bottom:1px solid var(--ps-line);
+  overflow-wrap:anywhere;
+}
+.ps-connect strong { color:var(--ps-accent); }
+.ps-connect p { margin:.35rem 0 .85rem; }
+.ps-tools {
+  display:flex; flex-wrap:wrap; align-items:end; gap:.65rem;
+  color:var(--ps-text); background:var(--ps-panel);
+}
+.ps-tools > * { min-width:0; max-width:100%; margin:0; }
+.ps-tools label { display:grid; gap:.2rem; font-weight:600; }
+.ps-tools button,.ps-tools select {
+  max-width:100%; min-width:0; min-height:44px;
+  font:inherit; border:1px solid var(--ps-evidence-line); border-radius:.6rem;
+  padding:.55rem .85rem; color:var(--ps-accent); background:var(--ps-panel);
+}
+.ps-tools button { cursor:pointer; }
+.ps-tools form button { background:var(--ps-accent); color:var(--ps-panel); }
+@media (max-width:480px) { .ps-tools label { width:100%; } }
+
+.ps-connect #brain-options { margin-top:1rem; }
+.ps-connect #brain-options[hidden],.ps-tools [hidden] { display:none; }
+.ps-connect #brain-options summary { cursor:pointer; font-weight:650; padding:.65rem 0; color:var(--ps-accent); }
+.ps-connect #brain-fields { display:grid; gap:.75rem; margin:.75rem 0 1rem;
+  grid-template-columns:repeat(auto-fit,minmax(min(100%,15rem),1fr)); }
+.ps-connect #brain-fields label { display:grid; gap:.25rem; min-width:0; overflow-wrap:anywhere; }
+.ps-connect #brain-fields select { min-height:44px; min-width:0; max-width:100%; width:100%;
+  color:var(--ps-text); background:var(--ps-panel); border:1px solid var(--ps-evidence-line);
+  border-radius:.6rem; padding:.35rem; font:inherit; }
+.ps-connect #brain-save { color:var(--ps-panel); background:var(--ps-accent); }

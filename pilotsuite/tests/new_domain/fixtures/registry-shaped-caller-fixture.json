@@ -1,0 +1,206 @@
+{
+  "schema": "pilotsuite.fictive-registry-shaped-caller-fixture/1",
+  "statement_limit": "Four fictional shape-equivalent registry descriptors, not actual household IDs, metadata or observations. Registry labels and nested area are context only. Membership and role declarations are separately explicit synthetic facts; no derivation or actual assignment is asserted.",
+  "scope": {
+    "zone_id": "example-main-zone",
+    "revision": "example-zone-definition-r1",
+    "snapshot_id": "example-registry-snapshot-1"
+  },
+  "registry_shape": [
+    {
+      "entity_id": "input_number.example_presence_timeout",
+      "domain": "input_number",
+      "device_id": null,
+      "area_id": null,
+      "labels": [
+        "example-main-zone-label",
+        "example-habitus-configuration-label"
+      ]
+    },
+    {
+      "entity_id": "timer.example_afterrun_timer",
+      "domain": "timer",
+      "device_id": null,
+      "area_id": null,
+      "labels": [
+        "example-main-zone-label",
+        "example-habitus-status-label"
+      ]
+    },
+    {
+      "entity_id": "light.example_group",
+      "domain": "light",
+      "device_id": null,
+      "area_id": null,
+      "labels": [
+        "example-main-zone-label",
+        "example-group-label",
+        "example-light-label",
+        "example-habitus-status-label",
+        "example-habitus-operation-label"
+      ]
+    },
+    {
+      "entity_id": "binary_sensor.example_nested_motion",
+      "domain": "binary_sensor",
+      "device_id": "example-native-motion-device",
+      "area_id": "example-nested-area",
+      "labels": [
+        "example-main-zone-label"
+      ]
+    }
+  ],
+  "caller_declarations": {
+    "scope": {
+      "zone_id": "example-main-zone",
+      "revision": "example-zone-definition-r1",
+      "snapshot_id": "example-registry-snapshot-1"
+    },
+    "membership_aliases": [
+      {
+        "member_id": "member-config-helper",
+        "entity_id": "input_number.example_presence_timeout",
+        "basis": [
+          "direct"
+        ]
+      },
+      {
+        "member_id": "member-timer-helper",
+        "entity_id": "timer.example_afterrun_timer",
+        "basis": [
+          "direct"
+        ]
+      },
+      {
+        "member_id": "member-light-group",
+        "entity_id": "light.example_group",
+        "basis": [
+          "direct"
+        ]
+      },
+      {
+        "member_id": "member-motion",
+        "entity_id": "binary_sensor.example_nested_motion",
+        "basis": [
+          "direct"
+        ]
+      }
+    ],
+    "entity_metadata": [
+      {
+        "snapshot_id": "example-registry-snapshot-1",
+        "member_id": "member-config-helper",
+        "entity_id": "input_number.example_presence_timeout",
+        "device_id": null,
+        "device_label": null,
+        "domain": "input_number",
+        "device_class": null,
+        "label": null,
+        "aliases": [],
+        "original_target": null
+      },
+      {
+        "snapshot_id": "example-registry-snapshot-1",
+        "member_id": "member-timer-helper",
+        "entity_id": "timer.example_afterrun_timer",
+        "device_id": null,
+        "device_label": null,
+        "domain": "timer",
+        "device_class": null,
+        "label": null,
+        "aliases": [],
+        "original_target": null
+      },
+      {
+        "snapshot_id": "example-registry-snapshot-1",
+        "member_id": "member-light-group",
+        "entity_id": "light.example_group",
+        "device_id": null,
+        "device_label": null,
+        "domain": "light",
+        "device_class": null,
+        "label": null,
+        "aliases": [],
+        "original_target": null
+      },
+      {
+        "snapshot_id": "example-registry-snapshot-1",
+        "member_id": "member-motion",
+        "entity_id": "binary_sensor.example_nested_motion",
+        "device_id": "example-native-motion-device",
+        "device_label": null,
+        "domain": "binary_sensor",
+        "device_class": null,
+        "label": null,
+        "aliases": [],
+        "original_target": null
+      }
+    ]
+  },
+  "registry_only": {
+    "module_ids": [],
+    "assignments": [],
+    "records": []
+  },
+  "separately_declared_fictive_roles": {
+    "module_ids": [
+      "example-light-module",
+      "example-presence-timing-module"
+    ],
+    "assignments": [
+      {
+        "module_id": null,
+        "role": "presence",
+        "reference_id": "example-explicit-presence-reference",
+        "member_ids": [
+          "member-motion"
+        ],
+        "report_member_id": "member-motion"
+      },
+      {
+        "module_id": "example-light-module",
+        "role": "light",
+        "reference_id": "example-explicit-light-group-reference",
+        "member_ids": [
+          "member-light-group"
+        ],
+        "report_member_id": "member-light-group"
+      }
+    ]
+  },
+  "separately_supplied_fictive_observations": [
+    {
+      "snapshot_id": "example-registry-snapshot-1",
+      "entity": {
+        "entity_id": "input_number.example_presence_timeout",
+        "state": "120",
+        "attributes": {
+          "unit_of_measurement": "s"
+        }
+      },
+      "numeric": 120
+    },
+    {
+      "snapshot_id": "example-registry-snapshot-1",
+      "entity": {
+        "entity_id": "timer.example_afterrun_timer",
+        "state": "idle"
+      }
+    },
+    {
+      "snapshot_id": "example-registry-snapshot-1",
+      "entity": {
+        "entity_id": "light.example_group",
+        "state": "off"
+      },
+      "brightnessPct": 0
+    },
+    {
+      "snapshot_id": "example-registry-snapshot-1",
+      "entity": {
+        "entity_id": "binary_sensor.example_nested_motion",
+        "state": "on"
+      }
+    }
+  ]
+}

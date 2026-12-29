@@ -1,0 +1,244 @@
+"""One Ingress entry and a fixed per-user Home Assistant read path."""
+import json
+from urllib.parse import parse_qs, urlencode
+from ha_user_data import HomeAssistant, Problem, owner, prefix
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from types import MappingProxyType
+from typing import NamedTuple
+
+VERSION = "0.1.0-alpha.146"
+PORT = 8099
+SUPERVISOR_PEER = "172.30.32.2"
+ASSET_ROOT = Path(__file__).parent / "web"
+
+# No tests, options, user grants or Python files are served.
+ASSET_FILES = (
+    "app-read-view.mjs",
+    "bootstrap.mjs",
+    "brain-scene-bridge.mjs",
+    "brain-scene-renderer.mjs",
+    "brain-semantic-mesh.mjs",
+    "house-overview-renderer.mjs",
+    "house-state-overview.mjs",
+    "index.html",
+    "connected.html",
+    "connection-failed.html",
+    "selection-expired.html",
+    "ha-member.mjs",
+    "native-habitus-layout.js",
+    "ha-zone-data.mjs",
+    "ha-presentation.mjs",
+    "measurement-history-projection.mjs",
+    "module-detail-renderer.mjs",
+    "module-parameter-draft.mjs",
+    "module-template-offer-card.mjs",
+    "module_parameter_display.mjs",
+    "native-helper-metadata-visual.mjs",
+    "native-helper-metadata.mjs",
+    "native-helper-module-card.mjs",
+    "native-zone-snapshot.mjs",
+    "passive-presentation-entry.mjs",
+    "passive_rule_flow.mjs",
+    "pilotsuite.css",
+    "rule-flow-visual.mjs",
+    "selected-zone-device-content.mjs",
+    "selected-zone-layout-preview.mjs",
+    "selected-zone-pane-assembly.mjs",
+    "stock-report-value-correspondence.mjs",
+    "stock-scope-aliases.mjs",
+    "stock-selected-zone-pane.mjs",
+    "stock-zone-host-input.mjs",
+    "styx-module-context.mjs",
+    "template_offer.mjs",
+    "w08-learning-attachment.mjs",
+    "zone-device-inventory-visual.mjs",
+    "zone-device-inventory.mjs",
+    "zone-module-composition.mjs",
+    "zone-module-pane-mount.mjs",
+    "zone-module-view-lifecycle.mjs",
+    "zone-native-inventory.mjs",
+    "zone-role-reference.mjs",
+)
+
+CONTENT_TYPES = {
+    ".html": "text/html; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".js": "text/javascript; charset=utf-8",
+    ".mjs": "text/javascript; charset=utf-8",
+}
+JSON_TYPE = "application/json; charset=utf-8"
+
+
+class StaticResponse(NamedTuple):
+    status: HTTPStatus
+    content_type: str
+    body: bytes
+
+
+HEALTH = StaticResponse(
+    HTTPStatus.OK, JSON_TYPE,
+    json.dumps(dict(process="ok", data_readiness="unknown", version=VERSION)).encode() + b"\n",
+)
+READINESS = StaticResponse(
+    HTTPStatus.OK, JSON_TYPE,
+    json.dumps(dict(process_ready=True, static_assets_ready=True, data_readiness="unknown",
+                    version=VERSION)).encode() + b"\n",
+)
+NOT_FOUND = StaticResponse(
+    HTTPStatus.NOT_FOUND, "text/plain; charset=utf-8", b"Not found\n",
+)
+
+
+def load_assets():
+    """Read precisely the packaged asset set before starting the listener."""
+    responses = {}
+    for filename in ASSET_FILES:
+        path = ASSET_ROOT / filename
+        body = path.read_bytes()
+        if not body:
+            raise ValueError(f"Empty packaged PilotSuite asset: {filename}")
+        responses["/" + filename] = StaticResponse(
+            HTTPStatus.OK, CONTENT_TYPES[path.suffix], body,
+        )
+    responses["/"] = responses["/index.html"]
+    return MappingProxyType(responses)
+
+
+def create_handler(assets, app=None):
+    """Build the same ordinary static handler used by the package process."""
+    class PilotSuiteHandler(BaseHTTPRequestHandler):
+        server_version = "PilotSuite"
+        sys_version = ""
+
+        def log_message(self, _format, *_args):
+            # The startup log is sufficient for this static presentation.
+            # Do not log request paths in this process.
+            return
+
+        def _reply(self, status, body, content_type=JSON_TYPE, destination=None, include_body=True):
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Referrer-Policy", "strict-origin")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Security-Policy", "default-src 'self'; base-uri 'none'; "
+                             "frame-ancestors 'self'; object-src 'none'; form-action 'self'; "
+                             "style-src 'self' 'unsafe-inline'")
+            if destination:
+                self.send_header("Location", destination)
+            self.end_headers()
+            if include_body:
+                self.wfile.write(body)
+
+        def _handle_data(self, path, query=""):
+            try:
+                if app is None:
+                    raise Problem("configuration")
+                user = owner(self.headers)
+                if path == "/callback":
+                    app.finish(user, prefix(self.headers), query)
+                    return self._reply(303, b"", destination="./connected.html")
+                if (self.headers.get_all("Origin", []) != [app.origin]
+                        or self.headers.get("Transfer-Encoding")):
+                    raise Problem("origin_mismatch")
+                if path in ("/layout", "/history", "/original"):
+                    sizes = self.headers.get_all("Content-Length", [])
+                    if (len(sizes) != 1 or not sizes[0].isdecimal() or not 1 <= int(sizes[0]) <= 16384):
+                        raise Problem("invalid_request")
+                    raw = self.rfile.read(int(sizes[0]))
+                    if len(raw) != int(sizes[0]):
+                        raise Problem("invalid_request")
+                    if path == "/original":
+                        if self.headers.get_content_type() != "application/x-www-form-urlencoded":
+                            raise Problem("invalid_request")
+                        args = parse_qs(raw.decode("ascii"), keep_blank_values=True, max_num_fields=5)
+                        if any(len(v) != 1 for v in args.values()):
+                            raise Problem("invalid_request")
+                        result = app.detail(user, {k:v[0] for k,v in args.items()}, "original")
+                        target = app.origin + "/?" + urlencode({"more-info-entity-id":result["entity_id"]})
+                        return self._reply(303, b"", destination=target)
+                    if (self.headers.get_content_type() != "application/json"
+                            or self.headers.get("X-PilotSuite-View") != "zones"):
+                        raise Problem("invalid_request")
+                    data = json.loads(raw)
+                    result = (app.save_layout(user, data) if path == "/layout"
+                              else app.detail(user, data, path[1:]))
+                    return self._reply(200, json.dumps(result, allow_nan=False).encode())
+                if self.headers.get("Content-Length", "0") != "0":
+                    raise Problem("invalid_request")
+                if path == "/connect":
+                    return self._reply(303, b"", destination=app.start(user, prefix(self.headers)))
+                if self.headers.get("X-PilotSuite-View") != "zones":
+                    raise Problem("invalid_request")
+                value = app.snapshot(user) if path == "/snapshot" else app.disconnect(user)
+                data = json.dumps(value, allow_nan=False, separators=(",", ":")).encode()
+            except Exception as exc:
+                message = str(exc) if isinstance(exc, Problem) else "ha_unavailable"
+                if path == "/original":
+                    return self._reply(303, b"", destination="./selection-expired.html")
+                if path in ("/callback", "/connect"):
+                    return self._reply(303, b"", destination="./connection-failed.html")
+                return self._reply(409, json.dumps({"status": message}).encode())
+            return self._reply(200, data)
+
+        def do_POST(self):
+            if self.path in ("/connect", "/snapshot", "/disconnect", "/layout", "/history", "/original"):
+                self._handle_data(self.path)
+            else:
+                self._reply(NOT_FOUND.status, NOT_FOUND.body, NOT_FOUND.content_type)
+
+        def do_GET(self):
+            path, _, query = self.path.partition("?")
+            if path == "/callback":
+                self._handle_data(path, query)
+            else:
+                self._send_static(include_body=True)
+
+        def do_HEAD(self):
+            self._send_static(include_body=False)
+
+        def _send_static(self, include_body):
+            response = HEALTH if self.path == "/healthz" else (
+                READINESS if self.path == "/readyz" else assets.get(self.path, NOT_FOUND))
+            self._reply(response.status, response.body, response.content_type, include_body=include_body)
+
+    return PilotSuiteHandler
+
+
+class IngressHTTPServer(ThreadingHTTPServer):
+    """Only the documented Supervisor transport peer reaches the HTTP handler."""
+
+    def verify_request(self, _request, client_address):
+        return (
+            type(client_address) is tuple
+            and len(client_address) == 2
+            and type(client_address[0]) is str
+            and client_address[0] == SUPERVISOR_PEER
+            and type(client_address[1]) is int
+            and 0 <= client_address[1] <= 65535
+        )
+
+
+def main():
+    assets = load_assets()
+    try:
+        options = json.loads(Path("/data/options.json").read_text())
+        app = HomeAssistant(options, Path("/data/pilotsuite-connections"))
+    except (OSError, ValueError, Problem):
+        app = None
+    # This is the ordinary internal container listener declared by the add-on
+    # Ingress configuration, not a separately published host port.
+    with IngressHTTPServer(("0.0.0.0", PORT), create_handler(assets, app)) as server:
+        print(
+            "PilotSuite passive presentation: static assets ready; "
+            "data readiness unknown.",
+            flush=True,
+        )
+        server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,5 +1,15 @@
 # Host protection and the Home Assistant security rating
 
+## Direct App candidate for Alpha 146
+
+The image starts `pilotsuite_runtime.py` over admin Ingress. The manifest explicitly
+disables `homeassistant_api`, `hassio_api` and `auth_api`. The user connects their
+HA account separately. The source checks verify the manifest and image command.
+Actual confinement and the installed Ingress flow still require an isolated run.
+The reference below describes the previous runtime, including its proxy and models.
+
+## Historical host review
+
 **Status: source review only. No custom policy is loaded or shipped.** Reviewed the current next-version source based on `cf173971cebe4fb6e6c2ea588cb07632cad6d7dc`. Existing `apparmor: true` remains enabled, with no `pilotsuite/apparmor.txt`. No household, installed Supervisor configuration, credential, provider, or kernel policy was accessed or changed. The Supervisor's normal read-only `/dev` bind does not establish a need for extra device permissions.
 
 ## What the store rating actually means
