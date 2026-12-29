@@ -29,6 +29,12 @@ panel_icon: mdi:brain
 options:
   ha_url: ""
   zone_marker: "habitus_zone"
+  # Retain inert defaults on upgrade. The direct reader ignores these options.
+  styx_hermes_catalog_url: "https://homeassistant.local:8443"
+  styx_hermes_catalog_key: ""
+  styx_hermes_catalog_ca: ""
+  styx_hermes_manual_enabled: false
+  styx_hermes_manual_profile: ""
 schema:
   ha_url: str?
   zone_marker: str

@@ -1488,8 +1488,8 @@ const pins = [
   ],
   [
     "./test_ha_user_data.py",
-    8256,
-    "d74608eb72215618da923d3c3318113cab0328bc3510f565240bcb02b346f0f1"
+    9181,
+    "46cb1ac918f1de7fbca86b31ed3353d75ad2f64eae708b2a8b840c175d0ee0a6"
   ],
   [
     "../../ha_user_data.py",
@@ -1513,8 +1513,8 @@ const pins = [
   ],
   [
     "../../config.yaml",
-    2169,
-    "2961a7f0a993759e70673d5610de3e492efa23b1499908b98d50989099e2cd69"
+    2438,
+    "942a5ef9661cfc76d4f51e0fcae6674ddbbaf4e6018ae816c01640f54569bfbb"
   ],
   [
     "../../../CHANGELOG.md",

@@ -84,6 +84,21 @@ class DataTests(unittest.TestCase):
         self.assertNotIn("code_verifier", q)
         return urlencode({"code":"synthetic-code", "state":q["state"][0]})
 
+    def test_inactive_legacy_hermes_fields_are_not_a_personal_connection(self):
+        import yaml
+        defaults = yaml.safe_load((Path(__file__).resolve().parents[2] / "config.yaml").read_text())["options"]
+        self.assertEqual(defaults["styx_hermes_catalog_key"], "")
+        self.assertEqual(defaults["styx_hermes_catalog_ca"], "")
+        self.assertIs(defaults["styx_hermes_manual_enabled"], False)
+        self.assertEqual(defaults["styx_hermes_manual_profile"], "")
+        for fields in (defaults, dict(defaults, styx_hermes_manual_enabled=True,
+                                       styx_hermes_catalog_key="fictitious-legacy-value")):
+            app = ha.HomeAssistant(dict(fields, ha_url=ORIGIN), self.folder)
+            with self.assertRaisesRegex(ha.Problem, "^approval_required$"):
+                app.snapshot(USER)
+            self.ws.assert_not_called()
+            self.form.assert_not_called()
+
     def test_explicit_approval_reopen_same_user_no_second_login(self):
         q = self.begin()
         self.app.finish(USER, PREFIX, q)
