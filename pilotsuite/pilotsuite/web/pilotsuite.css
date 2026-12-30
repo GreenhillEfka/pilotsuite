@@ -490,6 +490,12 @@
 #ha-history div { padding-block:.45rem; border-bottom:1px solid var(--ps-evidence-line); }
 
 #ps-jumps[hidden]{display:none}
+#ps-jumps .ps-member-search{min-width:0;max-width:100%;margin:0;padding:0;border:0}
+#ps-jumps .ps-member-search[open]{flex:1 0 100%}
+#ps-jumps .ps-member-search summary{cursor:pointer;padding:.55rem .65rem;font-weight:600}
+#ps-jumps .ps-member-search input{width:100%;font-size:1rem}
+#ps-jumps .ps-member-search div{display:grid;gap:.32rem;margin-top:.35rem;overflow-wrap:anywhere;min-width:0}
+#ps-jumps .ps-member-search button{min-width:0;text-align:left}
 #ps-jumps{margin-top:.7rem}
 .ps-relationship{color:var(--ps-muted);font-size:.92em;overflow-wrap:anywhere}
 .ps-brain-3d__members{max-height:17rem;overflow:auto}

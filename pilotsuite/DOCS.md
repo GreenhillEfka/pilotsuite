@@ -22,6 +22,14 @@ Wähle die **Habituszone**. Das gemeinsame Kennzeichen ist standardmäßig `habi
 
 Die Hausübersicht zählt Zonen mit bestätigter Meldung und macht fehlende Abdeckung sichtbar. Temperatur, Sollwerte, Medienquelle, Lautstärke und Stummschaltung stammen vom jeweiligen Gerät. Ein aktiver HA-Timer nennt seine geplante Endzeit, ein pausierter seine gemeldete Restdauer, soweit verfügbar. Die Regelwartezeit und der Timerstatus sind getrennte Angaben. Für ein eingeschaltetes Licht mit gemeldeter Helligkeit öffnet **Helligkeit prüfen** die Vorschau.
 
+### Ein Gerät in der Zone finden
+
+Öffne **Gerät finden** und gib einen Teil des Namens oder der Entitäts-ID ein. Wähle bei gleichen Namen die passende ID. **Zurück zur Auswahl** führt von der Karte und nach dem Laden eines Messverlaufs wieder zum Treffer. Beim Zonenwechsel wird das Suchfeld geleert.
+
+Am Diagramm steht bei Platz für eine kurze Beschriftung der letzte belegte Messwert mit Einheit und Messzeit. Die Uhrzeit ist in UTC angegeben. Eine spätere Messlücke lässt die Zusatzbeschriftung entfallen. Der letzte Messpunkt kann älter als der angezeigte aktuelle Zustand sein.
+
+Im Regelpfad kennzeichnen **Wenn**, **Dann**, **Sonst** und nummerierte Varianten die konfigurierten Zweige. Welcher Zweig tatsächlich lief, lässt sich daraus allein nicht ablesen.
+
 ### Das Brain erkunden
 
 1. Öffne **Brain anordnen**. Prüfe **Freie Regionen vorschlagen** oder wähle für jede Zone eine freie Region. **Zuordnung speichern** merkt sich die Auswahl für dein Konto. Bestehende Zuweisungen werden wiederverwendet.

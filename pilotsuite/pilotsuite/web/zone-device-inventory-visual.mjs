@@ -344,8 +344,22 @@ function historyFigure(document,entry){
       for(const p of r.points){min=Math.min(min,p.value);max=Math.max(max,p.value);scale=Math.max(scale,Math.abs(p.value));}
       const low=scale===0?0:min/scale,high=scale===0?0:max/scale;
       const duration=r.window.end_us-r.window.start_us;
+      // Only the selected Recorder card. Uniform unknown coverage describes
+      // the window, not a missing reading. Never annotate past a real gap.
+      const end=r.last_recorded_point,value=numberText(end.value)+' '+end.unit;
+      const uncertain=r.coverage.length===1&&r.coverage[0].status==='unknown';
+      const lines=[];
+      if(r.context.source_id==='HA Recorder'&&entry.scope.module_id==='Messverlauf'&&
+          value.length<=11&&/^-?\d+(?:\.\d+)? [a-zA-Z0-9°µμΩ%²³/·]+$/.test(value)&&
+          !r.gaps.some(g=>g.timestamp_us>end.timestamp_us)&&
+          (uncertain||!r.coverage.some(c=>c.end_us>end.timestamp_us&&c.status!=='covered'))){
+        if(uncertain)lines.push('zuletzt',value,'· '+timeText(end.timestamp_us).slice(11,16)+' UTC');
+        else lines.push(value);
+      }
+      // Reserve a column beyond every point, scaling the time axis uniformly.
+      const width=lines.length?192-9*Math.max(...lines.map(s=>s.length)):196;
       const xy=r.points.map(p=>{
-        const x=12+196*((p.timestamp_us-r.window.start_us)/duration);
+        const x=12+width*((p.timestamp_us-r.window.start_us)/duration);
         const ratio=low===high ? .5 : ((p.value/scale-low)/(high-low));
         return {x:coord(x),y:coord(10+64*(1-ratio))};
       });
@@ -365,6 +379,18 @@ function historyFigure(document,entry){
           cx:xy[i].x,cy:xy[i].y,r:last?'4':'1.7',fill:last?'var(--primary-color,#1489b8)':'var(--primary-text-color,#555)',
           stroke:last?'var(--card-background-color,#fff)':'none','stroke-width':last?'1.2':'0',
           'data-point-index':i,...(last?{'data-latest-recorded':'true'}:{})}));
+      }
+      if(lines.length){
+        const point=xy.at(-1),offset=lines.length===1?0:17;
+        const top=Math.max(15,Math.min(79-offset*2,Number(point.y)+5-offset));
+        lines.forEach((text,i)=>{
+          const label=svgNode(document,'text',prefix+'-annotation',{
+            x:coord(Number(point.x)+10),y:coord(top+17*i),fill:'var(--ps-text,currentColor)',
+            'font-family':'monospace','font-size':'14','font-weight':text===value?'bold':'normal',
+            textLength:9*text.length,lengthAdjust:'spacingAndGlyphs','aria-hidden':'true'});
+          label.textContent=text;
+          svg.append(label);
+        });
       }
       figure.append(svg);
     }else{

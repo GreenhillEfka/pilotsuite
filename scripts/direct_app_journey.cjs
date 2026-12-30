@@ -77,8 +77,47 @@ module.exports=async function directJourney(browser){
       assert.match(await status.textContent(),/Raum 00/);
       const graph=page.locator('article[data-rule-id="automation.evening"]');
       assert.equal(await graph.locator('.ps-rule-flow__edge').count(),3);
+      const finder=page.locator('#ps-jumps .ps-member-search');
+      assert.equal(await finder.count(),1,'one finder in the selected zone');
+      await finder.locator('summary').press('Enter');
+      const q=finder.getByRole('searchbox');
+      await q.fill('tRagBarer Testlautsprecher');
+      const results=finder.getByRole('button');
+      assert.equal(await results.count(),2);
+      const pick=results.filter({hasText:'media_player.other'});
+      await pick.press('Enter');
+      assert.equal(await page.evaluate(()=>document.activeElement?.dataset?.memberId),'registry:'+'b'.repeat(32));
+      await page.locator('.ps-return-link button').press('Enter');
+      assert.ok(await pick.evaluate(node=>document.activeElement===node));
+      await q.fill('does not exist');
+      assert.equal(await results.count(),0);
+      assert.match(await finder.innerText(),/Kein Treffer/);
+      await q.fill('sensor.t0');
+      await checkSize();
+      assert.equal(await results.count(),1);
+      assert.deepEqual(trips,['snapshot']);
+      await results.press('Enter');
+      const foundCard=page.locator('li.ps-device-inventory__member-row').filter({has:page.locator('.ps-return-link')});
+      await foundCard.getByRole('button',{name:/Messverlauf/}).press('Enter');
+      await foundCard.locator('.ps-device-inventory__history').waitFor();
+      const captions=foundCard.locator('svg .ps-device-inventory__history-annotation');
+      assert.deepEqual(await captions.allTextContents(),['zuletzt','2 °C','· 00:00 UTC']);
+      assert.ok(await captions.evaluateAll(labels=>labels.every(label=>{
+        const svg=label.ownerSVGElement.getBoundingClientRect(),r=label.getBoundingClientRect();
+        return r.width>0&&r.left>=svg.left-1&&r.right<=svg.right+1&&r.top>=svg.top-1&&r.bottom<=svg.bottom+1;
+      })),'last recorded value fits in the chart');
+      await checkSize();
+      await foundCard.locator('.ps-return-link button').press('Enter');
+      assert.ok(await results.evaluate(node=>document.activeElement===node));
+      assert.equal(await q.inputValue(),'sensor.t0');
+      assert.deepEqual(trips,['snapshot','history']);
       await checkSize();
       await picker.selectOption({index:1});
+      if(await finder.count()){
+        assert.equal(await finder.evaluate(el=>el.open),false);
+        assert.equal(await finder.locator('input').inputValue(),'');
+        assert.equal(await finder.locator('button').count(),0);
+      }
       assert.match(await status.textContent(),/Raum 01/);
       assert.equal(await graph.count(),0);
       await picker.selectOption({index:0});
@@ -178,7 +217,7 @@ module.exports=async function directJourney(browser){
         assert.ok(await picker.isEnabled());
       }
       console.log(width,spatial?'Full, Mini, zoom, zone/member/card, return, A/B/A':'no WebGL, list fallback');
-      assert.deepEqual(trips,spatial?['snapshot','catalog','history']:['snapshot','catalog']);
+      assert.deepEqual(trips,spatial?['snapshot','history','catalog','history']:['snapshot','history','catalog']);
       assert.deepEqual(faults,[]);
       console.log('PilotSuite installed page',width,'13 zones A/B/A, 3 edges, Brain, scene target, focus, no service call');
     }catch(error){

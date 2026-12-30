@@ -67,3 +67,30 @@ class ConfiguredFlow(unittest.TestCase):
             self.assertTrue(rule["partial"])
             self.assertNotIn("from",rule["steps"][0])
             self.assertNotIn("below",rule["steps"][1])
+    def test_if_paths_never_connect_alternatives_or_claim_execution(self):
+        light = "light.hall"
+        cfg = {"actions":[{"if":[self.condition],
+                           "then":[{"delay":5},{"action":"light.turn_on","entity_id":light}],
+                           "else":[{"action":"light.turn_off","entity_id":light}]},
+                          {"action":"light.toggle","entity_id":light}]}
+        flow = gateway.configured_flow(cfg, self.local | {light})
+        self.assertTrue(flow["partial"])
+        self.assertEqual(flow["edges"], [[0,1],[0,2],[2,3],[0,4]])
+        self.assertEqual([(s.get("branch"), s["label"]) for s in flow["steps"]], [
+            (None,"if"), (["Wenn"],"numeric_state"), (["Dann"],"delay"),
+            (["Dann"],"light.turn_on"), (["Sonst"],"light.turn_off"), (None,"light.toggle")])
+
+    def test_choose_keeps_configured_positions_and_nested_paths_without_aliases(self):
+        scene = {"scene":"scene.evening"}
+        cfg = {"action":{"choose":[{"conditions":self.condition,"sequence":scene,"alias":"Private"},
+                                     {"sequence":{"if":self.condition,"then":scene,"else":scene}}],
+                         "default":scene}}
+        flow = gateway.configured_flow(cfg, self.local)
+        self.assertTrue(flow["partial"])
+        self.assertEqual(flow["edges"], [[0,1],[1,2],[0,3],[3,4],[3,5],[3,6],[0,7]])
+        self.assertEqual([s.get("branch") for s in flow["steps"]], [
+            None, ["Variante 1"], ["Variante 1"], ["Variante 2"], ["Variante 2","Wenn"],
+            ["Variante 2","Dann"], ["Variante 2","Sonst"], ["Sonst"]])
+        self.assertNotIn("Private", str(flow))
+        cfg["action"]["choose"][0] = None
+        self.assertEqual(gateway.configured_flow(cfg, self.local)["steps"][1]["branch"], ["Variante 2"])

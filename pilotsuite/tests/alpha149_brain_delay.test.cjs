@@ -46,7 +46,7 @@ async function fixture(steps,edges){
     result.dispose();
     return {binding,captions};
   }
-  return {scene,render};
+  return {scene,render,pane:out.appView.zoneViews[0].element};
 }
 const step=(kind,label,entity=null)=>({kind,label,entity,references:entity?[entity]:[]});
 const trigger=step('trigger','state','binary_sensor.a'),delay=step('action','delay');
@@ -85,4 +85,29 @@ test('Brain drops foreign, missing or arbitrary endpoints even next to an admitt
     Object.assign(rule.nodes[0],{kind:'action',label:'delay'},patch);
     assert.deepEqual(render(altered).captions,[]);
   }
+});
+test('Configured alternatives stay distinct in the selected rule and Brain captions without changing wait nodes',async()=>{
+  const branch=['Dann','Variante 2'];
+  const {scene,render,pane}=await fixture([step('action','if'),
+    {...step('condition','state','binary_sensor.a'),branch:['Wenn']},
+    {...step('action','choose'),branch:['Dann']},{...light,branch:['Dann','Variante 1']},
+    {...delay,branch},{...sceneStep,branch},{...light,branch:['Sonst']},{...sceneStep,branch:['Sonst']}],
+    [[0,1],[0,2],[2,3],[2,4],[4,5],[0,6],[6,7]]);
+  const rule=scene.zones[0].modules[0].ruleProjection.rules[0];
+  assert.deepEqual(rule.nodes.map(n=>n.label),['if','Wenn · state · Zonenpräsenz','Dann · choose',
+    'Dann › Variante 1 · light.turn_on · Lampe','delay','Dann › Variante 2 · scene.turn_on · Abend',
+    'Sonst · light.turn_on · Lampe','Sonst · scene.turn_on · Abend']);
+  assert.equal(rule.edges[3].label,'Dann › Variante 2');
+  for(const node of rule.nodes)assert.ok(pane.textContent.includes(node.label),node.label);
+  const {binding,captions}=render();
+  assert.deepEqual(binding.captions.map(p=>[p.edge.edge_id,p.status]),[['e4','configured'],['e6','configured']]);
+  assert.match(captions[0],/Wartezeit → Dann › Variante 2 · scene\.turn_on · Abend/);
+  assert.match(captions[1],/Sonst · light\.turn_on · Lampe → Sonst · scene\.turn_on · Abend/);
+});
+
+test('Branch captions accept only the fixed vocabulary and admitted depth',async()=>{
+  const steps=[['Sonst','private'],['Variante 33'],Array(8).fill('Dann'),'Dann'].map(branch=>({...light,branch}));
+  const {scene}=await fixture(steps,[]);
+  for(const node of scene.zones[0].modules[0].ruleProjection.rules[0].nodes)
+    assert.equal(node.label,'light.turn_on · Lampe');
 });

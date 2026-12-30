@@ -259,7 +259,10 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
         if(doc.activeElement!==picker||!current())throw new Error('selection_expired');
         const origin=opener.closest?.('.ps-device-inventory__member-row')
           ?.querySelector('.ps-return-link [data-return-shape]')?.dataset.returnShape;
-        try{choose(id,{input:requested,member:fields.member_id,origin});}
+        const fromSearch=opener.closest?.('.ps-device-inventory__member-row')
+          ?.querySelector('.ps-return-link [data-search-origin]')?.dataset.searchOrigin;
+        const search=fromSearch===fields.member_id?doc.querySelector('#ps-jumps .ps-member-search input')?.value:null;
+        try{choose(id,{input:requested,member:fields.member_id,origin,search});}
         catch{choose(id);throw new Error('history_unavailable');}
       });
       if(history){
@@ -288,7 +291,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
         });
         toggle.setAttribute('aria-pressed',String(markers.checked));
       }
-      bindZoneNavigation(doc,root,zone,current,actions);
+      bindZoneNavigation(doc,root,zone,current,actions,history);
       bindStyx(doc,zone,out.result.appView,result.layout_ref,current);
       bindRules(doc,zone,result,current,actions,row=>{
         const own=byKey(root,'[data-zone-id]','data-zone-id',zone.scope.zone_id);
@@ -495,15 +498,62 @@ function restoreBrainLink(root,opener,id,shape,current){
 function revealMember(root,id,origin,shape=null){
   const card=byKey(root,'li.ps-device-inventory__member-row[data-member-id]','data-member-id',id);
   if(!card)return;
+  linkMember(root,card,origin,shape);
+  visit(card);
+}
+function linkMember(root,card,origin,shape=null){
   root.querySelector('.ps-return-link')?.remove();
   if(origin){
     const link=button(controls(card),'Zurück zur Auswahl',b=>{visit(origin);b.parentElement.remove();});
     if(shape)link.dataset.returnShape=shape;
+    if(origin.dataset?.searchMember)link.dataset.searchOrigin=origin.dataset.searchMember;
     link.parentElement.classList.add('ps-return-link');
   }
-  visit(card);
 }
-function bindZoneNavigation(doc,root,zone,current,actions){
+// Match only the cards mounted by the current zone. Names never select a service target.
+function bindMemberSearch(doc,box,root,zone,current,history){
+  const cards=new Map();
+  for(const node of root.querySelectorAll('li.ps-device-inventory__member-row[data-member-id]')){
+    const key=node.getAttribute('data-member-id');
+    cards.set(key,cards.has(key)?null:node);
+  }
+  const fold=value=>value.normalize('NFKC').toLocaleLowerCase('de-DE').trim();
+  const rows=zone.input.deviceContent.entity_metadata.filter(m=>cards.get(m.member_id))
+    .map(m=>({m,keys:[m.entity_id,m.label,m.device_label,...m.aliases].filter(Boolean).map(fold)}));
+  if(!rows.length)return;
+  const panel=doc.createElement('details'),head=doc.createElement('summary');
+  panel.className='ps-member-search';head.textContent='Gerät finden';
+  const field=doc.createElement('input'),note=doc.createElement('div'),results=doc.createElement('div');
+  field.type='search';field.autocomplete='off';field.maxLength=180;
+  field.placeholder='Name oder Entität';
+  field.setAttribute('aria-label','Gerät in dieser Zone finden');
+  note.setAttribute('role','status');
+  panel.append(head,field,note,results);box.append(panel);
+  const draw=restore=>{
+    if(!current()||!field.isConnected)return;
+    const q=fold(field.value);
+    results.textContent='';note.textContent='';
+    if(!q)return;
+    const matches=rows.filter(({keys})=>keys.some(k=>k.includes(q)));
+    note.textContent=matches.length===0?'Kein Treffer in dieser Zone.':
+      matches.length>12?'12 von '+matches.length+' Treffern · Bitte genauer suchen.':matches.length+' Treffer';
+    for(const {m} of matches.slice(0,12)){
+      const card=cards.get(m.member_id);
+      const label=m.label===m.entity_id?m.label:m.label+' · '+m.entity_id;
+      const item=button(results,label,b=>{
+        if(!current()||!b.isConnected||!card.isConnected||!root.contains(card))return;
+        revealMember(root,m.member_id,b);
+      });
+      item.dataset.searchMember=m.member_id;
+      if(restore===m.member_id)linkMember(root,card,item);
+    }
+  };
+  field.oninput=()=>draw(null);
+  if(history?.search){
+    panel.open=true;field.value=history.search;draw(history.member);
+  }
+}
+function bindZoneNavigation(doc,root,zone,current,actions,history){
   const jump=doc.getElementById?.('ps-jumps');
   if(!jump||!root.querySelectorAll)return;
   jump.textContent='';jump.hidden=false;
@@ -521,6 +571,7 @@ function bindZoneNavigation(doc,root,zone,current,actions){
       if(title==='Brain')jumpButton.setAttribute('data-brain-jump','');
     }
   }
+  bindMemberSearch(doc,jump,root,zone,current,history);
   const links=new Map(zone.input.scopeAliasInput.preparation.registry_member_links.map(x=>[x.entity_id,x]));
   for(const {row,references,partial,hasGraph,managed} of items){
     const target=own&&byKey(own,'[data-native-id]','data-native-id',row.entity_id);

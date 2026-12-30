@@ -309,9 +309,9 @@ def configured_flow(config, local, *, managed=False):
     def items(value):
         return value if isinstance(value,list) else [value]
 
-    def visit(value, kind, before, depth=0):
+    def visit(value, kind, before, path=()):
         nonlocal partial
-        if not isinstance(value,dict) or depth > 7 or len(steps) >= 96:
+        if not isinstance(value,dict) or len(path) > 7 or len(steps) >= 96:
             partial = True
             return []
         if value.get("enabled",True) is not True:
@@ -365,34 +365,38 @@ def configured_flow(config, local, *, managed=False):
                     step["below"] = below
                 else:
                     partial = True
+        # One fixed caption per nesting level. Never include a user-supplied alias.
+        if path:
+            step["branch"] = list(path)
         steps.append(step)
         edges.extend([i,index] for i in before)
         if key in ("choose","if"):
             # Never linearise alternatives, join unrelated branches or infer an executed path.
             partial = True
             if key=="if":
-                chain(value[key],"condition",[index],depth+1)
-                for k in ("then","else"):
-                    chain(value.get(k,[]),"action",[index],depth+1)
+                chain(value[key],"condition",[index],path+("Wenn",))
+                for k, caption in (("then","Dann"), ("else","Sonst")):
+                    chain(value.get(k,[]),"action",[index],path+(caption,))
             else:
-                for branch in items(value[key])[:32]:
+                for i, branch in enumerate(items(value[key])[:32],1):
                     if isinstance(branch,dict):
-                        end = chain(branch.get("conditions",[]),"condition",[index],depth+1)
-                        chain(branch.get("sequence",[]),"action",end,depth+1)
-                chain(value.get("default",[]),"action",[index],depth+1)
+                        variant = path+(f"Variante {i}",)
+                        end = chain(branch.get("conditions",[]),"condition",[index],variant)
+                        chain(branch.get("sequence",[]),"action",end,variant)
+                chain(value.get("default",[]),"action",[index],path+("Sonst",))
             return []
         if key in ("repeat","parallel","wait_template") or "conditions" in value:
             partial = True
             return []
         return [index]
 
-    def chain(raw,kind,prev,depth=0):
+    def chain(raw,kind,prev,path=()):
         nonlocal partial
         for item in items(raw):
             if len(steps)>=96:
                 partial = True
                 break
-            prev = visit(item,kind,prev,depth)
+            prev = visit(item,kind,prev,path)
         return prev
 
     exits = []

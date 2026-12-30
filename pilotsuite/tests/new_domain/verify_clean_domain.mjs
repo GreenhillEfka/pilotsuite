@@ -283,8 +283,8 @@ const pins = [
   ],
   [
     "../../pilotsuite/web/pilotsuite.css",
-    30106,
-    "a6cf4d476665c8a35ee4b91598c8cfea3710b63775d857f740ee79e1340bcbfb"
+    30564,
+    "d35cd93899e218d91fcf2eac736a3ee38a17b37336f6c7f702e5a8697b618057"
   ],
   [
     "./passive-presentation-entry.test.mjs",
@@ -788,8 +788,8 @@ const pins = [
   ],
   [
     "../../pilotsuite/web/zone-device-inventory-visual.mjs",
-    36243,
-    "c3c64842ff2506166f92c765354fb7e1082eb5c1cefcac818b54797e9ee713e6"
+    37846,
+    "3bb5c2d7ac8c0216461f0c5502fa3f13a1cb45582f2c22bd909450c05d2e22ff"
   ],
   [
     "./zone-device-inventory-visual.test.mjs",
@@ -1453,13 +1453,13 @@ const pins = [
   ],
   [
     "../../pilotsuite/web/ha-zone-data.mjs",
-    17439,
-    "703208b7fd6644aad31a8bb36482b04cae6e63a8e9c4a911c3dc9bf58a21ee7b"
+    18052,
+    "863e4e4164ed89795b63016646194dcc73719609259090fec1c5ec92f1ff7b2d"
   ],
   [
     "../../pilotsuite/web/ha-presentation.mjs",
-    34226,
-    "eb94cecddebe0157a30ea07617ba25d5953e04bd6511139436adb7623f380980"
+    36978,
+    "6363eecdcb47ca1699baa9898d0a3662d9c98f4bb6f9b620a71825df48fe36ea"
   ],
   [
     "../../pilotsuite/web/connected.html",
@@ -1478,8 +1478,8 @@ const pins = [
   ],
   [
     "../../DOCS.md",
-    8289,
-    "c7386d56fd13651ecd642daf79599687cbe11a0dff3020f11956439bb8fd7cc5"
+    9069,
+    "e317bbc067aff7ddb944543893608f87932e254a774cd8cbde3854539cacde63"
   ],
   [
     "./ha-zone-data.test.mjs",
@@ -1793,8 +1793,8 @@ const pins = [
   ],
   [
     "../../ha_gateway.py",
-    30352,
-    "5b1d6d659ea9fa95d22d49ff5c00262928b4f530c8880894372a9f37c07419a2"
+    30622,
+    "274d4a20092f964d2319e47c48d62b86fd58abbff71a4e805b708526c6c494d6"
   ],
   [
     "../../ha_rules.py",
@@ -1823,8 +1823,8 @@ const pins = [
   ],
   [
     "../../../scripts/direct_app_journey.cjs",
-    10849,
-    "a429bc290f80403384742ee1f09de6184da9b486beb84aab9e865e17a212fa60"
+    13241,
+    "21a2c560cb91bf20e7b56f535c99e0cbcc98a855bee618c0ee25fa9a16c38891"
   ],
   [
     "../../../scripts/direct_installed_core.py",
@@ -1878,8 +1878,8 @@ const pins = [
   ],
   [
     "../test_alpha149_flow.py",
-    3985,
-    "1a3cef2f01e14349eea1d07bc7da770f2e703575a69714d19c73c0966b48919e"
+    5792,
+    "6a627cf74a7e308a66f687436077fe3ebcc34442795243da6a887c1391d6430f"
   ],
   [
     "../test_alpha149_observation.py",
@@ -1893,8 +1893,13 @@ const pins = [
   ],
   [
     "../alpha149_brain_delay.test.cjs",
-    5326,
-    "f890d67e68c8a1f29b98893b31ee734017859d429d4343cc562aa1734fac7963"
+    7135,
+    "dbc5d42ebb1f4baf20c917e3c8b7856b107610a277b1ee53126389ca8874ce8f"
+  ],
+  [
+    "../alpha149_history_endpoint.test.cjs",
+    5793,
+    "9563380a03c797bc1e6c00bcef5aae4304ef950179001e1e3df82620e267fa3a"
   ]
 ];
 const texts = new Map();
@@ -1904,7 +1909,7 @@ for (const [file, bytes, sha] of pins) {
   assert.equal(createHash('sha256').update(b).digest('hex'), sha, file);
   texts.set(file, b.toString('utf8'));
 }
-assert.equal(pins.length, 332);
+assert.equal(pins.length, 333);
 
 // Existing same-app web ES import strings stay relative. This checks only
 // the declared URL arithmetic at an invented non-root path, not HA ingress,
