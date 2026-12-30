@@ -509,6 +509,42 @@ def configured_flow(config, local, *, managed=False):
                 partial=partial or not steps or "use_blueprint" in config)
 
 
+def _attach_search_names(link, registry, view, marker):
+    """Complete an admitted display label from HA's extended registry entry only."""
+    # The compact list omits aliases. Fetch once for this snapshot, never on a
+    # keystroke. Names neither qualify members nor select an action target.
+    eligible = {r["entity_id"]: r for r in view["entities"] if marker not in r["labels"]}
+    source = {r["entity_id"]: r for r in registry if r["entity_id"] in eligible
+              and isinstance(r.get("id"), str) and re.fullmatch(r"[a-f0-9]{32}", r["id"])
+              and type(r.get("modified_at")) in (int, float)}
+    if not source or len(source) > 1024:
+        return
+    try:
+        extra = link.ask("config/entity_registry/get_entries", entity_ids=sorted(source))
+    except Problem as exc:
+        if str(exc) != "read_unavailable":
+            raise
+        return
+    if not isinstance(extra, dict):
+        return
+    for eid, before in source.items():
+        record = extra.get(eid)
+        if (not isinstance(record, dict) or record.get("entity_id") != eid
+                or record.get("id") != before["id"] or type(record.get("modified_at")) not in (int, float)
+                or record["modified_at"] != before["modified_at"]
+                or record.get("hidden_by", True) is not None or record.get("disabled_by", True) is not None
+                or record.get("device_id") != before.get("device_id")
+                or record.get("labels") != before.get("labels")
+                or not isinstance(record.get("aliases"), list)):
+            continue
+        # A null entry means the computed HA name, already displayed separately.
+        names = list(dict.fromkeys(v for v in record["aliases"]
+                                  if isinstance(v, str) and 0 < len(v) <= 180
+                                  and v == v.strip() and v.isprintable()))
+        if names:
+            eligible[eid]["aliases"] = names[:16]
+
+
 def zone_programs(link, marker, managed=lambda _: False):
     """Bound the read to admitted registry entries. Recheck identity after reading configs."""
     fetch = lambda: ha.read_view(lambda _, kind, **kw: link.ask(kind, **kw), None)
@@ -560,6 +596,7 @@ def zone_programs(link, marker, managed=lambda _: False):
                 and all(a.get(k,False) is False for k in ("restored","assumed_state"))):
             matched = sorted(local.intersection(members))
             programs[eid] = dict(members=matched,partial=len(matched)!=len(members))
+    _attach_search_names(link, raw["entities"], view, marker)
     view["programs"] = programs
     view["_bindings"] = ha_insights.bindings(raw,view,marker)
     view["_program_keys"] = {eid:(ids[eid][1],programs[eid]["revision"]) for eid in configs

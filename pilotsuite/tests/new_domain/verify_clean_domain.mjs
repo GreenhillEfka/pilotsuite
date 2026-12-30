@@ -1453,13 +1453,13 @@ const pins = [
   ],
   [
     "../../pilotsuite/web/ha-zone-data.mjs",
-    20756,
-    "32415290314637c151e157fd0448805c3632a8b977257a0a04a2ab86442d0472"
+    20903,
+    "44e8c2573504e245915f54c894e2c1d03fa9748d4c0119905fdbff2a9a08caa9"
   ],
   [
     "../../pilotsuite/web/ha-presentation.mjs",
-    51376,
-    "43ca6c38ba38b28cbc768d18eabf043b599ebd872e2efc75507eb05d6af63e2f"
+    51590,
+    "d4aa7d98ac684854c581c08224b6eeb07389b7507d17829101150848623daec5"
   ],
   [
     "../../pilotsuite/web/connected.html",
@@ -1478,13 +1478,13 @@ const pins = [
   ],
   [
     "../../DOCS.md",
-    15808,
-    "01d77bbd51270b6eea8dd1ae28227638aaada3e20ba4731e70d2968c53ea2e5c"
+    16421,
+    "7020b5e38f7fcf6be581088059de45551dc6e45e1895b673e422822724732877"
   ],
   [
     "./ha-zone-data.test.mjs",
-    27960,
-    "a16eb166f360296c9cfeb0455ff207fd7a23cfa4242977bc54da8c9c7d299caa"
+    28596,
+    "f972ea250c9f39a63142b43cdc22486f60fbd11b7a5b379db13f95c3572d06e7"
   ],
   [
     "./test_ha_user_data.py",
@@ -1518,8 +1518,8 @@ const pins = [
   ],
   [
     "../../../CHANGELOG.md",
-    142227,
-    "e87414e29b61e751a29ade3d909367edab3a4e33a1625bb71523b69795fa30eb"
+    142415,
+    "be2a9efc667a2cd43e99f1ae04faacaef78d2f91108e3085633211bc9c39ffbc"
   ],
   [
     "../../../CURRENT_STATE.md",
@@ -1548,8 +1548,8 @@ const pins = [
   ],
   [
     "../../CHANGELOG.md",
-    140731,
-    "9c1b50f3edd87117230dd7e82c1a409fd0a3ed2647d5fb2e0835c957570ba368"
+    140919,
+    "ced6addf61c0d197a21a1fcd259afa8c60d3fd5f38960973c58925c5e3e8c71d"
   ],
   [
     "../../README.md",
@@ -1793,8 +1793,8 @@ const pins = [
   ],
   [
     "../../ha_gateway.py",
-    39202,
-    "ec9dfa35d94ad32f55da2552f9fe9c2c0ae79aa8f910bdc03f5941e71ecd55c8"
+    41206,
+    "26ef83651a76d4ac9c39ad82256735fca3a04eaad5b45a083d63738063f83444"
   ],
   [
     "../../ha_rules.py",
@@ -1813,8 +1813,8 @@ const pins = [
   ],
   [
     "./test_app_access.py",
-    29426,
-    "37b62a583bc4fef899d34da07731eccfbd538f7f662c898faa5762190dd83566"
+    31995,
+    "b469553b5f84767205e364a4b0ffd22d30ea5632b2d4913cb3171448641d1243"
   ],
   [
     "./ha-actions.test.mjs",
@@ -1933,8 +1933,8 @@ const pins = [
   ],
   [
     "../../pilotsuite/web/ha-insights.mjs",
-    15162,
-    "7c2226dd2966a1301ec7c6260a9c0bab10759ca8a4f66310fb0b8f2a19b263e6"
+    15861,
+    "436b57f143986d1f7c21b32608f336ddd197dc87da86e947d9a34e3b2cfdb3c5"
   ],
   [
     "./test_zone_camera.py",

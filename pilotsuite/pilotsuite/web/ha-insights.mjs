@@ -8,8 +8,11 @@ export function insightWindow(r){
   const interval=at(r.start_us)+' – '+at(r.end_us)+' · '+r.streams+' Quellen · '+
     (r.coverage==='gaps'?'Lücken oder unklare Meldungen':'Abdeckung begrenzt');
   if(r.mode!=='habitus')return interval;
+  const gaps=(r.timeline??[]).filter(([,kind])=>kind==='gap');
+  const times=gaps.length?' · Lückenzeiten (Abdeckung ungewiss) · '+
+    gaps.slice(-3).map(([time])=>at(time)).join(', ')+(gaps.length>3?' · weitere Lücken ausgeblendet':''):'';
   return interval+(r.first_common_us==null?' · Keine gemeinsame Ausgangsmeldung':
-    ' · Gemeinsamer Ausgangsstand ab '+at(r.first_common_us));
+    ' · Gemeinsamer Ausgangsstand ab '+at(r.first_common_us))+times;
 }
 const count=n=>Number.isSafeInteger(n)&&n>=0;
 const describe=name=>name==='motion'?'Bewegung':'Präsenz und Licht';
@@ -120,10 +123,18 @@ export function feedbackFor(scope,light,r,answer){
   return {key:questionKey(scope,light),end:r.end_us,window:insightWindow(r),
     starts:r.starts,lit:r.with_light,answer};
 }
-export function feedbackCaption(previous,scope,light,r){
+function laterWindow(previous,scope,light,r){
   if(!previous||scope.zone_id!==light.zone||previous.key!==questionKey(scope,light)||
-     !validResult(r,'habitus',[light])||r.end_us<=previous.end||r.coverage!=='limited'||
-     r.first_common_us==null||r.timeline.some(([,kind])=>kind==='gap'))return '';
+     !validResult(r,'habitus',[light])||r.end_us<=previous.end)return null;
+  return r.coverage!=='limited'||r.first_common_us==null||r.timeline.some(([,kind])=>kind==='gap')?
+    'unavailable':'reported';
+}
+export function feedbackUnavailable(previous,scope,light,r){
+  return laterWindow(previous,scope,light,r)==='unavailable'?
+    'Spätere Beobachtung nicht bewertbar. Es fehlen eine gemeinsame Ausgangsmeldung oder eindeutige Verlaufsdaten.':'';
+}
+export function feedbackCaption(previous,scope,light,r){
+  if(laterWindow(previous,scope,light,r)!=='reported')return '';
   const summary='Frühere Prüffrage · '+light.name+' nach Zonenpräsenz · '+previous.window+
     ' · Licht in '+previous.lit+' von '+previous.starts+' Fenstern. Deine Einschätzung · '+previous.answer+'. ';
   if(r.start_us<=previous.end){
@@ -230,7 +241,7 @@ export function bindInsights(doc,view,zone,current,selectZone,reveal,evidence){
         note.textContent=text;
         if(mode==='motion')showMap(result,r,rows,id=>{if(current())selectZone(id);});
         else showLearning(result,r,rows,(id,opener)=>{if(current())reveal(id,opener);},
-          feedbackCaption(feedback,zone.scope,rows[0],r),(choice,button)=>{
+          feedbackCaption(feedback,zone.scope,rows[0],r)||feedbackUnavailable(feedback,zone.scope,rows[0],r),(choice,button)=>{
             if(!current()||!panel.open||!button.isConnected||selected()[0]!==rows[0])return false;
             feedback=feedbackFor(zone.scope,rows[0],r,choice);
             return !!feedback;

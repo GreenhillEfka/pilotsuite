@@ -304,7 +304,8 @@ export function prepareHaZones({labels,entities,areas,devices,states,programs,in
       const label=[s.attributes?.friendly_name,e.name,e.original_name,entity_id].find(text);
       entity_metadata.push({snapshot_id,member_id,entity_id,domain:domain(entity_id),device_class,
         device_id:device?.id??null,device_label:[device?.name_by_user,device?.name].find(text)??null,
-        label,aliases:[],original_target:null});
+        label,aliases:Array.isArray(e.aliases)?[...new Set(e.aliases.filter(v=>text(v)&&v.length<=180&&
+          !/[\u0000-\u001f\u007f-\u009f]/.test(v)))].slice(0,16):[],original_target:null});
       const card=cardReading(domain(entity_id),stock_member.state,s.attributes);
       if(domain(entity_id)==='sensor')platforms.set(member_id,e.value_origin);
       if(domain(entity_id)==='media_player')sounds.set(member_id,mediaOptions(stock_member.state,s.attributes));

@@ -234,3 +234,40 @@ test('Innerhalb derselben 15-Minuten-Ansicht gilt nur eine später datierte neue
   for(const delta of [{coverage:'gaps'},{timeline:b.timeline.slice(0,1)},{timeline:[]},{timeline:[[950e6,'gap',null]]}])
     assert.equal(feedbackCaption(saved,scope,light,{...b,...delta}),'');
 });
+
+test('Brain-Vorschau behält Regel und Ziel aus den qualifizierten Karten bei identischen Namen',async()=>{
+  const {simulationMessage}=await import(web+'ha-presentation.mjs');
+  const labels=new Map([['r1','Abend · automation.eins'],['r2','Abend · automation.zwei'],
+    ['m1','Licht · light.eins'],['m2','Licht · light.zwei']]);
+  const msg=simulationMessage({message:'Prüfung',data:{action:'light.turn_on'}},
+    {member_id:'r1',label:'Abend'},{member_id:'m1',label:'Licht'},labels);
+  assert.match(msg,/automation\.eins.*light\.turn_on.*light\.eins/);
+  assert.doesNotMatch(msg,/zwei/);
+});
+
+test('Styx übernimmt höchstens drei datierte Lückenhinweise und kürzt nur ganze Zeilen',async()=>{
+  const {insightWindow}=await import(web+'ha-insights.mjs');
+  const {evidenceText}=await import(web+'ha-presentation.mjs');
+  const r={start_us:0,end_us:900e6,mode:'habitus',coverage:'gaps',first_common_us:0,streams:2};
+  const gaps=(...times)=>insightWindow({...r,timeline:times.map(x=>[x,'gap',null])});
+  assert.notEqual(gaps(300e6),gaps(600e6));
+  const line=gaps(60e6,120e6,180e6,240e6);
+  assert.match(line,/Lückenzeiten.*weitere/);
+  assert.doesNotMatch(line,/00:01:00/);
+  const title='x'.repeat(2900);
+  assert.equal(evidenceText([title,line]),title+'\nAuswahl gekürzt.');
+});
+
+test('Nur eine passende erneute lückenhafte Meldung bekommt den Hinweis zur fehlenden Vergleichbarkeit',async()=>{
+  const {feedbackFor,feedbackUnavailable}=await import(web+'ha-insights.mjs');
+  const scope={zone_id:'A',revision:7,snapshot_id:'s1',anchor:'binary_sensor.a',tag:'a'};
+  const a={status:'insights',mode:'habitus',complete:false,coverage:'limited',start_us:0,end_us:900e6,
+    first_common_us:0,streams:2,starts:3,with_light:2,reference:0,eligible:0,timeline:[],omitted:0,return_seconds:[]};
+  const light={zone:'A',id:'r-a',name:'Flurlicht'};
+  const saved=feedbackFor(scope,light,a,'Hilfreich'),b={...a,start_us:120e6,end_us:1020e6,
+    first_common_us:120e6,coverage:'gaps',timeline:[[935e6,'gap',null]]};
+  assert.match(feedbackUnavailable(saved,scope,light,b),/Spätere Beobachtung nicht bewertbar/);
+  assert.equal(feedbackUnavailable(null,scope,light,b),'');
+  assert.equal(feedbackUnavailable(saved,{...scope,revision:8},light,b),'');
+  assert.equal(feedbackUnavailable(saved,scope,light,a),'');
+});

@@ -20,6 +20,12 @@ Wähle unter **Licht & Schalter** ein Gerät oder unter **Stimmung** eine Szene.
 
 **Verbindungen** zeigt auch deaktivierte Automationen. Gestrichelte Linien im Brain markieren eingerichtete Bezüge. Gold kennzeichnet einen gemeldeten Regelstart für höchstens 20 Sekunden. Ein Start belegt weder den ausgeführten Zweig noch die Gerätewirkung. Bei der ersten Einrichtung unter **Brain einrichten** die Regionen vorschlagen lassen, prüfen und speichern.
 
+### Geräte unter weiteren Namen finden
+
+Öffne **Gerät finden** in der ausgewählten Zone. Suche mit Name, HA-Alias oder Entitäts-ID. Bei gleichen Namen steht die ID neben dem Treffer. Wenn dein bisheriger Treffer nach einer Eingabe wegfällt, führt **Zurück zur Auswahl** ins Suchfeld.
+
+Die App liest zusätzliche Namen für bereits zugeordnete Entitäten in einer gemeinsamen Anfrage beim Laden der Zonen. Sie zeigt bis zu 16 Aliasse mit jeweils bis zu 180 Zeichen pro Entität. Fehlen die Angaben oder umfasst die Auswahl mehr als 1.024 geeignete Einträge, bleibt die Suche nach Name und ID verfügbar.
+
 ### Regelpfade und Meldungen lesen
 
 Unter **Verbindungen** siehst du die Werte der in der Zone verknüpften Zahlenhelfer und den separat gemeldeten Timerzustand. Beim Filtern im **Brain** bleibt eine Simulation als Beispiel erkennbar. Zeitbedingungen und Wartezeiten ohne eigenen Ort stehen im Text des Regelpfads.

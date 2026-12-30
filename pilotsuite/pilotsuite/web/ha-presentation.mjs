@@ -21,6 +21,10 @@ export function reportText(member){
   return member.numeric!=null&&member.unit?value+' '+member.unit:value;
 }
 
+export function simulationMessage(sample,rule,destination,labels){
+  const name=row=>labels.get(row.member_id)??row.label;
+  return name(rule)+' · '+sample.message+' '+sample.data.action+' · '+name(destination)+'.';
+}
 const messages=new Map([
   ['configuration','Die App-Konfiguration konnte nicht geladen werden. Prüfe das Zonenkennzeichen.'],
   ['app_access','Beim Start fehlte die HA-App-Verbindung. Prüfe im App-Protokoll die Meldung „HA app environment“.'],
@@ -427,7 +431,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
             }
             preview({rule:item.row.entity_id,revision:item.revision,anchor:item.row.member_id,
               target:destination.member_id,reached:sample.result==='would_run',
-              message:sample.message+' '+sample.data.action+' · '+destination.label+'.'});
+              message:simulationMessage(sample,item.row,destination,labels)});
           }),networks,member=>{
             if(!chosen||!current())return null;
             const rule=local.rules.find(x=>x.member===member);
@@ -759,7 +763,7 @@ function bindMemberSearch(doc,box,root,zone,current,history,cards){
   panel.className='ps-member-search';head.textContent='Gerät finden';
   const field=doc.createElement('input'),note=doc.createElement('div'),results=doc.createElement('div');
   field.type='search';field.autocomplete='off';field.maxLength=180;
-  field.placeholder='Name oder Entität';
+  field.placeholder='Name, Alias oder Entität';
   field.setAttribute('aria-label','Gerät in dieser Zone finden');
   note.setAttribute('role','status');
   panel.append(head,field,note,results);box.append(panel);
