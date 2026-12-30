@@ -243,8 +243,8 @@ const pins = [
   ],
   [
     "../../pilotsuite/web/brain-scene-renderer.mjs",
-    53627,
-    "a789392852a97922d8701fcc45cbddb4e22b8de2e54dc1614ad2df7ce7f89cb4"
+    53998,
+    "5876cb23c0b135c9ed49076a57e9290d9ad5d4c722a0dccdb542eac239f4e9de"
   ],
   [
     "./semantic-brain-mesh.test.mjs",
@@ -1838,8 +1838,8 @@ const pins = [
   ],
   [
     "../../pilotsuite/web/brain-orbit.mjs",
-    3129,
-    "d11ee288eb5593a6fa17ca59ca192102de8fb2dae729ff7625364ffae3f9f524"
+    3349,
+    "b6b26a7c93a47fbd6e75b6c9b05849028913c0c16f8ec9308c200da2217e2498"
   ],
   [
     "../../pilotsuite/web/start.js",
@@ -1963,8 +1963,8 @@ const pins = [
   ],
   [
     "../alpha151_brain.test.cjs",
-    5245,
-    "d5ed647ee6374ca4c6d8c4f80aced60d4bcde79d53ab6c68c5f4e24f77662e3f"
+    6528,
+    "9f6a4c29ca3b45cbdbf173bb8495fae05452a0579ba499ea1f7a3e3cb4e37358"
   ]
 ];
 const texts = new Map();

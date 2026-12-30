@@ -708,7 +708,7 @@ export function renderBrainScene3D(document,scene,options={}){
     }
   }
   function paintAtlas(){
-    const view=orbit.direction(),aspect=canvas.width/canvas.height;
+    const aspect=canvas.width/canvas.height;
     const selected=focused??selection;
     gl.disable(gl.CULL_FACE);gl.disable(gl.BLEND);
     gl.depthMask(true);gl.enable(gl.DEPTH_TEST);gl.depthFunc(gl.LEQUAL);
@@ -719,7 +719,7 @@ export function renderBrainScene3D(document,scene,options={}){
     if(selected&&miniContext){
       const row=region(selected),w=Math.min(canvas.width,mini.width),h=Math.min(canvas.height,mini.height);
       gl.viewport(0,0,w,h);clear();
-      const direction=unit([view[0],view[1],row.center[2]<0?-view[2]:view[2]]);
+      const direction=orbit.direction(row.center[2]<0?1:0);
       gpu.frame(brainCameraFrame(regionPose(selected),w/h,direction));
       gpu.draw(row.buffer,gl.TRIANGLES,row.rgb,1,1);
       miniContext.clearRect(0,0,mini.width,mini.height);
@@ -727,8 +727,7 @@ export function renderBrainScene3D(document,scene,options={}){
       miniContext.drawImage(canvas,0,canvas.height-h,w,h,(mini.width-w*s)/2,(mini.height-h*s)/2,w*s,h*s);
     }
     gl.viewport(0,0,canvas.width,canvas.height);clear();
-    const mirror=focused&&region(focused).center[2]<0;
-    frame=brainCameraFrame(pose,aspect,mirror?unit([view[0],view[1],-view[2]]):view,orbit.zoom);
+    frame=brainCameraFrame(pose,aspect,orbit.direction(pose.rear),orbit.zoom);
     gpu.frame(frame);
     for(const row of atlas){
       const attached=byID.get(row.shape);
@@ -825,16 +824,26 @@ export function renderBrainScene3D(document,scene,options={}){
   }
   function animate(target){
     stop();
+    if(orbit){
+      // Start at the current effective camera distance even when the last gesture zoomed in.
+      const factor=orbit.center();
+      if(factor!==1)pose={...pose,radius:pose.radius/factor};
+      target={...target,rear:focused&&region(focused).center[2]<0?1:0};
+    }
     if(prefReduced(win,reducedMotion)||typeof win?.requestAnimationFrame!=='function'||
        typeof win?.cancelAnimationFrame!=='function'){
       pose=target;draw();return;
     }
-    const start=pose;let began=null;
+    const start=pose;let began=null,progress=0;
     const tick=now=>{
       if(!usable())return;animation=null;
       if(began===null)began=now;
-      const t=Math.max(0,Math.min(1,(now-began)/320)),ease=t*t*(3-2*t);
+      // Keep intermediate views when an expensive WebGL frame consumes the entire tween.
+      const ceiling=anatomy?Math.min(1,progress+.25):1;
+      const t=Math.max(progress,Math.min(ceiling,(now-began)/320)),ease=t*t*(3-2*t);
+      progress=t;
       pose={target:lerp(start.target,target.target,ease),
+        rear:(start.rear??0)*(1-ease)+(target.rear??0)*ease,
         radius:start.radius+(target.radius-start.radius)*ease};
       draw();if(t<1&&usable())animation=win.requestAnimationFrame(tick);
     };
@@ -886,7 +895,7 @@ export function renderBrainScene3D(document,scene,options={}){
   }
   function inspectZone(binding){
     if(!usable()||anatomy&&!atlas||byID.get(binding.slot.shape_id)!==binding)return;
-    if(orbit){orbit.center();hover.hidden=true;hovered=null;}
+    if(orbit){hover.hidden=true;hovered=null;}
     focused=binding;focusedMember=null;refreshDetails();
     animate(regionPose(binding));
     signal('zone',binding);
@@ -905,7 +914,7 @@ export function renderBrainScene3D(document,scene,options={}){
       }
       p=pointsFor(focused).find(point=>point.member_id===p.member_id);
       if(!p)return;
-      orbit.center();hover.hidden=true;
+      hover.hidden=true;
     }else if(!focused.positions.includes(p))return;
     focusedMember=p;caption();
     animate({target:[...p.position],radius:Math.max(.05,regionPose(focused).radius*(atlas?.length ? .47 : .28))});
@@ -919,7 +928,7 @@ export function renderBrainScene3D(document,scene,options={}){
   }
   listen(back,'click',()=>{
     if(!usable()||!focused)return;
-    orbit?.center();if(hover)hover.hidden=true;
+    if(hover)hover.hidden=true;
     const old=focused,member=focusedMember;
     if(member){
       focusedMember=null;caption();animate(regionPose(old));

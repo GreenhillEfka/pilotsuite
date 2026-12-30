@@ -1,7 +1,8 @@
 // Camera-only gestures. The surrounding page keeps vertical scrolling,
 // browser pinch zoom and native keyboard navigation.
 export function orbitTools({document,canvas,host,listen,render,usable}){
-  let yaw=.22,pitch=.12,zoom=1,drag=null,suppress=false;
+  const home=.22;
+  let yaw=home,pitch=.12,zoom=1,drag=null,suppress=false;
   const bar=document.createElement('div');
   bar.className='ps-orbit';bar.setAttribute('role','group');bar.setAttribute('aria-label','Kamera');
   host.append(bar);
@@ -13,7 +14,7 @@ export function orbitTools({document,canvas,host,listen,render,usable}){
     out.textContent=Math.round(100*zoom)+' %';
     render();
   };
-  const reset=()=>{yaw=.22;pitch=.12;zoom=1;turn();};
+  const reset=()=>{yaw=home;pitch=.12;zoom=1;turn();};
   const action=(icon,label,fn)=>{
     const b=document.createElement('button');
     b.type='button';b.textContent=icon;b.title=label;b.setAttribute('aria-label',label);
@@ -58,6 +59,10 @@ export function orbitTools({document,canvas,host,listen,render,usable}){
   });
   return {get zoom(){return zoom;},get dragging(){return !!drag;},
     consume(){const b=suppress;suppress=false;return b;},
-    center(){zoom=1;out.textContent='100 %';},
-    direction(){return [Math.sin(yaw)*Math.cos(pitch),Math.sin(pitch),Math.cos(yaw)*Math.cos(pitch)];}};
+    center(){const previous=zoom;zoom=1;out.textContent='100 %';return previous;},
+    // Rotate around the vertical axis. Drag and keyboard offsets stay continuous on both sides.
+    direction(rear=0){
+      const angle=yaw+rear*(Math.PI-2*home);
+      return [Math.sin(angle)*Math.cos(pitch),Math.sin(pitch),Math.cos(angle)*Math.cos(pitch)];
+    }};
 }

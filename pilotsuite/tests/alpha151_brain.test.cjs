@@ -79,3 +79,31 @@ test('simulation stops where the evidence ends and marks the proposed request as
  assert.deepEqual(ruleWalk(zone,{...fields,lux:null,below:null},probe).stages,['ok','ok','skipped','example']);
  assert.equal(ruleWalk(zone,{...fields,target:'light.foreign'},probe).stages.includes('example'),false);
 });
+test('orbit zoom preserves the heading through the rear hemisphere and recenters without a scale jump',async()=>{
+  const {orbitTools}=await import('../pilotsuite/web/brain-orbit.mjs');
+  const element=()=>({append(){},setAttribute(){},removeAttribute(){}});
+  const canvas=element(),document={createElement:element,activeElement:canvas};
+  const orbit=orbitTools({document,canvas,host:element(),render(){},usable:()=>true,
+    listen(node,name,fn){node[name]=fn;}});
+  const [front,mid,back]=[0,.5,1].map(side=>orbit.direction(side));
+  assert.ok(front[2]>.9&&Math.abs(mid[2])<1e-8&&back[2]<-.9);
+  assert.ok(Math.abs(front[0]-back[0])<1e-8);
+  assert.ok(Math.abs(back[2]+front[2])<1e-8);
+  for(const side of [0,.25,.5,.75,1]){
+    const v=orbit.direction(side);
+    assert.ok(Math.abs(Math.hypot(...v)-1)<1e-8);
+    assert.equal(v[1],front[1]);
+  }
+  const press=key=>canvas.keydown({key,preventDefault(){}});
+  press('=');
+  assert.equal(orbit.center(),1.2);
+  assert.equal(orbit.zoom,1);
+  press('ArrowRight');
+  const turned=orbit.direction(.5);
+  assert.ok(turned[2]<mid[2]);
+  assert.ok(orbit.direction(0)[0]>front[0]);
+  assert.ok(orbit.direction(1)[0]<back[0]);
+  press('Home');
+  assert.deepEqual(orbit.direction(0),front);
+  assert.deepEqual(orbit.direction(1),back);
+});
