@@ -4,6 +4,12 @@
 
 Weitere Änderungen nach dieser Fassung folgen hier.
 
+## [0.1.0-alpha.150] - 2026-12-30
+
+- Eine Habituszone kann mehrere HA-Bereiche umfassen. Für die Auswahl genügt ein eindeutiges Zonenlabel am Präsenzsensor und seinem eigenen Bereich. Bei konkurrierenden Präsenzsensoren bleibt die Zuordnung offen.
+- Ein geteiltes Gerät erscheint einmal je ausdrücklich getaggter Zone. Die Karte behält dieselbe HA-Identität, auch wenn Gerät und Entität dasselbe Label tragen.
+- Handy und Desktop können parallel Messverläufe öffnen. Beim Zonenwechsel bleibt die Auswahl erreichbar, auch wenn der Fokus noch auf der bisherigen Karte liegt.
+
 ## [0.1.0-alpha.149] - 2026-12-30
 
 - Die bestehende PilotSuite-App übernimmt beim Start die offizielle Home-Assistant-App-Verbindung über die Startumgebung. Fehlende Übergabe, abgelehnte Verbindung und unvollständiger Verbindungsaufbau haben eigene Hinweise.

@@ -2,7 +2,7 @@
   "info": {
     "description": "Historische Referenz des früheren App-Routers. Die direkte PilotSuite-App stellt diese /api/v1-Routen nicht bereit. Lab-Routen sind nicht enthalten. Keine Operation ist in dieser Hausansicht ausführbar.",
     "title": "PilotSuite-App REST · Referenz",
-    "version": "0.1.0-alpha.149"
+    "version": "0.1.0-alpha.150"
   },
   "openapi": "3.0.3",
   "paths": {

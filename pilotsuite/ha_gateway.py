@@ -508,21 +508,54 @@ class InstalledApp(ha.HomeAssistant):
         self.model_lock = Lock()
         self.rules = Rules(folder / "rules")
         self.events = Events()
-        self.plans, self.layouts = {}, {}
+        self.plans, self.layouts, self._readers = {}, {}, {}
 
     def _file(self, user):
         return self.folder / digest(["installed-panel",user])
 
-    def snapshot(self, user):
+    def snapshot(self, user, *, scope=None, windows=()):
+        # A document nonce separates independent refreshes. It is not an
+        # identity or a permission. Only the server-issued reference can be read.
+        if len(windows) > 1 or (windows and not re.fullmatch(r"[a-f0-9]{32}", windows[0])):
+            raise Problem("invalid_request")
         with self._lock(user):
             events, structure = self.events.stamp()
+            readers = self._readers.setdefault(user, {})
+            slot = (scope, windows[0] if windows else None)
+            for key, (prior, version) in list(readers.items()):
+                if key == slot or prior.until <= now() or version != structure:
+                    del readers[key]
             result = super().snapshot(user)
+            if len(readers) >= 8:
+                del readers[next(iter(readers))]
+            readers[slot] = (self.layouts[user], structure)
             connected, gap = self.events.bind(structure, result["rows"]["entities"])
             # Report the stream at completion, but keep the pre-read revision so
             # the next poll sees in-flight changes. A late first ACK covers only
             # part of this snapshot, not an outage in the new stream itself.
             events.update(connected=connected, gap=gap or (connected and not events["connected"]))
             return dict(result, events=events)
+
+    def _reader(self, user, scope, ref):
+        # Caller holds the user lock. Read access is bounded to the same
+        # Ingress scope and structure. Writes still require the latest layout.
+        structure = self.events.stamp()[1]
+        for (origin, _), (layout, version) in self._readers.get(user, {}).items():
+            if origin == scope and version == structure and layout.ref == ref and now() < layout.until:
+                return layout
+        raise Problem("selection_expired")
+
+    def detail(self, user, request, kind, *, scope=None):
+        with self._lock(user):
+            if not isinstance(request, dict) or kind not in ("history", "original"):
+                raise Problem("selection_expired")
+            layout = self._reader(user, scope, request.get("ref"))
+            selected = member_view.selection(request, layout)
+            if selected is None:
+                raise Problem("selection_expired")
+            value = self._read(user, (kind, self.marker, selected))
+            self._reader(user, scope, request["ref"])
+            return value
 
     def _snapshot_rows(self, user):
         with channel(self.key) as link:
@@ -593,7 +626,7 @@ class InstalledApp(ha.HomeAssistant):
                 pass
         return out
 
-    def _explain(self,user,data):
+    def _explain(self,user,scope,data):
         if (set(data)!={"ref","zone_id","label_id","question","facts"}
                 or any(not isinstance(v,str) or not v.strip() for v in data.values())
                 or len(data["question"])>600 or len(data["facts"])>3000):
@@ -601,7 +634,7 @@ class InstalledApp(ha.HomeAssistant):
 
         def verify():
             with self._lock(user):
-                layout=self.layouts.get(user)
+                layout=self._reader(user,scope,data["ref"])
                 if (not layout or now()>=layout.until or layout.ref!=data["ref"]
                         or (data["zone_id"],data["label_id"]) not in layout.allowed):
                     raise Problem("selection_expired")
@@ -621,7 +654,7 @@ class InstalledApp(ha.HomeAssistant):
         if not isinstance(data, dict):
             raise Problem("invalid_request")
         if path == "/styx":
-            return self._explain(user, data)
+            return self._explain(user, scope, data)
         with self._lock(user), channel(self.key) as link:
             if path in ("/rule-preview","/rule-create"):
                 return self.rules.handle(self,user,scope,link,path,data)

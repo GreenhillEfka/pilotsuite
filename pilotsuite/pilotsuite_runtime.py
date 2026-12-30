@@ -13,7 +13,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import NamedTuple
 
-VERSION = "0.1.0-alpha.149"
+VERSION = "0.1.0-alpha.150"
 PORT = 8099
 SUPERVISOR_PEER = "172.30.32.2"
 ASSET_ROOT = Path(__file__).parent / "web"
@@ -186,7 +186,8 @@ def create_handler(assets, app=None):
                         args = parse_qs(raw.decode("ascii"), keep_blank_values=True, max_num_fields=5)
                         if any(len(v) != 1 for v in args.values()):
                             raise Problem("invalid_request")
-                        result = app.detail(user, {k:v[0] for k,v in args.items()}, "original")
+                        result = app.detail(user, {k:v[0] for k,v in args.items()}, "original",
+                                            **({"scope": scope} if installed else {}))
                         target = app.origin + "/?" + urlencode({"more-info-entity-id":result["entity_id"]})
                         return self._reply(303, b"", destination=target)
                     if (self.headers.get_content_type() != "application/json"
@@ -197,7 +198,7 @@ def create_handler(assets, app=None):
                         result = app.workspace(user, scope, path, data)
                         return self._reply(200, json.dumps(result, allow_nan=False).encode())
                     result = (app.save_layout(user, data) if path == "/layout"
-                              else app.detail(user, data, path[1:]))
+                              else app.detail(user, data, path[1:], **({"scope": scope} if installed else {})))
                     return self._reply(200, json.dumps(result, allow_nan=False).encode())
                 if self.headers.get_all("Content-Length", []) not in ([], ["0"]):
                     raise Problem("invalid_request")
@@ -205,7 +206,10 @@ def create_handler(assets, app=None):
                     return self._reply(303, b"", destination=app.start(user, prefix(self.headers)))
                 if self.headers.get("X-PilotSuite-View") != "zones":
                     raise Problem("invalid_request")
-                value = app.snapshot(user) if path == "/snapshot" else app.disconnect(user)
+                if installed:
+                    value = app.snapshot(user, scope=scope, windows=self.headers.get_all("X-PilotSuite-Window", []))
+                else:
+                    value = app.snapshot(user) if path == "/snapshot" else app.disconnect(user)
                 data = json.dumps(value, allow_nan=False, separators=(",", ":")).encode()
             except Exception as exc:
                 message = str(exc) if isinstance(exc, Problem) else "ha_unavailable"

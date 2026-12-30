@@ -1,8 +1,8 @@
 # PilotSuite für Home Assistant
 
-> Dokumentation für PilotSuite 0.1.0-alpha.149.
+> Dokumentation für PilotSuite 0.1.0-alpha.150.
 
-- Release: `0.1.0-alpha.149`
+- Release: `0.1.0-alpha.150`
 
 ## Öffnen
 
@@ -16,7 +16,7 @@ Bei verzögertem Start bleibt eine Statusmeldung sichtbar. **Erneut laden** öff
 
 ## Eine Zone auswählen
 
-Wähle die **Habituszone**. Das gemeinsame Kennzeichen ist standardmäßig `habitus_zone`. Der jeweilige sichtbare binäre Anwesenheitssensor trägt es und sein Zonenlabel und meldet die Geräteklasse `occupancy` oder `presence`. Wenn HA Bereichslabels meldet, muss genau ein passendes Label des Sensors zu seinem eindeutigen Bereich gehören. Mitglieder tragen dieses Zonenlabel direkt. Ein geteilter Lautsprecher kann in mehreren Zonen erscheinen. Temperatur und Feuchte richten sich nach den Sensorreferenzen des jeweiligen HA-Bereichs, der Geräteklasse und der Einheit. **Zonen aktualisieren** holt einen neuen Stand.
+Wähle die **Habituszone**. Das gemeinsame Kennzeichen ist standardmäßig `habitus_zone`. Der jeweilige sichtbare binäre Anwesenheitssensor trägt es und sein Zonenlabel und meldet die Geräteklasse `occupancy` oder `presence`. Wenn HA Bereichslabels meldet, muss genau ein passendes Label des Sensors zu seinem eindeutigen Bereich gehören. Dasselbe Zonenlabel darf an mehreren HA-Bereichen stehen. Ein sichtbares Gerät erscheint in jeder Zone, deren Label an der Entität oder am zugehörigen Gerät steht. Dasselbe Label an Gerät und Entität ergibt nur einen Eintrag. Der Bereich allein ordnet kein Gerät zu. Automationen, Szenen und Skripte benötigen ihr eigenes Label. Ein geteilter Lautsprecher behält in allen Zonen seine HA-Identität. Temperatur und Feuchte richten sich nach den Sensorreferenzen des jeweiligen HA-Bereichs, der Geräteklasse und der Einheit. **Zonen aktualisieren** holt einen neuen Stand.
 
 **Automationen**, **Szenen** und **Skripte** zeigen direkte Zuordnungen. Öffne den Regelpfad oder folge einem verknüpften Gerät. Der Graph zeigt auslesbare Konfiguration. Dynamische Ziele und fehlende Definitionen bleiben offen. Aktiviert bedeutet, dass HA die Automation eingeschaltet meldet. Ob sie lief und ob eine Wirkung eintrat, sind getrennte Fragen.
 

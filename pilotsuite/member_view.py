@@ -14,7 +14,6 @@ def anchor_labels(rows, marker):
     labels = {row["label_id"] for row in rows["labels"]}
     areas = {row["area_id"]: row for row in rows["areas"]}
     devices = {row["id"]: row for row in rows["devices"]}
-    area_count = Counter(tag for area in areas.values() for tag in set(area.get("labels") or []))
     roots = [r for r in rows["entities"] if r["entity_id"].startswith("binary_sensor.")
              and isinstance(r.get("labels"), list) and marker in r["labels"]]
     claims = Counter(tag for r in roots for tag in set(r["labels"]) - {marker})
@@ -29,7 +28,9 @@ def anchor_labels(rows, marker):
             if not isinstance(area["labels"], list):
                 continue
             tags &= set(area["labels"]) & labels
-            if len(tags) != 1 or area_count[next(iter(tags))] != 1:
+            # Physical subareas can share one zone label. Require a single
+            # match on the anchor's own area and a unique anchor below.
+            if len(tags) != 1:
                 continue
         elif any("labels" in a for a in areas.values()):
             continue

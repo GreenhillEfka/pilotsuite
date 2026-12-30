@@ -61,9 +61,10 @@ class Details(unittest.TestCase):
         self.data["areas"][0]["labels"].append("unrelated")
         self.assertFalse(ha.narrow(self.data,"habitus_zone")["entities"])
 
-    def test_ambiguous_area_or_second_hidden_anchor_fails_closed(self):
-        self.data["areas"].append(dict(area_id="duplicate", labels=["Flur"]))
-        self.assertFalse(ha.narrow(self.data,"habitus_zone")["entities"])
+    def test_duplicate_area_identity_or_second_hidden_anchor_fails_closed(self):
+        self.data["areas"].append(dict(area_id="test", labels=["Flur"]))
+        with self.assertRaises(ha.Problem):
+            ha.narrow(self.data,"habitus_zone")
         self.data["areas"].pop()
         self.data["entities"].append(dict(self.data["entities"][0], entity_id="binary_sensor.hidden",
                                            id="4"*32, hidden_by="user"))

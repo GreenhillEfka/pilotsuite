@@ -191,9 +191,22 @@ def narrow(rows, marker):
         tags.add(anchors[eid])
     registered_labels = {row["label_id"] for row in rows["labels"]}
     tags = tags.intersection(registered_labels) if marker in registered_labels else set()
+    # Only explicit HA tags grant display membership. Area co-location
+    # never adds an entity. Never promote a device tag to a presence anchor.
+    device_tags = {}
+    for d in rows["devices"]:
+        labels = d.get("labels")
+        if (isinstance(labels,list) and all(isinstance(v,str) for v in labels)
+                and d.get("disabled_by") is None and d.get("hidden_by") is None):
+            device_tags[d["id"]] = [v for v in labels if v in tags and v!=marker]
     entities, reports = [], []
     for r in registered:
         eid, labels = r["entity_id"], r.get("labels")
+        if not isinstance(labels,list) or any(not isinstance(v,str) for v in labels):
+            continue
+        if marker not in labels and eid.partition(".")[0] not in ("automation","scene","script"):
+            extra = device_tags.get(r.get("device_id"), ())
+            labels = list(dict.fromkeys([*labels,*extra]))
         if (eid not in states or eid.partition(".")[0] not in DOMAINS or not isinstance(labels, list)
                 or not (tags.intersection(labels) - {marker}) or r.get("disabled_by", True) is not None
                 or r.get("hidden_by", True) is not None or (marker in labels and anchors.get(eid) not in tags)):
