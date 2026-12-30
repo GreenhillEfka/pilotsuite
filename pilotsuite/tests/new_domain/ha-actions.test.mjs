@@ -6,7 +6,8 @@ function fixture(override,refresh){
   const nodes=new Map();
   const el=id=>{
     if(!nodes.has(id))nodes.set(id,Object.assign(new EventTarget(),{isConnected:true,open:true,value:'',children:[],
-      focus(){},append(node){this.children.push(node);}}));
+      classList:{toggle(name,on){this[name]=on;}},scrollIntoView(){},
+      focus(){doc.activeElement=this;},click(){this.onclick?.();},append(node){this.children.push(node);}}));
     return nodes.get(id);
   };
   const child=()=>({ownerDocument:doc,children:[],
@@ -258,5 +259,21 @@ test('confirmed zone actions offer a one-shot return to a freshly resolved card 
       assert.deepEqual(returned,mode==='same'?[[1,'atlas']]:[],mode);
     }else assert.equal(back.hidden,true,mode);
     assert.deepEqual(calls.map(x=>x[0]),['catalog','preview','execute'],mode);
+  }
+});
+
+test('Brain and zone controls preview only the current lamp, cancel returns to the opener',async()=>{
+  for(const state of ['off','on']){
+    const {app,el,calls,doc}=lights(()=>assert.fail('cancel must not execute'));
+    const origin=el('lamp');
+    await app.openQuick(north,()=>true,origin,'light.turn_on',{}, {name:'Nord',title:'Einschalten',state});
+    assert.equal(el('tools').classList['ps-guided'],true);
+    assert.deepEqual(calls.map(c=>c[0]),state==='off'?['catalog','preview']:['catalog']);
+    assert.equal(el('confirm').hidden,state!=='off');
+    el('cancel').onclick();
+    assert.equal(el('tools').classList['ps-guided'],false);
+    assert.equal(doc.activeElement,origin);
+    assert.equal(el('confirm').hidden,true);
+    assert.equal(calls.some(([path])=>path==='execute'),false);
   }
 });

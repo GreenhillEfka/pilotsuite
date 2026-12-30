@@ -4,6 +4,13 @@
 
 Weitere Änderungen nach dieser Fassung folgen hier.
 
+## [0.1.0-alpha.154] - 2026-12-30
+
+- Habituszonen zeigen Präsenz, Licht und Helligkeit. Öffne eine Zone und wähle Licht, Anwesenheit, Helligkeit, Stimmung, Raumklima, Verbindungen, Geräte oder Verwaltung.
+- Prüfe und bestätige Schaltungen, Helligkeitswünsche und Szenen direkt aus der Zone. Im Brain führt ein ausgewählter Gerätepunkt zur passenden Aktion. Die technischen HA-Felder bleiben für weitere Aktionen verfügbar.
+- Styx und die Auswertung zeigen den Zeitraum der gelieferten Aufzeichnungen. Aktuelle Meldung und letzter gespeicherter Messpunkt haben eigene Zeitangaben.
+- Im Brain sind die Punkte anfangs sichtbar. Verbindungen unterscheiden aktivierte, deaktivierte und unklare Regeln. Gold markiert einen von HA gemeldeten Start. Die Wirkung bleibt bis zur tatsächlichen Rückmeldung offen.
+
 ## [0.1.0-alpha.153] - 2026-12-30
 
 - Die iPhone-App kann im Heimnetz die Zonen über den vorhandenen HA-Menüeintrag laden, wenn WebKit die Angaben zum Aufrufkontext weglässt. PilotSuite gleicht dafür die Herkunft mit der lokalen HA-Adresse und dem Ingress-Pfad ab.

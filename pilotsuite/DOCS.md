@@ -1,8 +1,8 @@
 # PilotSuite für Home Assistant
 
-> Dokumentation für PilotSuite 0.1.0-alpha.153.
+> Dokumentation für PilotSuite 0.1.0-alpha.154.
 
-- Release: `0.1.0-alpha.153`
+- Release: `0.1.0-alpha.154`
 
 ## Öffnen
 
@@ -11,6 +11,14 @@ Aktualisiere den vorhandenen Eintrag **PilotSuite** im App-Store deines Home Ass
 Der vorherige Eintrag für die Adresse bleibt beim Update zulässig und wird ignoriert. Alte persönliche Freigaben kannst du in deinem HA-Profil widerrufen. Die App verbindet sich über ihren eigenen von HA vergebenen Zugang mit Core. Dieser bleibt im App-Prozess. Die bisherige Zusatzintegration ist für diesen Einstieg nicht erforderlich. Der alte persönliche Verbindungsordner wird weder importiert noch gelöscht.
 
 Öffne den Eintrag mit dem **Gehirnsymbol**. Falls eine ältere Zusatzintegration auch ein Haussymbol zeigt, blende nur diesen alten Eintrag in der Seitenleiste aus. Ein bereits geöffnetes Fenster nach dem Update einmal neu laden. Eine Versionsanzeige bestätigt zunächst nur die Oberfläche. Erst wenn die ausgewählte Zone und ihre aktuellen Werte erscheinen, ist der Datenweg für diese Ansicht belegt.
+
+### Vom Haus zum Gerät
+
+Öffne **Habituszonen**, tippe auf eine Zone und wähle ein Modul. Unter **Verwalten** bestimmst du das Startmodul für die aktuelle Sitzung. HA bleibt für die Zonenlabels zuständig. Ein mehrfach zugeordnetes Gerät ist in jeder seiner Zonen sichtbar.
+
+Wähle unter **Licht & Schalter** ein Gerät oder unter **Stimmung** eine Szene. Prüfe Ziel und Wunsch vor dem Bestätigen. Eine HA-Rückmeldung kann der tatsächlichen Gerätewirkung vorausgehen. Die persönliche Stimmungsauswahl startet keine Szene und keine Musik.
+
+**Verbindungen** zeigt auch deaktivierte Automationen. Gestrichelte Linien im Brain markieren eingerichtete Bezüge. Gold kennzeichnet einen gemeldeten Regelstart für höchstens 20 Sekunden. Ein Start belegt weder den ausgeführten Zweig noch die Gerätewirkung. Bei der ersten Einrichtung unter **Brain einrichten** die Regionen vorschlagen lassen, prüfen und speichern.
 
 Auf dem iPhone kannst du PilotSuite auch über die lokale HA-Adresse im vertrauten WLAN öffnen. Wähle im HA-Menü **PilotSuite** und tippe auf **Zonen aktualisieren**. Kontrolliere, ob die Zonenauswahl und aktuelle Werte erscheinen. Du musst keine Adresse in PilotSuite eintragen. Verwende außerhalb deines Heimnetzes die sichere HA-Verbindung. HTTPS bleibt auch zuhause empfehlenswert, da lokales HTTP den Datenverkehr nicht verschlüsselt.
 
@@ -33,6 +41,8 @@ Am Diagramm steht bei Platz für eine kurze Beschriftung der letzte belegte Mess
 Im Regelpfad kennzeichnen **Wenn**, **Dann**, **Sonst** und nummerierte Varianten die konfigurierten Zweige. Welcher Zweig tatsächlich lief, lässt sich daraus allein nicht ablesen.
 
 ### Das Brain erkunden
+
+Wähle im Menü **Brain**, tippe eine Region und dann einen Gerätepunkt an. Im Mini-Brain findest du je nach Gerät beispielsweise **Einschalten** oder **Ausschalten**. Erst die Bestätigung sendet den Befehl. **Abbrechen** bringt dich zum gewählten Punkt zurück. Eine bearbeitbare eigene Regel öffnest du dort mit **Anpassen und simulieren**. Eine deaktivierte Bestandsregel bleibt sichtbar.
 
 1. Beim ersten Besuch führt **Brain einrichten** zu **Brain anordnen**. Der Vorschlag belegt nur freie Regionen und bleibt bis zur Bestätigung ein Entwurf. Prüfe **Freie Regionen vorschlagen** oder wähle für jede Zone eine freie Region. **Zuordnung speichern** merkt sich die Auswahl für dein Konto. Bestehende Zuweisungen werden wiederverwendet.
 2. Springe zu **Brain**. Ziehen oder Pfeiltasten drehen das Modell. Plus und Minus ändern den Zoom, **Zentrieren** setzt die Kamera zurück. Das Mini-Brain zeigt die ausgewählte Region. Für das Modell werden WebGL und ein sicherer Browserkontext benötigt. Die Zonenliste bleibt auch ohne 3D verfügbar.
@@ -64,7 +74,7 @@ Am Gerät öffnet **Verlauf · 2 Stunden** die gespeicherten Werte eines Sensors
 
 **Wegkarte** vergleicht auf deine Auswahl hin bis zu sechs Stunden der HA-Historie geeigneter, eindeutig zugeordneter Bewegungsmelder. Zeitlich aufeinanderfolgende Impulse innerhalb von 45 Sekunden zeigen eine Richtung. Sie belegen weder eine Person noch deren Weg. Mehrfach zugeordnete Bewegungsmelder bleiben in den Gerätekarten sichtbar und sind für diesen Vergleich ausgeschlossen.
 
-**Habitus** vergleicht auf Wunsch die letzten 15 Minuten von Zonenpräsenz und einem ausgewählten Licht. Zeitliche Nähe belegt keine Ursache und keine manuelle Bedienung. Lücken, Rückmeldungen und Was-wäre-wenn-Vergleiche ändern keine Regeln. Die Beobachtung kann als Kontext für eine ausdrücklich gestellte Frage an Styx dienen.
+**Habitus** vergleicht auf Wunsch die letzten 15 Minuten von Zonenpräsenz und einem ausgewählten Licht. Zeitliche Nähe belegt keine Ursache und keine manuelle Bedienung. Lücken, Rückmeldungen und Was-wäre-wenn-Vergleiche ändern keine Regeln. Die Beobachtung kann als Kontext für eine ausdrücklich gestellte Frage an Styx dienen. Zeitraum und bekannte Lücken stehen bei der Auswertung. Deine Rückmeldung zur Prüffrage gilt nur für die aktuelle Ansicht.
 
 Bei zugeordneten Kameras lädt **Standbild laden** ein einzelnes Bild. **Livebild öffnen** fordert erst im Detail Video an. Livevideo setzt eine passende HA-Kamera und HLS-Unterstützung im Browser voraus. Beim Schließen gibt die App den lokalen Player frei.
 

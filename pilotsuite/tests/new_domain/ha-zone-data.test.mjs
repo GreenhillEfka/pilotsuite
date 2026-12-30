@@ -24,6 +24,7 @@ function fixture(){
   add('sensor.extra',[],'private-state');
   return {labels,entities,areas,devices,states};
 }
+import {roomSummary} from '../../pilotsuite/web/ha-zone-controls.mjs';
 const prepare=(f=fixture())=>prepareHaZones(f,'read-1');
 const compose=(zone,doc=makeStockPresentationDocument())=>composeSelectedStockZonePane(doc,zone.input,
   {plan:planner.plan,stockSnapshotText:m=>m.state});
@@ -39,6 +40,9 @@ test('existing HA labels, shared light, current HA area references and zero reac
   assert.equal(p.area_measurements.bindings.temperature.report_status,'reported');
   assert.equal(p.area_measurements.bindings.relative_humidity.report_status,'reported');
   assert.equal(p.members.find(m=>m.unit==='°C').numeric,0);
+  assert.deepEqual(roomSummary(a,out.appView.houseState),['0 °C','54.2 %']);
+  assert.deepEqual(roomSummary(b,out.appView.houseState),[]);
+  assert.deepEqual(roomSummary(a,{...out.appView.houseState,snapshot_id:'other'}),[]);
   assert.equal(p.members.find(m=>m.state==='on').brightnessPct,1);
   assert.equal(p.members[0].reported_at,'2026-01-02T03:04:05Z');
 });
@@ -467,6 +471,13 @@ test('Styx uses the active measurement and distinguishes current zero, endpoint,
   assert.equal(history.current.value,0);
   assert.equal(history.recorded.last_recorded.value,2);
   assert.equal(history.recorded.gap_record_count,1);
+  const facts=zoneEvidence(z,out.appView);
+  assert.match(facts,/aktuell 0 °C · gemeldet .*2026/);
+  assert.match(facts,/Recorder · 2 Stunden .*1970.*1970.*letzter Messpunkt 2 °C .*1 Lückenmeld/);
+  const ctx=out.appView.styxContext.result;
+  const noTime={...history,current:{...history.current,reported_at:null}};
+  const unknown=zoneEvidence(z,{...out.appView,styxContext:{result:{...ctx,history_knowledge:noTime}}});
+  assert.match(unknown,/aktuell 0 °C · Meldezeit unbekannt/);
   assert.equal(compose(prepare().zones[1]).appView.styxContext.result,null);
 });
 
