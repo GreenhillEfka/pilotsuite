@@ -26,7 +26,7 @@ RUN python fetch.py
 
 FROM base
 
-ARG BUILD_VERSION="0.1.0-alpha.157"
+ARG BUILD_VERSION="0.1.0-alpha.158"
 ARG BUILD_ARCH="amd64"
 
 LABEL \
@@ -79,6 +79,7 @@ COPY ha_insights.py /opt/pilotsuite/ha_insights.py
 COPY ha_camera.py /opt/pilotsuite/ha_camera.py
 COPY ha_gateway.py /opt/pilotsuite/ha_gateway.py
 COPY ha_rules.py /opt/pilotsuite/ha_rules.py
+COPY ha_zone_helpers.py /opt/pilotsuite/ha_zone_helpers.py
 COPY ha_user_data.py /opt/pilotsuite/ha_user_data.py
 COPY pilotsuite_runtime.py /opt/pilotsuite/pilotsuite_runtime.py
 COPY \
@@ -112,6 +113,7 @@ COPY \
     pilotsuite/web/ha-actions.mjs \
     pilotsuite/web/ha-member.mjs \
     pilotsuite/web/ha-zone-controls.mjs \
+    pilotsuite/web/ha-zone-helpers.mjs \
     pilotsuite/web/ha-zone-data.mjs \
     pilotsuite/web/ha-presentation.mjs \
     pilotsuite/web/measurement-history-projection.mjs \

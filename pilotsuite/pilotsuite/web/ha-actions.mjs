@@ -1,6 +1,6 @@
 // HA resolves service names and effects. The browser never receives an API key.
 import {discovery} from './ha-profile.mjs';
-const paths=new Set(['camera-still','camera-live','insights','catalog','events','records','preview','execute','styx','rule-preview','rule-create']);
+const paths=new Set(['camera-still','camera-live','insights','catalog','events','records','preview','execute','styx','rule-preview','rule-create','helper-preview','helper-create']);
 export async function exchange(path,body,signal){
   if(!paths.has(path))throw Error('invalid_request');
   const r=await fetch('./'+path,{method:'POST',credentials:'same-origin',mode:'same-origin',

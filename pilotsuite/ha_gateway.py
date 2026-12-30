@@ -19,6 +19,7 @@ import member_view
 import ha_insights
 import ha_camera
 from ha_rules import Rules, blueprint_source
+from ha_zone_helpers import ZoneHelpers, group_summaries
 from http.client import HTTPException
 from ha_user_data import Problem
 
@@ -462,8 +463,57 @@ def _blueprint_ids(inputs, field, domain):
 
 def configured_flow(config, local, *, managed=False):
     """Project literal configuration links, never template results, traces or action data."""
+    from ha_rules import HELPERS, NUMBER_ID, helper_links
+    helpers = helper_links(config, local) if managed is True else {}
     steps, edges = [], []
     partial = False
+
+    # A missing receipt never converts an App rule into a legacy proposal.
+    uid = config.get("id")
+    existing = (managed is False and isinstance(uid, str) and uid and uid == uid.strip()
+                and not uid.startswith("pilotsuite_v1_") and "use_blueprint" not in config)
+
+    def declaration(step, value, key, role):
+        nonlocal partial
+        entity, label = step["entity"], step["label"]
+        if not existing:
+            return
+        if not entity or not re.fullmatch(r"[a-z0-9_]{1,48}\.[a-z0-9_]{1,192}", entity):
+            entity = ""  # Ambiguous targets cannot carry a single declared parameter.
+        fields = value.keys() - {"alias", "enabled"}
+        data = value.get("data")
+        if role == "duration" and label == "state" and "for" in value:
+            duration = value["for"]
+            valid = (entity.startswith("binary_sensor.") and value.get("entity_id") == entity
+                     and fields <= {key, "entity_id", "id", "from", "to", "for"}
+                     and value.get("to") in ("on", "off")
+                     and ("from" not in value or (value["from"] in ("off", "on") and value["from"] != value["to"]))
+                     and isinstance(duration, dict) and set(duration) == {"minutes"})
+            number = duration["minutes"] if valid else None
+        elif role == "threshold" and label == "numeric_state" and "below" in value:
+            valid = (entity.startswith("sensor.") and value.get("entity_id") == entity
+                     and fields == {"condition", "entity_id", "below"})
+            number = value["below"] if valid else None
+            if isinstance(number, str) and NUMBER_ID.fullmatch(number) and number in local:
+                step["declared"] = {"role": role, "helper": number}
+                step["references"] = sorted([entity, number])
+                return
+        elif role == "brightness" and label == "light.turn_on" and isinstance(data, dict) and "brightness_pct" in data:
+            valid = (entity.startswith("light.") and (
+                (fields == {key, "target", "data"} and value["target"] == {"entity_id": entity}
+                 and set(data) == {"brightness_pct"})
+                or (fields == {key, "entity_id", "data"} and value["entity_id"] == entity
+                    and set(data) == {"brightness_pct"})
+                or (fields == {key, "data"} and data.get("entity_id") == entity
+                    and set(data) == {"entity_id", "brightness_pct"})))
+            number = data["brightness_pct"] if valid else None
+        else:
+            return
+        _, low, high = HELPERS[role]
+        if type(number) is int and low <= number <= high:
+            step["declared"] = {"role": role, "value": number}
+        else:
+            partial = True
 
     def items(value):
         return value if isinstance(value,list) else [value]
@@ -504,9 +554,36 @@ def configured_flow(config, local, *, managed=False):
         entity = next(iter(literal)) if len(literal)==1 else None
         index = len(steps)
         step = {"kind":kind,"label":title,"entity":entity,"references":sorted(literal)}
-        # Only the exact literal shapes saved by our own zone-rule editor.
-        # A delay is a configured requirement, never proof that it elapsed.
-        if managed is True and entity is not None and value.get("entity_id")==entity:
+        role = {"trigger":"duration","condition":"threshold","action":"brightness"}[kind]
+        declaration(step, value, key, role)
+        # Expose only the category of a literal configured media reference.
+        # Neither the content identifier nor a claim of playback belongs to the graph.
+        if (kind == "action" and entity and entity.startswith("media_player.")
+                and isinstance(value.get("data"), dict) and len(targets) == 1
+                and value.get("target", {}) in ({}, {"entity_id": entity})):
+            data = value["data"]
+            content = data.get("media_content_id")
+            if isinstance(data.get("media"), dict) and content is None:
+                content = data["media"].get("media_content_id")
+            if ((title == "media_player.select_source" and data.get("source") == "SoundCloud") or
+                    (title == "media_player.play_media" and isinstance(content, str)
+                     and re.fullmatch(r"https://(?:www\.)?soundcloud\.com/[^{}\s]+", content))):
+                step["media_source"] = "SoundCloud"
+        # Editable fields remain exclusive to the existing managed path.
+        if role in helpers and entity is not None:
+            step["helper"] = helpers[role]
+            step["references"] = sorted(literal | {helpers[role]})
+            if kind == "trigger":
+                step.update({"from":value["from"], "to":value["to"]})
+        elif ((kind == "trigger" and (isinstance(value.get("for"), str)
+                                     or (isinstance(value.get("for"), dict)
+                                         and isinstance(value["for"].get("minutes"), str))))
+              or (kind == "condition" and isinstance(value.get("below"), str))
+              or (kind == "action" and isinstance(value.get("data"), dict)
+                  and "brightness_pct" in value["data"]
+                  and (managed is True or isinstance(value["data"]["brightness_pct"], str)))):
+            partial = True
+        elif managed is True and entity is not None and value.get("entity_id")==entity:
             if kind=="trigger" and title=="state":
                 duration = value.get("for", {})
                 minutes = duration.get("minutes") if isinstance(duration,dict) else None
@@ -818,6 +895,7 @@ def zone_programs(link, marker, managed=lambda _: False, *, source=None):
         if isinstance(names, list) and all(isinstance(s, str) for s in names):
             for tag in sorted(tags.intersection(names)):
                 view["discovery_areas"].append(dict(area_id=area["area_id"], label_id=tag))
+    view["sensor_groups"] = group_summaries(raw, view, marker)
     view["programs"] = programs
     view["_bindings"] = ha_insights.bindings(raw,view,marker)
     view["_program_keys"] = {eid:(ids[eid][1],programs[eid]["revision"]) for eid in configs
@@ -869,6 +947,7 @@ class InstalledApp(ha.HomeAssistant):
         self.local_ready = lambda: False
         self.model_lock = Lock()
         self.rules = Rules(folder / "rules")
+        self.helpers = ZoneHelpers()
         self.events = Events()
         self.plans, self.layouts, self._readers = {}, {}, {}
 
@@ -1103,6 +1182,8 @@ class InstalledApp(ha.HomeAssistant):
             waited = self.events.wait(cursor)
             data = {"ref": data["ref"]}
         with self._lock(user), channel(self.key) as link:
+            if path in ("/helper-preview","/helper-create"):
+                return self.helpers.handle(self,user,scope,link,path,data)
             if path in ("/rule-preview","/rule-create"):
                 return self.rules.handle(self,user,scope,link,path,data)
             if path == "/execute":

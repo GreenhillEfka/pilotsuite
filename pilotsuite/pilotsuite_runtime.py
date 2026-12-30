@@ -13,7 +13,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import NamedTuple
 
-VERSION = "0.1.0-alpha.157"
+VERSION = "0.1.0-alpha.158"
 PORT = 8099
 SUPERVISOR_PEER = "172.30.32.2"
 ASSET_ROOT = Path(__file__).parent / "web"
@@ -45,6 +45,7 @@ ASSET_FILES = (
     "ha-member.mjs",
     "native-habitus-layout.js",
     "ha-zone-controls.mjs",
+    "ha-zone-helpers.mjs",
     "ha-zone-data.mjs",
     "ha-presentation.mjs",
     "measurement-history-projection.mjs",
@@ -129,7 +130,7 @@ def load_assets():
 
 def create_handler(assets, app=None):
     """Build the same ordinary static handler used by the package process."""
-    workspace = ("/camera-still","/camera-live","/insights","/catalog","/events","/records","/preview","/execute","/styx","/rule-preview","/rule-create")
+    workspace = ("/camera-still","/camera-live","/insights","/catalog","/events","/records","/preview","/execute","/styx","/rule-preview","/rule-create","/helper-preview","/helper-create")
     installed = isinstance(app, ha_gateway.InstalledApp)
 
     class PilotSuiteHandler(BaseHTTPRequestHandler):

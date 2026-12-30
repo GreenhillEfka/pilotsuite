@@ -1,0 +1,303 @@
+// Zone management reuses the loaded registry links and the existing zone cards.
+// Only a matching HA preview can expose the separate, single-use create step.
+import {exchange} from './ha-actions.mjs';
+
+const kinds={
+  presence:{title:'Sammelsensor · Präsenz',domain:'binary_sensor',unit:null},
+  lux:{title:'Sammelsensor · Helligkeit',domain:'sensor',unit:'lx',device:'illuminance'},
+  temperature:{title:'Sammelsensor · Temperatur',domain:'sensor',device:'temperature'},
+  humidity:{title:'Sammelsensor · Luftfeuchte',domain:'sensor',unit:'%',device:'humidity'},
+  timer:{title:'Timer',domain:'timer',unit:'min',min:1,max:1440},
+  duration:{title:'Nachlauf',domain:'input_number',unit:'min',min:0,max:1440},
+  threshold:{title:'Lichtschwelle',domain:'input_number',unit:'lx',min:1,max:200000},
+  brightness:{title:'Helligkeit',domain:'input_number',unit:'%',min:1,max:100}
+};
+const methods={min:'Minimum',max:'Maximum',mean:'Mittelwert',median:'Median'};
+const states=new Map([['unknown','Unbekannt'],['unavailable','Nicht verfügbar'],['on','Ein'],['off','Aus']]);
+const errors=new Map([
+  ['helper_exists','Dieser Helfer ist bereits vorhanden. Bitte prüfe ihn in Home Assistant.'],
+  ['helper_unavailable','Home Assistant kann diesen Helfer derzeit nicht bereitstellen.'],
+  ['selection_expired','Die Zonenauswahl ist veraltet. Bitte aktualisiere die Zone.'],
+  ['invalid_request','Bitte prüfe Auswahl, Einheit und Wertebereich.'],
+  ['expired','Die Vorschau ist abgelaufen. Bitte erneut prüfen.'],
+  ['owner_required','Nur das HA-Eigentümerkonto kann Helfer anlegen.'],
+  ['admin_required','Home Assistant benötigt ein Administratorkonto.']
+]);
+const text=s=>typeof s==='string'&&s.trim()!=='';
+function unique(rows,key){
+  const found=new Map();
+  for(const row of rows)found.set(row[key],found.has(row[key])?null:row);
+  return found;
+}
+function members(zone,view){
+  const rows=zone.input.deviceContent.entity_metadata;
+  const byId=unique(rows,'entity_id'),byMember=unique(rows,'member_id');
+  const links=unique(zone.input.scopeAliasInput.preparation.registry_member_links,'member_id');
+  const local=new Map();
+  for(const {row,value} of Object.values(view.groups).flat()){
+    const {entity_id:id,member_id:member}=row,link=links.get(member);
+    if(row.snapshot_id!==zone.scope.snapshot_id||id===zone.scope.anchor||!text(id)||!id.startsWith(row.domain+'.')||
+       byId.get(id)!==row||byMember.get(member)!==row||link?.entity_id!==id||
+       link.stock_member!==value||value?.id!==id||link.registry_row?.entity_id!==id||
+       member!=='registry:'+link.registry_row.id||!link.registry_row.labels?.includes(zone.scope.tag))continue;
+    local.set(row,value);
+  }
+  return local;
+}
+const grouped=(zone,row)=>['group','min_max'].includes(zone.platforms?.get(row.member_id));
+function matches(spec,row){
+  return row.domain===spec.domain&&(row.domain==='binary_sensor'?
+    ['motion','occupancy','presence'].includes(row.device_class):row.device_class===spec.device);
+}
+function suitable(spec,row,value){
+  return matches(spec,row)&&(row.domain==='binary_sensor'||
+    (spec.device==='temperature'?['°C','°F'].includes(value.unit):value.unit===spec.unit));
+}
+function available(value){
+  if(value.id.startsWith('binary_sensor.'))return ['on','off'].includes(value.state);
+  const {numeric:n,state,unit}=value;
+  if(!text(state)||!Number.isFinite(n)||Number(state)!==n)return false;
+  if(unit==='%')return n>=0&&n<=100;
+  if(unit==='lx')return n>=0;
+  return unit==='°C'?n>=-273.15:unit==='°F'&&n>=-459.67;
+}
+function report(zone,row,value){
+  const name=row.label===row.entity_id?'':row.label+' · ';
+  const area=zone.parts?.get(row);
+  const reading=states.get(value.state)??zone.cardReadings?.get(row)??
+    (text(value.state)?value.state+(text(value.unit)?' '+value.unit:''):'Keine Meldung');
+  return name+row.entity_id+' · '+reading+(text(area)?' · Teilbereich '+area:'');
+}
+
+// Keep an explicitly assigned room reference or anchor separate from a group.
+// A broken assignment is not evidence that a replacement is needed.
+function reference(zone,local,key){
+  const {preparation:p,presenceAnchor:a,areaMeasurements:area}=zone.input.scopeAliasInput;
+  if(key==='presence'){
+    const anchor=p.anchor_registry_row,alias=a?.alias;
+    if(!anchor||anchor!==a?.anchor_registry_row||alias?.entity_id!==p.scope.anchor||
+       alias.member_id!=='registry:'+anchor.id)return {caption:'Zonenanker · Zuordnung offen',hold:true};
+    const group=grouped(zone,alias);
+    const state=a.record?.snapshot_id===p.scope.snapshot_id&&a.record.entity?.entity_id===p.scope.anchor?
+      a.record.entity.state:null;
+    return {caption:'Zonenanker · '+(group?'Sammelsensor · ':'')+alias.entity_id+' · '+(states.get(state)??'Meldung offen'),
+      hold:group||!['on','off'].includes(state)};
+  }
+  if(key==='lux')return {};
+  const spec=kinds[key],prefix='Raumreferenz '+(key==='temperature'?'Temperatur':'Luftfeuchte')+' · ';
+  const d=area?.declaration,field=key+'_entity_id';
+  if(!area)return {caption:prefix+'keine Angabe'};
+  const open={caption:prefix+'Zuordnung offen',hold:true};
+  if(!text(d?.area_id)||!['zone_id','revision','snapshot_id'].every(k=>d.scope?.[k]===p.scope[k]))return open;
+  if(!Object.hasOwn(d,field))return {caption:prefix+'keine Angabe'};
+  if(d[field]===null)return {caption:prefix+'nicht eingerichtet'};
+  const row=[...local.keys()].find(r=>r.entity_id===d[field]);
+  if(!row||!matches(spec,row)||!Array.isArray(area.reporter_metadata))return open;
+  const reports=area.reporter_metadata.filter(r=>r.entity_id===row.entity_id||r.member_id===row.member_id);
+  const [m]=reports;
+  if(reports.length!==1||m.entity_id!==row.entity_id||m.member_id!==row.member_id||
+    m.area_id!==d.area_id||m.snapshot_id!==p.scope.snapshot_id||m.device_class!==spec.device||
+    m.domain!=='sensor'||'registry:'+m.registry_id!==row.member_id)return open;
+  const value=local.get(row);
+  return {caption:prefix+report(zone,row,value),hold:grouped(zone,row)||!available(value)||!suitable(spec,row,value)};
+}
+
+// Only prefill a whole, unambiguous set. Leave the method and HA preview to the user.
+function proposals(zone,local,key){
+  const spec=kinds[key],sets=new Map();
+  if(reference(zone,local,key).hold||[...(zone.aggregates?.values()??[])].some(a=>a.kind===key))return sets;
+  for(const [row,value] of local){
+    if(!matches(spec,row))continue;
+    if(grouped(zone,row))return new Map();
+    if(!suitable(spec,row,value)||!available(value))continue;
+    const unit=key==='presence'?null:value.unit;
+    if(!sets.has(unit))sets.set(unit,[]);
+    sets.get(unit).push(row);
+  }
+  for(const [unit,rows] of sets)if(rows.length<2||rows.length>128)sets.delete(unit);
+  return sets;
+}
+
+export function bindZoneHelpers({panel,zone,view,ref,current,refresh,visit,initialKind,ask=exchange}){
+  const p=zone.input.scopeAliasInput.preparation;
+  const same=()=>current()&&p===zone.input.scopeAliasInput.preparation&&p?.status==='prepared'&&p.scope&&
+    ['anchor','tag','zone_id','revision','snapshot_id'].every(k=>zone.scope[k]===p.scope[k]);
+  if(!same())return;
+  const add=(parent,tag,title='',cls='')=>{
+    const el=panel.ownerDocument.createElement(tag);el.textContent=title;
+    if(cls)el.className=cls;parent.append(el);return el;
+  };
+  const box=add(panel,'section','','ps-z-item'),local=members(zone,view);
+  const active=()=>same()&&box.isConnected&&!box.closest?.('[hidden]');
+  add(box,'h3','Sammelsensoren & Helfer · '+zone.title);
+  add(box,'strong','Vorhandene Helfer · gemeldeter Stand');
+  const existing=add(box,'ul');
+  for(const [row,value] of local){
+    if(grouped(zone,row))add(existing,'li','Sammelsensor · '+report(zone,row,value));
+    else if(['timer','input_number','input_boolean','input_select'].includes(row.domain))
+      add(existing,'li',report(zone,row,value));
+  }
+  if(!existing.children.length)add(box,'p','Keine weiteren Helfer unter den Zonenmitgliedern gemeldet.','ps-z-meta');
+  const aggregate=['presence','lux','temperature','humidity'];
+  for(const key of aggregate){
+    const {caption}=reference(zone,local,key);
+    if(caption)add(box,'p',caption,'ps-z-meta');
+  }
+  if(!text(ref)){add(box,'p','Bitte die Zone vor dem Anlegen aktualisieren.');return;}
+  add(box,'p','Du legst nur einen neuen HA-Helfer an. Zonenanker, Raumreferenzen und Regeln bleiben unverändert.','ps-z-meta');
+  const fields=add(box,'fieldset');add(fields,'legend','Neuer Helfer');
+  const suggestions=add(fields,'div');
+  function select(parent,name,label,items){
+    const el=add(add(parent,'label',label,'ps-z-adjust'),'select');el.name=name;
+    add(el,'option','Bitte auswählen').value='';
+    for(const [key,title] of Object.entries(items))add(el,'option',title).value=key;
+    return el;
+  }
+  const kind=select(fields,'kind','Helfertyp',Object.fromEntries(Object.entries(kinds).map(([k,s])=>[k,s.title])));
+  const options=add(fields,'div');
+  const note=add(box,'p','','ps-z-meta');note.setAttribute('role','status');
+  const check=add(add(box,'div','','ps-z-actions'),'button','Vorschau prüfen');
+  const preview=add(box,'div'),summary=add(preview,'div');
+  const bar=add(preview,'div','','ps-z-actions');
+  const create=add(bar,'button','In HA anlegen','ps-z-primary'),cancel=add(bar,'button','Vorschau verwerfen');
+  for(const button of [check,create,cancel])button.type='button';
+  let spec,number,method,sources=[],seq=0,pending=null,locked=false;
+
+  function selection(){
+    if(!spec||kinds[kind.value]!==spec)return null;
+    const body={ref,zone_id:p.scope.zone_id,label_id:p.scope.tag,kind:kind.value,sources:[],method:null,value:null};
+    if(number){
+      const n=Number(number.value);
+      if(!/^\d+$/.test(number.value)||!Number.isInteger(n)||n<spec.min||n>spec.max)return null;
+      body.value=n;
+    }else{
+      const picked=sources.filter(s=>s.el.checked);
+      if(picked.length<2||picked.length>128||method&&!Object.hasOwn(methods,method.value))return null;
+      const unit=picked[0].unit;
+      if(picked.some(s=>s.el.disabled||s.unit!==unit))return null;
+      body.method=method?method.value:'any';body.sources=picked.map(s=>s.id);
+    }
+    return body;
+  }
+  function fresh(){
+    if(!active())return null;
+    const data=selection();if(!data)return null;
+    const now=members(zone,view);
+    for(const {el,row,id,unit} of sources){
+      if(!el.checked)continue;
+      const value=now.get(row);
+      if(!value||row.entity_id!==id||value!==local.get(row)||grouped(zone,row)||!available(value)||!suitable(spec,row,value)||
+        (method&&unit!==value.unit))return null;
+    }
+    return data;
+  }
+  function reset(){
+    if(locked)return;
+    ++seq;pending=null;preview.hidden=create.disabled=true;summary.textContent=note.textContent='';
+    check.disabled=!selection();
+    const chosen=sources.filter(s=>s.el.checked);
+    if(chosen.length>128)note.textContent='Wähle höchstens 128 Quellen.';
+    else if(chosen.some(s=>s.unit!==chosen[0].unit))note.textContent='Wähle nur Quellen mit derselben Einheit.';
+  }
+  function configure(selected=[]){
+    number=method=null;sources=[];options.textContent='';
+    spec=Object.hasOwn(kinds,kind.value)?kinds[kind.value]:null;
+    if(!spec)return reset();
+    if(spec.min!=null){
+      const label=spec.title+' ('+spec.min+'–'+spec.max+' '+spec.unit+')';
+      number=add(add(options,'label',label,'ps-z-adjust'),'input');
+      Object.assign(number,{name:'value',type:'number',step:'1',min:String(spec.min),max:String(spec.max)});
+      number.oninput=number.onchange=reset;
+      if(spec.domain==='input_number')add(options,'p','Nach einem HA-Neustart gilt wieder der gewählte Anfangswert.','ps-z-meta');
+    }else{
+      if(kind.value!=='presence'){
+        method=select(options,'method','Auswertung',methods);method.onchange=reset;
+      }
+      add(options,'p',method?'Wähle 2 bis 128 Quellen mit derselben Einheit.':
+        'Wähle 2 bis 128 Melder. Mindestens ein aktiver Melder genügt für Präsenz.','ps-z-meta');
+      for(const [row,value] of local){
+        if(grouped(zone,row)||!suitable(spec,row,value))continue;
+        const label=add(add(options,'div','','ps-z-actions'),'label');
+        const el=add(label,'input');el.name='sources';el.type='checkbox';el.value=row.entity_id;
+        el.disabled=!available(value);el.checked=!el.disabled&&selected.includes(row);
+        add(label,'span',' '+report(zone,row,value));
+        el.onchange=reset;sources.push({el,row,id:row.entity_id,unit:method?value.unit:null});
+      }
+      if(sources.filter(s=>!s.el.disabled).length<2)add(options,'p','Weniger als zwei geeignete Quellen gemeldet.');
+    }
+    reset();
+  }
+  kind.onchange=()=>{if(active()&&!locked)configure();};
+  for(const key of aggregate)for(const [unit,rows] of proposals(zone,local,key)){
+    const parts=[...new Set(rows.map(r=>zone.parts?.get(r)).filter(text))];
+    const line=add(suggestions,'div','','ps-z-actions');
+    const title=kinds[key].title.replace(' · ',' ')+(unit?' ('+unit+')':'');
+    const choose=add(line,'button',title+' vorschlagen');choose.type='button';
+    add(line,'small',rows.length+' Einzelquellen'+(parts.length?' · Teilbereiche '+parts.join(', '):'')+
+      ' · Kein passender Sammelsensor belegt.','ps-z-meta');
+    choose.onclick=()=>{
+      if(!active()||locked||!choose.isConnected)return;
+      const now=proposals(zone,members(zone,view),key).get(unit);
+      if(now?.length!==rows.length||!rows.every(r=>now.includes(r))){
+        reset();note.textContent=errors.get('selection_expired');return;
+      }
+      kind.value=key;configure(rows);visit(method??kind);
+    };
+  }
+  if(typeof initialKind==='string'&&Object.hasOwn(kinds,initialKind))kind.value=initialKind;
+  configure();
+  cancel.onclick=()=>{if(!locked&&active()){reset();visit(check);}};
+  check.onclick=async()=>{
+    if(locked||check.disabled)return;
+    const data=fresh();if(!data)return;
+    const n=++seq,key=JSON.stringify(data);
+    check.disabled=true;note.textContent='Vorschau wird geprüft …';
+    try{
+      const reply=await ask('helper-preview',data,AbortSignal.timeout(35000));
+      if(n!==seq||!active())return;
+      if(key!==JSON.stringify(fresh()))throw Error('selection_expired');
+      if(reply?.status!=='helper_preview')throw Error(reply?.status);
+      const unit=spec.unit===undefined?sources.find(s=>s.el.checked).unit:spec.unit;
+      if(!Array.isArray(reply.sources)||reply.sources.length!==data.sources.length)throw Error('invalid_request');
+      const ids=new Set(reply.sources);
+      if(!text(reply.ticket)||!text(reply.name)||ids.size!==reply.sources.length||
+         !data.sources.every(id=>ids.has(id))||reply.unit!==unit||reply.domain!==spec.domain||
+         !['zone_id','label_id','kind','method','value'].every(k=>data[k]===reply[k]))throw Error('invalid_request');
+      add(summary,'h4','Vorschau · '+reply.name);
+      add(summary,'p',zone.title+' · HA-Label '+reply.label_id+' · '+spec.title+' · '+reply.domain);
+      if(number)add(summary,'p',data.value+' '+unit);
+      else{
+        add(summary,'p',method?methods[data.method]+' · '+unit:'Präsenz bei mindestens einem aktiven Melder');
+        const list=add(summary,'ul');
+        for(const s of sources)if(s.el.checked)add(list,'li',report(zone,s.row,local.get(s.row)));
+      }
+      pending={ticket:reply.ticket,key};note.textContent='Noch nicht angelegt.';
+      preview.hidden=create.disabled=false;visit(summary);
+    }catch(error){
+      if(n!==seq||!active())return;
+      reset();note.textContent=errors.get(error.message)??'Keine bestätigte Vorschau. Bitte Auswahl prüfen.';
+    }
+  };
+  create.onclick=async()=>{
+    if(locked||!pending||!active())return;
+    if(pending.key!==JSON.stringify(fresh())){reset();note.textContent=errors.get('selection_expired');return;}
+    const {ticket}=pending;pending=null;
+    locked=fields.disabled=create.disabled=cancel.disabled=true;note.textContent='HA legt den Helfer an …';
+    let result;
+    try{result=await ask('helper-create',{ticket},AbortSignal.timeout(65000));}
+    catch(error){result={status:error.message};}
+    if(!active())return;
+    if(errors.has(result?.status)){
+      locked=fields.disabled=cancel.disabled=false;reset();note.textContent=errors.get(result.status);return;
+    }
+    preview.hidden=true;
+    const id=result?.entity_id;
+    if(result?.status==='helper_created'&&result.kind===kind.value&&typeof id==='string'&&
+       /^[a-z0-9_]+\.[a-z0-9_]+$/.test(id)&&id.startsWith(spec.domain+'.')&&
+       !zone.input.deviceContent.entity_metadata.some(r=>r.entity_id===id)&&id!==zone.scope.anchor){
+      note.textContent='In Home Assistant angelegt · '+id;refresh();return;
+    }
+    note.textContent='Anlage nicht bestätigt. Bitte zuerst die Helfer in Home Assistant prüfen. Keine automatische Wiederholung.';
+  };
+  return {focus:()=>active()&&!locked&&visit(kind)};
+}

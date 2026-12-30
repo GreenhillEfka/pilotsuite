@@ -4,6 +4,14 @@
 
 Weitere Änderungen nach dieser Fassung folgen hier.
 
+## [0.1.0-alpha.158] - 2026-12-30
+
+- Zone und Brain gruppieren die Entitäten eines HA-Geräts und behalten beim Wechsel die Zuordnung zur Zone.
+- Automationen zeigen im Modul ihren Regelpfad, konfigurierte Werte und die zugehörigen Helfermeldungen.
+- Unter Verwalten lassen sich passende Quellen aus Teilbereichen auswählen und echte HA-Sammelsensoren oder Zahlenhelfer und Timer anlegen.
+- Eigene Präsenz- und Lichtregeln können Nachlauf, Lichtschwelle und Lichtstärke aus Helfern der Zone übernehmen.
+- Stimmung trennt die persönliche Auswahl von der gemeldeten Wiedergabe. Erkennbare SoundCloud-Schritte sind im Regelpfad beschriftet.
+
 ## [0.1.0-alpha.157] - 2026-12-30
 
 - Einzelgeräte in Zone und Brain lassen sich direkt schalten. Die Vorschau für Szenen bleibt erhalten.

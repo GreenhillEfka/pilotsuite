@@ -72,7 +72,9 @@ export function partitionAtlas(rows,shapeIds){
       if(!n)return {...part,shape};
       const [r,g,b]=row.rgb;
       const hue=Math.atan2(Math.sqrt(3)*(g-b),2*r-g-b)+n*2.39996323;
-      const code=[0,1,2].map(j=>Math.round(151+84*Math.cos(hue-j*2*Math.PI/3)));
+      // Separate bases by lightness so rounded sibling colors stay distinct.
+      const level=139+2*(regions[row.shape.split(':')[1]]??6);
+      const code=[0,1,2].map(j=>Math.round(level+84*Math.cos(hue-j*2*Math.PI/3)));
       const color='#'+code.map(c=>c.toString(16).padStart(2,'0')).join('');
       return {...part,shape,color,rgb:code.map(c=>c/255)};
     });
@@ -235,29 +237,48 @@ export function corticalHit(rows,frame,x,y){
   return hit;
 }
 
-// Positions already admitted by the scene stay bound to the exact same
-// membership. Use the same triangle anchors in full, mini and entity zoom.
-export function regionMarkers(region,positions){
-  const {data,center}=region;
-  const candidates=[],count=(region.surfaceLength??data.length)/18;
-  for(let n=0;n<Math.min(384,count);n++){
-    const i=Math.floor(n*count/Math.min(384,count))*18;
-    candidates.push([0,1,2].map(k=>.15*center[k]+.85*(data[i+k]+data[i+k+6]+data[i+k+12])/3));
+// Use only the admitted skin, never a shared cut face. A move towards the
+// bounding-box center can put a marker outside a fold of the cortex.
+export function regionMarkers(region,positions,deviceFor){
+  const {data}=region,count=(region.surfaceLength??data.length)/18;
+  if(!positions.length||!count)return [];
+  const size=Math.min(count,Math.max(384,positions.length));
+  const candidates=[],groups=new Map();
+  function sample(i,visit){
+    // Strictly positive barycentric weights keep children and overflow
+    // markers together on the same triangle without duplicating its center.
+    const angle=visit*2.39996323,r=.24*Math.sqrt((visit*.7548776662)%1);
+    const a=1/3+r*Math.cos(angle),b=1/3+r*Math.cos(angle-2*Math.PI/3);
+    return [0,1,2].map(k=>data[i+k]+a*(data[i+6+k]-data[i+k])+b*(data[i+12+k]-data[i+k]));
   }
-  // Prefer spaced anchors in the first camera view. Source coordinates never
-  // become real locations. All members remain reachable in the textual list.
+  for(let n=0;n<size;n++){
+    const i=Math.floor(n*count/size)*18;
+    candidates.push({i,position:sample(i,0),used:0});
+  }
+  // Prefer spaced anchors in the first camera view. Reuse an occupied
+  // triangle only for an explicitly grouped device or after exhausting them.
   const distances=candidates.map(()=>Infinity);
-  let next=0;
-  return positions.slice(0,candidates.length).map((p,index)=>{
-    const position=candidates[next];
-    if(index<candidates.length){
-      let best=-1;
-      for(let i=0;i<candidates.length;i++){
-        const c=candidates[i];
-        distances[i]=Math.min(distances[i],(c[0]-position[0])**2+(c[1]-position[1])**2+.06*(c[2]-position[2])**2);
-        if(distances[i]>best){best=distances[i];next=i;}
+  let next=0,assigned=0;
+  return positions.map(p=>{
+    const id=deviceFor?.(p);
+    const grouped=typeof id==='string'&&id!==''&&id===id.trim();
+    let anchor=grouped&&groups.get(id);
+    if(!anchor){
+      anchor=candidates[next];
+      if(grouped)groups.set(id,anchor);
+      const position=anchor.position;
+      distances[next]=-1;
+      if(++assigned>=size)next=assigned%size;
+      else{
+        let best=-1;
+        for(let i=0;i<size;i++){
+          const c=candidates[i].position;
+          distances[i]=Math.min(distances[i],(c[0]-position[0])**2+(c[1]-position[1])**2+.06*(c[2]-position[2])**2);
+          if(distances[i]>best){best=distances[i];next=i;}
+        }
       }
     }
-    return {...p,position};
+    const visit=anchor.used++;
+    return {...p,position:visit?sample(anchor.i,visit):anchor.position};
   });
 }

@@ -1,5 +1,6 @@
 // The only saved schedule lives in Home Assistant. Input changes discard the preview.
 import {exchange} from './ha-actions.mjs';
+import {helperRoles} from './ha-zone-data.mjs';
 
 export function ruleChoices(zone){
   const targets=[],sensors=[];
@@ -21,21 +22,80 @@ export function ruleChoices(zone){
   return {targets,sensors};
 }
 
+// A matching unit offers a choice, never a binding. Unknown reports do not prove absence.
+export function helperAvailability(zone,role,rule=null,choices=ruleHelperChoices(zone)){
+  if(!Object.hasOwn(helperRoles,role))return 'uncertain';
+  const scope=zone.scope;
+  if(rule){
+    const p=rule.program;
+    if(!zone.programs.includes(p)||p.row!==rule.row||rule.row.snapshot_id!==scope.snapshot_id||
+       !p.graph||p.graph.rule_revision!==rule.revision||p.graph.rule_id!==rule.id)return 'uncertain';
+    if(p.parameters.some(field=>field.role===role&&field.helper))return 'bound';
+    if(rule.partial||!p.parameters.some(field=>field.role===role))return 'uncertain';
+  }
+  if(choices[role].size)return 'present';
+  if(zone.incomplete)return 'uncertain';
+  const rows=zone.input.deviceContent.entity_metadata;
+  const links=zone.input.scopeAliasInput.preparation.registry_member_links;
+  for(const row of rows){
+    if(row.domain!=='input_number')continue;
+    const link=links.find(r=>r.member_id===row.member_id&&r.entity_id===row.entity_id);
+    const v=link?.stock_member;
+    if(!v?.unit||v.unit===helperRoles[role][0])return 'uncertain';
+  }
+  return 'offer';
+}
+
+
+export function ruleHelperChoices(zone){
+  const options={duration:new Map(),threshold:new Map(),brightness:new Map()};
+  const links=zone.input.scopeAliasInput.preparation.registry_member_links;
+  const rows=zone.input.deviceContent.entity_metadata;
+  for(const row of rows){
+    if(row.domain!=='input_number'||row.snapshot_id!==zone.scope.snapshot_id||
+       !/^input_number\.[a-z0-9_]+$/.test(row.entity_id)||!row.member_id)continue;
+    const matches=links.filter(link=>link.entity_id===row.entity_id&&link.member_id===row.member_id);
+    const v=matches.length===1?matches[0].stock_member:null;
+    if(!Number.isSafeInteger(v?.numeric)||typeof v.state!=='string'||!v.state.trim()||
+       Number(v.state)!==v.numeric)continue;
+    for(const [role,[unit,min,max]] of Object.entries(helperRoles)){
+      if(v.unit!==unit||v.numeric<min||v.numeric>max)continue;
+      options[role].set(row.entity_id,{value:v.numeric,
+        text:row.label+' · '+v.numeric+' '+unit+' · '+row.entity_id});
+    }
+  }
+  return options;
+}
+
 export function ruleInput(zone,ref,selection){
   const {targets,sensors}=ruleChoices(zone);
   const target=targets.find(t=>t.target===selection.target&&t.action===selection.action);
-  const {when,lux,minutes,below}=selection;
+  const {when,lux}=selection;
+  let {minutes,below}=selection;
+  const helpers={};
+  if(Object.hasOwn(selection,'helpers')){
+    const picked=selection.helpers,options=ruleHelperChoices(zone);
+    if(!picked||Array.isArray(picked)||typeof picked!=='object'||!Object.keys(picked).length)throw Error('invalid');
+    for(const [role,eid] of Object.entries(picked)){
+      if(!Object.hasOwn(options,role)||!options[role].has(eid)||role==='threshold'&&!lux||
+         role==='brightness'&&target?.action!=='light.turn_on')throw Error('invalid');
+      if(role==='duration')minutes=options[role].get(eid).value;
+      if(role==='threshold')below=options[role].get(eid).value;
+      helpers[role]=eid;
+    }
+  }
   if(!target||!['entered','left'].includes(when)||!Number.isInteger(minutes)||minutes<0||minutes>1440||
     (lux!==null&&(!sensors.some(s=>s.eid===lux)||!Number.isInteger(below)||below<1||below>200000)))throw Error('invalid');
   return {zone_id:zone.scope.zone_id,label_id:zone.scope.tag,ref,when,minutes,
-    target:target.target,action:target.action,lux,below:lux===null?null:below};
+    target:target.target,action:target.action,lux,below:lux===null?null:below,
+    ...(Object.keys(helpers).length?{helpers}:{})};
 }
 
 // A local exercise of this editor's three stages, never an action preview ticket.
 export function ruleWalk(zone,fields,sample){
   const stages=['pending','pending','pending','pending'];
   const stop=(index,status,mode='unknown')=>{stages[index]=mode;return {status,stages};};
-  try{ruleInput(zone,null,fields);}catch{return stop(0,'unknown');}
+  try{fields=ruleInput(zone,null,fields);}catch{return stop(0,'unknown');}
   if(!['entered','left','unchanged'].includes(sample?.transition))return stop(0,'unknown');
   if(sample.transition!==fields.when)return stop(0,'different','stop');
   stages[0]='ok';
@@ -118,6 +178,34 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
   const target=select('Ziel und Aktion',[['','Bitte auswählen'],...targets.map((x,i)=>[String(i),x.name])]);
   const lux=select('Helligkeit',[['','Ohne Lux-Bedingung'],...sensors.map(s=>[s.eid,s.name])]);
   const below=number('Nur unter diesem Luxwert',1,200000,30);below.parentElement.hidden=true;
+  const choices=ruleHelperChoices(zone),controls={};
+  for(const [role,options] of Object.entries(choices)){
+    if(!options.size)continue;
+    const caption=helperRoles[role][3]+' · Quelle';
+    const fallback=role==='brightness'?'Ohne Helligkeitsvorgabe':'Fester Wert';
+    const pick=select(caption,[['',fallback],...Array.from(options,([id,o])=>[id,o.text])]);
+    pick.dataset.ruleHelper=role;
+    controls[role]=pick;
+  }
+  if(Object.keys(controls).length)
+    el(fields,'small','Ein verknüpfter Zahlenhelfer liefert den Wert bei der Ausführung in Home Assistant. Die Simulation nutzt die aktuelle Meldung.');
+  const describe=(r,role,fallback='')=>{
+    const id=r.helpers?.[role],option=choices[role].get(id);
+    return id?option?.text??id+' · Wert offen':fallback;
+  };
+  let requestHelper=null;
+  const offers=el(fields,'div');offers.className='ps-z-actions';
+  const hints=[];
+  const caption=el(offers,'small','Optional · Neue Helfer werden separat in HA angelegt. Nach dem Anlegen lädt die Zone neu. Ungespeicherte Eingaben gehen verloren.');
+  function updateOffers(){
+    let shown=0;
+    for(const {hint,role} of hints){
+      hint.hidden=!requestHelper||role==='threshold'&&!lux.value||
+        role==='brightness'&&targets[target.value]?.action!=='light.turn_on';
+      if(!hint.hidden)shown++;
+    }
+    caption.hidden=offers.hidden=shown===0;
+  }
   const note=el(panel,'p');note.setAttribute('role','status');
   const pre=el(panel,'pre');
   const confirmed=el(panel,'label');
@@ -167,6 +255,9 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
     const labels=[data.when==='entered'?'Präsenz beginnt':'Präsenz endet',
       data.minutes?data.minutes+' Min. am Stück':'Sofort',data.lux?'Unter '+data.below+' lx':'Helligkeit',
       targets[target.value].name];
+    for(const [role,index] of [['duration',1],['threshold',2],['brightness',3]]){
+      if(data.helpers?.[role])labels[index]+=' · '+describe(data,role);
+    }
     for(const [index,stage] of stages.entries()){
       const row=el(trail,'li');
       row.dataset.step=stage;
@@ -189,7 +280,8 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
   function canEdit(item){
     const r=item?.recipe;
     return !!r&&owned.includes(item)&&targets.some(t=>t.target===r.target&&t.action===r.action)&&
-      (!r.lux||sensors.some(s=>s.eid===r.lux));
+      (!r.lux||sensors.some(s=>s.eid===r.lux))&&
+      Object.entries(r.helpers??{}).every(([role,eid])=>choices[role]?.has(eid));
   }
   function open(item,origin,preset=null){
     if(saving||!current()||item&&!canEdit(item))return false;
@@ -206,10 +298,11 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
       'Lege den Wechsel, die Wartezeit und das Ziel fest. Die Helligkeitsgrenze ist optional.';
     back.hidden=!origin;reset.hidden=!item;
     when.value=transition.value=r?.when??'entered';when.disabled=!!item;
-    minutes.value=elapsed.value=r?.minutes??0;
+    for(const [role,pick] of Object.entries(controls))pick.value=r?.helpers?.[role]??'';
+    minutes.value=elapsed.value=choices.duration.get(r?.helpers?.duration)?.value??r?.minutes??0;
     target.value=idx<0?'':String(idx);
     for(const opt of target.children)opt.disabled=!!item&&targets[opt.value]?.target!==r.target;
-    lux.value=r?.lux??'';below.value=r?.below??30;reading.value='';
+    lux.value=r?.lux??'';below.value=choices.threshold.get(r?.helpers?.threshold)?.value??r?.below??30;reading.value='';
     sim.open=true;invalidate();title.focus?.();title.scrollIntoView?.({block:'start'});
     return true;
   }
@@ -219,15 +312,29 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
     if(saving)return;
     ++seq;ticket=null;accept.checked=false;confirmed.hidden=save.hidden=true;
     clearWalk();reading.parentElement.hidden=!lux.value;
-    pre.textContent=note.textContent='';below.parentElement.hidden=!lux.value;save.disabled=true;
+    if(controls.threshold){
+      controls.threshold.parentElement.hidden=!lux.value;
+      if(!lux.value)controls.threshold.value='';
+    }
+    if(controls.brightness){
+      const on=targets[target.value]?.action==='light.turn_on';
+      controls.brightness.parentElement.hidden=!on;
+      if(!on)controls.brightness.value='';
+    }
+    minutes.parentElement.hidden=!!controls.duration?.value;
+    below.parentElement.hidden=!lux.value||!!controls.threshold?.value;
+    pre.textContent=note.textContent='';save.disabled=true;updateOffers();
   }
   invalidate();fields.oninput=fields.onchange=()=>{dirty=true;invalidate();};
   accept.onchange=()=>{save.disabled=!ticket||!accept.checked;};
   const valid=n=>n===seq&&current()&&panel.open&&save.isConnected;
   panel.ontoggle=()=>{if(!panel.open)invalidate();};
   const input=()=>{
+    const helpers=Object.fromEntries(Object.entries(controls).filter(([,pick])=>pick.value)
+      .map(([role,pick])=>[role,pick.value]));
     const fields=ruleInput(zone,view.layout_ref,{...targets[target.value],when:when.value,
-      minutes:minutes.valueAsNumber,lux:lux.value||null,below:below.valueAsNumber});
+      minutes:minutes.valueAsNumber,lux:lux.value||null,below:below.valueAsNumber,
+      ...(Object.keys(helpers).length?{helpers}:{})});
     if(editing)fields.edit={entity_id:editing.row.entity_id,revision:editing.revision};
     return fields;
   };
@@ -253,6 +360,8 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
       if(!valid(n)||JSON.stringify(input())!==JSON.stringify(data))return;
       if(reply.status!=='rule_preview'||!reply.ticket)throw Error('invalid');
       if(reply.editing!==data.edit?.entity_id)throw Error('expired');
+      if(Object.entries(data.helpers??{}).some(([role,id])=>
+        reply.helper_values?.[role]!==choices[role].get(id)?.value))throw Error('expired');
       const recreate=reply.recreate===true;
       ticket={id:reply.ticket,data:JSON.stringify(data),recreate};
       consent.textContent=recreate?
@@ -263,13 +372,14 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
         'Vorschau · '+reply.legacy_count+' bestehende Zonenregeln. Andere Automationen können dasselbe Ziel steuern. '+
         'HA legt diese Regel aktiv an und vergibt das Zonenlabel. Der Auslöser gilt erst beim nächsten Wechsel. '+
         'Laufende Wartezeiten können bei Neustart oder Neuladen verloren gehen.';
+      const parameters=r=>describe(r,'duration',r.minutes+' Min.')+' · '+
+        (r.lux?r.lux+' < '+describe(r,'threshold',r.below+' lx'):'ohne Luxgrenze')+
+        (r.helpers?.brightness?'\nHelligkeit · '+describe(r,'brightness'):'');
       pre.textContent=reply.definition.alias+'\n'+zone.scope.anchor+' · '+when.selectedOptions[0].textContent+
-        (data.minutes?' für '+data.minutes+' min':'')+(data.lux?'\n'+data.lux+' < '+data.below+' lx':'')+
-        '\n→ '+data.action+' · '+data.target+'\nZonenlabel · '+data.label_id;
+        '\n'+parameters(data)+'\n→ '+data.action+' · '+data.target+'\nZonenlabel · '+data.label_id;
       if(editing){
         const old=editing.recipe;
-        pre.textContent='Bisher · '+old.minutes+' Min. · '+(old.lux?old.lux+' < '+old.below+' lx':'ohne Luxgrenze')+
-          ' · '+old.action+'\nEntwurf · '+pre.textContent;
+        pre.textContent='Bisher · '+parameters(old)+' · '+old.action+'\nEntwurf · '+pre.textContent;
         consent.textContent='Ich möchte nur diese eigene Regel in Home Assistant ändern.';
         save.textContent='Änderung in HA speichern';
         note.textContent='Änderung an '+editing.row.entity_id+'. Nicht gleichzeitig in HA bearbeiten. Beim Neuladen können Wartezeiten enden.';
@@ -313,5 +423,19 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
     note.textContent=result?.status==='rule_saved_unverified'?
       'In HA gespeichert. Aktivierung oder Zonenlabel ausstehend. Bitte in HA prüfen · '+result.rule_id:uncertain;
   }
-  return {open,canEdit,onSimulation:fn=>{projection=fn;}};
+  function onHelpers(fn){
+    if(requestHelper||typeof fn!=='function')return;
+    requestHelper=fn;
+    for(const [role,[unit,,,title]] of Object.entries(helperRoles)){
+      if(helperAvailability(zone,role,null,choices)!=='offer')continue;
+      const hint=button(offers,title+' als Helfer vorbereiten',()=>{
+        if(!requestHelper||saving||!current())return;
+        invalidate();requestHelper(role);
+      });
+      hint.title='Kein passender Zahlenhelfer mit Einheit '+unit+' für diese Zone gemeldet';
+      hints.push({hint,role});
+    }
+    updateOffers();
+  }
+  return {open,canEdit,onSimulation:fn=>{projection=fn;},onHelpers};
 }

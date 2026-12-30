@@ -14,11 +14,80 @@ from time import monotonic, sleep
 import ha_user_data as ha
 from ha_user_data import Problem
 from brain_layout import valid_anchors
-from member_view import candidates
+from member_view import candidates, reading
 
 ID = re.compile(r"pilotsuite_v1_[a-f0-9]{40}")
 TARGETS = {"scene.turn_on":"scene", "light.turn_on":"light",
            "light.turn_off":"light", "script.turn_on":"script"}
+
+NUMBER_ID = re.compile(r"input_number\.[a-z0-9_]{1,192}")
+HELPERS = {"duration": ("min", 0, 1440), "threshold": ("lx", 1, 200000), "brightness": ("%", 1, 100)}
+
+
+def _helper_template(role, eid):
+    """Only for.minutes and brightness_pct need templates. Invalid readings must never become zero."""
+    unit, low, high = HELPERS[role]
+    return ("{% set h = '" + eid + "' %}{% set n = states(h) | float(none) %}"
+            "{{ n | int if n is not none and " + str(low) + " <= n <= " + str(high) +
+            " and n == n | int and state_attr(h, 'unit_of_measurement') == '" + unit +
+            "' and not state_attr(h, 'restored') and not state_attr(h, 'assumed_state') else 'unknown' }}")
+
+
+def _steps(anchor, when, target, action, minutes, lux, below, helpers):
+    trigger = {"trigger":"state","entity_id":anchor,
+               "from":"off" if when=="entered" else "on","to":"on" if when=="entered" else "off"}
+    if "duration" in helpers:
+        trigger["for"] = {"minutes": _helper_template("duration", helpers["duration"])}
+    elif minutes:
+        trigger["for"] = {"minutes":minutes}
+    conditions = [] if not lux else [{"condition":"numeric_state","entity_id":lux,
+                                     "below":helpers.get("threshold", below)}]
+    command = {"action":action,"target":{"entity_id":target}}
+    if "brightness" in helpers:
+        command["data"] = {"brightness_pct": _helper_template("brightness", helpers["brightness"])}
+    return {"triggers":[trigger],"conditions":conditions,"actions":[command]}
+
+
+def helper_links(config, local):
+    """Recognize the full receipt-backed declaration, never evaluate a template."""
+    if (set(config) != {"id","alias","description","mode","triggers","conditions","actions"}
+            or config["mode"] != "single" or not isinstance(config["id"], str) or not ID.fullmatch(config["id"])
+            or not isinstance(config["alias"], str) or not config["alias"].startswith("PilotSuite · ")
+            or not isinstance(config["description"], str)
+            or not config["description"].startswith("PilotSuite · Bestätigte Zonenregel · ")):
+        return {}
+    try:
+        trigger, = config["triggers"]
+        command, = config["actions"]
+        anchor, target, action = trigger["entity_id"], command["target"]["entity_id"], command["action"]
+        when = "entered" if trigger["to"] == "on" else "left"
+        minutes = trigger.get("for", {}).get("minutes", 0)
+        condition = config["conditions"][0] if config["conditions"] else {}
+        lux, below = condition.get("entity_id"), condition.get("below")
+        brightness = command.get("data", {}).get("brightness_pct")
+        if (not anchor.startswith("binary_sensor.") or not target.startswith(TARGETS[action]+".")
+                or (lux is not None and not lux.startswith("sensor."))
+                or (brightness is not None and action != "light.turn_on")):
+            return {}
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError):
+        return {}
+    helpers = {}
+    if isinstance(below, str):
+        helpers["threshold"] = below
+    elif lux is not None and (type(below) is not int or not 1 <= below <= 200000):
+        return {}
+    if not isinstance(minutes, str) and (type(minutes) is not int or not 0 <= minutes <= 1440):
+        return {}
+    for role, value in (("duration", minutes), ("brightness", brightness)):
+        if isinstance(value, str):
+            # Candidate only. Require byte-for-byte template equality below.
+            helpers[role] = value.partition("'")[2].partition("'")[0]
+    if (not helpers or any(not NUMBER_ID.fullmatch(eid) for eid in helpers.values())
+            or len(set(helpers.values())) != len(helpers)
+            or not {anchor, target, *helpers.values()}.issubset(local) or (lux and lux not in local)):
+        return {}
+    expected = _steps(anchor, when, target, action, minutes, lux, below, helpers)
+    return helpers if all(config[k] == v for k, v in expected.items()) else {}
 
 
 def signature(data):
@@ -84,7 +153,7 @@ class Rules:
             or not isinstance(edit["entity_id"],str) or not edit["entity_id"].startswith("automation.")
             or not isinstance(edit["revision"],str) or not re.fullmatch("[a-f0-9]{64}",edit["revision"])):
             raise Problem("invalid_request")
-        if set(fields)-{"edit"} != {"ref","zone_id","label_id","when","target","action","minutes","lux","below"}:
+        if set(fields)-{"edit","helpers"} != {"ref","zone_id","label_id","when","target","action","minutes","lux","below"}:
             raise Problem("invalid_request")
         layout = app.layouts.get(user)
         zone,tag = fields["zone_id"],fields["label_id"]
@@ -98,6 +167,12 @@ class Rules:
                 or (lux is not None and (not isinstance(lux,str) or not lux.startswith("sensor.")
                     or type(below) is not int or not 1<=below<=200000))):
             raise Problem("invalid_request")
+        helpers = fields.get("helpers", {})
+        if ("helpers" in fields and (not isinstance(helpers, dict) or not helpers or not helpers.keys() <= HELPERS.keys()
+                or any(not isinstance(eid, str) or not NUMBER_ID.fullmatch(eid) for eid in helpers.values())
+                or len(set(helpers.values())) != len(helpers)
+                or ("threshold" in helpers and not lux) or ("brightness" in helpers and action != "light.turn_on"))):
+            raise Problem("invalid_request")
         raw = ha.read_view(lambda _,kind,**args:link.ask(kind,**args),None)
         rows = ha.narrow(raw,app.marker)
         if (zone,tag) not in valid_anchors(rows,app.marker):
@@ -107,7 +182,9 @@ class Rules:
         states = {s["entity_id"]:s for s in rows["states"]}
         anchor, = [e for e,r in local.items() if app.marker in r["labels"] and "ha-zone-"+r["id"]==zone]
         identities = []
-        for eid in [anchor,target]+([lux] if lux else []):
+        helper_values = {}
+        helper_roles = {eid: role for role, eid in helpers.items()}
+        for eid in [anchor,target]+([lux] if lux else [])+sorted(helper_roles):
             row = local.get(eid)
             if not row or not isinstance(row.get("id"),str):
                 raise Problem("selection_expired")
@@ -120,6 +197,32 @@ class Rules:
             if eid==lux and ((attrs.get("device_class") or row.get("device_class") or row.get("original_device_class"))!="illuminance"
                              or attrs.get("unit_of_measurement")!="lx"):
                 raise Problem("selection_expired")
+            if eid == lux and "threshold" in helpers:
+                _, value = reading({"s": states[eid].get("state"), "a": attrs}, "lx")
+                if value is None or value < 0:
+                    raise Problem("selection_expired")
+            if eid in helper_roles:
+                role = helper_roles[eid]
+                unit, low, high = HELPERS[role]
+                state = states[eid].get("state")
+                if (row.get("platform") != "input_number" or attrs.get("unit_of_measurement") != unit
+                        or not isinstance(state, str) or not re.fullmatch(r"[0-9]{1,6}(?:\.0+)?", state)):
+                    raise Problem("selection_expired")
+                number = int(state.partition(".")[0])
+                if (not low <= number <= high or (role == "duration" and number != minutes)
+                        or (role == "threshold" and number != below)):
+                    raise Problem("selection_expired")
+                helper_values[role] = number
+                # Dynamic declarations do not contain the reviewed value. Bind
+                # the current registry and report revision to this one preview.
+                raw_row = next(r for r in raw["entities"] if r["entity_id"] == eid)
+                unique = raw_row.get("unique_id")
+                if unique is not None and (not isinstance(unique, str) or not unique.strip()
+                        or any(r["entity_id"] != eid and r["entity_id"].startswith("input_number.")
+                               and r.get("platform") == "input_number" and r.get("unique_id") == unique
+                               for r in raw["entities"])):
+                    raise Problem("selection_expired")
+                identities.append([role, eid, unique, unit, state, states[eid].get("last_updated")])
             identities.append([eid,row["id"],row.get("device_id"),row.get("platform"),sorted(row["labels"])])
         domain,service = action.split(".")
         if not isinstance(link.ask("get_services").get(domain,{}).get(service),dict):
@@ -156,16 +259,12 @@ class Rules:
                 or config_request(app.key,uid) is not None):
             raise Problem("rule_exists")
         name, = [(r.get("name") or tag) for r in rows["labels"] if r["label_id"]==tag]
-        trigger = {"trigger":"state","entity_id":anchor,
-                   "from":"off" if when=="entered" else "on","to":"on" if when=="entered" else "off"}
-        if minutes:
-            trigger["for"] = {"minutes":minutes}
-        conditions = [] if not lux else [{"condition":"numeric_state","entity_id":lux,"below":below}]
+        steps = _steps(anchor, when, target, action, minutes, lux, below, helpers)
+        trigger = steps["triggers"][0]
         label = "Präsenz beginnt" if when=="entered" else "Präsenz endet"
         cfg = {"alias":f"PilotSuite · {name[:60]} · {label} · {target[:70]}",
-               "description":"PilotSuite · Bestätigte Zonenregel · "+tag,
-               "triggers":[trigger],"conditions":conditions,
-               "actions":[{"action":action,"target":{"entity_id":target}}],"mode":"single"}
+               "description":"PilotSuite · Bestätigte Zonenregel · "+tag, **steps, "mode":"single"}
+        preview = {"helper_values": helper_values} if helpers else {}
         legacy = sorted((eid,row["id"],states[eid].get("state")) for eid,row in local.items()
                         if eid.startswith("automation."))
         if editing:
@@ -179,7 +278,7 @@ class Rules:
             cfg["alias"]=old["alias"]
             if dict(cfg,id=uid)==old:
                 raise Problem("invalid_request")
-            return (dict(rule_id=uid,definition=cfg,legacy_count=len(legacy),recreate=False,editing=editing),
+            return (dict(rule_id=uid,definition=cfg,legacy_count=len(legacy),recreate=False,editing=editing,**preview),
                     signature([uid,cfg,identities,legacy,edit]))
         # A local receipt is evidence of a past save, never a current HA rule.
         # Only the very same definition can reuse it after HA removal.
@@ -192,7 +291,7 @@ class Rules:
         recreate = recorded is not None
         if recreate and recorded != signature(dict(cfg,id=uid)).encode():
             raise Problem("rule_receipt_mismatch")
-        draft = dict(rule_id=uid,definition=cfg,legacy_count=len(legacy),recreate=recreate)
+        draft = dict(rule_id=uid,definition=cfg,legacy_count=len(legacy),recreate=recreate,**preview)
         return draft, signature([uid,cfg,identities,legacy,recreate])
 
     def handle(self,app,user,scope,link,path,data):
