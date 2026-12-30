@@ -3,26 +3,68 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="application-version" content="0.1.0-alpha.146">
+  <meta name="application-version" content="0.1.0-alpha.147">
   <title>PilotSuite</title>
   <link rel="stylesheet" href="./pilotsuite.css">
 </head>
 <body>
   <header class="ps-connect">
-    <strong>PilotSuite · Alpha 146</strong>
-    <p id="pilotsuite-start-status" role="status">Die Oberfläche startet. Noch keine Daten.</p>
+    <strong>PilotSuite · Alpha 147</strong>
+    <p id="pilotsuite-start-status" role="status">Die Übersicht wird geladen …</p>
     <div class="ps-tools">
-      <form hidden id="connect" method="post" target="_blank" rel="noopener" action="./connect">
-        <button type="submit">Mit Home Assistant verbinden</button>
-      </form>
       <label>Habituszone <select id="picker" disabled></select></label>
-      <button id="refresh" type="button">Aktualisieren</button>
-      <button hidden id="disconnect" type="button">Verbindung trennen</button>
+      <button id="refresh" type="button">Zonen aktualisieren</button>
     </div>
+    <nav id="ps-jumps" class="ps-tools" aria-label="In dieser Zone" hidden></nav>
+    <p id="ps-rule-receipt" role="status"></p>
+    <details class="ha-tools" id="ps-rules" hidden></details>
+    <details class="ha-tools" id="ps-styx" hidden></details>
+    <details id="ha-tools" class="ha-tools">
+      <summary>Home Assistant · Alle Entitäten, Verlauf und Aktionen</summary>
+      <button id="ha-return" type="button" hidden>Zurück zur Zone</button>
+      <p id="ha-info" role="status"></p>
+      <p id="ha-events"></p>
+      <button type="button" id="ha-reload">Bestand und Ereignisstand aktualisieren</button>
+      <div id="ha-area" hidden>
+        <div class="ha-columns">
+          <section aria-labelledby="ha-read-title">
+            <h2 id="ha-read-title">Zustand und Verlauf</h2>
+            <label>Entität suchen<input type="search" list="ha-entities" id="ha-entity" autocomplete="off" placeholder="Name oder Entitäts-ID"></label>
+            <datalist id="ha-entities"></datalist>
+            <p id="ha-reading" role="status"></p>
+            <div class="ps-tools">
+              <button id="ha-records" type="button" disabled>Verlauf · 2 Stunden</button>
+              <button id="ha-choose" type="button" disabled>Als Aktionsziel übernehmen</button>
+            </div>
+            <div id="ha-history" role="region" aria-label="Gespeicherte Meldungen" tabindex="0"></div>
+          </section>
+          <section aria-labelledby="ha-action-title">
+            <h2 id="ha-action-title">Aktion vorbereiten</h2>
+            <fieldset id="ha-inputs">
+              <label>HA-Aktion<input type="search" list="ha-actions" id="ha-action" autocomplete="off" placeholder="Zum Beispiel scene.turn_on"></label>
+              <datalist id="ha-actions"></datalist>
+              <p id="ha-fields" role="status"></p>
+              <label>Ziel (JSON)<textarea id="ha-target" rows="2" spellcheck="false" autocomplete="off">{}</textarea></label>
+              <p>Wähle die Entität und übernimm sie als Ziel. Für Aktionen ohne separates Ziel bleibt hier {} stehen.</p>
+              <label>Aktionsdaten (JSON)<textarea id="ha-params" rows="3" spellcheck="false" autocomplete="off">{}</textarea></label>
+              <button type="button" id="ha-check" disabled>Vorschau prüfen</button>
+            </fieldset>
+            <pre id="ha-preview"></pre>
+            <div class="ps-tools">
+              <button type="button" id="ha-confirm" hidden>Jetzt in Home Assistant ausführen</button>
+              <button type="button" id="ha-cancel">Vorschau verwerfen</button>
+            </div>
+            <p id="ha-notice" role="status"></p>
+          </section>
+        </div>
+      </div>
+    </details>
     <details id="brain-options" hidden>
       <summary>Brain anordnen</summary>
       <p>Wähle für jede gewünschte Zone eine der 13 Formen. Die Anordnung ist symbolisch.
       Sie gilt nur für dein Konto und verändert keine Geräte oder HA-Labels.</p>
+      <label><input id="brain-markers" type="checkbox"> Mitglieder und Regelbezüge als symbolische Punkte anzeigen</label>
+      <p>Die Positionen dienen der Navigation und zeigen keine tatsächlichen Standorte.</p>
       <div id="brain-fields"></div>
       <div class="ps-tools">
         <button type="button" id="brain-suggest">Freie Formen vorschlagen</button>

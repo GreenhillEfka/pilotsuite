@@ -26,13 +26,13 @@ def fail(message: str) -> None:
 def direct_runtime_issues(config: str, dockerfile: str) -> list[str]:
     """Pre-install source checks. The host guard also validates parsed YAML types."""
     issues = []
-    for key in ("homeassistant_api", "hassio_api", "auth_api"):
+    for key, value in (("homeassistant_api","true"), ("hassio_api","false"), ("auth_api","false")):
         entries = re.findall(
             rf"""^(?:{key}|'{key}'|"{key}")[ \t]*:[ \t]*([^#\r\n]*)""", config, re.MULTILINE)
-        if [v.strip() for v in entries] != ["false"]:
-            issues.append(f"{key} must be declared once as false")
+        if [v.strip() for v in entries] != [value]:
+            issues.append(f"{key} must be declared once as {value}")
     lines = [line.strip() for line in dockerfile.splitlines()]
-    for filename in ("ha_user_data.py", "pilotsuite_runtime.py"):
+    for filename in ("ha_user_data.py", "ha_gateway.py", "pilotsuite_runtime.py"):
         if lines.count(f"COPY {filename} /opt/pilotsuite/{filename}") != 1:
             issues.append(f"missing or duplicate direct App copy of {filename}")
     commands = [s for s in lines if re.match(r"^CMD\s", s, re.IGNORECASE)]

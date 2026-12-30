@@ -26,7 +26,7 @@ RUN python fetch.py
 
 FROM base
 
-ARG BUILD_VERSION="0.1.0-alpha.146"
+ARG BUILD_VERSION="0.1.0-alpha.147"
 ARG BUILD_ARCH="amd64"
 
 LABEL \
@@ -75,6 +75,8 @@ COPY pilotsuite/web/project-wiki.html /opt/pilotsuite/pilotsuite/web/project-wik
 COPY pilotsuite/web/ha-index.html /opt/pilotsuite/web/index.html
 COPY member_view.py /opt/pilotsuite/member_view.py
 COPY brain_layout.py /opt/pilotsuite/brain_layout.py
+COPY ha_gateway.py /opt/pilotsuite/ha_gateway.py
+COPY ha_rules.py /opt/pilotsuite/ha_rules.py
 COPY ha_user_data.py /opt/pilotsuite/ha_user_data.py
 COPY pilotsuite_runtime.py /opt/pilotsuite/pilotsuite_runtime.py
 COPY \
@@ -95,6 +97,8 @@ COPY \
     pilotsuite/web/connected.html \
     pilotsuite/web/connection-failed.html \
     pilotsuite/web/selection-expired.html \
+    pilotsuite/web/ha-rules.mjs \
+    pilotsuite/web/ha-actions.mjs \
     pilotsuite/web/ha-member.mjs \
     pilotsuite/web/ha-zone-data.mjs \
     pilotsuite/web/ha-presentation.mjs \

@@ -160,6 +160,8 @@ async function assertSeparateAppConnection(section){
  await section.getByText('Die Bestandsmeldung des Hintergrunddienstes meldet diese Ansicht nicht an und bestätigt keine gemeinsame Sitzung.',{exact:true}).waitFor();
 }
 (async()=>{
+ if(!menuOnly&&!sharedHistoryOnly)require('node:child_process').execFileSync(process.env.PYTHON||'python3',
+  ['-B',path.join(__dirname,'direct_installed_core.py')],{cwd:root,timeout:120000,stdio:'inherit'});
  const coreScript=menuOnly?'menu_return_core_fixture.py':'disposable_ha_fixture.py';
  const coreArgs=menuOnly?[process.env.PILOTSUITE_TEST_COMPANION_CHECKOUT||root]:sharedHistoryOnly?['--native-browser','--native-sidebar','--native-zone-history']:['--native-browser'];
  const fixture=start(coreScript,coreArgs,l=>l.startsWith('PILOTSUITE_PROTOCOL:')&&JSON.parse(l.slice('PILOTSUITE_PROTOCOL:'.length)));

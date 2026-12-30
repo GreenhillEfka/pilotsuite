@@ -1,7 +1,7 @@
 configuration:
   ha_url:
-    name: "Home Assistant · HTTPS-Adresse"
-    description: "Dieselbe HTTPS-Adresse wie beim Öffnen, bei Bedarf mit Port, ohne weiteren Pfad. Die App muss die Adresse erreichen können."
+    name: "Altbestand · HA-Adresse"
+    description: "Seit Alpha 147 wird keine manuell eingetragene HA-Adresse mehr benötigt."
   zone_marker:
     name: "Kennzeichen für Habituszonen"
     description: "ID des gemeinsamen Labels der Anwesenheitssensoren. Die übrigen Zonenlabels bleiben in Home Assistant."

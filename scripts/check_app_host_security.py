@@ -10,7 +10,7 @@ import yaml
 
 ROOT=Path(__file__).resolve().parents[1]
 REQUIRED={"apparmor":True,"ingress":True,"ingress_port":8099,"panel_admin":True,
-          "homeassistant_api":False,"hassio_api":False,"auth_api":False,"tmpfs":True}
+          "homeassistant_api":True,"hassio_api":False,"auth_api":False,"tmpfs":True}
 DISABLED=("host_network","host_pid","host_ipc","host_uts","host_dbus","full_access",
           "docker_api","kernel_modules","realtime","usb","uart","gpio","video",
           "audio","devicetree","journald")
@@ -45,7 +45,7 @@ def main():
     errors=issues(yaml.safe_load((directory/"config.yaml").read_text(encoding="utf-8")),
                   profile_present=profile.exists() or profile.is_symlink())
     if errors:raise SystemExit("Host security source guard failed: "+"; ".join(errors))
-    print("Host security source boundary: default AppArmor requested, admin Ingress, no general HA/Supervisor API grant, no extra host capability/mount/port or Supervisor management role; no custom profile shipped.")
+    print("Host security source boundary: default AppArmor requested, admin Ingress, Core App API enabled, Supervisor management and authentication APIs disabled, no extra host capability/mount/port or Supervisor management role; no custom profile shipped.")
     print("No installed confinement/security rating verified.")
 
 

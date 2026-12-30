@@ -1,3 +1,5 @@
+import {bindRules} from './ha-rules.mjs';
+import {exchange} from './ha-actions.mjs';
 import {memberTools,readMeasurement,selectedMeasurement} from './ha-member.mjs';
 import {collectHaZones} from './ha-zone-data.mjs';
 import {composeSelectedStockZonePane} from './stock-selected-zone-pane.mjs';
@@ -15,7 +17,11 @@ export function reportText(member){
 }
 
 const messages=new Map([
-  ['configuration','Trage in der HA-App-Konfiguration einmalig die HTTPS-Adresse deines Home Assistant ein und starte die App neu.'],
+  ['configuration','Die App-Konfiguration konnte nicht geladen werden. Prüfe das Zonenkennzeichen.'],
+  ['app_access','HA hat den App-Zugriff noch nicht bestätigt. Bitte prüfe die installierte Version.'],
+  ['admin_required','Bitte PilotSuite als aktiver HA-Administrator öffnen.'],
+  ['open_in_ha','Öffne PilotSuite direkt im Menü von Home Assistant über eine sichere Verbindung.'],
+  ['unsupported_transport','HA hat eine unerwartete Anfragemethode übermittelt.'],
   ['approval_required','Verbinde PilotSuite einmalig mit deinem Home-Assistant-Konto. Die Freigabe erfolgt in einem eigenen HA-Tab.'],
   ['disconnected','Verbindung getrennt. Es werden keine Hausdaten angezeigt.'],
   ['owner_unknown','Öffne PilotSuite über Home Assistant. Die aktuelle Benutzerzuordnung fehlt.'],
@@ -46,7 +52,25 @@ const slotName=id=>{
   return [side==='L'?'Links':'Rechts',({front:'vorne',mid:'mittig',rear:'hinten'})[part],
     height==='upper'?'oben':'unten'].join(' · ');
 };
-export function designFor({zones,slots}){
+// Symbolic positions only within an explicitly assigned design volume.
+// Convex combinations of the cell centre and verified mesh vertices stay
+// inside the cell. Never use a location, label order or another zone's slot.
+const faces=new Map(BRAIN_DESIGN_MESH.faces.map(f=>[f.face_id,f]));
+function visualMarkers(zone,slot){
+  const members=zone.input?.deviceContent?.entity_metadata??[];
+  const vertices=[...new Set(slot.faces.flatMap(f=>faces.get(f.face_id).polygon))];
+  const ordered=[...members].sort((a,b)=>a.member_id.localeCompare(b.member_id));
+  return ordered.map(({member_id},i)=>{
+    const step=(i*0.6180339887498949)%1;
+    const vertex=BRAIN_DESIGN_MESH.vertices[vertices[Math.floor(step*vertices.length)]];
+    const radius=0.28+0.52*((i*0.4142135623730951)%1);
+    const position=slot.geometry.center.map((v,k)=>v+radius*(vertex[k]-v));
+    return {member_id,position};
+  });
+}
+
+
+export function designFor({zones,slots},showMembers=false){
   if(!Array.isArray(slots)||!slots.length||slots.length>shapes.length||!zones.length)return null;
   const snapshot_id=zones[0].scope.snapshot_id;
   const valid=slots.filter(c=>c&&typeof c==='object'&&shapes.some(s=>s.shape_id===c.shape_id));
@@ -59,7 +83,7 @@ export function designFor({zones,slots}){
     const match=zones.filter(({scope})=>scope.zone_id===zone_id&&scope.tag===label_id&&
       scope.snapshot_id===snapshot_id&&scope.revision===snapshot_id);
     if(match.length!==1)continue;
-    result.push({scope:{snapshot_id,revision:match[0].scope.revision,zone_id},geometry:slot.geometry});
+    result.push({scope:{snapshot_id,revision:match[0].scope.revision,zone_id},geometry:slot.geometry,...(showMembers?{placements:visualMarkers(match[0],slot)}:{})});
   }
   return result.length?{snapshot_id,zones:result}:null;
 }
@@ -124,16 +148,23 @@ export function editLayout(doc,editor,view,current,save,apply){
   };
 }
 
-export function startHaPresentation({root,status,picker,connect,disconnect,refresh,plan,request=post,editor=null,save=saveLayout,readSeries=readMeasurement}){
+export function startHaPresentation({root,status,picker,connect,disconnect,refresh,plan,request=post,editor=null,save=saveLayout,readSeries=readMeasurement,actions=null}){
   const doc=root.ownerDocument;
   let active=null,session=null,choice=null,selected=null,seq=0,stopped=false,disconnecting=false;
   const clear=()=>{
     active?.abort();
+    actions?.releaseZone();
+    const jump=doc.getElementById?.('ps-jumps');
+    if(jump){jump.textContent='';jump.hidden=true;}
+    const rules=doc.getElementById?.('ps-rules');
+    if(rules){rules.textContent='';rules.hidden=true;rules.ontoggle=null;}
+    const styx=doc.getElementById?.('ps-styx');
+    if(styx){styx.textContent='';styx.hidden=true;}
     active=null;
     session?.release();
     session=null;choice=null;
     root.textContent='';picker.textContent='';picker.disabled=true;root.hidden=true;
-    connect.hidden=true;disconnect.hidden=true;
+    if(connect)connect.hidden=true;if(disconnect)disconnect.hidden=true;
     if(editor){
       editor.box.hidden=true;editor.box.open=false;editor.fields.textContent='';
       editor.suggest.onclick=null;editor.save.onclick=null;editor.note.textContent='';
@@ -141,17 +172,32 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
   };
   function inform(code){
     status.textContent=messages.get(code)??messages.get('ha_unavailable');
-    connect.hidden=!['approval_required','disconnected'].includes(code);
-    disconnect.hidden=!['marker_missing','no_matching_zones','owner_mismatch','read_unavailable','inconsistent_data','display'].includes(code);
+    if(connect)connect.hidden=!['approval_required','disconnected'].includes(code);
+    if(disconnect)disconnect.hidden=!['marker_missing','no_matching_zones','owner_mismatch','read_unavailable','inconsistent_data','display'].includes(code);
   }
 
   function display(result){
     const {zones}=result;
     let brainLayout=designFor(result);
     if(!zones.length){inform(result.reason);return;}
+    const markers=doc.getElementById?.('brain-markers');
+    if(markers){
+      brainLayout=designFor(result,markers.checked);
+      markers.onchange=()=>{
+        if(active!==generationId||stopped)return;
+        brainLayout=designFor(result,markers.checked);
+        choice(selected);
+      };
+    }
     const titles=new Map(zones.map(z=>[z.scope.zone_id,z.title]));
     const otherViews=new Map();
     const formatZone=id=>titles.get(id)??id;
+    const labels=new Map();
+    for(const z of zones){
+      const rows=z.input.deviceContent.entity_metadata;
+      for(const row of rows)labels.set(row.member_id,rows.some(v=>v!==row&&v.label===row.label)?
+        row.label+' · '+row.entity_id:row.label);
+    }
     const generationId=active;
     let generation=0;
     for(const z of zones){
@@ -181,6 +227,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
           out.result.device_content_status!=='included')throw new Error('display');
       // Never carry a measurement request or its transient module to another zone.
       if(!history)otherViews.set(zone,out.result.appView.zoneViews[0]);
+      actions?.releaseZone();
       selected=picker.value=id;
       const ticket=generation;
       const current=()=>generationId===active&&ticket===generation&&!stopped&&!doc.hidden&&
@@ -205,6 +252,12 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
         catch{choose(id);throw new Error('history_unavailable');}
       });
       if(history)buttons?.get(history.member)?.focus({preventScroll:true});
+      bindZoneNavigation(doc,root,zone,current,actions);
+      bindStyx(doc,zone,out.result.appView,result.layout_ref,current);
+      bindRules(doc,zone,result,current,actions,row=>{
+        const own=byKey(root,'[data-zone-id]','data-zone-id',zone.scope.zone_id);
+        if(own)visit(byKey(own,'[data-native-id]','data-native-id',row.entity_id));
+      },load);
       const time=new Date(zone.scope.snapshot_id.split(' · ')[0]).toLocaleTimeString('de-DE');
       status.textContent=zones.length+(zones.length===1?' Zone · ':' Zonen · ')+zone.title+' · Abgerufen um '+time+
         (result.incomplete?' · Weitere Zuordnungen unklar.':result.excluded?' · '+result.excluded+' nicht eindeutig zugeordnet.':'')+
@@ -218,18 +271,29 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
     root.hidden=false;
     session=mountPilotSuitePresentation(root);
     session.bindPresentationInputs({view_id,plan,stockSnapshotText:reportText,formatZone,
+      formatMember:id=>labels.get(id)??id,
       reducedMotion:doc.defaultView?.matchMedia?.('(prefers-reduced-motion: reduce)').matches===true,
       requestBrainSelection(intent){
-        if(intent.kind!=='zone'||generationId!==active||!titles.has(intent.scope.zone_id))return;
+        if(generationId!==active||!titles.has(intent.scope.zone_id))return;
+        if(intent.kind==='member'&&intent.scope.zone_id===selected){
+          const marker=byKey(root,'.ps-brain-3d__button[data-brain-member]','data-brain-member',intent.member_id);
+          revealMember(root,intent.member_id,marker);
+          return;
+        }
+        if(intent.kind!=='zone')return;
         picker.focus({preventScroll:true});
-        if(doc.activeElement===picker)choice(intent.scope.zone_id);
+        if(doc.activeElement===picker){
+          choice(intent.scope.zone_id);
+          const fresh=byKey(root,'[data-shape-id]','data-shape-id',intent.shape_id);
+          fresh?.focus();
+        }
       }});
-    picker.disabled=false;disconnect.hidden=false;
+    picker.disabled=false;if(disconnect)disconnect.hidden=false;
     choose(titles.has(selected)?selected:zones[0].scope.zone_id);
     if(editor&&result.layout_ref)editLayout(doc,editor,result,
       ()=>generationId===active&&!stopped&&!doc.hidden&&root.isConnected,
       body=>save(body,AbortSignal.any([generationId.signal,AbortSignal.timeout(15000)])),
-      next=>{brainLayout=next;choice(selected);});
+      next=>{brainLayout=markers?.checked?designFor(result,true):next;choice(selected);});
   }
 
   async function load(){
@@ -263,10 +327,157 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
   const life=new AbortController(),opt={signal:life.signal};
   picker.addEventListener('change',()=>choice?.(picker.value),opt);
   refresh.addEventListener('click',load,opt);
-  disconnect.addEventListener('click',forget,opt);
+  disconnect?.addEventListener('click',forget,opt);
   const hide=()=>{clear();status.textContent='Anzeige pausiert.';};
   doc.addEventListener('visibilitychange',()=>doc.hidden?hide():void load(),opt);
   doc.defaultView?.addEventListener('pagehide',hide,opt);
   doc.defaultView?.addEventListener('pageshow',e=>{if(e.persisted&&!active)void load();},opt);
   return {ready:load(),refresh:load,stop(){stopped=true;life.abort();clear();}};
+}
+
+function byKey(root,selector,key,value){
+  return Array.from(root.querySelectorAll?.(selector)??[]).find(e=>e.getAttribute(key)===value);
+}
+function visit(target){
+  if(!target?.isConnected)return;
+  for(let parent=target.parentElement;parent;parent=parent.parentElement)
+    if(parent.tagName==='DETAILS')parent.open=true;
+  if(!target.matches('button,input,select,summary,a[href]'))target.tabIndex=-1;
+  target.focus();target.scrollIntoView({block:'start'});
+}
+function controls(parent){
+  const box=parent.ownerDocument.createElement('div');box.className='ps-tools';parent.append(box);return box;
+}
+function button(box,text,action){
+  const b=box.ownerDocument.createElement('button');b.type='button';
+  b.textContent=text;b.onclick=()=>action(b);box.append(b);return b;
+}
+function revealMember(root,id,origin){
+  const card=byKey(root,'li.ps-device-inventory__member-row[data-member-id]','data-member-id',id);
+  if(!card)return;
+  root.querySelector('.ps-return-link')?.remove();
+  if(origin){
+    const link=button(controls(card),'Zurück zur Auswahl',b=>{visit(origin);b.parentElement.remove();});
+    link.parentElement.classList.add('ps-return-link');
+  }
+  visit(card);
+}
+function bindZoneNavigation(doc,root,zone,current,actions){
+  const jump=doc.getElementById?.('ps-jumps');
+  if(!jump||!root.querySelectorAll)return;
+  jump.textContent='';jump.hidden=false;
+  const own=byKey(root,'[data-zone-id]','data-zone-id',zone.scope.zone_id);
+  const items=zone.programs;
+  for(const [kind,title] of [['automation','Automationen'],['scene','Szenen'],['script','Skripte']]){
+    const entries=items.filter(x=>x.row.domain===kind);
+    const first=own?.querySelector('[data-native-kind="'+kind+'"]');
+    if(first)button(jump,title+' · '+entries.length,()=>{if(current())visit(first);});
+  }
+  for(const [title,selector] of [['Geräte','li.ps-device-inventory__member-row'],['Regelpfade','.ps-rule-flow'],['Brain','.ps-brain-3d']]){
+    const target=root.querySelector(selector);
+    if(target)button(jump,title,()=>{if(current())visit(target);});
+  }
+  const links=new Map(zone.input.scopeAliasInput.preparation.registry_member_links.map(x=>[x.entity_id,x]));
+  for(const {row,references,partial,hasGraph,managed} of items){
+    const target=own&&byKey(own,'[data-native-id]','data-native-id',row.entity_id);
+    if(!target)continue;
+    const tools=controls(target);
+    if(row.domain==='automation'){
+      const label=doc.createElement('strong');
+      label.textContent=managed?'Eigene PilotSuite-Regel':'HA-Bestand · nicht von PilotSuite verwaltet';
+      tools.append(label);
+    }
+    if(partial){
+      const note=doc.createElement('p');note.className='ps-relationship';
+      note.textContent='Bezüge nur teilweise verfügbar. Dynamische und zonenfremde Ziele bleiben offen.';
+      tools.append(note);
+    }
+    const graph=hasGraph&&byKey(root,'article[data-rule-id]','data-rule-id',row.entity_id);
+    if(graph)button(tools,'Zum Regelpfad',()=>{if(current())visit(graph);});
+    for(const ref of references){
+      const member=links.get(ref.entity_id).stock_member;
+      const title=ref.label+' · '+reportText(member);
+      const b=button(tools,title,origin=>{if(current())revealMember(root,ref.member_id,origin);});
+      b.title=ref.entity_id;
+    }
+    if(actions)button(tools,'In Aktionen öffnen',b=>{if(current())actions.openEntity(row,current,b);});
+  }
+  if(actions)for(const row of zone.input.deviceContent.entity_metadata){
+    const card=byKey(root,'li.ps-device-inventory__member-row[data-member-id]','data-member-id',row.member_id);
+    const tools=card?.querySelector('.ps-tools');
+    if(!tools)continue;
+    const link=(name,action)=>button(tools,name,b=>{if(current())actions.openEntity(row,current,b,action);});
+    if(['light','switch','fan','input_boolean'].includes(row.domain)){
+      const state=links.get(row.entity_id)?.stock_member.state;
+      if(state==='on'||state==='off')link(state==='on'?'Ausschalten prüfen':'Einschalten prüfen',
+        row.domain+(state==='on'?'.turn_off':'.turn_on'));
+    }
+    link('Weitere HA-Aktionen',null);
+  }
+}
+
+
+function bindStyx(doc,zone,view,ref,current){
+  const area=doc.getElementById?.('ps-styx');
+  if(!area)return;
+  area.textContent='';area.open=false;area.hidden=false;
+  const add=(tag,text)=>{
+    const node=doc.createElement(tag);node.textContent=text;area.append(node);return node;
+  };
+  add('summary','Styx · '+zone.title+' verstehen');
+  const facts=zoneEvidence(zone,view);
+  add('pre',facts);
+  add('p','Nur diese Auswahl und deine Frage gehen an das lokale Modell. Die Antwort kann irren. Styx kann hier nichts ausführen.');
+  const q=add('textarea','');q.rows=2;q.maxLength=600;q.placeholder='Was meldet diese Zone?';
+  q.setAttribute('aria-label','Frage zu dieser Zone');
+  const ask=add('button','Styx fragen');ask.type='button';
+  const notice=add('p','');notice.setAttribute('role','status');
+  ask.onclick=async()=>{
+    if(!current()||!q.isConnected||ask.disabled)return;
+    const question=q.value.trim();
+    if(!question){notice.textContent='Gib eine Frage zur angezeigten Auswahl ein.';return;}
+    ask.disabled=q.disabled=true;
+    notice.textContent='Das lokale Modell antwortet …';
+    try{
+      const answer=await exchange('styx',{ref,zone_id:zone.scope.zone_id,label_id:zone.scope.tag,
+        question,facts},AbortSignal.timeout(110000));
+      if(current()&&q.isConnected&&answer.status==='explained')notice.textContent=answer.answer;
+    }catch{
+      if(current()&&q.isConnected)notice.textContent='Styx ist gerade nicht verfügbar. Aktualisiere die Zone oder versuche es später erneut.';
+    }finally{
+      if(q.isConnected)ask.disabled=q.disabled=false;
+    }
+  };
+}
+
+export function zoneEvidence(zone,view){
+  const scope=zone.scope,ctx=view.styxContext?.result;
+  if(scope.snapshot_id!==view.snapshot_id||!view.zoneViews.some(v=>v.projection.zone_id===scope.zone_id))
+    throw Error('selection_expired');
+  const facts=['Zone · '+zone.title+' · '+scope.snapshot_id.split(' · ')[0]];
+  if(ctx&&['zone_id','revision','snapshot_id'].every(k=>ctx.scope[k]===scope[k])){
+    if(ctx.zone_occupancy)facts.push('Zonenpräsenz · '+ctx.zone_occupancy.display_state);
+    const h=ctx.history_knowledge;
+    if(h?.status==='provided'){
+      const m=zone.input.deviceContent.entity_metadata.find(row=>row.member_id===h.member_id);
+      const n=h.recorded.last_recorded;
+      if(m)facts.push(m.label+' · aktuell '+(h.current.value??'unbekannt')+' '+(h.current.unit??''),
+        'Recorder · 2 Stunden · '+(n?'letzter Messpunkt '+n.value+' '+n.unit+' um '+
+          new Date(n.timestamp_us/1000).toLocaleString('de-DE'):'kein gesicherter Messpunkt')+
+        ' · '+h.recorded.gap_record_count+' Lückenmeldungen. Abdeckung ungewiss.');
+    }
+  }
+  const lines=zone.input.scopeAliasInput.preparation.registry_member_links;
+  const members=new Map(zone.input.deviceContent.entity_metadata.map(row=>[row.member_id,row]));
+  const programs=zone.programs.filter(x=>x.row.domain==='automation');
+  if(programs.length)facts.push('Automationen · '+programs.length+' · Ausführung und Wirkung offen');
+  for(const item of programs.slice(0,5))facts.push(item.row.label+' · Konfiguration '+
+    (item.hasGraph?item.references.map(m=>m.label).join(', ')||'ohne belegte lokale Ziele':'unbekannt')+
+    (item.partial?' (Ausschnitt)':''));
+  for(const {stock_member,member_id} of lines.slice(0,15)){
+    const row=members.get(member_id);
+    if(row&&!['scene','script','automation'].includes(row.domain))
+      facts.push(row.label+' · '+reportText(stock_member));
+  }
+  return facts.join('\n').slice(0,2930)+((lines.length>15||programs.length>5||facts.join('\n').length>2930)?'\nAuswahl gekürzt.':'');
 }

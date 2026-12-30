@@ -1,5 +1,9 @@
 # Architecture Decision Log
 
+## 2026-12-30 · Regeln und Aktionen in derselben App
+
+Die App liest über den offiziellen Core-Zugang und trennt die App-Identität von der menschlichen Ingress-Identität. Nur der bestätigende HA-Eigentümer kann eine Vorschau in eine Aktion oder eine neue HA-Automation überführen. Altbestand bleibt erhalten. Für eigene Regeln wird ein Prüfwert abgelegt. HA ist der einzige Ausführungsort. Styx arbeitet nur nach Frage mit dem sichtbaren Kontext lokal und ohne Steuerfunktion.
+
 ## 2026-12-29 · Ein App-Einstieg für Alpha 146
 
 Der bestehende App-Eintrag bleibt erhalten. Der neue Container liefert genau eine Ansicht über Ingress. Die persönliche HA-Freigabe gilt für das aktuelle Konto. Labels und Geräte verbleiben bei HA. Die lokale Speicherung beschränkt sich auf die Verbindung und die symbolische Anordnung. Gerätesteuerung bleibt in der Originalansicht von HA. Der ältere Quellstand bleibt für Vergleich und Rückkehr erhalten. Die bisherigen Versions-, Produkt- und CI-Nachweise sind weiter erforderlich.

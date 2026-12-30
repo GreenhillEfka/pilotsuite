@@ -473,3 +473,34 @@
   color:var(--ps-text); background:var(--ps-panel); border:1px solid var(--ps-evidence-line);
   border-radius:.6rem; padding:.35rem; font:inherit; }
 .ps-connect #brain-save { color:var(--ps-panel); background:var(--ps-accent); }
+
+.ha-tools { width:100%; min-width:0; overflow-wrap:anywhere; }
+.ha-tools summary { font-weight:650; cursor:pointer; padding-block:.7rem; }
+.ha-columns { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,22rem),1fr)); gap:1rem; }
+.ha-columns section { padding:.9rem; border:1px solid var(--ps-evidence-line); border-radius:var(--ps-radius); background:var(--ps-panel); min-width:0; }
+.ha-columns h2 { font-size:1.12rem; margin:.2rem 0 1rem; }
+.ha-tools label { display:grid; grid-template-columns:minmax(0,1fr); gap:.4rem; margin-block:.6rem; }
+.ha-tools input,.ha-tools textarea { box-sizing:border-box; width:100%; min-width:0; padding:.7rem; font:inherit; color:inherit; background:var(--ps-panel); border:1px solid var(--ps-evidence-line); border-radius:.6rem; }
+.ha-tools fieldset { border:0; margin:0; min-width:0; padding:0; }
+.ha-tools pre { white-space:pre-wrap; overflow-wrap:anywhere; }
+.ha-tools [hidden] { display:none !important; }
+.ha-tools button { white-space:normal; overflow-wrap:anywhere; max-width:100%; }
+#ha-confirm { background:#983524; color:white; }
+#ha-history { margin-block:.75rem; max-height:18rem; overflow:auto; }
+#ha-history div { padding-block:.45rem; border-bottom:1px solid var(--ps-evidence-line); }
+
+#ps-jumps[hidden]{display:none}
+#ps-jumps{margin-top:.7rem}
+.ps-relationship{color:var(--ps-muted);font-size:.92em;overflow-wrap:anywhere}
+.ps-brain-3d__members{max-height:17rem;overflow:auto}
+.ps-tools button{max-width:100%;overflow-wrap:anywhere;white-space:normal}
+.ps-presentation-root [tabindex="-1"]:focus{outline:3px solid var(--ps-accent);outline-offset:2px}
+.ps-presentation-root [tabindex="-1"]{scroll-margin-block:1rem}
+
+#ps-rules select{max-width:100%;width:100%;padding:.55rem;border:1px solid var(--ps-line);font:inherit;color:inherit;background:var(--ps-panel);border-radius:.5rem}
+#ps-rules input[type=checkbox]{width:1.35rem;height:1.35rem;accent-color:var(--ps-accent)}
+#ps-rules fieldset{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,16rem),1fr));gap:.6rem;align-items:end}
+.ha-tools>button,.ha-tools fieldset button{min-height:44px;font:inherit;border:1px solid var(--ps-accent);background:var(--ps-panel);color:var(--ps-accent);padding:.55rem .8rem;border-radius:.65rem}
+#ps-rules h2{font-size:1.12rem}
+#ps-rule-receipt:empty{display:none}
+#ps-styx pre,#ps-rules pre{font:inherit;font-size:.95rem;background:var(--ps-panel);max-height:14rem;overflow:auto}

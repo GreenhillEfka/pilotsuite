@@ -1,0 +1,405 @@
+"""Fictional HA App transport and actions. No real service, socket or registry."""
+import os
+from email.message import Message
+from io import BytesIO
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+if __package__:
+    from .test_ha_user_data import USER, SECOND, PREFIX, sample
+else:
+    from test_ha_user_data import USER, SECOND, PREFIX, sample
+import ha_gateway as gateway
+import ha_user_data as ha
+import pilotsuite_runtime as runtime
+
+
+class Client:
+    def __init__(self):
+        self.home = sample()
+        self.home["states"][2]["state"] = "23"
+        self.users = [dict(id=USER, is_active=True, is_owner=True, system_generated=False, group_ids=[])]
+        self.services = {"scene":{"turn_on":{"target":{}, "fields":{"transition":{}}}},
+                         "script":{"custom_name":{"fields":{}}},
+                         "example":{"arbitrary_registered_name":{"fields":{}}}}
+        self.home["states"].append(dict(entity_id="scene.evening", state="2026-03-01", attributes={}))
+        self.home["entities"].append(dict(entity_id="scene.evening", id="a"*32, platform="scene",
+                                          labels=["Flur"], disabled_by=None, hidden_by=None))
+        self.writes = []
+        self.commands = []
+        self.failed = False
+        self.rules = {}
+        self.history = []
+
+    def __enter__(self):
+        self.pending = dict(type="auth_required")
+        return self
+
+    def __exit__(self, *_):
+        pass
+
+    def recv(self, **kw):
+        if self.pending is None:
+            raise TimeoutError
+        return json.dumps(self.pending)
+
+    def send(self, raw):
+        m = json.loads(raw)
+        kind = m["type"]
+        if kind == "auth":
+            assert m == {"type":"auth", "access_token":"synthetic"}
+            self.pending = {"type":"auth_ok"}
+            return
+        self.commands.append(m)
+        if kind == "call_service":
+            self.writes.append(m)
+            if self.failed:
+                self.pending = None
+                return
+        if kind == "automation/config":
+            cfg = self.rules.get(m["entity_id"])
+            self.pending = dict(type="result", success=cfg is not None, id=m["id"], result={"config":cfg})
+            return
+        values = {name:self.home[key] for key, name in ha.READS}
+        values.update({"config/auth/list":self.users, "get_services":self.services,
+                       "history/history_during_period":{m.get("entity_ids",[""])[0]:self.history}, "call_service":{"context":{}},
+                       "subscribe_events":None})
+        self.pending = dict(type="result", success=True, id=m["id"], result=values[kind])
+
+
+class AppAccess(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.client = Client()
+        self.conn = patch.object(gateway, "connect", return_value=self.client)
+        self.connect = self.conn.start()
+        self.addCleanup(self.conn.stop)
+        self.app = gateway.InstalledApp({"ha_url":"ignored"}, Path(temp.name), "synthetic")
+        self.action = dict(action="scene.turn_on", target={"entity_id":"scene.evening"}, data={"transition":2})
+
+    def request(self, path, body=None, user=USER, group="system-admin", scope=PREFIX, site="same-origin", extra=None):
+        cls = runtime.create_handler({}, self.app)
+        h = cls.__new__(cls)
+        h.client_address = (runtime.SUPERVISOR_PEER, 1234)
+        raw = json.dumps(body).encode() if body is not None else b""
+        h.headers = Message()
+        for k,v in {"X-Remote-User-Id":user,"X-Remote-User-Groups":group,
+                    "X-Forwarded-Prefix":scope, "Sec-Fetch-Site":site,"Sec-Fetch-Mode":"same-origin",
+                    "X-PilotSuite-View":"zones","Content-Length":str(len(raw)),
+                    "Content-Type":"application/json"}.items():
+            h.headers[k] = v
+        for k,v in (extra or {}).items():
+            h.headers[k] = v
+        h.command = "POST"
+        h.path = path
+        h.request_version = "HTTP/1.1"
+        h.requestline = "POST "+path+" HTTP/1.1"
+        h.rfile, h.wfile = BytesIO(raw), BytesIO()
+        h.do_POST()
+        headers, body = h.wfile.getvalue().split(b"\r\n\r\n", 1)
+        self.assertIn(b"Cache-Control: no-store", headers)
+        self.assertNotIn(b"synthetic", body)
+        self.assertNotIn(b"omit-me", body)
+        return json.loads(body) if body.startswith(b"{") else None
+
+    def preview(self):
+        reply = self.request("/preview", self.action)
+        self.assertEqual(reply["status"],"preview")
+        self.assertEqual(self.client.writes, [])
+        return dict(ticket=reply["ticket"], action=self.action)
+
+    def test_ingress_no_user_url_gets_current_inventory_no_action(self):
+        for headers in ({}, {"Origin":"https://ha.example.org"}):
+            result = self.request("/snapshot",extra=headers)
+            self.assertEqual(result["status"], "supplied")
+            self.assertIn("layout_ref",result)
+            self.assertTrue(result["rows"]["states"])
+        for args,kw in self.connect.call_args_list:
+            self.assertEqual(args[0],"ws://supervisor/core/websocket")
+            self.assertIsNone(kw["proxy"])
+        self.assertEqual(self.client.writes, [])
+
+    def test_current_user_and_same_site_required(self):
+        for changed in [dict(user=SECOND),dict(group="system-users"),dict(site="cross-site"),
+                        dict(extra={"X-Remote-User-Id":USER}),dict(extra={"Transfer-Encoding":"chunked"})]:
+            self.assertNotEqual(self.request("/snapshot", **changed)["status"], "supplied")
+        self.assertEqual(self.client.writes, [])
+
+    def test_catalog_includes_unlabelled_entity_and_registered_custom_actions(self):
+        reply = self.request("/catalog", {})
+        self.assertIn("sensor.only_elsewhere",reply["entities"])
+        self.assertEqual(set(reply["actions"]),{"scene.turn_on","script.custom_name","example.arbitrary_registered_name"})
+        self.assertFalse(self.client.writes)
+
+    def test_only_confirmed_current_action_once(self):
+        ticket = self.preview()
+        result = self.request("/execute",ticket)
+        self.assertEqual(result["status"],"completed")
+        self.assertNotEqual(self.request("/execute",ticket)["status"],"completed")
+        sent, = self.client.writes
+        self.assertEqual((sent["domain"],sent["service"],sent["target"],sent["service_data"]),
+                         ("scene","turn_on",self.action["target"],self.action["data"]))
+
+    def test_untargeted_action_supported_only_after_explicit_confirmation(self):
+        self.action = dict(action="example.arbitrary_registered_name",target={},data={})
+        self.assertEqual(self.request("/execute",self.preview())["status"], "completed")
+        self.assertNotIn("target",self.client.writes[0])
+
+    def test_stale_target_service_actor_and_ingress_never_write(self):
+        for case in ("actor","session","inactive","changed","service","expired","foreign"):
+            with self.subTest(case=case):
+                self.client.__init__()
+                ticket = self.preview()
+                kw = {}
+                if case=="actor": kw["user"]=SECOND
+                if case=="session": kw["scope"]=PREFIX+"2"
+                if case=="inactive": self.client.users[0]["is_active"]=False
+                if case=="changed": self.client.home["entities"][-1]["id"]="b"*32
+                if case=="service": self.client.services["scene"].clear()
+                if case=="foreign": ticket["action"]="script.custom_name"
+                with patch.object(gateway,"now",return_value=10**14) if case=="expired" else patch.object(gateway,"now",wraps=gateway.now):
+                    self.assertNotEqual(self.request("/execute",ticket,**kw)["status"],"completed")
+                self.assertEqual(self.client.writes, [])
+
+    def test_reject_unknown_action_target_and_arbitrary_ws(self):
+        for bad in [dict(action="unknown.turn_on"),dict(target={"entity_id":"scene.unlisted"}),
+                    dict(type="call_service"),dict(data={"entity_id":"scene.unlisted"}),dict(data=[])]:
+            self.assertNotEqual(self.request("/preview",{**self.action,**bad})["status"],"preview")
+        self.assertFalse(self.client.writes)
+
+    def test_indeterminate_result_is_not_replayed(self):
+        ticket = self.preview()
+        self.client.failed = True
+        self.assertEqual(self.request("/execute",ticket)["status"],"uncertain")
+        self.request("/execute",ticket)
+        self.assertEqual(len(self.client.writes),1)
+
+    def test_existing_two_hour_sensor_path_and_untagged_history(self):
+        data = self.request("/snapshot")
+        query = dict(ref=data["layout_ref"],zone_id="ha-zone-"+USER,label_id="Flur",
+                     member_id="registry:"+SECOND,entity_id="sensor.temp")
+        self.assertEqual(self.request("/history",query)["status"], "history")
+        self.client.history = [{"lu":gateway.time()-1,"s":"0","a":{"unit_of_measurement":"W"}},
+                               {"lu":gateway.time()-0.5,"s":"unavailable","a":{}}]
+        response = self.request("/records",{"entity_id":"sensor.only_elsewhere"})
+        self.assertEqual(response["status"],"records")
+        self.assertEqual([x["gap"] for x in response["rows"]],[False,True])
+        self.assertEqual(response["rows"][0]["value"], "0")
+        self.assertEqual([msg["entity_ids"] for msg in self.client.commands
+                          if msg["type"]=="history/history_during_period"],[["sensor.temp"],["sensor.only_elsewhere"]])
+        self.assertFalse(self.client.writes)
+
+    def test_all_events_no_payload_or_false_continuity(self):
+        events = self.app.events
+        with gateway.channel("synthetic") as link:
+            events.subscribe(link)
+            request, = self.client.commands
+            self.assertEqual(set(request),{"id","type"})
+            self.assertEqual(request["type"],"subscribe_events")
+            events.accept({"id":request["id"],"type":"event","event":{"event_type":"custom_event",
+                          "data":{"secret":"omit-me"}}})
+        self.assertEqual(events.summary()["count"],1)
+        self.assertNotIn("omit-me",json.dumps(events.summary()))
+        events.lost()
+        self.assertFalse(events.summary()["connected"])
+        self.assertTrue(events.summary()["gap"])
+        self.assertFalse(self.client.writes)
+
+    def test_owner_only_confirmation_and_bound_data(self):
+        ticket = self.preview()
+        self.assertNotIn("transition",repr(self.app.plans))
+        ticket["action"]["data"]["transition"] = 4
+        self.assertEqual(self.request("/execute",ticket)["status"],"expired")
+        self.client.users[0].update(is_owner=False,group_ids=["system-admin"])
+        self.assertFalse(self.request("/catalog",{})["can_execute"])
+        self.assertEqual(self.request("/preview",self.action)["status"],"owner_required")
+        self.assertFalse(self.client.writes)
+
+    def test_startup_has_no_configured_address_or_user_login_dependency(self):
+        with patch.dict(os.environ, SUPERVISOR_TOKEN="synthetic"), patch.object(runtime,"load_assets",return_value={}), \
+             patch.object(Path,"read_text",return_value="{}"), patch.object(runtime,"IngressHTTPServer"), \
+             patch.object(gateway.Events,"start") as start, patch.object(gateway.Events,"close") as close, \
+             patch.object(runtime,"serve") as serve:
+            runtime.main()
+            self.assertNotIn("SUPERVISOR_TOKEN",os.environ)
+            start.assert_called_once_with("synthetic")
+            serve.assert_awaited_once()
+            close.assert_called_once()
+        with self.assertRaisesRegex(ha.Problem,"app_access"), gateway.channel(None):
+            self.fail("no key")
+
+    def test_direct_rule_and_scene_references_exclude_parameters_outside_scope(self):
+        self.client.home["states"][-1]["attributes"]["entity_id"] = ["sensor.temp","sensor.only_elsewhere"]
+        self.client.home["states"].append(dict(entity_id="automation.entry",state="off",attributes={"id":"a1"}))
+        self.client.home["entities"].append(dict(entity_id="automation.entry",labels=["Flur"],id="b"*32,
+                                                disabled_by=None,hidden_by=None))
+        self.client.rules["automation.entry"] = {"id":"a1","triggers":[{"trigger":"state","entity_id":"sensor.temp"}],
+               "actions":[{"action":"scene.turn_on","target":{"entity_id":"scene.evening"},
+                           "data":{"arbitrary_value":"omit-me"}}]}
+        result=self.request("/snapshot")
+        programs=result["rows"]["programs"]
+        self.assertNotIn("sensor.only_elsewhere",json.dumps(result))
+        self.assertEqual(programs["scene.evening"]["members"],["sensor.temp"])
+        self.assertTrue(programs["scene.evening"]["partial"])
+        graph=programs["automation.entry"]
+        self.assertEqual([step["entity"] for step in graph["steps"]],["sensor.temp","scene.evening"])
+        self.assertEqual(graph["edges"],[[0,1]])
+        self.client.rules["automation.entry"]["id"]="other"
+        self.assertNotIn("automation.entry",self.request("/snapshot")["rows"]["programs"])
+        self.assertEqual(self.client.writes,[])
+
+    def test_branch_or_template_does_not_create_linear_edge(self):
+        cfg={"trigger":[{"platform":"state","entity_id":"sensor.a"}],
+             "action":[{"choose":[{"sequence":[{"service":"light.turn_on","entity_id":"light.a"}]}]},
+                       {"action":"light.turn_off","target":{"entity_id":"{{ some_id }}"}}]}
+        result=gateway.configured_flow(cfg,{"sensor.a","light.a"})
+        self.assertTrue(result["partial"])
+        self.assertNotIn("{{",json.dumps(result))
+        self.assertNotIn([0,2],result["edges"])
+        # A real choose alternative points to its own body. No edge may enter
+        # the later dynamic action as if that branch were always taken.
+        self.assertEqual(result["edges"],[[0,1],[1,2]])
+        self.assertIsNone(result["steps"][3]["entity"])
+
+    def test_styx_same_zone_explicit_question_only_returns_text(self):
+        snap=self.request('/snapshot')
+        zid,label=next(iter(self.app.layouts[USER].allowed))
+        data=dict(ref=snap['layout_ref'],zone_id=zid,label_id=label,question='Warum?',facts='Wand, ein.')
+        self.app.local_ready=lambda:True
+        with patch.object(gateway,'local_explanation',return_value="Beobachtung, Wirkung offen.") as explain:
+            for bad in [dict(ref='stale'),dict(zone_id=zid+'x'),dict(label_id='wrong'),dict(action=self.action),dict(question='')]:
+                self.assertNotEqual(self.request('/styx',{**data,**bad})['status'],'explained')
+            explain.assert_not_called()
+            self.assertEqual(self.request('/styx',data),dict(status='explained',answer='Beobachtung, Wirkung offen.'))
+            explain.assert_called_once_with('Warum?', 'Wand, ein.')
+        self.assertEqual(self.client.writes,[])
+
+    def test_styx_lost_actor_does_not_deliver(self):
+        snap=self.request('/snapshot')
+        zid,label=next(iter(self.app.layouts[USER].allowed))
+        data=dict(ref=snap['layout_ref'],zone_id=zid,label_id=label,question='Warum?',facts='Ein')
+        self.app.local_ready=lambda:True
+        def retired(*_):
+            self.client.users.clear()
+            return "retired"
+        with patch.object(gateway,'local_explanation',side_effect=retired):
+            self.assertEqual(self.request('/styx',data),dict(status='admin_required'))
+        self.assertEqual(self.client.writes,[])
+
+
+class RuleTests(unittest.TestCase):
+    def setUp(self):
+        from unittest.mock import patch
+        try:
+            from .check_ha_bundle import program_case
+        except ImportError:
+            from check_ha_bundle import program_case
+        self.access=AppAccess()
+        self.access.setUp()
+        self.addCleanup(self.access.doCleanups)
+        self.call=self.access.request
+        self.client=self.access.client
+        snap=program_case(self.access)
+        self.client.services['light']={'turn_on':{},'turn_off':{}}
+        sel=next(r for r in snap['slots'] if r['label_id']=='z00')
+        self.spec=dict(ref=snap['layout_ref'],zone_id=sel['zone_id'],label_id='z00',
+                       when='entered',target='scene.evening',action='scene.turn_on',minutes=0,
+                       lux=None,below=None)
+        self.db={}
+        self.posts=[]
+        self.labels=[]
+        def http(key,uid,config=None):
+            self.assertEqual(key,'synthetic')
+            if config is None:
+                return self.db.get(uid)
+            self.posts.append(uid)
+            self.assertNotIn(uid,self.db)
+            self.db[uid]=dict(config,id=uid)
+            entity='automation.fresh'
+            self.client.home['entities'].append(dict(id='f'*32,entity_id=entity,platform='automation',
+                labels=[],disabled_by=None,hidden_by=None,area_id=None))
+            self.client.home['states'].append(dict(entity_id=entity,state='on',attributes={'id':uid}))
+            self.client.rules[entity]=self.db[uid]
+        handler=patch('ha_rules.config_request',side_effect=http)
+        handler.start()
+        self.addCleanup(handler.stop)
+        old=self.client.send
+        def send(raw):
+            m=json.loads(raw)
+            if m['type']!='config/entity_registry/update':
+                return old(raw)
+            self.labels.append((m['entity_id'],m['labels']))
+            self.assertEqual(m['entity_id'],'automation.fresh')
+            self.client.home['entities'][-1]['labels']=m['labels']
+            self.client.pending=dict(type='result',success=True,id=m['id'],result={})
+        self.client.send=send
+
+    def review(self):
+        data=self.call('/rule-preview',self.spec)
+        self.assertEqual(data['status'],'rule_preview',data)
+        self.assertEqual(self.posts,[])
+        return data
+
+    def test_explicit_new_rule_in_ha_once_only_and_unchanged_legacy(self):
+        old=json.dumps(self.client.rules['automation.evening'])
+        draft=self.review()
+        self.assertEqual(draft['definition']['triggers'][0]['entity_id'],'binary_sensor.p0')
+        self.assertEqual(draft['definition']['actions'][0]['target'],{'entity_id':'scene.evening'})
+        self.assertTrue(draft['legacy_count'])
+        request=dict(ticket=draft['ticket'])
+        self.assertEqual(self.call('/rule-create',request)['status'],'rule_created')
+        self.assertEqual(self.labels,[('automation.fresh',['z00'])])
+        self.assertEqual(self.call('/rule-create',request)['status'],'expired')
+        self.assertEqual(json.dumps(self.client.rules['automation.evening']),old)
+        self.assertEqual(len(self.posts),1)
+        self.assertFalse(self.client.writes)
+        snap=self.call('/snapshot')
+        own=snap['rows']['programs']['automation.fresh']
+        self.assertTrue(own['managed'])
+        self.assertFalse(snap['rows']['programs']['automation.evening']['managed'])
+        self.assertEqual(own['steps'][-1]['entity'],'scene.evening')
+        self.assertEqual(self.call('/rule-preview',{**self.spec,'ref':snap['layout_ref']})['status'],'rule_exists')
+        self.client.rules['automation.fresh']['alias']='Extern angepasst'
+        self.assertFalse(self.call('/snapshot')['rows']['programs']['automation.fresh']['managed'])
+
+    def test_afterrun_and_true_lux_zero_do_not_change_anything_in_preview(self):
+        self.spec.update(target='light.wall',action='light.turn_off',when='left',minutes=7)
+        t=self.review()['definition']['triggers'][0]
+        self.assertEqual((t['from'],t['to'],t['for']),('on','off',{'minutes':7}))
+        row=next(r for r in self.client.home['states'] if r['entity_id']=='sensor.t0')
+        row['attributes'].update(device_class='illuminance',unit_of_measurement='lx')
+        self.spec.update(action='light.turn_on',when='entered',minutes=0,lux='sensor.t0',below=30)
+        self.assertEqual(self.call('/rule-preview',self.spec)['status'],'selection_expired')
+        self.spec.update(ref=self.call('/snapshot')['layout_ref'])
+        self.assertEqual(self.review()['definition']['conditions'][0],
+                         {'condition':'numeric_state','entity_id':'sensor.t0','below':30})
+        self.assertFalse(self.client.writes)
+
+    def test_reject_foreign_unbound_or_invented_targets(self):
+        for delta in [dict(target='sensor.t1'),dict(target='scene.wrong'),dict(action='script.turn_on'),
+                      dict(lux='sensor.t1',below=0),dict(minutes=True),dict(minutes=-1),
+                      dict(label_id='z01'),dict(when='changed'),dict(id='a1'),dict(ref='stale')]:
+            with self.subTest(delta=delta):
+                self.assertNotEqual(self.call('/rule-preview',{**self.spec,**delta})['status'],'rule_preview')
+        self.assertFalse(self.posts)
+
+    def test_owner_scope_replacement_and_concurrent_ha_creation(self):
+        draft=self.review()
+        self.assertEqual(self.call('/rule-create',{'ticket':draft['ticket']},scope=PREFIX+'x')['status'],'expired')
+        draft=self.review()
+        self.client.users[0].update(is_owner=False,group_ids=['system-admin'])
+        self.assertEqual(self.call('/rule-create',{'ticket':draft['ticket']})['status'],'owner_required')
+        self.client.users[0]['is_owner']=True
+        draft=self.review()
+        entity=next(x for x in self.client.home['entities'] if x['entity_id']=='scene.evening')
+        entity['id']='e'*32
+        self.assertNotEqual(self.call('/rule-create',{'ticket':draft['ticket']})['status'],'rule_created')
+        self.spec.update(ref=self.call('/snapshot')['layout_ref'])
+        draft=self.review()
+        self.db[draft['rule_id']]={'id':draft['rule_id'],'alias':'other'}
+        self.assertEqual(self.call('/rule-create',{'ticket':draft['ticket']})['status'],'rule_exists')
+        self.assertEqual((self.posts,self.labels),([],[]))

@@ -4,6 +4,12 @@
 
 Weitere Änderungen nach dieser Fassung folgen hier.
 
+## [0.1.0-alpha.147] - 2026-12-30
+
+- Bestehende App mit offizieller HA-Core-Berechtigung. Kein Eintragen einer Adresse oder eines Schlüssels. Sichtbar für Administratoren, Schreiben nach ausdrücklicher Bestätigung durch den Eigentümer.
+- Verknüpfte Habituszonen, Geräte, Konfigurationspfade, Szenen, Skripte und symbolische Brain-Markierungen. Neuer Regelentwurf mit Präsenz, Dauer, optionaler Luxgrenze und Ziel. HA speichert und steuert die Automation. Bestehende Regeln werden nicht ersetzt.
+- Aktionskatalog, Zustände, Recorder-Verlauf und Ereignisstand. Eine ausdrücklich ausgewählte Messreihe kann Styx lokal erklären. Modellantworten lösen keine Aktionen aus.
+
 ## [0.1.0-alpha.146] - 2026-12-29
 
 Prüfkandidat für den bestehenden App-Eintrag. Die Veröffentlichung steht aus.

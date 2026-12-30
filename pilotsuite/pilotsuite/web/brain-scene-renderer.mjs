@@ -424,6 +424,18 @@ export function renderBrainScene3D(document,scene,options={}){
   if(prepared.selectedScope!==null)zoneIds.push(prepared.selectedScope.zone_id);
   const zoneLabels=qualifyZoneDisplayLabels(zoneIds,options);
   const formatZone=id=>zoneLabels.get(id)??id;
+  const formatter=Object.getOwnPropertyDescriptor(options,'formatMember')?.value;
+  const names=new Map();
+  if(typeof formatter==='function'){
+    for(const slot of prepared.slots)for(const p of slot.binding?.positions??[]){
+      if(names.has(p.member_id))continue;
+      try{
+        const label=formatter(p.member_id);
+        if(displayText(label))names.set(p.member_id,label);
+      }catch{ /* retain identity */ }
+    }
+  }
+  const memberName=id=>names.get(id)??id;
   const canvas=node(document,'canvas','ps-brain-3d__canvas');
   canvas.setAttribute('aria-hidden','true');
   canvas.setAttribute('style','display:block;width:100%;height:clamp(240px,55vw,540px);max-width:100%;');
@@ -461,7 +473,7 @@ export function renderBrainScene3D(document,scene,options={}){
     const current=prepared.selectedScope?'Aktuelle Auswahl: '+formatZone(prepared.selectedScope.zone_id)+'. ':
       'Keine aktuelle Zonenauswahl bereitgestellt. ';
     status.textContent=current+(focused?'Räumliche Inspektion: '+formatZone(focused.scope.zone_id)+
-      (focusedMember?' · '+focusedMember.member_id:'')+'. ':'Gesamtansicht. ')+
+      (focusedMember?' · '+memberName(focusedMember.member_id):'')+'. ':'Gesamtansicht. ')+
       prepared.mappedCount+' von 13 Designvolumen zugeordnet. '+
       (13-prepared.mappedCount)+' nicht zugeordnet und nicht auswählbar.';
     back.textContent=focusedMember?'Zur Zonenansicht':'Zur Gesamtansicht';
@@ -540,7 +552,8 @@ export function renderBrainScene3D(document,scene,options={}){
     memberList.append(node(document,'p','ps-brain-3d__placed-count',
       focused.positions.length+' ausdrückliche Positionen; nicht platzierte Mitglieder bleiben ohne Marker.'));
     for(const p of focused.positions){
-      const b=button(document,p.member_id);allButtons.add(b);memberButtons.set(p.member_id,b);
+      const b=button(document,memberName(p.member_id));allButtons.add(b);memberButtons.set(p.member_id,b);
+      b.setAttribute('data-brain-member',p.member_id);
       memberList.append(b);listen(b,'click',()=>inspectMember(p),memberCleanups);
     }
     for(const path of focused.edges){

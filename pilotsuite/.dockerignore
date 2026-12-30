@@ -7,6 +7,8 @@ pilotsuite/core/*
 !pilotsuite/web/
 pilotsuite/web/*
 !brain_layout.py
+!ha_gateway.py
+!ha_rules.py
 !ha_user_data.py
 !member_view.py
 !pilotsuite/core/w08_learning_context.py
@@ -22,6 +24,8 @@ pilotsuite/web/*
 !pilotsuite/web/connected.html
 !pilotsuite/web/connection-failed.html
 !pilotsuite/web/ha-index.html
+!pilotsuite/web/ha-actions.mjs
+!pilotsuite/web/ha-rules.mjs
 !pilotsuite/web/ha-member.mjs
 !pilotsuite/web/ha-presentation.mjs
 !pilotsuite/web/ha-zone-data.mjs
