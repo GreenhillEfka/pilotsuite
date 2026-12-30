@@ -3,6 +3,8 @@
  * Semantic design coordinates only. Nothing here acquires data, assigns HA
  * membership, changes the existing selection, runs rules or opens a route.
  */
+import {anatomicalRegions,corticalHit,regionMarkers} from './brain-atlas.mjs';
+import {orbitTools} from './brain-orbit.mjs';
 import {BRAIN_DESIGN_MESH} from './brain-semantic-mesh.mjs';
 
 const Z=['zone_id','revision','snapshot_id'];
@@ -120,10 +122,24 @@ function edgeStatus(edge,rule,evidence){
     return edge.current.evidence_ids.length?'active_evidenced':null;
   return edge.historical_evidence.length?'historical_observed':'configured';
 }
-function placedEdges(zone,positions){
-  const result=[];
-  if(!arr(zone.modules))return result;
-  for(const module of zone.modules){
+function rulePaths(zone,positions,local){
+  const edges=[],captions=[];
+  const placed=new Map(positions.map(p=>[p.member_id,p.position]));
+  // Only literal, targetless HA waits can stand in for an unplaced endpoint.
+  // Never reuse a foreign or unresolved device label for that purpose.
+  function waitCaption(node){
+    if(node.kind!=='action'||node.member_id!==null||Object.hasOwn(node,'member_ids'))return null;
+    const label=node.label==='delay'?'Wartezeit':node.label==='wait_template'?'Warten auf Bedingung':null;
+    return label?freeze({...node,label}):null;
+  }
+  function endpoints(node){
+    const group=Object.hasOwn(node,'member_ids');
+    const ids=group?node.member_ids:[node.member_id];
+    if(group&&(node.member_id!==null||!arr(ids)||ids.length<2||ids.length>1024||new Set(ids).size!==ids.length))
+      fail('Ungültige Regelgruppe.');
+    return ids.every(k=>id(k)&&(local.has(k)||k===zone.presence_anchor_id))?ids:null;
+  }
+  for(const module of arr(zone.modules)?zone.modules:[]){
     if(!plain(module)||!scopeOK(module.scope,M)||!sameZone(module.scope,zone.scope)||
        module.ruleProjection===null)continue;
     const graph=module.ruleProjection;
@@ -132,7 +148,7 @@ function placedEdges(zone,positions){
     try{
       const evidence=uniqueIndex(graph.evidence,'evidence_id','Beleg');
       uniqueIndex(graph.rules,'rule_id','Regel');
-      const staged=[];
+      const staged=[],labels=[];
       for(const rule of graph.rules){
         if(!revision(rule.rule_revision)||!displayText(rule.label))fail('Ungültige Regelidentität.');
         const nodes=uniqueIndex(rule.nodes,'node_id','Regelknoten');
@@ -142,16 +158,35 @@ function placedEdges(zone,positions){
           if(!from||!to)fail('Fremde Regelbeziehung.');
           const status=edgeStatus(edge,rule,evidence);
           if(status===null)fail('Unbestimmte Regelbelege.');
-          const a=positions.find(p=>p.member_id===from.member_id);
-          const b=positions.find(p=>p.member_id===to.member_id);
-          if(!a||!b||length(sub(a.position,b.position))<=1e-8)continue;
-          staged.push(freeze({scope:module.scope,graph,rule,edge,from,to,a:a.position,b:b.position,status}));
+          const sources=endpoints(from),targets=endpoints(to);
+          const path={scope:module.scope,graph,rule,edge,from,to,status};
+          if(!sources||!targets){
+            const start=sources?from:waitCaption(from),end=targets?to:waitCaption(to);
+            if(start&&end)labels.push(freeze({...path,from:start,to:end,drawn:false}));
+            continue;
+          }
+          // One caption per configured edge. Never invent a position for
+          // zone presence or pair two independent groups of references.
+          const count=Math.max(sources.length,targets.length);
+          const pairs=[];
+          if(sources.length===1||targets.length===1){
+            for(let i=0;i<count;i++){
+              const a=placed.get(sources[sources.length===1?0:i]);
+              const b=placed.get(targets[targets.length===1?0:i]);
+              if(a&&b&&length(sub(a,b))>1e-8)pairs.push(freeze({...path,a,b}));
+            }
+          }
+          // A partial fan could make a single target look like the entire group.
+          const drawn=pairs.length===count;
+          if(drawn)staged.push(...pairs);
+          labels.push(freeze({...path,drawn}));
         }
       }
-      result.push(...staged);
+      edges.push(...staged);
+      captions.push(...labels);
     }catch{/* malformed optional graph has no spatial assertion */}
   }
-  return freeze(result);
+  return {edges:freeze(edges),captions:freeze(captions)};
 }
 
 /** Closed shape assignment check and exact references, not a second domain
@@ -202,7 +237,7 @@ export function prepareBrainScene3D(scene,geometryAsset=BRAIN_DESIGN_MESH,select
       if(inside(position,slot))positions.push(freeze({descriptor:p,member_id:p.member_id,position}));
     }
     mapped.set(slot.shape_id,freeze({zone:z,scope:z.scope,slot,
-      positions:freeze(positions),edges:placedEdges(z,positions)}));
+      positions:freeze(positions),...rulePaths(z,positions,local)}));
   }
   if(selectedScope!==null&&!selected)fail('Auswahl gehört nicht zum aktuellen Szenenbezug.');
   const slots=catalog.map(row=>freeze({shape_id:row.slot.shape_id,slot:row.slot,
@@ -211,13 +246,13 @@ export function prepareBrainScene3D(scene,geometryAsset=BRAIN_DESIGN_MESH,select
 }
 
 // Camera is purely visual; all distances are normalized design units.
-export function brainCameraFrame(pose,aspect){
+export function brainCameraFrame(pose,aspect,orientation=DIRECTION,zoom=1){
   if(!vec(pose?.target)||!Number.isFinite(pose.radius)||pose.radius<=0||
      !Number.isFinite(aspect)||aspect<=0)fail('Ungültiger Kamerabezug.');
   const tanY=Math.tan(FOV/2),tanX=tanY*aspect;
-  const distance=pose.radius/Math.sin(Math.atan(Math.min(tanY,tanX)))*1.12;
-  const eye=add(pose.target,scale(DIRECTION,distance));
-  const forward=scale(DIRECTION,-1),right=unit(cross(forward,UP)),up=cross(right,forward);
+  const distance=pose.radius/Math.sin(Math.atan(Math.min(tanY,tanX)))*1.12/zoom;
+  const eye=add(pose.target,scale(orientation,distance));
+  const forward=scale(orientation,-1),right=unit(cross(forward,UP)),up=cross(right,forward);
   const near=Math.max(.001,distance-2*fullPose.radius),far=distance+5*fullPose.radius;
   const f=1/tanY;
   const proj=[f/aspect,0,0,0,0,f,0,0,0,0,(far+near)/(near-far),-1,0,0,2*far*near/(near-far),0];
@@ -298,8 +333,8 @@ function edgeLines(path){
   points.push(add(base,scale(side,size*.45)),path.b,sub(base,scale(side,size*.45)),path.b);
   return points;
 }
-const vertexShader='attribute vec3 a_position; attribute vec3 a_normal; uniform mat4 u_matrix; uniform float u_point; varying vec3 v_normal; void main(){gl_Position=u_matrix*vec4(a_position,1.0);gl_PointSize=u_point;v_normal=a_normal;}';
-const fragmentShader='precision mediump float; varying vec3 v_normal; uniform vec4 u_color; uniform float u_light; void main(){float lit=0.66+0.34*max(0.0,dot(normalize(v_normal),normalize(vec3(0.45,0.8,0.95))));gl_FragColor=vec4(u_color.rgb*mix(1.0,lit,u_light),u_color.a);}';
+const vertexShader='uniform mediump float u_light; attribute vec3 a_position; attribute vec3 a_normal; uniform mat4 u_matrix; uniform float u_point; varying vec3 v_normal; void main(){gl_Position=u_light<0.0?vec4(a_position,1.0):u_matrix*vec4(a_position,1.0);gl_PointSize=u_point;v_normal=a_normal;}';
+const fragmentShader='precision mediump float; varying vec3 v_normal; uniform vec4 u_color; uniform float u_light; void main(){if(u_light>1.5){float r=distance(gl_PointCoord,vec2(.5));if(r>.5)discard;gl_FragColor=vec4(r<.34?vec3(.04,.11,.17):u_color.rgb,1.);return;}vec3 n=normalize(v_normal);float lit=.45+.84*max(0.,dot(n,normalize(vec3(-.4,.75,.9))))+.32*max(0.,dot(n,normalize(vec3(.32,.45,-1.))));gl_FragColor=vec4(u_color.rgb*mix(1.,lit,clamp(u_light,0.,1.)),u_color.a);}';
 function buildGPU(gl){
   let program=null,shaders=[],buffers=[];
   const release=()=>{
@@ -342,11 +377,11 @@ function buildGPU(gl){
       gl.uniform4f(color,...rgb,alpha);gl.uniform1f(light,lit);gl.uniform1f(point,size);
       gl.drawArrays(mode,0,b.count);
     };
-    return {items,release,frame(f){gl.useProgram(program);gl.uniformMatrix4fv(matrix,false,f.matrix);},draw,
+    return {items,release,upload:buffer,frame(f){gl.useProgram(program);gl.uniformMatrix4fv(matrix,false,f.matrix);},draw,
       dynamic(points,mode,rgb,size=1){
         const data=plainData(points);gl.bindBuffer(gl.ARRAY_BUFFER,dynamic.buffer);
         gl.bufferData(gl.ARRAY_BUFFER,data,gl.DYNAMIC_DRAW);
-        draw({buffer:dynamic.buffer,count:data.length/6},mode,rgb,1,0,size);
+        draw({buffer:dynamic.buffer,count:data.length/6},mode,rgb,1,mode===gl.POINTS?2:0,size);
       }};
   }catch(error){release();throw error;}
 }
@@ -417,7 +452,8 @@ export function renderBrainScene3D(document,scene,options={}){
     if(typeof reducedMotion!=='boolean')fail('Ungültige Bewegungspräferenz.');
     prepared=prepareBrainScene3D(scene,geometryAsset,selectedScope);
   }catch{hold('Brain: bereitgestellte Designzuordnungen sind nicht eindeutig darstellbar.');return result;}
-  if(prepared.mappedCount===0){
+  const anatomy=document.documentElement?.dataset?.brainAtlas==='anatomy-v1';
+  if(prepared.mappedCount===0&&!anatomy){
     hold('Brain: keine aktuellen Designzuordnungen eindeutig darstellbar.');return result;
   }
   const zoneIds=prepared.slots.filter(s=>s.binding!==null).map(s=>s.binding.scope.zone_id);
@@ -445,7 +481,25 @@ export function renderBrainScene3D(document,scene,options={}){
     if(!gl||gl.getContextAttributes?.()?.depth!==true)fail('Kein WebGL Tiefenpuffer.');
     gpu=buildGPU(gl);
   }catch{hold('Brain: tatsächliche 3D-Darstellung nicht verfügbar.');return result;}
-  element.append(canvas);
+  let surface=element,mini,miniTitle,hover,readout,openCard,miniButton,miniContext;
+  if(anatomy){
+    element.className+=' ps-anatomical';heading.textContent='Habitus Brain';
+    surface=node(document,'div','ps-cortex');
+    element.append(surface);
+    readout=node(document,'p','ps-cortex__path');
+    hover=node(document,'span','ps-cortex__hover');
+    hover.hidden=true;
+    surface.append(readout,canvas,hover);
+    const inspector=node(document,'div','ps-mini');
+    miniTitle=node(document,'h3','ps-mini__title');
+    mini=node(document,'canvas','ps-mini__view');mini.setAttribute('aria-hidden','true');
+    mini.width=360;mini.height=300;
+    miniContext=mini.getContext('2d');
+    miniButton=button(document,'Region erkunden');
+    openCard=button(document,'Zur Gerätekarte');openCard.hidden=true;
+    inspector.append(miniTitle,mini,miniButton,openCard);
+    element.append(inspector);
+  }else element.append(canvas);
   const limit=node(document,'p','ps-brain-3d__limit','Verzahnte Designvolumen, keine physische Lage. Nur ausdrücklich gelieferte Zonen- und Mitgliedsbezüge.');
   const controls=node(document,'div','ps-brain-3d__controls');
   controls.setAttribute('style','display:grid;min-width:0;gap:.5rem;');
@@ -457,14 +511,35 @@ export function renderBrainScene3D(document,scene,options={}){
   memberList.setAttribute('aria-label','Ausdrücklich platzierte Mitglieder');
   memberList.setAttribute('style','display:flex;flex-wrap:wrap;gap:.35rem;');
   const paths=node(document,'div','ps-brain-3d__paths');
-  paths.setAttribute('aria-label','Räumlich darstellbare bestehende Regelbeziehungen');
   const legend=node(document,'p','ps-brain-3d__legend',
     'Grau gestrichelt: konfiguriert. Gedämpft gestrichelt: historisch. Türkis gepunktet: aktuelle Beziehung belegt. Unbekannt ist nicht inaktiv. Keine Gerätewirkung abgeleitet.');
   controls.append(zoneList,memberList,legend,paths);element.append(limit,controls);
+  if(anatomy){
+    limit.textContent='Die Farben zeigen die Zuordnung zu deinen Zonen. Grau bleibt ohne Zuordnung. Positionen im Modell sind symbolisch.';
+    const credit=node(document,'a','ps-model-credit','Gehirnmodell · Human Reference Atlas, CC BY 4.0');
+    credit.href='./brain-anatomy-attribution-v1.txt';credit.target='_blank';credit.rel='noopener';
+    limit.append(node(document,'br',''),credit);
+    legend.textContent='Gestrichelt zeigt eine konfigurierte Verbindung. Nur belegte Aktivitäten sind türkis markiert. Gerätewirkungen werden separat geprüft.';
+  }
   const bound=prepared.slots.filter(s=>s.binding!==null);
   const byID=new Map(bound.map(s=>[s.shape_id,s.binding]));
   const zoneButtons=new Map(),memberButtons=new Map();
-  let focused=bound.find(s=>sameScope(s.binding.scope,prepared.selectedScope))?.binding??null;
+  const selection=bound.find(s=>sameScope(s.binding.scope,prepared.selectedScope))?.binding??null;
+  let focused=anatomy?null:selection;
+  let atlas=null,regions=null,orbit=null,hovered=null,hoverJob=null;
+  const local=new Map();
+  const region=b=>regions?.get(b?.slot.shape_id);
+  function pointsFor(binding){
+    if(!atlas)return binding.positions;
+    if(!local.has(binding))local.set(binding,regionMarkers(region(binding),binding.positions));
+    return local.get(binding);
+  }
+  const wide={target:[0,0,0],radius:1.55};
+  const regionPose=b=>{
+    const row=region(b);
+    return row?{target:row.center,radius:Math.max(...row.extent)*.54}:
+      poseOf(b.slot.geometry.bounds,b.slot.geometry.center);
+  };
   let focusedMember=null,pose=focused?poseOf(focused.slot.geometry.bounds,focused.slot.geometry.center):fullPose;
   let frame=brainCameraFrame(pose,640/420);
   liveStatus='rendered';
@@ -478,6 +553,22 @@ export function renderBrainScene3D(document,scene,options={}){
       (13-prepared.mappedCount)+' nicht zugeordnet und nicht auswählbar.';
     back.textContent=focusedMember?'Zur Zonenansicht':'Zur Gesamtansicht';
     back.disabled=focused===null;
+    if(anatomy){
+      const selected=focused??selection;
+      const label=selected?formatZone(selected.scope.zone_id):null;
+      miniTitle.textContent=label?'Mini-Brain · '+label:'Region zuordnen';
+      mini.hidden=!selected||!miniContext;
+      miniButton.textContent=selected?(focused?'Gesamtes Gehirn':'Region erkunden'):'Brain anordnen';
+      openCard.hidden=!focusedMember;
+      openCard.textContent=focusedMember?'Gerätekarte · '+memberName(focusedMember.member_id):'';
+      readout.textContent='Gehirn'+(focused?'  ›  '+label:'')+(focusedMember?'  ›  '+memberName(focusedMember.member_id):'');
+      status.textContent=atlas?prepared.mappedCount+' von 13 Regionen zugeordnet'+
+        (prepared.mappedCount?' · Zum Drehen ziehen, zum Erkunden antippen.':' · Ordne zuerst deine Zonen unter „Brain anordnen“ zu.'):
+        'Das Gehirnmodell wird geladen …';
+      legend.hidden=!focused?.captions.length;
+      back.hidden=!focused;
+      element.dataset.level=focusedMember?'member':focused?'zone':'full';
+    }
     for(const [shape,b] of zoneButtons)b.setAttribute('aria-pressed',String(focused?.slot.shape_id===shape));
     for(const [key,b] of memberButtons)b.setAttribute('aria-pressed',String(focusedMember?.member_id===key));
   }
@@ -496,10 +587,63 @@ export function renderBrainScene3D(document,scene,options={}){
       if(canvas.width!==w)canvas.width=w;if(canvas.height!==h)canvas.height=h;
     }
   }
+  function paintAtlas(){
+    const view=orbit.direction(),aspect=canvas.width/canvas.height;
+    const selected=focused??selection;
+    gl.disable(gl.CULL_FACE);gl.disable(gl.BLEND);
+    gl.depthMask(true);gl.enable(gl.DEPTH_TEST);gl.depthFunc(gl.LEQUAL);
+    gl.clearColor(0,0,0,0);gl.clearDepth(1);
+    const clear=()=>gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+    // Two views of one set of buffers, a single GL context. Snapshot the
+    // isolated segment before rendering the main viewport in the same frame.
+    if(selected&&miniContext){
+      const row=region(selected),w=Math.min(canvas.width,mini.width),h=Math.min(canvas.height,mini.height);
+      gl.viewport(0,0,w,h);clear();
+      const direction=unit([view[0],view[1],row.center[2]<0?-view[2]:view[2]]);
+      gpu.frame(brainCameraFrame(regionPose(selected),w/h,direction));
+      gpu.draw(row.buffer,gl.TRIANGLES,row.rgb,1,1);
+      miniContext.clearRect(0,0,mini.width,mini.height);
+      const s=Math.min(mini.width/w,mini.height/h);
+      miniContext.drawImage(canvas,0,canvas.height-h,w,h,(mini.width-w*s)/2,(mini.height-h*s)/2,w*s,h*s);
+    }
+    gl.viewport(0,0,canvas.width,canvas.height);clear();
+    const mirror=focused&&region(focused).center[2]<0;
+    frame=brainCameraFrame(pose,aspect,mirror?unit([view[0],view[1],-view[2]]):view,orbit.zoom);
+    gpu.frame(frame);
+    for(const row of atlas){
+      const attached=byID.get(row.shape);
+      const rgb=!attached?NEUTRAL:row.shape===hovered?row.rgb.map(x=>Math.min(1,x*1.3+.06)):row.rgb;
+      gpu.draw(row.buffer,gl.TRIANGLES,rgb,1,1);
+    }
+    if(focused){
+      const points=pointsFor(focused);
+      const placed=new Map(points.map(p=>[p.descriptor.member_id,p.position]));
+      const mapped=new Map(focused.positions.map(p=>[p.position,placed.get(p.member_id)]));
+      // The exact same cortex stays in view, faded over the admitted network.
+      gl.disable(gl.DEPTH_TEST);gl.enable(gl.BLEND);
+      gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);
+      gpu.draw(shade,gl.TRIANGLES,[.025,.06,.12],Math.min(.86,.5+orbit.zoom*.11+(focusedMember ? .12 : 0)),-1);
+      gl.disable(gl.BLEND);
+      for(const path of focused.edges){
+        const a=mapped.get(path.a),b=mapped.get(path.b);
+        if(a&&b&&length(sub(a,b))>1e-8)
+          gpu.dynamic(edgeLines({...path,a,b}),gl.LINES,PATH_STYLE[path.status].rgb);
+      }
+      gl.enable(gl.DEPTH_TEST);gl.clear(gl.DEPTH_BUFFER_BIT);
+      const dpr=Math.max(1,Math.min(3,Number(win?.devicePixelRatio)||1));
+      const ordinary=points.filter(p=>p.member_id!==focusedMember?.member_id).map(p=>p.position);
+      if(ordinary.length)gpu.dynamic(ordinary,gl.POINTS,[.34,.98,.89],15*dpr);
+      if(focusedMember)gpu.dynamic([focusedMember.position],gl.POINTS,[1,.72,.24],22*dpr);
+    }
+    if(gl.getError()!==gl.NO_ERROR)throw Error('Anatomie');
+  }
+  let shade;
   function draw(){
-    if(!usable())return;
+    if(!usable()||anatomy&&!atlas)return;
     try{
-      resized();frame=brainCameraFrame(pose,canvas.width/canvas.height);
+      resized();
+      if(anatomy){paintAtlas();return;}
+      frame=brainCameraFrame(pose,canvas.width/canvas.height);
       gl.viewport(0,0,canvas.width,canvas.height);gl.clearColor(0,0,0,0);
       gl.clearDepth(1);gl.depthMask(true);gl.enable(gl.DEPTH_TEST);gl.depthFunc(gl.LEQUAL);
       gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);gpu.frame(frame);
@@ -548,33 +692,50 @@ export function renderBrainScene3D(document,scene,options={}){
     for(const cleanup of memberCleanups.splice(0))cleanup();
     for(const b of memberButtons.values())allButtons.delete(b);
     memberList.textContent='';paths.textContent='';memberButtons.clear();
+    paths.setAttribute('aria-label',focused?.captions.some(path=>!path.drawn)?
+      'Bestehende Regelbeziehungen der Zone':'Räumlich darstellbare bestehende Regelbeziehungen');
     if(!focused){caption();return;}
     memberList.append(node(document,'p','ps-brain-3d__placed-count',
-      focused.positions.length+' ausdrückliche Positionen; nicht platzierte Mitglieder bleiben ohne Marker.'));
+      anatomy?(focused.positions.length?focused.positions.length+' Gerätepunkte · Wähle einen Punkt oder Namen für die Detailansicht.':
+        'Für diese Zone sind keine Gerätepunkte eingeblendet.'):
+        focused.positions.length+' ausdrückliche Positionen; nicht platzierte Mitglieder bleiben ohne Marker.'));
     for(const p of focused.positions){
       const b=button(document,memberName(p.member_id));allButtons.add(b);memberButtons.set(p.member_id,b);
       b.setAttribute('data-brain-member',p.member_id);
       memberList.append(b);listen(b,'click',()=>inspectMember(p),memberCleanups);
     }
-    for(const path of focused.edges){
-      const text=path.rule.label+' · '+path.from.label+' → '+path.to.label+': '+PATH_STYLE[path.status].text;
-      const item=node(document,'p','ps-brain-3d__edge-caption',text);
+    for(const path of focused.captions){
+      const text=path.rule.label+' · '+path.from.label+' → '+path.to.label+': '+PATH_STYLE[path.status].text+
+        (path.drawn?'':' · Ohne räumliche Zuordnung');
+      const item=node(document,'p',path.drawn?'ps-brain-3d__edge-caption':'ps-brain-3d__relation-caption',text);
       item.setAttribute('data-rule-id',path.rule.rule_id);item.setAttribute('data-edge-id',path.edge.edge_id);
       item.setAttribute('data-evidence-state',path.status);paths.append(item);
     }
     caption();
   }
+  function revealZoom(){
+    if(anatomy&&element.isConnected)element.scrollIntoView({block:'start'});
+  }
   function inspectZone(binding){
-    if(!usable()||byID.get(binding.slot.shape_id)!==binding)return;
+    if(!usable()||anatomy&&!atlas||byID.get(binding.slot.shape_id)!==binding)return;
+    if(orbit){orbit.center();hover.hidden=true;hovered=null;}
     focused=binding;focusedMember=null;refreshDetails();
-    animate(poseOf(binding.slot.geometry.bounds,binding.slot.geometry.center));
+    animate(regionPose(binding));
     signal('zone',binding);
+    revealZoom();
   }
   function inspectMember(p){
-    if(!usable()||!focused||!focused.positions.includes(p))return;
+    if(!usable()||!focused)return;
+    if(anatomy){
+      if(!atlas)return;
+      p=pointsFor(focused).find(point=>point.member_id===p.member_id);
+      if(!p)return;
+      orbit.center();hover.hidden=true;
+    }else if(!focused.positions.includes(p))return;
     focusedMember=p;caption();
-    animate({target:[...p.position],radius:Math.max(.05,poseOf(focused.slot.geometry.bounds,focused.slot.geometry.center).radius*.28)});
-    signal('member',focused,p);
+    animate({target:[...p.position],radius:Math.max(.05,regionPose(focused).radius*(atlas?.length ? .47 : .28))});
+    if(!anatomy)signal('member',focused,p);
+    else revealZoom();
   }
   for(const s of bound){
     const b=button(document,formatZone(s.binding.scope.zone_id));allButtons.add(b);zoneButtons.set(s.shape_id,b);
@@ -583,30 +744,102 @@ export function renderBrainScene3D(document,scene,options={}){
   }
   listen(back,'click',()=>{
     if(!usable()||!focused)return;
+    orbit?.center();if(hover)hover.hidden=true;
     const old=focused,member=focusedMember;
     if(member){
-      focusedMember=null;caption();animate(poseOf(old.slot.geometry.bounds,old.slot.geometry.center));
+      focusedMember=null;caption();animate(regionPose(old));
       memberButtons.get(member.member_id)?.focus?.({preventScroll:true});
     }else{
-      focused=null;refreshDetails();animate(fullPose);
+      focused=null;refreshDetails();animate(anatomy?wide:fullPose);
       zoneButtons.get(old.slot.shape_id)?.focus?.({preventScroll:true});
     }
+    revealZoom();
   });
   listen(canvas,'click',event=>{
-    if(!usable())return;
+    if(!usable()||anatomy&&(!atlas||orbit.consume()))return;
     const rect=canvas.getBoundingClientRect?.();
     if(!rect||!(rect.width>0&&rect.height>0)||!Number.isFinite(event.clientX)||!Number.isFinite(event.clientY))return;
     const x=(event.clientX-rect.left)*2/rect.width-1,y=1-(event.clientY-rect.top)*2/rect.height;
     if(Math.abs(x)>1||Math.abs(y)>1)return;
     if(focused){
-      const pick=pickBrainMember(frame,focused.positions,x,y,rect.width,rect.height);
+      const pick=pickBrainMember(frame,pointsFor(focused),x,y,rect.width,rect.height);
       if(pick)inspectMember(pick);
     }else{
-      const shape=pickBrainShape(frame,x,y),binding=byID.get(shape);
+      const shape=atlas?corticalHit(atlas,frame,x,y):pickBrainShape(frame,x,y),binding=byID.get(shape);
       if(binding)inspectZone(binding);
     }
   });
   listen(canvas,'webglcontextlost',()=>hold('Brain: 3D-Kontext verloren. Keine aktuelle räumliche Darstellung.'));
+  if(anatomy){
+    pose=wide;
+    orbit=orbitTools({document,canvas,host:surface,listen,render:draw,usable});
+    allButtons.add(miniButton);allButtons.add(openCard);
+    listen(miniButton,'click',()=>{
+      if(!usable()||!atlas)return;
+      if(focused){focusedMember=null;back.click();}
+      else if(selection)inspectZone(selection);
+      else {
+        const panel=document.getElementById('brain-options');
+        if(panel&&!panel.hidden){panel.open=true;panel.querySelector('summary')?.focus();}
+      }
+    });
+    listen(openCard,'click',()=>{if(focused&&focusedMember)signal('member',focused,focusedMember);});
+    function highlight(shape,text){
+      if(disposed||!usable())return;
+      hover.hidden=!text;
+      if(text)hover.textContent=text;
+      if(hovered!==shape){hovered=shape;draw();}
+    }
+    const leave=()=>{
+      if(hoverJob!==null)win.cancelAnimationFrame(hoverJob);
+      hoverJob=null;highlight(null,null);
+    };
+    listen(canvas,'pointerleave',leave);listen(canvas,'pointerdown',leave);
+    listen(canvas,'pointermove',e=>{
+      if(!atlas||e.pointerType==='touch'||orbit.dragging||animation!==null||!usable())return;
+      if(hoverJob!==null)win.cancelAnimationFrame(hoverJob);
+      hoverJob=win.requestAnimationFrame(()=>{
+        hoverJob=null;if(!usable()||orbit.dragging)return;
+        const r=canvas.getBoundingClientRect();
+        if(!(r.width>0&&r.height>0))return;
+        const x=2*(e.clientX-r.left)/r.width-1,y=1-2*(e.clientY-r.top)/r.height;
+        if(focused){
+          const p=pickBrainMember(frame,pointsFor(focused),x,y,r.width,r.height);
+          highlight(null,p?memberName(p.member_id):null);
+        }else{
+          const shape=corticalHit(atlas,frame,x,y),b=byID.get(shape);
+          highlight(b?shape:null,b?formatZone(b.scope.zone_id):null);
+        }
+      });
+    });
+    cleanups.push(leave);
+    for(const [key,b] of zoneButtons){
+      listen(b,'pointerenter',e=>{
+        if(e.pointerType==='mouse'&&!focused&&atlas)highlight(key,formatZone(byID.get(key).scope.zone_id));
+      });
+      listen(b,'pointerleave',leave);
+      b.disabled=true;
+    }
+    miniButton.disabled=true;
+    anatomicalRegions().then(rows=>{
+      if(!usable())return;
+      for(const row of rows){
+        row.buffer=gpu.upload(row.data);
+        const b=zoneButtons.get(row.shape);
+        if(b){b.style.setProperty('--region',row.color);b.disabled=false;}
+      }
+      regions=new Map(rows.map(row=>[row.shape,row]));
+      shade=gpu.upload(plainData([[-1,-1,0],[3,-1,0],[-1,3,0]]));
+      atlas=rows;
+      miniButton.disabled=false;caption();draw();
+      if(usable()){
+        element.dataset.geometry='anatomy-v1';
+        element.dispatchEvent(new win.Event('ps-atlas-ready'));
+      }
+    }).catch(()=>{
+      if(usable())hold('Das Gehirnmodell konnte nicht vollständig geladen werden. Die Zonen bleiben in der Liste verfügbar.');
+    });
+  }
   refreshDetails();draw();
   if(usable()&&typeof win?.ResizeObserver==='function'){
     observer=new win.ResizeObserver(()=>draw());observer.observe(canvas);

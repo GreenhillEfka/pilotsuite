@@ -98,7 +98,10 @@ function readApp(app) {
       modules.push(freeze({scope:m.scope,ruleProjection:m.ruleProjection}));
     }
     if(used.size!==moduleIDs.size)fail('Missing composed module.');
-    zones.set(scope.zone_id,{scope,houseZone:hz,owned,modules:freeze(modules)});
+    // Carry the existing zone-only identity separately from placeable members.
+    const anchor=p.presence_anchor_report?.id;
+    zones.set(scope.zone_id,{scope,houseZone:hz,owned,modules:freeze(modules),
+      anchor:id(anchor)&&!owned.has(anchor)&&hz.native_zone_occupancy?.source==='native_anchor'?anchor:null});
   }
   if(zones.size!==houseZones.size)fail('House and composed zones differ.');
   return {house,members,zones};
@@ -197,6 +200,7 @@ export function projectBrainScene(appView,layout=null){
       }));
     }
     zones.push(freeze({scope,zone:zone.houseZone,...geometry,
+      ...(zone.anchor===null?{}:{presence_anchor_id:zone.anchor}),
       placements:freeze(placements),modules:zone.modules}));
   }
   return freeze({schema:'pilotsuite.passive-brain-scene/1',snapshot_id:appView.snapshot_id,

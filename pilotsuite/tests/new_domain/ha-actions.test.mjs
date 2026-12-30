@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {actionInput,eventReport,outcome,exchange,startActions} from '../../pilotsuite/web/ha-actions.mjs';
 
-function fixture(){
+function fixture(override){
   const nodes=new Map();
   const el=id=>{
     if(!nodes.has(id))nodes.set(id,Object.assign(new EventTarget(),{isConnected:true,open:true,value:'',children:[],
@@ -13,6 +13,10 @@ function fixture(){
   const calls=[];
   const request=async(path,args)=>{
     calls.push([path,args]);
+    if(override){
+      const reply=override(path,args);
+      if(reply!==undefined)return reply;
+    }
     if(path==='catalog')return {status:'catalog',entities:{'scene.home':{name:'Home',state:'0'}},
       actions:{'scene.turn_on':{fields:['transition']}},can_execute:true,events:{connected:true,count:1,since:0}};
     if(path==='preview')return {status:'preview',action:args,ticket:'one'};
@@ -65,4 +69,150 @@ test('event and call summaries do not report a fabricated physical effect',()=>{
   assert.match(eventReport({connected:false}),/unterbrochen/);
   assert.match(outcome({status:'uncertain'}),/Kein automatischer/);
   assert.match(outcome({status:'completed',observed:{state:'0'}}),/Zustand 0/);
+});
+
+function lights(execute){
+  const entities={
+    'light.a':{name:'Nord',member:'registry:1',state:'off',updated:'2026-03-10T09:00:00Z'},
+    'light.b':{name:'Süd',member:'registry:2',state:'off'}
+  };
+  return fixture(path=>{
+    if(path==='catalog')return {status:'catalog',entities,can_execute:true,
+      actions:{'light.turn_on':{fields:['brightness_pct']}}};
+    if(path==='execute')return execute();
+  });
+}
+const north={entity_id:'light.a',member_id:'registry:1',domain:'light'};
+const observation={entity_id:'light.a',member:'registry:1',state:'on',updated:'2026-03-10T09:01:00Z'};
+function select(el,id){
+  el('entity').value=id;el('entity').oninput();
+}
+async function prepare(app,el){
+  await app.load();
+  select(el,'light.a');el('choose').onclick();
+  el('action').value='light.turn_on';el('action').oninput();
+}
+
+test('the exact observed state survives selecting another entity and returning',async()=>{
+  const {app,el,calls}=lights(()=>({status:'completed',observed:observation}));
+  await prepare(app,el);
+  await el('check').onclick();await el('confirm').onclick();
+  assert.match(el('reading').textContent,/\bon\b/);
+  select(el,'light.b');assert.match(el('reading').textContent,/Süd.*off/);
+  select(el,'light.a');assert.match(el('reading').textContent,/Nord.*\bon\b/);
+  assert.deepEqual(calls.map(c=>c[0]),['catalog','preview','execute']);
+});
+
+test('selection change discards A and never previews A or a broad empty target for B',async()=>{
+  const {app,el,calls}=lights();
+  await prepare(app,el);
+  await el('check').onclick();
+  select(el,'light.b');
+  assert.equal(el('confirm').hidden,true);
+  await el('confirm').onclick();
+  await el('check').onclick();
+  assert.deepEqual(calls.map(c=>c[0]),['catalog','preview']);
+  el('choose').onclick();await el('check').onclick();
+  assert.deepEqual(calls.at(-1),['preview',{action:'light.turn_on',data:{},target:{entity_id:'light.b'}}]);
+  el('target').value='{"area_id":"entry"}';el('target').oninput();
+  await el('check').onclick();assert.deepEqual(calls.at(-1)[1].target,{area_id:'entry'});
+});
+
+test('missing, old or unrelated reports and ambiguous targets retire stale readings without retry',async()=>{
+  for(const [observed,target] of [[null], [{...observation,entity_id:'light.b'}],
+    [{...observation,member:'registry:replacement'}],[{...observation,state:'unknown'}],
+    [{...observation,updated:'2026-03-10T08:59:00Z'}],
+    [observation,{entity_id:['light.a','light.b']}],[observation,{entity_id:'light.a',area_id:'entry'}],
+    [observation,{}],[observation,{entity_id:'all'}],['timeout'],['uncertain']]){
+    const {app,el,calls}=lights(()=>{
+      if(observed==='timeout')throw Error('timeout');
+      return observed==='uncertain'?{status:'uncertain'}:{status:'completed',observed};
+    });
+    await prepare(app,el);
+    if(target){el('target').value=JSON.stringify(target);el('target').oninput();}
+    await el('check').onclick();await el('confirm').onclick();
+    assert.doesNotMatch(el('notice').textContent,/Zustand on/);
+    assert.match(el('reading').textContent,/neu abrufen/);
+    select(el,'light.b');
+    if(target)assert.match(el('reading').textContent,/neu abrufen/);
+    select(el,'light.a');assert.match(el('reading').textContent,/neu abrufen/);
+    await el('confirm').onclick();
+    assert.deepEqual(calls.map(c=>c[0]),['catalog','preview','execute']);
+  }
+});
+
+test('late execute result never appears for a different selection',async()=>{
+  let resolve;
+  const {app,el,calls}=lights(()=>new Promise(r=>resolve=r));
+  await prepare(app,el);await el('check').onclick();
+  const pending=el('confirm').onclick();
+  select(el,'light.b');
+  resolve({status:'completed',observed:observation});await pending;
+  assert.match(el('reading').textContent,/Süd.*off/);
+  assert.doesNotMatch(el('notice').textContent,/Zustand on|steht aus/);
+  assert.deepEqual(calls.map(c=>c[0]),['catalog','preview','execute']);
+});
+
+test('zone preset is inert until catalog identity matches and keeps explicit JSON editing',async()=>{
+  const {app,el,calls}=lights();
+  const parameters={brightness_pct:0};
+  const loading=app.openEntity(north,()=>true,null,'light.turn_on',parameters);
+  assert.equal(el('params').value,'{}');
+  parameters.brightness_pct=70;
+  await loading;
+  assert.equal(el('entity').value,'light.a');assert.equal(el('action').value,'light.turn_on');
+  assert.deepEqual(JSON.parse(el('target').value),{entity_id:'light.a'});
+  assert.deepEqual(JSON.parse(el('params').value),{brightness_pct:0});
+  assert.deepEqual(calls.map(c=>c[0]),['catalog']);
+  el('params').value='{"brightness_pct":45}';el('params').oninput();
+  await el('check').onclick();
+  assert.deepEqual(calls.at(-1)[1].data,{brightness_pct:45});
+  assert.equal(el('confirm').hidden,false);
+});
+
+test('unmatched zone, member or service cannot populate suggested parameters',async()=>{
+  for(const reason of ['changed','missing','left','service']){
+    const {app,el,calls}=lights();
+    let current=true;
+    const row=reason==='changed'?{...north,member_id:'registry:replacement'}:reason==='missing'?{...north,member_id:null}:north;
+    const loading=app.openEntity(row,()=>current,null,reason==='service'?'light.unknown':'light.turn_on',{brightness_pct:20});
+    if(reason==='left')current=false;
+    await loading;
+    assert.equal(el('params').value,'{}');
+    assert.equal(el('action').value,'');
+    assert.equal(el('check').disabled,true);
+    assert.deepEqual(calls.map(c=>c[0]),['catalog']);
+  }
+});
+
+test('HA app startup, handshake and connection refusal have distinct diagnostics',async()=>{
+  for(const [reason,expected] of [['app_access',/Start/],['app_handshake',/unerwartete Antwort/],['app_rejected',/verweigert/]]){
+    const {app,el}=fixture(()=>{throw Error(reason);});
+    await app.load();
+    assert.match(el('info').textContent,expected);
+    assert.doesNotMatch(el('info').textContent,/Passwort|Adresse/);
+  }
+});
+
+test('silent entity replacement invalidates pending checks, even before an input event',async()=>{
+  for(const phase of ['before','after']){
+    const {app,el,calls}=lights();
+    await prepare(app,el);
+    if(phase==='after')await el('check').onclick();
+    el('entity').value='light.b';
+    if(phase==='before')await el('check').onclick();
+    await el('confirm').onclick();
+    assert.deepEqual(calls.map(c=>c[0]),phase==='before'?['catalog']:['catalog','preview']);
+    assert.equal(el('confirm').hidden,true);
+  }
+});
+
+test('the most recent recorded value of zero is preserved and an older reply cannot overwrite it',async()=>{
+  const results=[{...observation,state:'0',unit:'%'},{...observation,updated:'2026-03-10T09:00:30Z'}];
+  const {app,el}=lights(()=>({status:'completed',observed:results.shift()}));
+  await prepare(app,el);
+  await el('check').onclick();await el('confirm').onclick();
+  assert.match(el('reading').textContent,/Nord.*0 %/);
+  await el('check').onclick();await el('confirm').onclick();
+  assert.match(el('reading').textContent,/neu abrufen/);
 });

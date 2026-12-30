@@ -41,6 +41,8 @@ class AppHostSecurity(unittest.TestCase):
         config = (ROOT/'pilotsuite/config.yaml').read_text(encoding='utf-8')
         docker = (ROOT/'pilotsuite/Dockerfile').read_text(encoding='utf-8')
         self.assertEqual(check(config, docker), [])
+        self.assertIn('CMD ["/command/with-contenv", "/opt/pilotsuite/venv/bin/python",', docker)
+        self.assertTrue(check(config, docker.replace('"/command/with-contenv", ', '')))
         for key in ('homeassistant_api', 'hassio_api', 'auth_api'):
             expected = 'true' if key == 'homeassistant_api' else 'false'
             other = 'false' if expected == 'true' else 'true'

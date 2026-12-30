@@ -91,7 +91,7 @@ test('one mounted House and Brain use exactly one snapshot for A → B → A',()
 });
 
 import {BRAIN_DESIGN_MESH} from '../../pilotsuite/web/brain-semantic-mesh.mjs';
-import {startHaPresentation,designFor} from '../../pilotsuite/web/ha-presentation.mjs';
+import {startHaPresentation,designFor,zoneEvidence} from '../../pilotsuite/web/ha-presentation.mjs';
 
 function ui(request){
   const doc=makeStockPresentationDocument();
@@ -236,6 +236,191 @@ function linked(){
       {label:'scene.turn_on',kind:'action',entity:'scene.evening',references:['scene.evening']}],edges:[[0,1]]}};
   return data;
 }
+import {prepareBrainScene3D,renderBrainScene3D} from '../../pilotsuite/web/brain-scene-renderer.mjs';
+import {makeBrainGLProtocolFixture} from './brain-scene-renderer.test.mjs';
+
+function graphView(data){
+  const [zone]=prepare(data).zones,out=compose(zone);
+  assert.equal(out.status,'assembled');
+  const layout=designFor({zones:[zone],slots:[{zone_id:zone.scope.zone_id,label_id:'a',
+    shape_id:BRAIN_DESIGN_MESH.slots[0].shape_id}]},true);
+  const scene=projectBrainScene(out.appView,layout),binding=prepareBrainScene3D(scene).slots[0].binding;
+  const graph=out.appView.nativeInventories.entries[0].result.automations[0].rule_links[0].graphProjection;
+  assert.strictEqual(binding.zone.modules[0].ruleProjection,graph);
+  const doc=makeStockPresentationDocument(),make=doc.createElement.bind(doc),gl=makeBrainGLProtocolFixture(assert);
+  doc.createElement=tag=>{
+    const el=make(tag),events=new EventTarget();
+    el.addEventListener=events.addEventListener.bind(events);
+    el.removeEventListener=events.removeEventListener.bind(events);
+    el.getContext=()=>gl;
+    return el;
+  };
+  const rendered=renderBrainScene3D(doc,scene,{selectedScope:binding.scope,reducedMotion:true});
+  assert.equal(rendered.status,'rendered',rendered.element.textContent);
+  const captions=doc.created.filter(el=>el.getAttribute('data-edge-id')==='e0').map(el=>el.textContent);
+  rendered.dispose();
+  return {zone,binding,rule:graph.rules[0],captions,pane:out.assembly.element.textContent};
+}
+
+test('Styx uses the exact native presence report even without a configured rule or a history selection',()=>{
+  for(const [state,attributes,expected] of [
+    ['off',{},'Aus gemeldet'],['on',{},'Ein gemeldet'],['unknown',{},'unbekannt'],
+    ['unavailable',{},'unbekannt'],['on',{assumed_state:true},'unbekannt'],['off',{restored:true},'unbekannt']]){
+    const f=fixture();f.states[0].state=state;Object.assign(f.states[0].attributes,attributes);
+    const [a,b]=prepare(f).zones,view=compose(a).appView;
+    assert.ok(!view.styxContext?.result);
+    const facts=zoneEvidence(a,view);
+    assert.deepEqual(facts.split('\n').filter(l=>l.startsWith('Zonenpräsenz · ')),['Zonenpräsenz · '+expected]);
+    assert.doesNotMatch(facts,/null|undefined/);
+    assert.throws(()=>zoneEvidence(b,view),/selection_expired/);
+    assert.throws(()=>zoneEvidence({...a,scope:{...a.scope,revision:'old'}},view),/selection_expired/);
+  }
+});
+test('Styx with rule context never merges a second presence claim, a stale house row or a foreign anchor',()=>{
+  const [a,b]=prepare(linked()).zones,view=compose(a).appView;
+  const zone=view.houseState.zones[0],occupancy=zone.native_zone_occupancy;
+  assert.ok(view.styxContext.result);
+  assert.deepEqual(zoneEvidence(a,view).split('\n').filter(l=>l.startsWith('Zonenpräsenz · ')),['Zonenpräsenz · Aus gemeldet']);
+  for(const zones of [[compose(b).appView.houseState.zones[0]],[{...zone,revision:'old'}],[zone,zone],
+    [{...zone,native_zone_occupancy:{...occupancy,report:{...occupancy.report,id:'other'}}}]]){
+    const facts=zoneEvidence(a,{...view,houseState:{...view.houseState,zones}});
+    assert.match(facts,/Zonenpräsenz · unbekannt/);
+    assert.doesNotMatch(facts,/Zonenpräsenz · (Ein|Aus)/);
+  }
+});
+
+function savedRule(){
+  const data=linked(),config=data.programs['automation.evening'];
+  data.areas[0].temperature_entity_id=null;
+  Object.assign(data.states[2].attributes,{device_class:'illuminance',unit_of_measurement:'lx',friendly_name:'Flurlicht'});
+  config.managed=true;
+  config.steps=[{kind:'trigger',label:'state',entity:'binary_sensor.a',references:['binary_sensor.a'],from:'on',to:'off',minutes:7},
+    {kind:'condition',label:'numeric_state',entity:'sensor.temp',references:['sensor.temp'],below:30},config.steps[1]];
+  config.edges=[[0,1],[1,2]];
+  return data;
+}
+
+test('direct graph: a saved presence delay and a literal lux threshold share the pane and Brain captions',()=>{
+  const data=savedRule(),{rule,pane,captions,zone}=graphView(data);
+  const facts=zoneEvidence(zone,compose(zone).appView);
+  assert.match(facts,/Deaktiviert.*Konfiguration .*7 Min\. anhaltend.*Helligkeit unter 30 lx.*scene\.turn_on · Abend/);
+  assert.match(facts,/Ausführung und Wirkung offen/);
+  assert.match(rule.nodes[0].label,/Ein → Aus · 7 Min\. anhaltend · Zonenpräsenz/);
+  assert.match(rule.nodes[1].label,/Helligkeit unter 30 lx · Flurlicht/);
+  for(const {label} of rule.nodes.slice(0,2)){
+    assert.ok(pane.includes(label));
+    assert.ok(captions[0].includes(label));
+  }
+  assert.equal(rule.edges[0].current.state,'unknown');
+  assert.equal(rule.edges[0].historical_evidence.length,0);
+  Object.assign(data.programs['automation.evening'].steps[0],{from:'off',to:'on',minutes:0});
+  assert.match(graphView(data).rule.nodes[0].label,/Aus → Ein · ohne Wartezeit/);
+});
+
+test('direct graph: no invented delay or lux for old rules, foreign references, wrong units or malformed values',()=>{
+  for(const edit of [
+    cfg=>{cfg.managed=false;},
+    cfg=>{cfg.steps[0].minutes=true;cfg.steps[1].below='30';},
+    cfg=>{cfg.steps[0].from='off';cfg.steps[1].below=0;},
+    cfg=>{cfg.steps[0].entity='binary_sensor.b';cfg.steps[1].entity='sensor.extra';},
+    (cfg,f)=>{cfg.steps[0].references=['binary_sensor.b'];f.states[2].attributes.unit_of_measurement='W';}
+  ]){
+    const data=savedRule();edit(data.programs['automation.evening'],data);
+    const {rule}=graphView(data);
+    assert.doesNotMatch(rule.nodes[0].label,/Min\.|Wartezeit|Ein →|Aus →/);
+    assert.doesNotMatch(rule.nodes[1].label,/unter| lx/);
+  }
+});
+
+test('direct graph: explicit native presence → scene remains visible without inventing a position',()=>{
+  const data=linked();
+  data.programs['automation.evening'].steps[0]={label:'state',kind:'trigger',entity:'binary_sensor.a',references:['binary_sensor.a']};
+  const {zone,binding,rule,captions}=graphView(data);
+  const anchor=zone.input.scopeAliasInput.presenceAnchor.alias.member_id;
+  assert.equal(rule.nodes[0].member_id,anchor);
+  assert.equal(binding.positions.some(p=>p.member_id===anchor),false);
+  assert.equal(binding.edges.length,0);
+  assert.equal(captions.length,1);
+  assert.match(captions[0],/Zonenpräsenz → scene\.turn_on · Abend/);
+  assert.match(captions[0],/Konfiguriert.*unbekannt/);
+  assert.match(captions[0],/ohne (eigene )?(räumliche Zuordnung|Position|Marker)/i);
+  assert.match(captions[0],/Deaktiviert/);
+  assert.equal(rule.edges[0].current.state,'unknown');
+  assert.equal(rule.edges[0].historical_evidence.length,0);
+});
+
+function multiLights(){
+  const data=linked();
+  data.entities.push({entity_id:'light.right',id:'f'.repeat(32),disabled_by:null,hidden_by:null,labels:['a']});
+  data.states.push({entity_id:'light.right',state:'off',attributes:{friendly_name:'Rechts'}});
+  data.programs['automation.evening'].steps[1]={label:'light.turn_on',kind:'action',entity:null,
+    references:['light.common','light.right']};
+  return data;
+}
+
+test('direct graph: two local targets share one action, one caption and one configured edge with two lines',()=>{
+  const {zone,binding,rule,captions,pane}=graphView(multiLights());
+  assert.equal(rule.nodes.length,2);
+  assert.equal(rule.edges.length,1);
+  assert.equal(rule.nodes[1].member_id,null);
+  for(const label of ['Wand','Rechts']){
+    assert.ok(rule.nodes[1].label.includes(label));
+    assert.ok(!rule.nodes[0].label.includes(label));
+    assert.ok(pane.includes(rule.nodes[1].label));
+  }
+  assert.equal(captions.length,1);
+  assert.ok(captions[0].includes(rule.nodes[1].label));
+  const targets=zone.input.deviceContent.entity_metadata.filter(m=>m.domain==='light');
+  assert.equal(binding.edges.length,2);
+  for(const {member_id} of targets)assert.ok(binding.edges.some(path=>
+    path.edge===rule.edges[0]&&path.status==='configured'&&
+    path.a===binding.positions.find(p=>p.member_id===rule.nodes[0].member_id).position&&
+    path.b===binding.positions.find(p=>p.member_id===member_id).position));
+});
+
+test('direct graph: no invented pairs between groups, no foreign identifiers or duplicate same-name target',()=>{
+  const data=multiLights(),cfg=data.programs['automation.evening'];
+  cfg.steps[0]={label:'state',kind:'trigger',entity:null,references:['sensor.temp','sensor.rh']};
+  cfg.steps[1].references.push('light.common','light.foreign');
+  data.states.at(-1).attributes.friendly_name='Wand';
+  const {binding,rule,captions}=graphView(data);
+  assert.equal(binding.edges.length,0);
+  assert.equal(captions.length,1);
+  assert.match(captions[0],/Ausschnitt/);
+  assert.equal((captions[0].match(/light\.common/g)??[]).length,1);
+  assert.match(captions[0],/light\.right/);
+  assert.doesNotMatch(captions[0],/foreign/);
+  assert.equal(rule.edges[0].current.state,'unknown');
+});
+
+import {projectRuleFlow} from '../../pilotsuite/web/passive_rule_flow.mjs';
+test('direct graph: detached, exact groups reject a duplicate, a missing ID or a conflicting single member',()=>{
+  const data=prepare(multiLights()).zones[0].input.companions.ruleInputs[0];
+  const node=data.rules[0].nodes[1],ids=node.member_ids;
+  assert.equal(ids.length,2);
+  const projected=projectRuleFlow(data).rules[0].nodes[1];
+  assert.deepEqual(projected.member_ids,ids);
+  assert.notStrictEqual(projected.member_ids,ids);
+  assert.ok(Object.isFrozen(projected.member_ids));
+  for(const bad of [[ids[0],ids[0]],[ids[0],null],[ids[0]],[],[ids[0],,ids[1]]]){
+    node.member_ids=bad;
+    assert.throws(()=>projectRuleFlow(data),TypeError);
+  }
+  node.member_ids=ids;
+  node.member_id=ids[0];
+  assert.throws(()=>projectRuleFlow(data),TypeError);
+});
+
+test('direct graph: a foreign presence trigger never becomes a local zone caption or line',()=>{
+  const data=linked();
+  data.programs['automation.evening'].steps[0]={label:'state',kind:'trigger',entity:'binary_sensor.b',references:['binary_sensor.b']};
+  const {binding,rule,captions}=graphView(data);
+  assert.equal(binding.edges.length,0);
+  assert.equal(rule.nodes[0].member_id,null);
+  assert.doesNotMatch(rule.nodes[0].label,/Zonenpräsenz/);
+  assert.deepEqual(captions,[]);
+});
+
 test('direct program inventory, shared scene, one configured graph and identical Brain graph, no observed effect',()=>{
   const {zones:[a,b]}=prepare(linked());
   const out=compose(a),peer=compose(b);

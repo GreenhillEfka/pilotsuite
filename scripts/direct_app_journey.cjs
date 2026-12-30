@@ -10,15 +10,25 @@ const fixture=()=>JSON.parse(execFileSync(process.env.PYTHON||'python3',['-B','-
 import sys,json
 sys.path[:0]=['pilotsuite','pilotsuite/tests/new_domain']
 import pilotsuite_runtime as rt
-from check_ha_bundle import program_case
+from check_ha_bundle import ANATOMY, program_case
 from test_app_access import AppAccess
 case=AppAccess()
 case.setUp()
 try:
     snapshot=program_case(case)
+    # Two distinct players, each shared once outside the selected zone.
+    import copy
+    rows=snapshot['rows']
+    for group in ('entities','states'):
+        twin=copy.deepcopy(next(r for r in rows[group] if r['entity_id']=='media_player.portable'))
+        twin['entity_id']='media_player.other'
+        if group=='entities':
+            twin.update(id='b'*32,labels=['z00','z02'])
+        rows[group].append(twin)
     catalog=case.request('/catalog',{})
     assert catalog['can_execute'] and not case.client.writes
-    print(json.dumps(dict(snapshot=snapshot,catalog=catalog,assets=rt.ASSET_FILES)))
+    print(json.dumps(dict(snapshot=snapshot,catalog=catalog,assets=rt.ASSET_FILES,
+                          anatomy=list(ANATOMY),contentTypes=rt.CONTENT_TYPES)))
 finally:
     case.doCleanups()
 `],{cwd:root,encoding:'utf8'}));
@@ -36,11 +46,23 @@ module.exports=async function directJourney(browser){
           trips.push(name);
           return route.fulfill({json:samples[name]});
         }
+        if(req.method()==='POST'&&name==='history'){
+          trips.push(name);
+          const {entity_id}=req.postDataJSON();
+          if(entity_id!=='sensor.t0'){faults.push('wrong history');return route.abort();}
+          return route.fulfill({json:{status:'history',entity_id,unit:'°C',
+            window:{start_us:1000000,end_us:7201000000},samples:[
+              {timestamp_us:1000000,value:0,unit:'°C',status:'recorded'},
+              {timestamp_us:2000000,value:null,unit:null,status:'unavailable'},
+              {timestamp_us:3000000,value:2,unit:'°C',status:'recorded'}]}});
+        }
         const file=name===''?'index.html':name;
         if(req.method()==='GET'&&samples.assets.includes(file)){
-          const body=await fs.readFile(path.join(web,file==='index.html'?'ha-index.html':file));
-          const contentType=file.endsWith('.html')?'text/html; charset=utf-8':
-            file.endsWith('.css')?'text/css':'text/javascript; charset=utf-8';
+          const source=file==='index.html'?'ha-index.html':
+            samples.anatomy.includes(file)?path.join('app-panel',file):file;
+          const body=await fs.readFile(path.join(web,source));
+          const contentType=samples.contentTypes[path.extname(file)];
+          assert.ok(contentType,file);
           return route.fulfill({contentType,body});
         }
         faults.push('unexpected request');return route.abort();
@@ -55,8 +77,47 @@ module.exports=async function directJourney(browser){
       assert.match(await status.textContent(),/Raum 00/);
       const graph=page.locator('article[data-rule-id="automation.evening"]');
       assert.equal(await graph.locator('.ps-rule-flow__edge').count(),3);
+      const finder=page.locator('#ps-jumps .ps-member-search');
+      assert.equal(await finder.count(),1,'one finder in the selected zone');
+      await finder.locator('summary').press('Enter');
+      const q=finder.getByRole('searchbox');
+      await q.fill('tRagBarer Testlautsprecher');
+      const results=finder.getByRole('button');
+      assert.equal(await results.count(),2);
+      const pick=results.filter({hasText:'media_player.other'});
+      await pick.press('Enter');
+      assert.equal(await page.evaluate(()=>document.activeElement?.dataset?.memberId),'registry:'+'b'.repeat(32));
+      await page.locator('.ps-return-link button').press('Enter');
+      assert.ok(await pick.evaluate(node=>document.activeElement===node));
+      await q.fill('does not exist');
+      assert.equal(await results.count(),0);
+      assert.match(await finder.innerText(),/Kein Treffer/);
+      await q.fill('sensor.t0');
+      await checkSize();
+      assert.equal(await results.count(),1);
+      assert.deepEqual(trips,['snapshot']);
+      await results.press('Enter');
+      const foundCard=page.locator('li.ps-device-inventory__member-row').filter({has:page.locator('.ps-return-link')});
+      await foundCard.getByRole('button',{name:/Messverlauf/}).press('Enter');
+      await foundCard.locator('.ps-device-inventory__history').waitFor();
+      const captions=foundCard.locator('svg .ps-device-inventory__history-annotation');
+      assert.deepEqual(await captions.allTextContents(),['zuletzt','2 °C','· 00:00 UTC']);
+      assert.ok(await captions.evaluateAll(labels=>labels.every(label=>{
+        const svg=label.ownerSVGElement.getBoundingClientRect(),r=label.getBoundingClientRect();
+        return r.width>0&&r.left>=svg.left-1&&r.right<=svg.right+1&&r.top>=svg.top-1&&r.bottom<=svg.bottom+1;
+      })),'last recorded value fits in the chart');
+      await checkSize();
+      await foundCard.locator('.ps-return-link button').press('Enter');
+      assert.ok(await results.evaluate(node=>document.activeElement===node));
+      assert.equal(await q.inputValue(),'sensor.t0');
+      assert.deepEqual(trips,['snapshot','history']);
       await checkSize();
       await picker.selectOption({index:1});
+      if(await finder.count()){
+        assert.equal(await finder.evaluate(el=>el.open),false);
+        assert.equal(await finder.locator('input').inputValue(),'');
+        assert.equal(await finder.locator('button').count(),0);
+      }
       assert.match(await status.textContent(),/Raum 01/);
       assert.equal(await graph.count(),0);
       await picker.selectOption({index:0});
@@ -92,7 +153,71 @@ module.exports=async function directJourney(browser){
       await checkSize();
       await page.locator('#ha-return').press('Enter');
       assert.ok(await origin.evaluate(b=>b===document.activeElement));
-      assert.deepEqual(trips,['snapshot','catalog']);
+      // Probe the packaged anatomy independently of the older native panel.
+      const spatial=await page.evaluate(()=>{
+        const gl=document.createElement('canvas').getContext('webgl',{depth:true});
+        return Boolean(gl?.getContextAttributes()?.depth);
+      });
+      const brain=page.locator('.ps-brain-3d');
+      if(spatial){
+        await page.locator('.ps-brain-3d[data-geometry="anatomy-v1"]').waitFor();
+        const dots=brain.locator('.ps-mini button[aria-pressed]');
+        await dots.press('Enter');
+        assert.equal(await dots.getAttribute('aria-pressed'),'false');
+        assert.ok(await dots.evaluate(node=>document.activeElement===node));
+        await dots.press('Enter');
+        assert.equal(await dots.getAttribute('aria-pressed'),'true');
+        await page.locator('.ps-brain-3d[data-geometry="anatomy-v1"]').waitFor();
+        const shapes=brain.locator('[data-shape-id]');
+        assert.equal(await shapes.count(),13);
+        assert.equal(await brain.locator('.ps-mini canvas:visible').count(),1);
+        const camera=brain.locator('.ps-brain-3d__canvas');
+        await camera.press('ArrowLeft');
+        await camera.press('=');
+        assert.match(await brain.locator('.ps-orbit output').textContent(),/120 %/);
+        await camera.press('Home');
+        assert.equal(await brain.locator('.ps-orbit output').textContent(),'100 %');
+        const before=await picker.inputValue();
+        const active=await picker.locator('option:checked').textContent();
+        await shapes.filter({hasText:active}).first().click();
+        await page.locator('.ps-brain-3d[data-level="zone"]').waitFor();
+        const players=await brain.locator('[data-brain-member]').filter({hasText:'Tragbarer Testlautsprecher'}).allTextContents();
+        assert.deepEqual(players.sort(),['Tragbarer Testlautsprecher (media_player.other)','Tragbarer Testlautsprecher (media_player.portable)']);
+        const marker=brain.locator('[data-brain-member]').filter({hasText:'sensor.t0'}).first();
+        const id=await marker.getAttribute('data-brain-member');
+        await marker.press('Enter');
+        assert.equal(await brain.getAttribute('data-level'),'member');
+        await brain.getByRole('button',{name:/^Gerätekarte ·/}).press('Enter');
+        assert.equal(await page.evaluate(()=>document.activeElement?.dataset?.memberId),id);
+        const card=page.locator('li.ps-device-inventory__member-row').filter({has:page.locator('.ps-return-link')});
+        await card.getByRole('button',{name:/Messverlauf/}).press('Enter');
+        await page.locator('.ps-device-inventory__history').first().waitFor();
+        assert.ok(await page.evaluate(()=>document.activeElement?.textContent?.includes('Verlauf · 2 Stunden')));
+        assert.equal(await page.locator('.ps-return-link button').count(),1);
+        await page.locator('.ps-return-link button').press('Enter');
+        await page.locator('.ps-brain-3d[data-level="member"]').waitFor();
+        assert.ok(await marker.evaluate(node=>node===document.activeElement));
+        const back=brain.locator('.ps-brain-3d__controls > button').first();
+        await back.press('Enter');
+        assert.equal(await brain.getAttribute('data-level'),'zone');
+        await back.press('Enter');
+        assert.equal(await brain.getAttribute('data-level'),'full');
+        const other=shapes.filter({hasNotText:active}).first();
+        const otherName=await other.textContent();
+        await other.click();
+        await page.locator('.ps-brain-3d[data-level="zone"]').waitFor();
+        assert.equal(await picker.locator('option:checked').textContent(),otherName);
+        assert.notEqual(await picker.inputValue(),before);
+        await shapes.filter({hasText:active}).first().click();
+        await page.locator('.ps-brain-3d[data-level="zone"]').waitFor();
+        assert.equal(await picker.inputValue(),before);
+        await checkSize();
+      }else{
+        assert.match(await brain.innerText(),/3D-Darstellung nicht verfügbar/);
+        assert.ok(await picker.isEnabled());
+      }
+      console.log(width,spatial?'Full, Mini, zoom, zone/member/card, return, A/B/A':'no WebGL, list fallback');
+      assert.deepEqual(trips,spatial?['snapshot','history','catalog','history']:['snapshot','history','catalog']);
       assert.deepEqual(faults,[]);
       console.log('PilotSuite installed page',width,'13 zones A/B/A, 3 edges, Brain, scene target, focus, no service call');
     }catch(error){

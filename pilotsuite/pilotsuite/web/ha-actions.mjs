@@ -42,7 +42,9 @@ const messages=new Map([
   ['unlisted','Wähle eine aktuell von Home Assistant angebotene Aktion.'],
   ['expired','Die Vorschau ist abgelaufen oder hat sich geändert. Bitte neu prüfen.'],
   ['target_changed','Ziel fehlt oder wurde geändert. Bitte aktualisieren.'],
-  ['app_access','HA hat den App-Zugriff noch nicht bestätigt. Prüfe das App-Update.']
+  ['app_access','Beim Start der App fehlte der Zugang zu Home Assistant.'],
+  ['app_handshake','Beim Verbindungsaufbau erhielt PilotSuite eine unerwartete Antwort von Home Assistant.'],
+  ['app_rejected','Home Assistant hat die App-Verbindung verweigert.']
 ]);
 const failure=e=>messages.get(e?.message)||'Home Assistant liefert gerade keine bestätigte Antwort.';
 
@@ -52,16 +54,18 @@ export function startActions(doc,request=exchange,refresh=null){
   const notice=el('notice'),confirm=el('confirm'),preview=el('preview'),check=el('check');
   const history=el('history'),reading=el('reading'),events=el('events');
   let scope=0,edit=0,selection=0,data=null,ticket=null,submitting=false,unclear=false;
-  let fromZone=null;
+  let fromZone=null,picked='';
+  // Readings belong to this catalog only. Keep the identity even when a value goes stale.
+  const readings=new Map();
   const alive=n=>scope===n&&panel.open&&!doc.hidden&&panel.isConnected;
   function discard(){
     ++edit;ticket=null;confirm.hidden=true;preview.textContent='';
     if(!submitting&&!unclear)notice.textContent='';
   }
   function reset(){
-    ++scope;++selection;discard();data=null;
+    ++scope;++selection;discard();data=null;readings.clear();
     for(const id of ['entities','actions','fields','reading','history','events','info'])el(id).textContent='';
-    action.value=entity.value='';target.value=params.value='{}';
+    action.value=entity.value=picked='';target.value=params.value='{}';
     el('area').hidden=true;el('inputs').disabled=false;
     if(submitting)unclear=true;
     submitting=false;
@@ -75,17 +79,25 @@ export function startActions(doc,request=exchange,refresh=null){
     }
   }
   function pick(){
-    ++selection;discard();history.textContent='';
+    picked=entity.value;++selection;discard();history.textContent='';
     const row=data&&Object.hasOwn(data.entities,entity.value)?data.entities[entity.value]:null;
     el('records').disabled=el('choose').disabled=!row;
-    reading.textContent=row?row.name+' · '+display(row.state)+' '+(row.unit||'')+
-      (row.updated?' · '+new Date(row.updated).toLocaleString('de-DE'):''):'';
+    showReading();
+  }
+  function showReading(){
+    const id=entity.value,sample=readings.get(id);
+    if(!data||!Object.hasOwn(data.entities,id)){reading.textContent='';return;}
+    reading.textContent=data.entities[id].name+' · '+(sample?display(sample.state)+' '+(sample.unit||'')+
+      (sample.updated?' · '+new Date(sample.updated).toLocaleString('de-DE'):''):'Stand nach Aktion neu abrufen.');
+  }
+  function canCheck(){
+    return data?.can_execute&&Object.hasOwn(data.actions,action.value)&&target.value.trim()&&!submitting;
   }
   function changed(){
     discard();
     const meta=data&&Object.hasOwn(data.actions,action.value)?data.actions[action.value]:null;
     el('fields').textContent=meta?('Datenfelder · '+(meta.fields.join(', ')||'keine angegeben')):'';
-    check.disabled=!meta||!data?.can_execute||submitting;
+    check.disabled=!canCheck();
   }
   async function load(){
     if(submitting)return;
@@ -98,6 +110,7 @@ export function startActions(doc,request=exchange,refresh=null){
       if(!alive(n))return;
       if(answer.status!=='catalog')throw Error('ha_unavailable');
       data=answer;
+      for(const [id,row] of Object.entries(data.entities))readings.set(id,row);
       choices('entities',data.entities);choices('actions',data.actions);
       events.textContent=eventReport(data.events);
       el('info').textContent=Object.keys(data.entities).length+' Entitäten · '+
@@ -105,11 +118,15 @@ export function startActions(doc,request=exchange,refresh=null){
       el('area').hidden=false;pick();changed();
       if(fromZone){
         const {row,current}=fromZone,live=data.entities[row.entity_id];
-        if(!current()||!live||live.member!==row.member_id)throw Error('target_changed');
+        if(!current()||!live||!row.member_id||live.member!==row.member_id)throw Error('target_changed');
         entity.value=row.entity_id;pick();
         target.value=JSON.stringify({entity_id:row.entity_id});
         const suggested=fromZone.suggested??(row.domain==='scene'?'scene.turn_on':row.domain==='script'?'script.turn_on':null);
-        if(suggested&&Object.hasOwn(data.actions,suggested))action.value=suggested;
+        if(suggested){
+          if(!Object.hasOwn(data.actions,suggested))throw Error('unlisted');
+          action.value=suggested;
+          params.value=fromZone.parameters;
+        }
         changed();action.focus();
       }
     }catch(e){if(alive(n))el('info').textContent=failure(e);}
@@ -133,14 +150,14 @@ export function startActions(doc,request=exchange,refresh=null){
   }
   const input=()=>actionInput(data.actions,action.value.trim(),target.value,params.value);
   async function review(){
-    if(!alive(scope)||!data?.can_execute||submitting)return;
+    if(!alive(scope)||!syncSelection()||!canCheck())return;
     unclear=false;discard();
     const n=scope,v=edit;
     try{
       const spec=input();
       notice.textContent='Home Assistant prüft die Auswahl …';
       const result=await request('preview',spec,AbortSignal.timeout(30000));
-      if(!alive(n)||v!==edit)return;
+      if(!alive(n)||v!==edit||!syncSelection())return;
       if(result.status!=='preview'||!result.ticket||JSON.stringify(spec)!==JSON.stringify(result.action))throw Error('expired');
       ticket={id:result.ticket,spec:JSON.stringify(spec)};
       preview.textContent=result.action.action+'\nZiel · '+(Object.keys(result.action.target).length?
@@ -150,35 +167,54 @@ export function startActions(doc,request=exchange,refresh=null){
       confirm.hidden=false;
     }catch(e){if(alive(n)&&v===edit)notice.textContent=failure(e);}
   }
+  function singleTarget({target,data:args}){
+    const id=target.entity_id;
+    if(typeof id!=='string'||id==='all'||Object.keys(target).length!==1||
+       ['entity_id','device_id','area_id','floor_id','label_id'].some(k=>Object.hasOwn(args,k)))return null;
+    return Object.hasOwn(data.entities,id)?id:null;
+  }
+  function observation(id,sample,previous){
+    if(!id||sample?.entity_id!==id||!sample.member||sample.member!==data.entities[id].member)return null;
+    if(!(typeof sample.state==='string'&&sample.state.trim()&&!['unknown','unavailable'].includes(sample.state))&&
+       !Number.isFinite(sample.state))return null;
+    if(previous?.updated&&!(Date.parse(sample.updated)>=Date.parse(previous.updated)))return null;
+    return sample;
+  }
   async function send(){
     const n=scope,t=ticket;
-    if(!alive(n)||!t||submitting||!data?.can_execute)return;
+    if(!alive(n)||!t||submitting||!data?.can_execute||!syncSelection())return;
     if(fromZone&&!fromZone.current()){discard();notice.textContent=failure(Error('expired'));return;}
     discard();
     try{if(JSON.stringify(input())!==t.spec)throw Error('expired');}
     catch{notice.textContent=failure(Error('expired'));return;}
+    const spec=JSON.parse(t.spec),id=singleTarget(spec),previous=readings.get(id)??data.entities[id];
+    const v=edit,selected=entity.value;
     submitting=true;check.disabled=true;el('inputs').disabled=true;
+    ++selection;history.textContent='';
+    if(id)readings.delete(id);else readings.clear();
+    showReading();
     notice.textContent='An Home Assistant gesendet. Antwort steht aus.';
     try{
-      const result=await request('execute',{ticket:t.id,action:JSON.parse(t.spec)},AbortSignal.timeout(55000));
-      if(alive(n)){
-        notice.textContent=outcome(result);unclear=result.status==='uncertain';
-        if(result.status==='completed'){
-          fromZone=null;
-          const returned=el('return');if(returned)returned.hidden=true;
-          // Re-read the same zone and household, retaining the command receipt.
-          // Don't interpret an acknowledgement as an observed change.
-          history.textContent='';reading.textContent='Stand nach Aktion neu abrufen.';
-          if(result.observed)reading.textContent=outcome(result);
-          refresh?.();
-        }
+      const result=await request('execute',{ticket:t.id,action:spec},AbortSignal.timeout(55000));
+      if(!alive(n))return;
+      if(!syncSelection()||edit!==v||selected!==entity.value||(fromZone&&!fromZone.current())){
+        unclear=true;notice.textContent=outcome(null);return;
       }
+      unclear=!['completed','action_error'].includes(result?.status);
+      if(result?.status!=='completed'){notice.textContent=outcome(result);return;}
+      const observed=observation(id,result.observed,previous);
+      if(observed)readings.set(id,observed);
+      showReading();
+      notice.textContent=(observed?id+' · ':'')+outcome({status:'completed',observed});
+      fromZone=null;
+      const returned=el('return');if(returned)returned.hidden=true;
+      refresh?.();
     }catch(e){
       if(alive(n)){unclear=!messages.has(e.message);notice.textContent=unclear?outcome(null):failure(e);}
     }finally{
       if(scope===n){
         submitting=false;el('inputs').disabled=false;
-        check.disabled=!data?.can_execute;check.focus();
+        check.disabled=!canCheck();if(!check.disabled)check.focus();
       }
     }
   }
@@ -189,9 +225,11 @@ export function startActions(doc,request=exchange,refresh=null){
     if(back)back.hidden=true;
     reset();panel.open=false;
   }
-  function openEntity(row,current,origin,suggested=null){
+  function openEntity(row,current,origin,suggested=null,parameters=null){
     if(submitting||!current())return;
-    fromZone={row,current,origin,suggested};
+    if(parameters!==null&&!object(parameters))return;
+    const {entity_id,member_id,domain}=row;
+    fromZone={row:{entity_id,member_id,domain},current,origin,suggested,parameters:JSON.stringify(parameters??{})};
     if(back)back.hidden=false;
     if(panel.open)return load();
     panel.open=true;
@@ -209,9 +247,21 @@ export function startActions(doc,request=exchange,refresh=null){
   doc.defaultView?.addEventListener('pagehide',reset);
   doc.defaultView?.addEventListener('pageshow',e=>{if(e.persisted&&panel.open)void load();});
   el('reload').onclick=load;
-  el('choose').onclick=()=>{discard();target.value=JSON.stringify({entity_id:entity.value});};
-  entity.oninput=pick;el('records').onclick=records;
-  action.oninput=changed;target.oninput=params.oninput=discard;
+  el('choose').onclick=()=>{
+    syncSelection();
+    if(!data||!Object.hasOwn(data.entities,entity.value))return;
+    target.value=JSON.stringify({entity_id:entity.value});changed();
+  };
+  function syncSelection(){
+    if(picked===entity.value)return true;
+    // {} may apply to all devices. Require a deliberate target after a change.
+    target.value='';params.value='{}';pick();check.disabled=true;
+    if(!submitting&&!unclear&&!el('choose').disabled)notice.textContent='Übernimm die Entität als Ziel oder gib das Ziel als JSON ein.';
+    return false;
+  }
+  entity.oninput=entity.onchange=syncSelection;
+  el('records').onclick=records;
+  action.oninput=target.oninput=changed;params.oninput=discard;
   check.onclick=review;confirm.onclick=send;el('cancel').onclick=discard;
   return {load,reset,openEntity,releaseZone};
 }

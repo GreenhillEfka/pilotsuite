@@ -1,8 +1,8 @@
 # PilotSuite für Home Assistant
 
-> Dokumentation für PilotSuite 0.1.0-alpha.148.
+> Dokumentation für PilotSuite 0.1.0-alpha.149.
 
-- Release: `0.1.0-alpha.148`
+- Release: `0.1.0-alpha.149`
 
 ## Öffnen
 
@@ -10,13 +10,31 @@ Aktualisiere den vorhandenen Eintrag **PilotSuite** im App-Store deines Home Ass
 
 Der vorherige Eintrag für die Adresse bleibt beim Update zulässig und wird ignoriert. Alte persönliche Freigaben kannst du in deinem HA-Profil widerrufen. Die App verbindet sich über ihren eigenen von HA vergebenen Zugang mit Core. Dieser bleibt im App-Prozess. Die bisherige Zusatzintegration ist für diesen Einstieg nicht erforderlich. Der alte persönliche Verbindungsordner wird weder importiert noch gelöscht.
 
+Öffne den Eintrag mit dem **Gehirnsymbol**. Falls eine ältere Zusatzintegration auch ein Haussymbol zeigt, blende nur diesen alten Eintrag in der Seitenleiste aus. Ein bereits geöffnetes Fenster nach dem Update einmal neu laden. Eine Versionsanzeige bestätigt zunächst nur die Oberfläche. Erst wenn die ausgewählte Zone und ihre aktuellen Werte erscheinen, ist der Datenweg für diese Ansicht belegt.
+
+Bei verzögertem Start bleibt eine Statusmeldung sichtbar. **Erneut laden** öffnet die Oberfläche neu. Wenn „Beim Start fehlte die HA-App-Verbindung“ erscheint, kontrolliere die Version und die Zeile „HA app environment“ im App-Protokoll. „missing“ bedeutet, dass die App beim Start keine Verbindungsvorgabe erhielt. „present“ bestätigt die Übergabe. Die Antwort von Home Assistant wird gesondert geprüft. Bitte keine Schlüssel, Zugangsdaten oder vollständigen Protokolle veröffentlichen.
+
 ## Eine Zone auswählen
 
 Wähle die **Habituszone**. Das gemeinsame Kennzeichen ist standardmäßig `habitus_zone`. Der jeweilige sichtbare binäre Anwesenheitssensor trägt es und sein Zonenlabel und meldet die Geräteklasse `occupancy` oder `presence`. Wenn HA Bereichslabels meldet, muss genau ein passendes Label des Sensors zu seinem eindeutigen Bereich gehören. Mitglieder tragen dieses Zonenlabel direkt. Ein geteilter Lautsprecher kann in mehreren Zonen erscheinen. Temperatur und Feuchte richten sich nach den Sensorreferenzen des jeweiligen HA-Bereichs, der Geräteklasse und der Einheit. **Zonen aktualisieren** holt einen neuen Stand.
 
 **Automationen**, **Szenen** und **Skripte** zeigen direkte Zuordnungen. Öffne den Regelpfad oder folge einem verknüpften Gerät. Der Graph zeigt auslesbare Konfiguration. Dynamische Ziele und fehlende Definitionen bleiben offen. Aktiviert bedeutet, dass HA die Automation eingeschaltet meldet. Ob sie lief und ob eine Wirkung eintrat, sind getrennte Fragen.
 
-Unter **Brain anordnen** kannst du die 13 Formen zuweisen oder einen Vorschlag prüfen. **Zuordnung speichern** merkt sich die Auswahl für dein Konto. Optional kannst du Geräte und Regelbezüge im Brain als symbolische Punkte anzeigen. Sie bezeichnen keine tatsächlichen Standorte. Wähle eine Zone und dann ein Mitglied. **Zurück zur Auswahl** führt zum Ausgangspunkt zurück.
+Die Hausübersicht zählt Zonen mit bestätigter Meldung und macht fehlende Abdeckung sichtbar. Temperatur, Sollwerte, Medienquelle, Lautstärke und Stummschaltung stammen vom jeweiligen Gerät. Ein aktiver HA-Timer nennt seine geplante Endzeit, ein pausierter seine gemeldete Restdauer, soweit verfügbar. Die Regelwartezeit und der Timerstatus sind getrennte Angaben. Für ein eingeschaltetes Licht mit gemeldeter Helligkeit öffnet **Helligkeit prüfen** die Vorschau.
+
+### Ein Gerät in der Zone finden
+
+Öffne **Gerät finden** und gib einen Teil des Namens oder der Entitäts-ID ein. Wähle bei gleichen Namen die passende ID. **Zurück zur Auswahl** führt von der Karte und nach dem Laden eines Messverlaufs wieder zum Treffer. Beim Zonenwechsel wird das Suchfeld geleert.
+
+Am Diagramm steht bei Platz für eine kurze Beschriftung der letzte belegte Messwert mit Einheit und Messzeit. Die Uhrzeit ist in UTC angegeben. Eine spätere Messlücke lässt die Zusatzbeschriftung entfallen. Der letzte Messpunkt kann älter als der angezeigte aktuelle Zustand sein.
+
+Im Regelpfad kennzeichnen **Wenn**, **Dann**, **Sonst** und nummerierte Varianten die konfigurierten Zweige. Welcher Zweig tatsächlich lief, lässt sich daraus allein nicht ablesen.
+
+### Das Brain erkunden
+
+1. Öffne **Brain anordnen**. Prüfe **Freie Regionen vorschlagen** oder wähle für jede Zone eine freie Region. **Zuordnung speichern** merkt sich die Auswahl für dein Konto. Bestehende Zuweisungen werden wiederverwendet.
+2. Springe zu **Brain**. Ziehen oder Pfeiltasten drehen das Modell. Plus und Minus ändern den Zoom, **Zentrieren** setzt die Kamera zurück. Das Mini-Brain zeigt die ausgewählte Region. Für das Modell werden WebGL und ein sicherer Browserkontext benötigt. Die Zonenliste bleibt auch ohne 3D verfügbar.
+3. Über **Gerätepunkte einblenden** und dann den Zonennamen oder die farbige Region kommst du in die Zone. Wähle einen Punkt oder Gerätenamen und öffne die **Gerätekarte**. **Zurück zur Auswahl**, **Zur Zonenansicht** und **Zur Gesamtansicht** führen schrittweise zurück. Farben und Positionen sind symbolisch. Die Quellenangabe zum Modell steht unter dem Brain.
 
 Am Gerät öffnet **Verlauf · 2 Stunden** die gespeicherten Werte eines Sensors. Null ist ein Messwert. Lücken, mehrdeutige Zeitpunkte und geänderte Einheiten ergeben keine erfundenen Messungen. Der Zeitraum kann unvollständig sein. Über **In Home Assistant öffnen** erreichst du das HA-Original im eigenen Tab. Schließe ihn für die Rückkehr.
 
@@ -31,7 +49,7 @@ Die App legt nur neue Regeln an. Pro Kombination aus Zone, Präsenzwechsel und Z
 
 ## Aktionen und Verlauf
 
-Über **Home Assistant · Alle Entitäten, Verlauf und Aktionen** findest du auch Entitäten ohne Zonenlabel. Der Katalog stammt aus dem aktuellen HA-Bestand. Der Verlauf zeigt bis zu 500 Meldungen der letzten zwei Stunden. Die App abonniert die verfügbaren Core-Ereignisse über WebSocket, solange sie läuft. Sie hält Anzahl, Verbindungsstatus und letzten Ereignistyp im Arbeitsspeicher. **Bestand und Ereignisstand aktualisieren** zeigt den aktuellen Stand. Eine Unterbrechung kann Ereignisse kosten.
+Über **Home Assistant · Alle Entitäten, Verlauf und Aktionen** findest du auch Entitäten ohne Zonenlabel. Der Katalog stammt aus dem aktuellen HA-Bestand. Der Verlauf zeigt bis zu 500 Meldungen der letzten zwei Stunden. Die App abonniert die verfügbaren Core-Ereignisse über WebSocket, solange sie läuft. Sie hält Anzahl, Verbindungsstatus und letzten Ereignistyp im Arbeitsspeicher. **Bestand und Ereignisstand aktualisieren** zeigt den aktuellen Stand. Eine Unterbrechung kann Ereignisse kosten. Im sichtbaren Fenster prüft die App bei bestätigtem Ereignisstrom alle zwölf Sekunden, ob sich der Zonenstand geändert hat. Während du liest oder etwas bearbeitest, kannst du neue Daten über **Zonen aktualisieren** übernehmen. Speichere oder verwirf Entwürfe vorher.
 
 Nur das aktive HA-Eigentümerkonto kann Aktionen bestätigen. Prüfe die konkrete HA-Aktion, das Ziel und die Daten vor jedem Ausführen. Nach der Auswahl einer Entität setzt **Als Aktionsziel übernehmen** das Ziel. Bei einer Szene ist die passende Aktion `scene.turn_on`. Für Aktionen ohne separates Ziel bleibt im Zielfeld `{}`. Manche Aktionen betreffen dann viele oder alle Geräte. Die App zeigt die von HA gemeldeten Felder an. HA entscheidet, welche Daten die Aktion akzeptiert.
 

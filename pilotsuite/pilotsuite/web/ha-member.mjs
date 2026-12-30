@@ -32,19 +32,50 @@ export async function readMeasurement(body, signal){
   return data;
 }
 
+// Reserve real names first, including names that already look like a suffix.
+export function cardLabels(metadata){
+  const fold=s=>s.normalize('NFKC').replace(/\s+/g,' ').trim().toLowerCase();
+  const reserved=new Set(),duplicates=new Set();
+  for(const {label} of metadata){
+    const key=fold(label);
+    if(reserved.has(key))duplicates.add(key);
+    reserved.add(key);
+  }
+  const names=new Map();
+  for(const row of metadata){
+    if(!duplicates.has(fold(row.label)))continue;
+    const base=row.label+' ('+row.entity_id+')';
+    let value=base;
+    for(let i=2;reserved.has(fold(value));i++)value=base+' · '+i;
+    reserved.add(fold(value));
+    names.set(row,value);
+  }
+  return names;
+}
+
 export function memberTools(root,zone,view,current,load){
-  if(!view.layout_ref||!root.querySelectorAll)return;
+  if(!root.querySelectorAll)return;
   const doc=root.ownerDocument;
   const metadata=zone.input.deviceContent.entity_metadata;
   const rows=new Map(metadata.map(r=>[r.member_id,r]));
-  const controls=new Map();
+  const controls=new Map(),names=cardLabels(metadata);
   for(const card of root.querySelectorAll('li.ps-device-inventory__member-row[data-member-id]')){
     const member_id=card.getAttribute('data-member-id'), row=rows.get(member_id);
     if(!row||controls.has(member_id))continue;
+    const label=names.get(row)??row.label;
+    const title=card.querySelector('.ps-device-inventory__member-title');
+    if(title&&names.has(row))title.textContent=label;
+    const value=zone.cardReadings?.get(row);
+    if(value){
+      const report=card.querySelector('.ps-device-inventory__report-value');
+      if(report)report.textContent=value;
+    }
+    if(!view.layout_ref)continue;
     const entity_id=row.entity_id;
     const fields=()=>({ref:view.layout_ref,zone_id:zone.scope.zone_id,label_id:zone.scope.tag,member_id,entity_id});
     const tools=doc.createElement('div'),form=doc.createElement('form'),submit=doc.createElement('button');
     tools.className='ps-tools';
+    if(names.has(row)){tools.setAttribute('role','group');tools.setAttribute('aria-label',label);}
     form.method='post';form.target='_blank';form.rel='noopener';form.action='./original';
     for(const [name,value] of Object.entries(fields())){
       const input=doc.createElement('input');input.type='hidden';input.name=name;input.value=value;
@@ -52,13 +83,13 @@ export function memberTools(root,zone,view,current,load){
     }
     form.onsubmit=e=>{if(!current()||!card.isConnected)e.preventDefault();};
     submit.type='submit';submit.textContent='In Home Assistant öffnen';
-    submit.setAttribute('aria-label',row.label+' · In Home Assistant öffnen (neuer Tab)');
+    submit.setAttribute('aria-label',label+' · In Home Assistant öffnen (neuer Tab)');
     form.append(submit);tools.append(form);controls.set(member_id,submit);
     const reading=zone.input.scopeAliasInput.preparation.registry_member_links.find(x=>x.member_id===member_id)?.stock_member;
     if(row.domain==='sensor'&&reading?.unit){
       const b=doc.createElement('button'),note=doc.createElement('span');
       b.type='button';b.textContent='Verlauf · 2 Stunden';
-      b.setAttribute('aria-label',row.label+' · Messverlauf der letzten zwei Stunden');
+      b.setAttribute('aria-label',label+' · Messverlauf der letzten zwei Stunden');
       note.setAttribute('role','status');
       b.onclick=async()=>{
         if(!current()||!card.isConnected||b.getAttribute('aria-busy')==='true')return;

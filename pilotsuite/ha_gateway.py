@@ -96,26 +96,56 @@ def channel(key):
     with connect(SOCKET, proxy=None, open_timeout=10, close_timeout=2, max_size=32*1024*1024) as ws:
         link = Link(ws)
         if link.recv().get("type") != "auth_required":
-            raise Problem("app_access")
+            raise Problem("app_handshake")
         ws.send(json.dumps({"type":"auth", "access_token":key}))
-        if link.recv().get("type") != "auth_ok":
-            raise Problem("app_access")
+        reply = link.recv().get("type")
+        if reply != "auth_ok":
+            raise Problem("app_rejected" if reply == "auth_invalid" else "app_handshake")
         yield link
 
 
 class Events:
     """One bounded summary, no queue of household payloads and no event-triggered writes."""
+    STRUCTURE = frozenset((
+        "entity_registry_updated", "device_registry_updated", "area_registry_updated",
+        "label_registry_updated", "floor_registry_updated", "core_config_updated",
+        "automation_reloaded", "scene_reloaded", "script_reloaded", "homeassistant_started",
+    ))
+
     def __init__(self):
         self.lock = Lock()
         self.connected = self.gap = False
         self.count = self.since = 0
         self.last = None
         self.stop = Event()
+        self._instance = secrets.token_hex(16)
+        self._revision = self._structure = 0
+        self._members = None
 
-    def summary(self):
+    def _invalidate(self):
+        # The next successful narrowed snapshot supplies the new membership.
+        # Until then a newly admitted state must not be missed during the read.
+        self._revision += 1
+        self._structure += 1
+        self._members = None
+
+    def stamp(self):
         with self.lock:
             return dict(connected=self.connected, gap=self.gap, count=self.count,
-                        since=self.since, last=self.last)
+                        since=self.since, last=self.last,
+                        revision=digest([self._instance, self._revision])), self._structure
+
+    def summary(self):
+        return self.stamp()[0]
+
+    def bind(self, structure, entities):
+        # InstalledApp has one marker and one Core view. Never collect IDs from
+        # event payloads, and never let a stale read replace a newer filter.
+        admitted = frozenset(row["entity_id"] for row in entities)
+        with self.lock:
+            if self._structure == structure:
+                self._members = admitted
+            return self.connected, self.gap
 
     def subscribe(self, link):
         link.ask("subscribe_events")
@@ -123,18 +153,36 @@ class Events:
             self.subscription = link.seq
             self.since = int(time())
             self.last, self.count, self.connected = None, 0, True
+            self._invalidate()
 
     def accept(self, msg):
-        kind = (msg.get("event") or {}).get("event_type")
+        event = msg.get("event") or {}
+        kind = event.get("event_type")
         if (msg.get("type") != "event" or msg.get("id") != self.subscription
                 or not isinstance(kind, str) or not kind):
             raise Problem("event_gap")
         with self.lock:
             self.count += 1
             self.last = kind[:120]
+            if kind in self.STRUCTURE:
+                self._invalidate()
+            elif kind == "state_changed":
+                data = event.get("data")
+                eid = data.get("entity_id") if isinstance(data, dict) else None
+                if not isinstance(eid, str) or not eid:
+                    self._invalidate()
+                elif eid.partition(".")[0] in ha.DOMAINS:
+                    # A previously missing state can join the view without any
+                    # registry change. Removal also changes state-backed scope.
+                    if data.get("old_state", False) is None or data.get("new_state", False) is None:
+                        self._invalidate()
+                    elif self._members is None or eid in self._members:
+                        self._revision += 1
 
     def lost(self):
         with self.lock:
+            if self.connected or not self.gap:
+                self._invalidate()
             self.connected, self.gap = False, True
 
     def run(self, key):
@@ -184,9 +232,25 @@ def services(link):
             for name, info in group.items() if isinstance(info,dict)}
 
 
+def _observation_identity(rows, eid):
+    """Match one registered entity, including replacement under the same entity_id."""
+    matches = [row for row in rows if row["entity_id"] == eid]
+    if not matches:
+        return None
+    row = matches[0]
+    rid = row.get("id")
+    if (len(matches) != 1 or not isinstance(rid, str) or not rid.strip() or rid != rid.strip()
+            or sum(r.get("id") == rid for r in rows) != 1):
+        raise Problem("inconsistent_data")
+    if row.get("disabled_by") is not None:
+        return None
+    return eid, "registry:" + rid, digest(row)
+
+
 def selection_proof(link, targets):
     """Bind the named HA targets to the current registry, not their visible titles."""
     proof = {}
+    observation = None
     if not isinstance(targets, dict) or not set(targets) <= TARGETS.keys():
         raise Problem("invalid_request")
     for field, raw in targets.items():
@@ -201,6 +265,8 @@ def selection_proof(link, targets):
             raise Problem("inconsistent_data")
         if field == "entity_id":
             states = state_index(link)
+            if len(targets) == 1 and isinstance(raw, str) and raw != "all":
+                observation = _observation_identity(rows, raw)
             if ids == ["all"]:
                 ids = sorted(states)
             if any(k not in states for k in ids):
@@ -210,7 +276,7 @@ def selection_proof(link, targets):
             if any(k not in index for k in ids):
                 raise Problem("target_changed")
             proof[field] = [index[k] for k in ids]
-    return digest(proof)
+    return digest(proof), observation
 
 
 def validate_action(link, action):
@@ -231,11 +297,11 @@ def validate_action(link, action):
     if isinstance(info.get("response"),dict) and info["response"].get("optional") is False:
         args["return_response"] = True
     resolved = targets or {k:v for k,v in params.items() if k in TARGETS}
-    proof = selection_proof(link, resolved)
-    return args, digest([action, info, proof])
+    proof, observation = selection_proof(link, resolved)
+    return args, (digest([action, info, proof]), observation if targets else None)
 
 
-def configured_flow(config, local):
+def configured_flow(config, local, *, managed=False):
     """Project literal configuration links, never template results, traces or action data."""
     steps, edges = [], []
     partial = False
@@ -243,9 +309,9 @@ def configured_flow(config, local):
     def items(value):
         return value if isinstance(value,list) else [value]
 
-    def visit(value, kind, before, depth=0):
+    def visit(value, kind, before, path=()):
         nonlocal partial
-        if not isinstance(value,dict) or depth > 7 or len(steps) >= 96:
+        if not isinstance(value,dict) or len(path) > 7 or len(steps) >= 96:
             partial = True
             return []
         if value.get("enabled",True) is not True:
@@ -278,34 +344,59 @@ def configured_flow(config, local):
             partial = True
         entity = next(iter(literal)) if len(literal)==1 else None
         index = len(steps)
-        steps.append({"kind":kind,"label":title,"entity":entity,"references":sorted(literal)})
+        step = {"kind":kind,"label":title,"entity":entity,"references":sorted(literal)}
+        # Only the exact literal shapes saved by our own zone-rule editor.
+        # A delay is a configured requirement, never proof that it elapsed.
+        if managed is True and entity is not None and value.get("entity_id")==entity:
+            if kind=="trigger" and title=="state":
+                duration = value.get("for", {})
+                minutes = duration.get("minutes") if isinstance(duration,dict) else None
+                change = (value.get("from"),value.get("to"))
+                if (set(value)<={"trigger","entity_id","from","to","for"} and "trigger" in value
+                        and change in (("on","off"),("off","on"))
+                        and ("for" not in value or (type(minutes) is int and 1<=minutes<=1440
+                                                    and set(duration)=={"minutes"}))):
+                    step.update({"from":change[0],"to":change[1],"minutes":minutes or 0})
+                else:
+                    partial = True
+            if kind=="condition" and title=="numeric_state":
+                below = value.get("below")
+                if set(value)=={"condition","entity_id","below"} and type(below) is int and 1<=below<=200000:
+                    step["below"] = below
+                else:
+                    partial = True
+        # One fixed caption per nesting level. Never include a user-supplied alias.
+        if path:
+            step["branch"] = list(path)
+        steps.append(step)
         edges.extend([i,index] for i in before)
         if key in ("choose","if"):
             # Never linearise alternatives, join unrelated branches or infer an executed path.
             partial = True
             if key=="if":
-                chain(value[key],"condition",[index],depth+1)
-                for k in ("then","else"):
-                    chain(value.get(k,[]),"action",[index],depth+1)
+                chain(value[key],"condition",[index],path+("Wenn",))
+                for k, caption in (("then","Dann"), ("else","Sonst")):
+                    chain(value.get(k,[]),"action",[index],path+(caption,))
             else:
-                for branch in items(value[key])[:32]:
+                for i, branch in enumerate(items(value[key])[:32],1):
                     if isinstance(branch,dict):
-                        end = chain(branch.get("conditions",[]),"condition",[index],depth+1)
-                        chain(branch.get("sequence",[]),"action",end,depth+1)
-                chain(value.get("default",[]),"action",[index],depth+1)
+                        variant = path+(f"Variante {i}",)
+                        end = chain(branch.get("conditions",[]),"condition",[index],variant)
+                        chain(branch.get("sequence",[]),"action",end,variant)
+                chain(value.get("default",[]),"action",[index],path+("Sonst",))
             return []
         if key in ("repeat","parallel","wait_template") or "conditions" in value:
             partial = True
             return []
         return [index]
 
-    def chain(raw,kind,prev,depth=0):
+    def chain(raw,kind,prev,path=()):
         nonlocal partial
         for item in items(raw):
             if len(steps)>=96:
                 partial = True
                 break
-            prev = visit(item,kind,prev,depth)
+            prev = visit(item,kind,prev,path)
         return prev
 
     exits = []
@@ -354,7 +445,8 @@ def zone_programs(link, marker, managed=lambda _: False):
     for eid,cfg in configs.items():
         if ids[eid] == current.get(eid):
             try:
-                programs[eid] = dict(configured_flow(cfg,local),managed=managed(cfg))
+                owned = managed(cfg)
+                programs[eid] = dict(configured_flow(cfg,local,managed=owned),managed=owned)
             except (TypeError, ValueError, RecursionError):
                 continue
     for state in raw["states"]:
@@ -421,6 +513,17 @@ class InstalledApp(ha.HomeAssistant):
     def _file(self, user):
         return self.folder / digest(["installed-panel",user])
 
+    def snapshot(self, user):
+        with self._lock(user):
+            events, structure = self.events.stamp()
+            result = super().snapshot(user)
+            connected, gap = self.events.bind(structure, result["rows"]["entities"])
+            # Report the stream at completion, but keep the pre-read revision so
+            # the next poll sees in-flight changes. A late first ACK covers only
+            # part of this snapshot, not an outage in the new stream itself.
+            events.update(connected=connected, gap=gap or (connected and not events["connected"]))
+            return dict(result, events=events)
+
     def _snapshot_rows(self, user):
         with channel(self.key) as link:
             link.human(user)
@@ -471,13 +574,21 @@ class InstalledApp(ha.HomeAssistant):
                 return {"status":"action_error"}
             return {"status":"uncertain"}
         out = {"status":"completed"}
-        eid = action["target"].get("entity_id")
-        if isinstance(eid,str) and eid != "all":
+        # Acknowledgement and observation are separate. A failed read must
+        # never cause a second call or attach a replacement entity's state.
+        _, identity = current
+        if identity:
+            eid, member, _ = identity
             try:
                 state = state_index(link).get(eid)
+                after = _observation_identity(link.ask("config/entity_registry/list"), eid)
                 link.human(user, owner=True)
-                if state:
-                    out["observed"] = describe(state)
+                if state and after == identity:
+                    value, attrs = state.get("state"), state.get("attributes")
+                    if (isinstance(value, str) and value.strip() and value not in ("unknown", "unavailable")
+                            and isinstance(attrs, dict)
+                            and all(attrs.get(k, False) is False for k in ("restored", "assumed_state"))):
+                        out["observed"] = dict(describe(state), entity_id=eid, member=member)
             except Exception:
                 pass
         return out

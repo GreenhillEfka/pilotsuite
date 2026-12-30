@@ -105,7 +105,10 @@ class Rules:
             raise Problem("unlisted")
         uid = "pilotsuite_v1_"+signature([zone,tag,when,target])[:40]
         if (any(s["entity_id"].startswith("automation.") and (s.get("attributes") or {}).get("id")==uid
-                for s in raw["states"]) or config_request(app.key,uid) is not None):
+                for s in raw["states"])
+                or any(r["entity_id"].startswith("automation.") and r.get("unique_id")==uid
+                       for r in raw["entities"])
+                or config_request(app.key,uid) is not None):
             raise Problem("rule_exists")
         name, = [(r.get("name") or tag) for r in rows["labels"] if r["label_id"]==tag]
         trigger = {"trigger":"state","entity_id":anchor,
@@ -120,7 +123,19 @@ class Rules:
                "actions":[{"action":action,"target":{"entity_id":target}}],"mode":"single"}
         legacy = sorted((eid,row["id"],states[eid].get("state")) for eid,row in local.items()
                         if eid.startswith("automation."))
-        return dict(rule_id=uid,definition=cfg,legacy_count=len(legacy)), signature([uid,cfg,identities,legacy])
+        # A local receipt is evidence of a past save, never a current HA rule.
+        # Only the very same definition can reuse it after HA removal.
+        try:
+            recorded = (self.directory / uid).read_bytes()
+        except FileNotFoundError:
+            recorded = None
+        except OSError as exc:
+            raise Problem("rule_receipt_mismatch") from exc
+        recreate = recorded is not None
+        if recreate and recorded != signature(dict(cfg,id=uid)).encode():
+            raise Problem("rule_receipt_mismatch")
+        draft = dict(rule_id=uid,definition=cfg,legacy_count=len(legacy),recreate=recreate)
+        return draft, signature([uid,cfg,identities,legacy,recreate])
 
     def handle(self,app,user,scope,link,path,data):
         with self.lock:
@@ -132,17 +147,20 @@ class Rules:
                 ticket=secrets.token_urlsafe(24)
                 self.pending[user]=(ticket,scope,monotonic()+120,dict(data),proof)
                 return dict(status="rule_preview",ticket=ticket,**draft)
-            if (not previous or set(data)!={"ticket"} or data.get("ticket")!=previous[0]
+            if (not previous or set(data) not in ({"ticket"},{"ticket","recreate"})
+                    or ("recreate" in data and data["recreate"] is not True)
+                    or data.get("ticket")!=previous[0]
                     or scope!=previous[1] or monotonic()>=previous[2]):
                 raise Problem("expired")
             fields=previous[3]
             draft,proof=self.prepare(app,user,link,fields)
             uid,cfg=draft["rule_id"],draft["definition"]
-            if proof!=previous[4] or monotonic()>=previous[2]:
+            if (proof!=previous[4] or monotonic()>=previous[2]
+                    or draft["recreate"] != ("recreate" in data)):
                 raise Problem("expired")
             self.directory.mkdir(mode=0o700,parents=True,exist_ok=True)
             receipt=self.directory/uid
-            if receipt.exists():
+            if not draft["recreate"] and receipt.exists():
                 raise Problem("rule_exists")
             link.human(user,owner=True)
             if monotonic()>=previous[2]:
@@ -153,8 +171,12 @@ class Rules:
                 if config_request(app.key,uid)!=expected:
                     return {"status":"rule_uncertain"}
                 link.human(user,owner=True)
-                with receipt.open("x") as f:
-                    f.write(signature(expected))
+                if draft["recreate"]:
+                    if not self.managed(expected):
+                        return {"status":"rule_uncertain"}
+                else:
+                    with receipt.open("x") as f:
+                        f.write(signature(expected))
             except Exception:
                 return {"status":"rule_uncertain"}
             # HA reloads asynchronously. Only a *new*, uniquely identified

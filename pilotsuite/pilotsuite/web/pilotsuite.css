@@ -490,6 +490,12 @@
 #ha-history div { padding-block:.45rem; border-bottom:1px solid var(--ps-evidence-line); }
 
 #ps-jumps[hidden]{display:none}
+#ps-jumps .ps-member-search{min-width:0;max-width:100%;margin:0;padding:0;border:0}
+#ps-jumps .ps-member-search[open]{flex:1 0 100%}
+#ps-jumps .ps-member-search summary{cursor:pointer;padding:.55rem .65rem;font-weight:600}
+#ps-jumps .ps-member-search input{width:100%;font-size:1rem}
+#ps-jumps .ps-member-search div{display:grid;gap:.32rem;margin-top:.35rem;overflow-wrap:anywhere;min-width:0}
+#ps-jumps .ps-member-search button{min-width:0;text-align:left}
 #ps-jumps{margin-top:.7rem}
 .ps-relationship{color:var(--ps-muted);font-size:.92em;overflow-wrap:anywhere}
 .ps-brain-3d__members{max-height:17rem;overflow:auto}
@@ -505,3 +511,101 @@
 #ps-rules h2{font-size:1.12rem}
 #ps-rule-receipt:empty{display:none}
 #ps-styx pre,#ps-rules pre{font:inherit;font-size:.95rem;background:var(--ps-panel);max-height:14rem;overflow:auto}
+
+.ps-connect .ps-picker[hidden],.ps-connect #ps-live:empty,.ps-connect #ha-notice:empty{display:none!important}
+.ps-connect .ps-picker{display:grid;grid-template-columns:minmax(0,1fr);flex:1;min-width:min(100%,14rem)}
+.ps-picker select{width:100%;text-overflow:ellipsis;white-space:nowrap;overflow:hidden}
+.ps-connect select,.ps-connect button{-webkit-text-fill-color:currentColor}
+.ps-connect select option{background:var(--ps-panel);color:var(--ps-text)}
+.ps-connect #ps-live{font-size:.875rem;color:var(--ps-muted)}
+.ps-connect #refresh{background:var(--ps-accent);color:var(--ps-panel);font-weight:650}
+
+/* Installed App. The existing views share a single selected zone. */
+html[data-brain-atlas] body{margin:0;background:#f2f6fa;font-family:system-ui,-apple-system,sans-serif}
+html[data-brain-atlas] :is(.ps-connect,.ps-presentation-root){max-width:1480px;margin-inline:auto}
+html[data-brain-atlas] .ps-connect{
+  display:grid;grid-template-columns:repeat(4,minmax(0,1fr));align-items:center;
+  gap:.35rem .7rem;padding-block:1.05rem .7rem;box-shadow:0 6px 24px #1026410d
+}
+.ps-connect>:not(details){grid-column:1/-1}
+.ps-connect>[hidden]{display:none!important}
+.ps-connect>details{font-size:.94rem;border-top:1px solid var(--ps-line)}
+.ps-connect>details[open]{grid-column:1/-1;font-size:1rem}
+.ps-connect>details>summary{list-style:none;padding:.75rem .25rem;line-height:1.4;min-height:44px}
+.ps-connect>details>summary::before{content:'＋';color:var(--ps-accent);margin-right:.45rem}
+.ps-connect>details[open]>summary::before{content:'−'}
+.ps-connect>details>summary::-webkit-details-marker{display:none}
+html[data-brain-atlas] .ps-connect #brain-options{margin:0}
+.ps-connect>.ps-brand{display:flex;align-items:center;gap:.72rem;font-size:1.2rem;letter-spacing:-.03em}
+.ps-brand:before{content:'';display:block;width:1.4em;height:1.4em;background:radial-gradient(circle at 34% 30%,#94f4d5,transparent 58%),linear-gradient(145deg,#23ada5,#14518a);border-radius:58% 42% 48% 52%}
+.ps-brand span{font-size:.69rem;letter-spacing:.08em;text-transform:uppercase;border:1px solid var(--ps-line);border-radius:1rem;padding:.25rem .62rem}
+#pilotsuite-start-status{margin:0;color:var(--ps-muted);font-size:.96rem}
+.ps-connect #ps-live{margin:0 0 .45rem}
+html[data-brain-atlas] #ps-jumps{gap:.32rem;margin:.5rem 0 .68rem}
+#ps-jumps button{border:1px solid transparent;color:var(--ps-text);font-weight:550;font-size:.925rem;background:var(--ps-alt)}
+#ps-jumps button:hover{border-color:var(--ps-accent)}
+#ps-jumps button[data-brain-jump]{background:#153348;color:#93f0e2}
+.ps-connect .ps-tools:has(.ps-picker){align-items:center}
+.ps-connect .ps-tools .ps-picker{display:flex;align-items:center;gap:.85rem}
+.ps-connect .ps-picker select{flex:1}
+.ps-connect .ps-picker{white-space:nowrap}
+.ps-presentation-root .ps-app-header{font-size:.9rem}
+.ps-presentation-root .ps-app-header h1{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+html[data-brain-atlas] .ps-presentation-root__brain{grid-row:1;grid-template-columns:minmax(0,1fr);padding:0;border:0}
+.ps-presentation-root .ps-anatomical{
+  --sea:#8deadc;--dim:#b3c5db;display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr);
+  gap:1rem;padding:clamp(.65rem,1.8vw,1.5rem);min-width:0;max-width:100%;
+  border-radius:1.15rem;color:#f4f8ff;background:linear-gradient(128deg,#101d30,#0a1220 80%);
+  box-shadow:0 10px 24px #030e201c;overflow-wrap:anywhere;color-scheme:dark
+}
+.ps-anatomical>*{min-width:0;grid-column:1/-1}
+.ps-presentation-root .ps-anatomical :is(h2,h3){color:#f4f8ff}
+.ps-presentation-root .ps-anatomical h2{font-size:clamp(1.38rem,2.4vw,2.15rem);letter-spacing:-.03em}
+.ps-presentation-root .ps-anatomical .ps-brain-3d__status{color:var(--dim);margin-top:-.6rem;font-size:.96rem}
+.ps-mini,.ps-cortex{border:1px solid #35495e;background:radial-gradient(ellipse at 50% 45%,#203950 0%,#101b2c 85%);border-radius:.95rem;position:relative;padding:.86rem}
+.ps-anatomical .ps-cortex{grid-column:1}
+.ps-anatomical .ps-mini{grid-column:2;display:flex;flex-direction:column;justify-content:center;gap:.7rem;align-self:stretch}
+.ps-presentation-root .ps-anatomical .ps-mini__title,.ps-cortex__path{color:#d8e6f4;font-size:1rem;font-weight:625}
+.ps-mini canvas{width:100%;height:auto;max-width:24rem;align-self:center}
+.ps-cortex canvas{touch-action:pan-y pinch-zoom;cursor:grab;height:clamp(260px,34vw,485px)!important}
+.ps-cortex canvas:active{cursor:grabbing}
+.ps-cortex__hover{pointer-events:none;position:absolute;inset:auto 10% 27%;width:max-content;max-width:80%;background:#030d1de8;color:#defbf8;border:1px solid #508b93;border-radius:.65rem;padding:.38rem .74rem;margin:auto}
+.ps-orbit{display:flex;justify-content:center;flex-wrap:wrap;gap:.3rem;align-items:center}
+.ps-orbit output{min-width:4rem;text-align:center;color:var(--dim);font-size:.875rem}
+.ps-presentation-root .ps-anatomical button{font:500 .94rem/1.3 system-ui;cursor:pointer;background:#19293f;border:1px solid #3e546b;color:#e8f4ff;padding:.55rem .85rem;border-radius:.65rem;min-width:44px;min-height:44px;white-space:normal;overflow-wrap:anywhere}
+.ps-presentation-root .ps-anatomical button:hover,.ps-presentation-root .ps-anatomical button[aria-pressed=true]{background:#204556;border-color:var(--sea)}
+.ps-presentation-root .ps-anatomical button:disabled{opacity:.6;cursor:default}
+.ps-anatomical [data-shape-id]::before{display:inline-block;content:'';width:.75rem;height:.75rem;border-radius:50%;background:var(--region,#97a3b6);margin-right:.52rem}
+.ps-presentation-root .ps-anatomical :is(button,canvas,a):focus-visible{outline:3px solid var(--sea);outline-offset:2px}
+.ps-anatomical .ps-brain-3d__limit{grid-row:auto;order:5;color:var(--dim);font-size:.84rem}
+.ps-anatomical .ps-brain-3d__controls{grid-template-columns:minmax(0,1fr)}
+.ps-anatomical .ps-brain-3d__members>p{width:100%;color:var(--dim);font-size:.89rem}
+.ps-anatomical .ps-brain-3d__legend{color:var(--dim);font-size:.88rem}
+.ps-presentation-root .ps-anatomical a{color:var(--sea)}
+.ps-anatomical [hidden]{display:none!important}
+.ps-anatomical .ps-brain-3d__edge-caption{border-inline-start:3px solid #8199b6;padding:.25rem .8rem}
+.ps-anatomical [data-evidence-state=active_evidenced]{border-color:#6bf6c4}
+.ps-anatomical .ps-brain-3d__controls>:empty{display:none!important}
+@media (prefers-color-scheme:dark){html[data-brain-atlas] body{background:#0b111c}}
+@media(max-width:850px){
+  html[data-brain-atlas] .ps-connect{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .ps-presentation-root .ps-anatomical{grid-template-columns:minmax(0,1fr);gap:.8rem}
+  .ps-anatomical .ps-mini{grid-column:1;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.25fr);align-items:center}
+  .ps-mini canvas{grid-column:1;grid-row:1/3}
+  .ps-mini h3,.ps-mini button{grid-column:2}
+  .ps-mini button:not(:first-of-type):not([hidden]){grid-column:1/-1}
+}
+@media(max-width:550px){
+  html[data-brain-atlas] .ps-connect{padding:.86rem .8rem .35rem;gap:.25rem .65rem}
+  .ps-connect .ps-tools .ps-picker{display:grid;gap:.22rem}
+  .ps-connect .ps-tools .ps-picker select{max-width:100%;width:100%}
+  .ps-connect #refresh{width:100%}
+  .ps-connect>details{grid-column:1/-1}
+  .ps-connect>details>summary{font-size:.89rem}
+  #ps-jumps button{padding:.4rem .6rem;font-size:.86rem}
+  .ps-cortex,.ps-mini{padding:.62rem}
+  .ps-cortex canvas{height:clamp(218px,72vw,330px)!important}
+  .ps-presentation-root .ps-anatomical .ps-orbit button{padding:.25rem .4rem}
+  .ps-presentation-root .ps-anatomical .ps-mini__title{font-size:.98rem}
+  .ps-presentation-root .ps-anatomical .ps-mini button{padding:.45rem}
+}

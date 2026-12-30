@@ -1,0 +1,133 @@
+'use strict';
+// A synthetic document, synthetic time and a closed in-memory HA reply queue.
+const test=require('node:test');
+const assert=require('node:assert/strict');
+const marker='habitus_zone';
+
+async function fixture(t){
+  const {startHaPresentation}=await import('../pilotsuite/web/ha-presentation.mjs');
+  const {makeStockPresentationDocument}=await import('./new_domain/independent-selected-stock-apprequests.test.mjs');
+  const {default:{plan}}=await import('../pilotsuite/web/native-habitus-layout.js');
+  const doc=makeStockPresentationDocument(),events=new EventTarget(),win=new EventTarget(),timers=new Map();
+  const element=tag=>{
+    const el=doc.createElement(tag),bus=new EventTarget();
+    el.addEventListener=bus.addEventListener.bind(bus);el.dispatchEvent=bus.dispatchEvent.bind(bus);
+    doc.body.append(el);return el;
+  };
+  const root=element('main'),status=element('p'),picker=element('select'),refresh=element('button'),live=element('p');
+  let serial=0;
+  win.setTimeout=(fn,ms)=>{assert.equal(ms,12000);timers.set(++serial,fn);return serial;};
+  win.clearTimeout=id=>timers.delete(id);
+  Object.assign(doc,{defaultView:win,activeElement:doc.body,hidden:false,
+    getElementById:id=>id==='ps-live'?live:null,
+    querySelector:selector=>selector.includes('details[open]')?doc.openDetail:null,
+    addEventListener:events.addEventListener.bind(events)});
+  const f={root,doc,win,picker,live,status,timers,reads:0,polls:0,resets:0,version:'v1',
+    fire:name=>events.dispatchEvent(new Event(name)),
+    tick(){
+      assert.equal(timers.size,1);
+      const [[id,fn]]=timers;timers.delete(id);return fn();
+    }};
+  const summary=()=>({revision:f.version,connected:true,count:f.polls,gap:false});
+  t.mock.method(globalThis,'fetch',async(path,init)=>{
+    assert.equal(path,'./events');assert.equal(init.method,'POST');assert.equal(init.body,'{}');
+    ++f.polls;f.pollSignal=init.signal;
+    if(f.awaitPoll)await f.awaitPoll;
+    return {ok:!f.error,json:async()=>f.error?{status:f.error}:
+      {status:'events',events:{...summary(),connected:!f.offline}}};
+  });
+  const request=async(path,signal)=>{
+    assert.equal(path,'./snapshot');++f.reads;
+    const label='Raum '+f.reads;
+    f.readSignal=signal;
+    if(f.awaitRead)await f.awaitRead;
+    return {status:'supplied',marker,events:f.omit?undefined:{...summary(),connected:!f.offline},rows:{
+      labels:[{label_id:marker},{label_id:'a',name:label}],areas:[],devices:[],
+      entities:[{entity_id:'binary_sensor.a',id:'1'.repeat(32),labels:[marker,'a'],hidden_by:null,disabled_by:null},
+        {entity_id:'light.a',id:'2'.repeat(32),labels:['a'],hidden_by:null,disabled_by:null}],
+      states:[{entity_id:'binary_sensor.a',state:'on',attributes:{device_class:'occupancy'}},
+        {entity_id:'light.a',state:'off',attributes:{friendly_name:'Wand'}}]}};
+  };
+  f.app=startHaPresentation({root,status,picker,refresh,plan,request,
+    actions:{releaseZone(){},reset(){f.resets++;}}});
+  t.after(()=>f.app.stop());
+  await f.app.ready;
+  assert.match(root.textContent,/Raum 1/,status.textContent);
+  return f;
+}
+
+test('live view uses a single visible POST and reloads only when the opaque revision changes',async t=>{
+  const f=await fixture(t);
+  await f.tick();
+  assert.equal(f.polls,1);assert.equal(f.reads,1);
+  f.version='v2';await f.tick();
+  assert.equal(f.reads,2);assert.match(f.root.textContent,/Raum 2/);
+  await f.tick();assert.equal(f.reads,2);
+  f.app.stop();assert.equal(f.timers.size,0);
+});
+
+test('open details, active focus, scrolling, gestures and drafts keep the mounted view and offer manual refresh',async t=>{
+  const f=await fixture(t);
+  for(const busy of [()=>f.doc.openDetail={},()=>f.doc.activeElement=f.picker,()=>f.win.scrollY=120,
+    ()=>f.fire('pointerdown'),()=>f.fire('input'),()=>f.fire('change'),()=>f.fire('keydown'),()=>f.fire('scroll')]){
+    busy();const before=f.reads,old=f.root.children[0];f.version+='x';
+    await f.tick();
+    assert.equal(f.reads,before);assert.strictEqual(f.root.children[0],old);
+    assert.match(f.live.textContent,/Zonen aktualisieren/);
+    f.doc.openDetail=null;f.doc.activeElement=f.doc.body;f.win.scrollY=0;
+    await f.app.refresh();assert.equal(f.reads,before+1);
+  }
+});
+
+test('pending poll is single-flight, cancelled on hide, and cannot replace a newer snapshot',async t=>{
+  const f=await fixture(t);
+  const gate=Promise.withResolvers();f.awaitPoll=gate.promise;
+  const job=f.tick();assert.equal(f.polls,1);assert.equal(f.timers.size,0);
+  f.doc.hidden=true;f.fire('visibilitychange');assert.ok(f.pollSignal.aborted);
+  assert.equal(f.root.textContent,'');assert.equal(f.timers.size,0);
+  f.doc.hidden=false;await f.app.refresh();f.version='v3';gate.resolve();await job;
+  assert.equal(f.reads,2);assert.equal(f.timers.size,1);
+});
+
+test('interaction during poll or replacement read cannot tear down the displayed selection',async t=>{
+  const f=await fixture(t),first=Promise.withResolvers(),second=Promise.withResolvers();
+  f.version='v2';f.awaitPoll=first.promise;
+  const pending=f.tick();f.fire('input');first.resolve();await pending;
+  assert.equal(f.reads,1);await f.app.refresh();
+  f.version='v3';f.awaitRead=second.promise;
+  const job=f.tick();await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(f.reads,3);assert.match(f.root.textContent,/Raum 2/);
+  f.fire('keydown');second.resolve();await job;
+  assert.match(f.root.textContent,/Raum 2/);assert.match(f.live.textContent,/Zonen aktualisieren/);
+});
+
+test('lost actor or disconnected stream retires stale actions and does not retry on visibility',async t=>{
+  const f=await fixture(t);
+  for(const error of ['admin_required',null]){
+    f.error=error;f.offline=!error;
+    const resets=f.resets;
+    await f.tick();
+    assert.equal(f.root.textContent,'');assert.ok(f.root.hidden);assert.ok(f.resets>resets);
+    assert.equal(f.timers.size,0);
+    const reads=f.reads;
+    f.doc.hidden=true;f.fire('visibilitychange');f.doc.hidden=false;f.fire('visibilitychange');
+    assert.equal(f.reads,reads);
+    f.error=null;f.offline=false;await f.app.refresh();
+  }
+});
+
+test('stream lost between poll and automatic snapshot retires the old context and suspends the timer',async t=>{
+  const f=await fixture(t),hold=Promise.withResolvers();
+  f.version='v2';f.awaitRead=hold.promise;
+  const job=f.tick();await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(f.reads,2);f.offline=true;hold.resolve();await job;
+  assert.equal(f.root.textContent,'');assert.ok(f.resets>0);assert.equal(f.timers.size,0);
+  assert.match(f.live.textContent,/Zonen aktualisieren/);
+});
+
+test('a fresh one-off snapshot without a connected, revisioned stream starts no timer',async t=>{
+  const f=await fixture(t);
+  f.omit=true;await f.app.refresh();assert.equal(f.timers.size,0);
+  f.omit=false;f.offline=true;await f.app.refresh();assert.equal(f.timers.size,0);
+  assert.match(f.root.textContent,/Raum 3/);assert.match(f.live.textContent,/unterbrochen|pausiert|nicht verbunden/i);
+});

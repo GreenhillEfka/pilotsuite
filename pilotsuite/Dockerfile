@@ -26,7 +26,7 @@ RUN python fetch.py
 
 FROM base
 
-ARG BUILD_VERSION="0.1.0-alpha.148"
+ARG BUILD_VERSION="0.1.0-alpha.149"
 ARG BUILD_ARCH="amd64"
 
 LABEL \
@@ -87,8 +87,14 @@ COPY \
     pilotsuite/core/w08_window_wilson_composition.py \
     /opt/pilotsuite/core/
 COPY \
+    pilotsuite/web/app-panel/brain-anatomy-vertices-v1.bin \
+    pilotsuite/web/app-panel/brain-anatomy-indices-v1.bin \
+    pilotsuite/web/app-panel/brain-anatomy-segments-v1.json \
+    pilotsuite/web/app-panel/brain-anatomy-attribution-v1.txt \
     pilotsuite/web/app-read-view.mjs \
     pilotsuite/web/bootstrap.mjs \
+    pilotsuite/web/brain-atlas.mjs \
+    pilotsuite/web/brain-orbit.mjs \
     pilotsuite/web/brain-scene-bridge.mjs \
     pilotsuite/web/brain-scene-renderer.mjs \
     pilotsuite/web/brain-semantic-mesh.mjs \
@@ -119,6 +125,7 @@ COPY \
     pilotsuite/web/selected-zone-device-content.mjs \
     pilotsuite/web/selected-zone-layout-preview.mjs \
     pilotsuite/web/selected-zone-pane-assembly.mjs \
+    pilotsuite/web/start.js \
     pilotsuite/web/stock-report-value-correspondence.mjs \
     pilotsuite/web/stock-scope-aliases.mjs \
     pilotsuite/web/stock-selected-zone-pane.mjs \
@@ -139,4 +146,6 @@ ENV PATH="/opt/pilotsuite/venv/bin:$PATH" \
     PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 \
     PILOTSUITE_CANONICAL_BUILD=1 \
     PILOTSUITE_DATA_DIR=/data PILOTSUITE_OPTIONS=/data/options.json
-CMD ["/opt/pilotsuite/venv/bin/python", "/opt/pilotsuite/pilotsuite_runtime.py"]
+# s6-overlay v3 isolates the CMD environment. Only the application process
+# restores HA's injected environment. The model starts with a private env.
+CMD ["/command/with-contenv", "/opt/pilotsuite/venv/bin/python", "/opt/pilotsuite/pilotsuite_runtime.py"]

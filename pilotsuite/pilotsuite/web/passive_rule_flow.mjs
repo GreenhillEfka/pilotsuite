@@ -111,14 +111,21 @@ function ruleDescriptor(raw, expected, where) {
   const nodes = new Map(), edges = new Map();
   for (const [index, rawNode] of sequence(x.nodes, 1024, where + '.nodes').entries()) {
     const nWhere = where + '.nodes[' + index + ']';
-    const node = record(rawNode, ['node_id', 'kind', 'label', 'member_id'], nWhere);
+    // A group remains one configured step, with one evidence identity.
+    const group = rawNode != null && Object.hasOwn(rawNode, 'member_ids');
+    const node = record(rawNode, ['node_id', 'kind', 'label', 'member_id', ...(group ? ['member_ids'] : [])], nWhere);
+    const members = group ? sequence(node.member_ids, 1024, nWhere + '.member_ids')
+      .map(value => identity(value, nWhere + '.member_ids')) : null;
+    if (group && (node.member_id !== null || members.length < 2 || new Set(members).size !== members.length))
+      fail(nWhere, 'expected distinct group members and no single member');
     const id = identity(node.node_id, nWhere + '.node_id');
     if (nodes.has(id) || !NODE_KINDS.has(node.kind)) fail(nWhere, 'duplicate node or unknown node kind');
     nodes.set(id, {
       descriptor: {
         node_id: id, kind: node.kind,
         label: nonempty(node.label, nWhere + '.label'),
-        member_id: optionalIdentity(node.member_id, nWhere + '.member_id')
+        member_id: optionalIdentity(node.member_id, nWhere + '.member_id'),
+        ...(group ? {member_ids: members} : {})
       },
       target: initialTarget()
     });

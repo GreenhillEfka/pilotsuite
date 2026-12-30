@@ -4,6 +4,7 @@ Only this process holds the credentials for its registered OAuth client.
 No Supervisor API, browser storage, arbitrary commands or caller-defined URLs.
 """
 import base64
+from datetime import datetime
 import hashlib
 from http.client import HTTPSConnection
 import json
@@ -159,6 +160,11 @@ def narrow(rows, marker):
     def take(row, fields):
         return {key: row[key] for key in fields.split() if key in row}
 
+    def timer_interval(value):
+        if isinstance(value, str) and re.fullmatch(r"[0-9]{1,11}:[0-5][0-9]:[0-5][0-9]", value):
+            return tuple(map(int, value.split(":")))
+        return None
+
     for key, field in (("labels", "label_id"), ("entities", "entity_id"), ("states", "entity_id"),
                        ("areas", "area_id"), ("devices", "id")):
         seq = rows[key]
@@ -200,6 +206,52 @@ def narrow(rows, marker):
         attrs = s.get("attributes")
         if isinstance(attrs, dict):
             rpt["attributes"] = take(attrs, "unit_of_measurement friendly_name device_class brightness restored assumed_state")
+            # Keep card details on the already admitted entity only. Never copy a
+            # group's members, playback URLs, capability trees or nested payloads.
+            if all(attrs.get(k, False) is False for k in ("restored", "assumed_state")):
+                state, out = s.get("state"), rpt["attributes"]
+                if eid.startswith("media_player.") and state in ("playing", "paused", "buffering"):
+                    for key in ("media_title", "source"):
+                        value = attrs.get(key)
+                        if isinstance(value, str) and 0 < len(value) <= 160 and value.isprintable():
+                            out[key] = value
+                    level = attrs.get("volume_level")
+                    if type(level) in (int, float) and 0 <= level <= 1:
+                        out["volume_level"] = level
+                    if type(attrs.get("is_volume_muted")) is bool:
+                        out["is_volume_muted"] = attrs["is_volume_muted"]
+                elif eid.startswith("climate.") and state in ("heat", "cool", "heat_cool", "auto", "dry", "fan_only"):
+                    action = attrs.get("hvac_action")
+                    if action in ("heating", "cooling", "drying", "fan", "defrosting", "preheating", "idle", "off"):
+                        out["hvac_action"] = action
+                    unit = attrs.get("temperature_unit")
+                    if unit in ("°C", "°F") and attrs.get("unit_of_measurement", unit) == unit:
+                        out["temperature_unit"] = unit
+                        for key in ("current_temperature", "temperature", "target_temp_low", "target_temp_high"):
+                            value = attrs.get(key)
+                            if type(value) in (int, float) and abs(value) < float("inf"):
+                                out[key] = value
+                elif eid.startswith("timer."):
+                    # An active timer retains its start/resume duration. Only
+                    # the paused value represents a frozen remaining interval.
+                    end, left = attrs.get("finishes_at"), attrs.get("remaining")
+                    if state == "active" and isinstance(end, str) and re.fullmatch(
+                            r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-5][0-9]:[0-5][0-9]"
+                            r"(?:\.[0-9]{1,6})?(?:Z|[+-](?:(?:0[0-9]|1[0-3]):[0-5][0-9]|14:00))", end):
+                        try:
+                            datetime.fromisoformat(end)
+                        except ValueError:
+                            pass
+                        else:
+                            out["finishes_at"] = end
+                    elif state == "paused" and end is None:
+                        remaining = timer_interval(left)
+                        duration = timer_interval(attrs.get("duration", left))
+                        if remaining is not None and duration is not None and remaining <= duration:
+                            out["remaining"] = left
+                    elif state == "idle" and end is None and left is None:
+                        if attrs.get("last_transition") in ("finished", "cancelled"):
+                            out["last_transition"] = attrs["last_transition"]
         reports.append(rpt)
     dids = {e.get("device_id") for e in entities}
     devices = [take(d, "id name name_by_user area_id") for d in rows["devices"] if d["id"] in dids]

@@ -1,0 +1,100 @@
+'use strict';
+const test=require('node:test');
+const assert=require('node:assert/strict');
+
+const start=Date.UTC(2026,11,30,9,0)*1000, minute=60e6, end=start+120*minute;
+const scope={zone_id:'room',revision:4,snapshot_id:'sample'}, member_id='registry:fixture',entity_id='sensor.room';
+const el=tag=>({tag,children:[],attrs:{},append(...nodes){this.children.push(...nodes);},
+  setAttribute(k,v){this.attrs[k]=String(v);},getAttribute(k){return this.attrs[k]??null;}});
+const doc={createElement:el,createElementNS(ns,tag){assert.equal(ns,'http://www.w3.org/2000/svg');return el(tag);}};
+const walk=node=>[node,...node.children.flatMap(walk)];
+
+async function chart(rows,{unit='°C',coverage,source}={}){
+  const {selectedMeasurement}=await import('../pilotsuite/web/ha-member.mjs');
+  const {projectNativeZoneSnapshot}=await import('../pilotsuite/web/native-zone-snapshot.mjs');
+  const {projectMeasurementHistory}=await import('../pilotsuite/web/measurement-history-projection.mjs');
+  const {projectZoneDeviceInventory}=await import('../pilotsuite/web/zone-device-inventory.mjs');
+  const {renderZoneDeviceInventory}=await import('../pilotsuite/web/zone-device-inventory-visual.mjs');
+  const {zone_id,revision,snapshot_id}=scope;
+  const membership_aliases=[{member_id,entity_id,basis:['direct']}];
+  const entity_metadata=[{snapshot_id,member_id,entity_id,domain:'sensor',device_id:null,device_label:null,
+    device_class:null,label:'Room',aliases:[],original_target:null}];
+  const input={deviceContent:{entity_metadata},scopeAliasInput:{module_ids:[],
+    preparation:{registry_member_links:[{entity_id,member_id,stock_member:{unit}}]}}};
+  const samples=rows.map(([t,v])=>({timestamp_us:start+t*minute,status:typeof v==='number'?'recorded':v,
+    value:typeof v==='number'?v:null,unit:typeof v==='number'?unit:null}));
+  const selected=selectedMeasurement({scope,input},member_id,
+    {status:'history',entity_id,unit,window:{start_us:start,end_us:end},samples});
+  const zone=projectNativeZoneSnapshot({zone_id,revision,module_ids:selected.scopeAliasInput.module_ids,
+    assignments:[],memberships:membership_aliases},{snapshot_id,records:[{snapshot_id,numeric:41,
+      entity:{entity_id,state:'41',attributes:{unit_of_measurement:unit}}}]});
+  const p=projectZoneDeviceInventory({scope,zone_projection:zone,membership_aliases,entity_metadata});
+  const [{request_id,...request}]=selected.appRequests.historyRequests;
+  if(source)request.context.source_id=source;
+  if(coverage)request.coverage=coverage.map(([a,b,status])=>({context:request.context,
+    start_us:start+a*minute,end_us:start+b*minute,status}));
+  const result=projectMeasurementHistory({zone,...request});
+  const entry={scope:request.context.scope,request_id,result};
+  const tree=walk(renderZoneDeviceInventory(doc,p,scope,{stockSnapshotText:r=>r.state,
+    historyBindings:[{member_id,request_id,entry}]}));
+  const select=tag=>tree.filter(n=>n.tag===tag);
+  const caption=key=>tree.find(n=>n.className==='ps-device-inventory__history-'+key)?.textContent;
+  return {labels:select('text'),points:select('circle'),lines:select('polyline'),caption};
+}
+
+test('direct Recorder marks a real zero with time when overall coverage is unknown',async()=>{
+  const {labels,points,lines,caption}=await chart([[95,0],[4,8],[42,'unavailable']]);
+  assert.equal(points.length,2);
+  assert.equal(lines.length,0);
+  assert.equal(points.at(-1).attrs['data-latest-recorded'],'true');
+  assert.equal(caption('latest-value'),'Letzter aufgezeichneter Messpunkt: 0 °C');
+  assert.match(caption('latest-time'),/10:35:00 UTC/);
+  assert.ok(caption('gap-note'));
+  assert.equal(labels.map(n=>n.textContent).join(' '),'zuletzt 0 °C · 10:35 UTC');
+});
+
+test('high, low and single point labels stay beside the marker in the reserved viewBox',async()=>{
+  for(const rows of [[[0,-8],[119,25.123]],[[0,15],[119,-25.125]],[[5,0]],[[1,2],[119,2]]]){
+    const {labels,points}=await chart(rows,{unit:'kWh'});
+    assert.equal(labels.length,3);
+    const marker=points.at(-1).attrs;
+    assert.equal(labels[1].textContent,rows.at(-1)[1]+' kWh');
+    for(const [i,{attrs:a}] of labels.entries()){
+      assert.ok(+a.x>=+marker.cx+8 && +a.x + +a.textLength<=215);
+      assert.ok(+a.y>=+a['font-size'] && +a.y<=79);
+      if(i)assert.ok(+a.y - +labels[i-1].attrs.y >= +a['font-size']+1);
+      assert.equal(a.lengthAdjust,'spacingAndGlyphs');
+    }
+  }
+});
+
+test('covered final value keeps supplied segments, duplicate agreeing samples and a single label',async()=>{
+  const c=await chart([[0,25],[10,2],[45,'missing'],[98,0],[120,0],[120,0]],
+    {unit:'lx',coverage:[[0,120,'covered']]});
+  assert.equal(c.lines.length,2);
+  assert.equal(c.points.length,5);
+  assert.deepEqual(c.labels.map(x=>x.textContent),['0 lx']);
+  await assert.rejects(chart([[120,1],[120,2]]),/contradictory samples/);
+});
+
+test('later gap samples or explicit trailing breaks suppress the extra label only',async()=>{
+  for(const gap of ['missing','unavailable','unknown']){
+    const c=await chart([[120,gap],[50,19]]);
+    assert.equal(c.labels.length,0);
+    assert.ok(c.caption('latest-value').endsWith('19 °C'));
+  }
+  for(const status of ['unknown','unavailable',null]){
+    const coverage=[[0,60,'covered']];
+    if(status)coverage.push([60,120,status]);
+    assert.equal((await chart([[50,19]],{coverage})).labels.length,0);
+  }
+  assert.equal((await chart([[100,'unknown']])).labels.length,0);
+});
+
+test('long numbers or units and other supplied sources keep the original text-only annotation',async()=>{
+  for(const [v,opts] of [[123456789.5,{}],[2,{unit:'very-long-unit'}],[3,{source:'other'}]]){
+    const c=await chart([[80,v]],opts);
+    assert.equal(c.labels.length,0);
+    assert.ok(c.caption('latest-value').endsWith(v+' '+(opts.unit??'°C')));
+  }
+});

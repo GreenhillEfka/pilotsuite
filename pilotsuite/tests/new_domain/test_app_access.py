@@ -219,6 +219,15 @@ class AppAccess(unittest.TestCase):
         self.assertEqual(self.request("/preview",self.action)["status"],"owner_required")
         self.assertFalse(self.client.writes)
 
+    def test_distinct_ha_handshake_failures(self):
+        for frames, code in (([{"type":"unexpected"}], "app_handshake"),
+                             ([{"type":"auth_required"},{"type":"auth_invalid"}], "app_rejected")):
+            with self.subTest(code=code), patch.object(gateway.Link,"recv",side_effect=frames), \
+                    patch.object(self.client,"send"), self.assertRaisesRegex(ha.Problem, code), \
+                    gateway.channel("synthetic"):
+                self.fail("no accepted connection")
+        self.assertEqual(self.client.writes, [])
+
     def test_startup_has_no_configured_address_or_user_login_dependency(self):
         with patch.dict(os.environ, SUPERVISOR_TOKEN="synthetic"), patch.object(runtime,"load_assets",return_value={}), \
              patch.object(Path,"read_text",return_value="{}"), patch.object(runtime,"IngressHTTPServer"), \
@@ -403,3 +412,59 @@ class RuleTests(unittest.TestCase):
         self.db[draft['rule_id']]={'id':draft['rule_id'],'alias':'other'}
         self.assertEqual(self.call('/rule-create',{'ticket':draft['ticket']})['status'],'rule_exists')
         self.assertEqual((self.posts,self.labels),([],[]))
+
+    def _after_ha_removal(self):
+        first=self.review()
+        self.assertEqual(self.call('/rule-create',{'ticket':first['ticket']})['status'],'rule_created')
+        uid=first['rule_id']
+        receipt=self.access.app.rules.directory/uid
+        self.db.pop(uid)
+        self.client.rules.pop('automation.fresh')
+        for part in ('states','entities'):
+            self.client.home[part]=[r for r in self.client.home[part] if r['entity_id']!='automation.fresh']
+        self.spec.update(ref=self.call('/snapshot')['layout_ref'])
+        self.posts.clear()
+        self.labels.clear()
+        return uid,receipt
+
+    def test_removed_rule_requires_new_explicit_confirmation_of_identical_definition(self):
+        uid,receipt=self._after_ha_removal()
+        original=receipt.read_bytes()
+        draft=self.review()
+        self.assertIs(draft['recreate'],True)
+        self.assertEqual(draft['rule_id'],uid)
+        self.assertEqual(self.call('/rule-create',{'ticket':draft['ticket']})['status'],'expired')
+        self.assertEqual((self.posts,self.labels),([],[]))
+        draft=self.review()
+        request={'ticket':draft['ticket'],'recreate':True}
+        self.assertEqual(self.call('/rule-create',request)['status'],'rule_created')
+        self.assertEqual(self.call('/rule-create',request)['status'],'expired')
+        self.assertEqual((self.posts,self.labels),([uid],[('automation.fresh',['z00'])]))
+        self.assertEqual(receipt.read_bytes(),original)
+        self.assertTrue(self.access.app.rules.managed(self.db[uid]))
+        self.assertFalse(self.client.writes)
+
+    def test_removed_rule_rejects_mismatched_definition_and_reserved_registry_identity(self):
+        uid,receipt=self._after_ha_removal()
+        original=receipt.read_bytes()
+        altered=dict(self.spec,minutes=7)
+        self.assertEqual(self.call('/rule-preview',altered)['status'],'rule_receipt_mismatch')
+        self.client.home['entities'].append(dict(entity_id='automation.external',id='f'*32,
+            platform='automation',unique_id=uid,disabled_by='user',labels=[]))
+        self.assertEqual(self.call('/rule-preview',self.spec)['status'],'rule_exists')
+        self.assertEqual((self.posts,self.labels),([],[]))
+        self.assertEqual(receipt.read_bytes(),original)
+
+    def test_receipt_or_ha_rule_changed_before_recreation_never_posts(self):
+        uid,receipt=self._after_ha_removal()
+        draft=self.review()
+        self.db[uid]={'id':uid,'alias':'external'}
+        self.assertEqual(self.call('/rule-create',dict(ticket=draft['ticket'],recreate=True))['status'],'rule_exists')
+        self.assertEqual(self.db.pop(uid),{'id':uid,'alias':'external'})
+        draft=self.review()
+        receipt.unlink()
+        self.assertEqual(self.call('/rule-create',dict(ticket=draft['ticket'],recreate=True))['status'],'expired')
+        draft=self.review()
+        self.assertEqual(self.call('/rule-create',dict(ticket=draft['ticket'],recreate=True))['status'],'expired')
+        self.assertEqual((self.posts,self.labels),([],[]))
+        self.assertFalse(receipt.exists())

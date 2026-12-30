@@ -502,7 +502,7 @@ function qualifyZoneDisplayLabels(zoneIds,options){
     }
     labels.set(id,label);
   }
-  return labels;
+  return {labels,named:typeof formatter==='function'};
 }
 
 /**
@@ -514,7 +514,7 @@ export function renderHouseOverview(document,appReadView,options){
     !Array.isArray(options)&&Reflect.ownKeys(options).every(k=>k==='stockSnapshotText'||k==='formatZone')&&Object.hasOwn(options,'stockSnapshotText')&&
     typeof options.stockSnapshotText==='function','DOM und bestehender Meldewert-Formatter erforderlich.');
   const data=prepare(appReadView),{house,zones,members}=data;
-  const zoneLabels=qualifyZoneDisplayLabels([...zones.values()].map(zone=>zone.zone_id),options);
+  const {labels:zoneLabels,named}=qualifyZoneDisplayLabels([...zones.values()].map(zone=>zone.zone_id),options);
   const formatZone=id=>zoneLabels.get(id)??id;
   // A local presentation lookup, not a second store: format each consistently
   // reported global member at most once in this detached render.
@@ -529,6 +529,24 @@ export function renderHouseOverview(document,appReadView,options){
   root.setAttribute('data-snapshot-id',house.snapshot_id);
   add(root,document,'h2','','Hausübersicht');
   add(root,document,'p',H+'__note','Snapshot: '+house.snapshot_id+'. Gemeldete Zustände sind keine Aussage über tatsächliche physische Anwesenheit.');
+  // Only the app's named zone overview adds this line. Keep raw snapshot
+  // views unchanged. Count no role reports or devices in place of anchors.
+  let on=0,off=0,declared=false;
+  for(const zone of zones.values()){
+    if(!Object.hasOwn(zone,'native_zone_occupancy'))continue;
+    declared=true;
+    const fact=zone.native_zone_occupancy;
+    if(fact.status!=='reported')continue;
+    if(fact.display_state==='on')on++;
+    if(fact.display_state==='off')off++;
+  }
+  if(named&&declared){
+    const known=on+off,unknown=zones.size-known;
+    const coverage=zones.size===1?(known?'Eine angezeigte Zone mit Meldung.':'Für die angezeigte Zone fehlt die Meldung.'):
+      'Meldungen aus '+known+' von '+zones.size+' angezeigten Zonen.';
+    add(root,document,'p',H+'__occupancy','Zonenpräsenz · Ein '+on+' · Aus '+off+' · Unbekannt '+unknown+
+      '. '+coverage+(unknown?' Abdeckung lückenhaft.':''));
+  }
   const totals=add(root,document,'dl',H+'__fields');
   pair(document,totals,'Deklarierte Zonen',String(zones.size));
   pair(document,totals,'Eindeutige Mitglieder',String(members.size));
