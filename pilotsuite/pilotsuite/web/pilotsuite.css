@@ -772,6 +772,12 @@ html[data-brain-atlas] .ps-presentation-root__brain{grid-row:1;grid-template-col
 #ps-navigation button{border:0;border-radius:.62rem;text-align:start;padding:.55rem .85rem;
  font:inherit;font-weight:650;color:var(--ps-accent);background:var(--ps-panel);min-height:44px;min-width:0;cursor:pointer;overflow-wrap:anywhere}
 #ps-navigation button:hover,#ps-navigation .ps-menu-toggle{background:var(--ps-accent-soft)}
+#ps-navigation .ps-main-links button{border-inline-start:4px solid transparent}
+#ps-navigation .ps-main-links button[aria-current=page]{border-inline-start-color:var(--ps-accent);background:var(--ps-accent-soft)}
+#ps-navigation .ps-main-links button:focus-visible{outline-offset:-3px}
+@media (forced-colors:active){
+ #ps-navigation .ps-main-links button[aria-current=page]{border-inline-start-color:Highlight;text-decoration:underline}
+}
 .ps-menu-toggle{display:flex;width:100%;align-items:center;gap:.8rem}
 .ps-menu-toggle:before{content:"☰";font-size:1.1rem}
 .ps-main-links{display:grid;gap:.2rem;max-height:58dvh;overflow:auto;grid-template-columns:repeat(2,minmax(0,1fr))}

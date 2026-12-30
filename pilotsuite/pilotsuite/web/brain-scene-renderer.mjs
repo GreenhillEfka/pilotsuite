@@ -344,9 +344,10 @@ export function brainRuleNetwork(links,points,recent){
   }
   return result;
 }
-export function simulationCaption(example,visible){
+export function simulationCaption(example,visible,overlap=false){
   if(!example)return '';
-  return 'Simulation · '+example.message+(visible?'':' · Modellpunkte ausgeblendet.')+' Keine Aktion ausgeführt.';
+  const note=!visible?' · Modellpunkte ausgeblendet.':overlap?' · Gleiche Modellpunkte, Vorschau nur als Text.':'';
+  return 'Simulation · '+example.message+note+' Keine Aktion ausgeführt.';
 }
 export function brainRegionTitle(selected,scope,format){
   if(selected)return 'Mini-Brain · '+format(selected.scope.zone_id);
@@ -372,6 +373,38 @@ function edgeLines(path){
   const base=sub(path.b,scale(d,size));
   points.push(add(base,scale(side,size*.45)),path.b,sub(base,scale(side,size*.45)),path.b);
   return points;
+}
+export function drawBrainRulePaths({focused,placed,programMember,color,gpu,gl,rehearsal,dpr}){
+  const mapped=new Map(focused.positions.map(p=>[p.position,placed.get(p.member_id)]));
+  const a=placed.get(rehearsal?.anchor),b=placed.get(rehearsal?.target);
+  let overlap=false;
+  // Only a line drawn in this frame can hide a preview. Both lookups use
+  // the same placed points. Sharing a segment says nothing about a run.
+  function draw(path,start,end){
+    if(!start||!end||length(sub(start,end))<=1e-8)return;
+    gpu.dynamic(edgeLines({...path,a:start,b:end}),gl.LINES,color(path));
+    if(rehearsal?.reached&&((start===a&&end===b)||(start===b&&end===a)))overlap=true;
+  }
+  for(const path of focused.edges)draw(path,mapped.get(path.a),mapped.get(path.b));
+  // The automation itself is the represented node, never a fabricated
+  // position for the report-only zone presence anchor.
+  for(const path of focused.captions){
+    if(!path.drawn&&path.from.member_id===focused.zone.presence_anchor_id&&path.from.member_id&&
+        path.to.member_id&&path.from.kind==='trigger'&&path.from.label){
+      draw(path,placed.get(programMember(path.rule.rule_id)),placed.get(path.to.member_id));
+    }
+  }
+  if(!rehearsal)return '';
+  const show=!!(a&&b);
+  if(show&&!overlap){
+    const violet=[.79,.65,1];
+    gpu.dynamic([a],gl.POINTS,violet,32*dpr);
+    if(rehearsal.reached&&length(sub(a,b))>1e-8){
+      gpu.dynamic(edgeLines({a,b,status:'configured'}),gl.LINES,violet);
+      gpu.dynamic([b],gl.POINTS,violet,24*dpr);
+    }
+  }
+  return simulationCaption(rehearsal,show,overlap);
 }
 const vertexShader='uniform mediump float u_light; attribute vec3 a_position; attribute vec3 a_normal; uniform mat4 u_matrix; uniform float u_point; varying vec3 v_normal; void main(){gl_Position=u_light<0.0?vec4(a_position,1.0):u_matrix*vec4(a_position,1.0);gl_PointSize=u_point;v_normal=a_normal;}';
 const fragmentShader='precision mediump float; varying vec3 v_normal; uniform vec4 u_color; uniform float u_light; void main(){if(u_light>1.5){float r=distance(gl_PointCoord,vec2(.5));if(r>.5)discard;gl_FragColor=vec4(r<.34?vec3(.04,.11,.17):u_color.rgb,1.);return;}vec3 n=normalize(v_normal);float lit=.45+.84*max(0.,dot(n,normalize(vec3(-.4,.75,.9))))+.32*max(0.,dot(n,normalize(vec3(.32,.45,-1.))));gl_FragColor=vec4(u_color.rgb*mix(1.,lit,clamp(u_light,0.,1.)),u_color.a);}';
@@ -832,7 +865,6 @@ export function renderBrainScene3D(document,scene,options={}){
     if(focused){
       const points=shownPoints();
       const placed=new Map(points.map(p=>[p.descriptor.member_id,p.position]));
-      const mapped=new Map(focused.positions.map(p=>[p.position,placed.get(p.member_id)]));
       // The exact same cortex stays in view, faded over the admitted network.
       gl.disable(gl.DEPTH_TEST);gl.enable(gl.BLEND);
       gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);
@@ -843,34 +875,11 @@ export function renderBrainScene3D(document,scene,options={}){
       const controls=new Map(linksFor(focused).map(r=>[r.id,r]));
       const color=path=>recent.get(path.rule.rule_id)?.linear?[1,.76,.20]:
         controls.get(path.rule.rule_id)?.state==='off'?[.59,.66,.72]:PATH_STYLE[path.status].rgb;
-      for(const path of focused.edges){
-        const a=mapped.get(path.a),b=mapped.get(path.b);
-        if(a&&b&&length(sub(a,b))>1e-8)
-          gpu.dynamic(edgeLines({...path,a,b}),gl.LINES,color(path));
-      }
-      // The automation itself is the represented node, never a fabricated
-      // position for the report-only zone presence anchor.
-      for(const path of focused.captions){
-        if(!path.drawn&&path.from.member_id===focused.zone.presence_anchor_id&&path.from.member_id&&
-            path.to.member_id&&path.from.kind==='trigger'&&path.from.label){
-          const a=placed.get(programMember(path.rule.rule_id)),b=placed.get(path.to.member_id);
-          if(a&&b&&length(sub(a,b))>1e-8)gpu.dynamic(edgeLines({...path,a,b}),gl.LINES,color(path));
-        }
-      }
+      const line=drawBrainRulePaths({focused,placed,programMember,color,gpu,gl,
+        rehearsal:exampleNote?rehearsal:null,dpr:Math.min(3,Number(win?.devicePixelRatio)||1)});
       if(exampleNote){
-        const a=placed.get(rehearsal?.anchor),b=placed.get(rehearsal?.target);
-        const show=!!(rehearsal&&a&&b);
         exampleNote.hidden=!rehearsal;
-        const line=simulationCaption(rehearsal,show);
         if(exampleNote.textContent!==line)exampleNote.textContent=line;
-        if(show){
-          const violet=[.79,.65,1];
-          gpu.dynamic([a],gl.POINTS,violet,32*Math.min(3,Number(win?.devicePixelRatio)||1));
-          if(rehearsal.reached&&length(sub(a,b))>1e-8){
-            gpu.dynamic(edgeLines({a,b,status:'configured'}),gl.LINES,violet);
-            gpu.dynamic([b],gl.POINTS,violet,24*Math.min(3,Number(win?.devicePixelRatio)||1));
-          }
-        }
       }
       paintLinks(focused,points,false);
       for(const [eid] of recent){
