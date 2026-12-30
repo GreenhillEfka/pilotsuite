@@ -223,6 +223,11 @@ def narrow(rows, marker):
             # group's members, playback URLs, capability trees or nested payloads.
             if all(attrs.get(k, False) is False for k in ("restored", "assumed_state")):
                 state, out = s.get("state"), rpt["attributes"]
+                if eid.startswith("input_number.") and all(
+                    type(attrs.get(k)) in (float, int) and -1e12 <= attrs[k] <= 1e12
+                    for k in ("min","max","step")
+                ) and attrs["min"] < attrs["max"] and attrs["step"] > 0:
+                    out.update(take(attrs, "min max step"))
                 if eid.startswith("media_player.") and state in ("playing", "paused", "buffering"):
                     for key in ("media_title", "source"):
                         value = attrs.get(key)
@@ -394,6 +399,8 @@ class HomeAssistant:
                 platform = entity.pop("platform", None)
                 # Publish only a recognized derivation type, never registry
                 # internals, related IDs, or assumptions about other sensors.
+                if entity["entity_id"].startswith("binary_sensor.") and platform == "group":
+                    entity["value_origin"] = platform
                 if (entity["entity_id"].startswith("sensor.")
                         and platform in ("template", "integration", "utility_meter",
                                          "derivative", "filter", "statistics",

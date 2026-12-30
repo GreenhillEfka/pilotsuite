@@ -1,6 +1,8 @@
 // A view over the same admitted rows used by the device cards and Brain.
 // No registry requests, inferred membership or independent state cache.
 import {catalogMatch} from './ha-profile.mjs';
+import {bindZoneHelpers,zoneSections} from './ha-zone-helpers.mjs';
+import {ruleHelperChoices,helperAvailability} from './ha-rules.mjs';
 
 export function sharedZoneText(row,index){
   const [kind,titles]=catalogMatch(row.entity_id,{member:row.member_id},index);
@@ -33,7 +35,8 @@ export function zoneFacts(zone){
     local.set(row,entry);
     if(row.domain==='automation')continue;
     if(row.domain==='light')lights[binary(value.state)??'unknown']++;
-    groups[group(row)].push(entry);
+    const category=zone.aggregates?.get(row)?.kind==='presence'?'presence':group(row);
+    groups[category].push(entry);
   }
   for(const p of zone.programs){
     const entry=local.get(p.row);
@@ -115,8 +118,30 @@ export function roomSummary(zone,house){
   }
   return values;
 }
+const stepTitles=new Map([['state','Zustand'],['numeric_state','Zahlenwert'],['time','Uhrzeit'],
+  ['delay','Wartezeit'],['wait_template','Auf Bedingung warten'],['wait_for_trigger','Auf Auslöser warten'],
+  ['light.turn_on','Licht einschalten'],['light.turn_off','Licht ausschalten'],['timer.start','Timer starten'],
+  ['scene.turn_on','Szene aktivieren'],['script.turn_on','Skript starten'],
+  ['media_player.select_source','Medienquelle wählen'],['media_player.play_media','Medium wiedergeben']]);
+export function stepCaption(label){
+  const name=label.split(' · ',1)[0],title=stepTitles.get(name);
+  return title?title+label.slice(name.length):label;
+}
+export function zoneDeviceSections(entries,devices){
+  const source=new Map(entries.map(entry=>[entry.row,entry])),sections=[];
+  for(const group of devices){
+    const members=[];
+    for(const row of group.members)if(source.has(row)){
+      members.push(source.get(row));source.delete(row);
+    }
+    if(members.length)sections.push({group,entries:members});
+  }
+  if(source.size)sections.push({group:null,entries:[...source.values()]});
+  return sections;
+}
+
 export function showZoneControls({house,host,zones,zone,facts,selected,labels,index,visit,current,showMember,
-  goZone,goBrain,goRule,edit,actions,format,preferences,brain,firstMember,openOriginal}){
+  goZone,goBrain,goRule,edit,actions,format,preferences,brain,firstMember,devices=[],openOriginal,moodPanel,ref,refresh:reloadZone}){
   if(!host?.replaceChildren)return;
   host.replaceChildren();host.hidden=false;
   const doc=host.ownerDocument,view=facts.get(zone),allCards=new Map(),badges=new Map();
@@ -234,6 +259,21 @@ export function showZoneControls({house,host,zones,zone,facts,selected,labels,in
     const dock=append(detail,'section','ps-zone-segment');
     dock.hidden=true;dock.setAttribute('aria-label','Brain · '+zone.title);
   }
+  if(zone.aggregates?.size){
+    const summary=append(detail,'div','ps-z-actions ps-z-aggregate');
+    append(summary,'strong','','HA-Sammelwerte');
+    const names={lux:'Helligkeit',humidity:'Luftfeuchte',temperature:'Temperatur',presence:'Präsenz'};
+    for(const {row,value} of Object.values(view.groups).flat()){
+      const a=zone.aggregates.get(row);
+      if(!a)continue;
+      const reading=format(value),partial=a.reported<a.total;
+      const label=names[a.kind]+' · '+reading+' · '+a.reported+'/'+a.total+' Quellen'+(partial?' · Lücke':'');
+      const b=make(summary,label,origin=>show(row,origin));
+      b.title=name(row)+' · '+row.entity_id;
+      b.setAttribute('aria-label',label+' · '+name(row)+' · '+row.entity_id);
+      b.dataset.aggregate=a.kind;
+    }
+  }
   const options=append(detail,'div','ps-z-tabs');
   const buttons=new Map();
   const names={light:'Licht & Schalter',presence:'Anwesenheit',lux:'Helligkeit',mood:'Stimmung',climate:'Raumklima',rules:'Verbindungen',more:'Geräte',manage:'Verwalten'};
@@ -259,6 +299,17 @@ export function showZoneControls({house,host,zones,zone,facts,selected,labels,in
     cardLabel.title=row.entity_id;
     const shared=sharedZoneText(row,index);
     if(shared)append(card,'small','ps-z-meta',shared);
+    if(zone.parts?.has(row))append(card,'small','ps-z-meta','Teilbereich · '+zone.parts.get(row));
+    if(['group','min_max'].includes(zone.platforms?.get(row.member_id)))
+      append(card,'small','ps-z-meta','HA-Sammelsensor · eigene Meldung');
+    const detailInfo=append(card,'details','ps-entity-information');
+    append(detailInfo,'summary','','Entitätsdetails');
+    append(detailInfo,'small','ps-z-meta',row.entity_id+(row.device_label?' · '+row.device_label:''));
+    if(row.aliases?.length)append(detailInfo,'small','ps-z-meta','Auch bekannt als '+row.aliases.join(' · '));
+    if(zone.aggregates?.has(row)){
+      const coverage=zone.aggregates.get(row);
+      append(detailInfo,'small','ps-z-meta',coverage.reported+' von '+coverage.total+' Quellen mit Messung');
+    }
     const state=row.domain==='scene'?'HA-Szene':
       row.domain==='timer'&&!known(value.state)?format(value):zone.cardReadings?.get(row)??format(value);
     append(card,'span','ps-z-value',state);
@@ -304,6 +355,75 @@ export function showZoneControls({house,host,zones,zone,facts,selected,labels,in
       append(card,'small','ps-z-meta','Nur Vorschlag. Es wurde keine Regel angelegt und kein Label geändert.');
     }
   }
+  const choices=ruleHelperChoices(zone);
+  const helpersOpen=role=>draw('manage',true,null,role);
+  if(ref&&reloadZone)edit?.onHelpers?.(helpersOpen);
+  function helperEditor(parent,row){
+    const value=view.helpers.get(row),limit=zone.limits?.get(row);
+    const details=append(parent,'details','ps-helper');
+    details.dataset.ruleHelperId=row.entity_id;
+    append(details,'summary','',name(row)+' · '+helperCaption(view,row,format));
+    append(details,'small','ps-z-meta',row.entity_id);
+    const uses=view.rules.filter(r=>r.refs.includes(row));
+    if(uses.length>1)append(details,'p','ps-z-meta','Gemeinsamer Helfer in '+uses.length+' Regeln dieser Zone.');
+    if(limit&&Number.isFinite(value?.numeric)&&actions?.openEntity){
+      const label=append(details,'label','ps-z-adjust','Wert in '+(value.unit??'HA')+' · '+limit.min+' bis '+limit.max);
+      const n=append(label,'input');n.type='number';n.min=String(limit.min);n.max=String(limit.max);n.step=String(limit.step);
+      n.value=String(value.numeric);
+      const check=make(details,'Helferwert prüfen',b=>{
+        if(!n.checkValidity()||!Number.isFinite(n.valueAsNumber)||n.valueAsNumber===value.numeric)return;
+        actions.openEntity(row,current,b,'input_number.set_value',{value:n.valueAsNumber},
+          {name:name(row),state:value.state,title:'Helfer auf '+n.valueAsNumber+' '+(value.unit??'')+' setzen · kann weitere Regeln betreffen'});
+      });
+      check.disabled=true;
+      n.oninput=()=>{check.disabled=!n.checkValidity()||!Number.isFinite(n.valueAsNumber)||n.valueAsNumber===value.numeric;};
+    }
+    make(details,'Zur Helferkarte',b=>show(row,b));
+    if(openOriginal)make(details,'Original in HA',()=>openOriginal(row.member_id));
+  }
+  function rulePath(line,r){
+    const {graph,parameters}=r.program;
+    if(!graph||graph.rule_id!==r.id||graph.rule_revision!==r.revision)return;
+    const box=append(line,'details','ps-path');
+    const order=new Map(graph.nodes.map((node,i)=>[node.node_id,i+1]));
+    const helperRows=r.refs.filter(row=>view.helpers.has(row));
+    const kinds={trigger:'Auslöser',condition:'Bedingung',action:'Aktion'};
+    const steps=graph.nodes.map(n=>kinds[n.kind]);
+    const caption=[...new Set(steps)].join(' · ');
+    append(box,'summary','',caption+'  ·  '+steps.length+' Schritte'+(helperRows.length?'  ·  '+helperRows.length+' Helfer':''));
+    append(box,'small','ps-z-meta','Konfigurierter Regelpfad · '+r.id+(r.partial?' · Ausschnitt':''));
+    const flow=append(box,'ol','ps-flow-items');
+    // Numbered destinations come only from the same directed graph shown in the Brain.
+    for(const node of graph.nodes){
+      const item=append(flow,'li','ps-flow-step');
+      item.dataset.nodeId=node.node_id;
+      append(item,'strong','',order.get(node.node_id)+' · '+kinds[node.kind]);
+      const caption=stepCaption(node.label);
+      const content=append(item,'span','',caption);
+      if(caption!==node.label)content.title=node.label;
+      for(const edge of graph.edges)if(edge.from_node_id===node.node_id&&order.has(edge.to_node_id)){
+        const arrow=append(item,'small','ps-flow-link',(edge.label?edge.label+' ':'')+'→ Schritt '+order.get(edge.to_node_id));
+        arrow.dataset.edgeId=edge.edge_id;
+      }
+    }
+    for(const row of helperRows)helperEditor(box,row);
+    const seen=new Set();
+    for(const field of parameters){
+      if(field.helper||seen.has(field.role))continue;
+      seen.add(field.role);
+      const status=helperAvailability(zone,field.role,r,choices);
+      if(status==='bound')continue;
+      const hint=append(box,'div','ps-z-actions');
+      if(status==='present'){
+        append(hint,'small','ps-z-meta',field.title+' · Fester Wert. Passende Einheit bei '+choices[field.role].size+' Zahlenhelfern in der Zone.');
+        if(r.managed&&edit?.canEdit(r.program))make(hint,'Helfer auswählen',b=>edit.open(r.program,b));
+      }else if(status==='offer'&&ref&&reloadZone){
+        append(hint,'small','ps-z-meta',field.title+' ist fest eingestellt. Kein passender Zahlenhelfer in der Zone gemeldet.');
+        make(hint,field.title+' als Helfer vorbereiten',()=>helpersOpen(field.role));
+      }else append(hint,'small','ps-z-meta',field.title+' · Helferbezug offen');
+    }
+    if(!r.managed&&parameters.length)append(box,'small','ps-z-meta','Bestehende HA-Regel · Ein neuer Helfer ändert diese Regel nicht.');
+  }
   function rulesView(filter){
     tagSuggestions(filter);
     append(panel,'p','ps-z-meta','Gestrichelt zeigt eingerichtete Bezüge. Gold markiert einen gemeldeten HA-Start für bis zu 20 Sekunden. Ablauf und Gerätewirkung bleiben offen.');
@@ -312,12 +432,16 @@ export function showZoneControls({house,host,zones,zone,facts,selected,labels,in
     if(filter)make(bar,'Alle Regeln',()=>draw('rules',true));
     const list=filter?view.rules.filter(r=>r.refs.includes(filter)):view.rules;
     if(!list.length)append(panel,'p','','Keine Automation in dieser Zone zugeordnet.');
+    renderRules(list);
+  }
+  function renderRules(list){
     for(const r of list){
       const line=append(panel,'article','ps-z-rule');line.dataset.rule=r.id;line.dataset.state=r.state??'unknown';
       const text=r.state==='on'?'Aktiviert':r.state==='off'?'Deaktiviert':'Status offen';
       append(line,'small','ps-z-kind',(r.managed?'PilotSuite':'Home Assistant')+' · '+text);
       make(line,name(r.row),b=>goRule(r.id,b),'ps-z-name');
       const stamp=append(line,'strong','ps-z-live');badges.set(r,{line,stamp});
+      rulePath(line,r);
       const links=append(line,'div','ps-z-wires');
       if(r.anchor)append(links,'span','','Zonenpräsenz');
       for(const row of r.refs){
@@ -330,7 +454,8 @@ export function showZoneControls({house,host,zones,zone,facts,selected,labels,in
       make(bar,r.managed&&edit?.canEdit(r.program)?'Anpassen und simulieren':r.revision?'Regelpfad ansehen':'Eintrag ansehen',b=>goRule(r.id,b));
     }
   }
-  function manage(){
+  function manage(initialKind){
+    const helper=ref&&reloadZone?bindZoneHelpers({panel,zone,view,ref,current,refresh:reloadZone,visit,initialKind}):null;
     tagSuggestions();
     if(actions?.openHints)make(panel,'Weitere Gerätezuordnungen prüfen',()=>actions.openHints(current,zone.title));
     append(panel,'p','','HA-Label · '+zone.scope.tag+'  ·  Präsenzmelder · '+zone.scope.anchor);
@@ -344,6 +469,7 @@ export function showZoneControls({house,host,zones,zone,facts,selected,labels,in
       const target=doc.getElementById(id);
       if(target&&!target.hidden)make(bar,title,()=>open(id));
     }
+    return helper;
   }
   // These are current zone links, independent of GPU picks and the 3D intent channel.
   if(brain){
@@ -386,14 +512,16 @@ export function showZoneControls({house,host,zones,zone,facts,selected,labels,in
       if(e.key==='Escape'&&nav.dataset.expanded==='true'){setMenu(false);menu.focus();e.preventDefault();}
     };
   }
-  function draw(id,move=false,filter=null){
+  function draw(id,move=false,filter=null,initialKind=null){
     if(!buttons.has(id)&&id!=='learn')id=defaultTab();
     if(move)section(links.has(id)?id:'detail');
     preferences.module=id;
     for(const [k,b] of buttons)b.setAttribute('aria-pressed',String(k===id));
+    if(id!=='mood')moodPanel?.place();
     badges.clear();panel.replaceChildren();
     const h=append(panel,'h3','',(id==='learn'?'Lernen & Styx':names[id])+(filter?' · '+name(filter):''));
-    if(id==='manage')manage();
+    let editor;
+    if(id==='manage')editor=manage(initialKind);
     else if(id==='rules')rulesView(filter);
     else if(id==='learn'){
       append(panel,'p','ps-z-meta','Deine Auswahl · '+zone.title);
@@ -404,15 +532,52 @@ export function showZoneControls({house,host,zones,zone,facts,selected,labels,in
       if(available('ps-styx'))make(bar,'Styx zur Zone fragen',()=>open('ps-styx','textarea'));
     }
     else{
-      const group=view.groups[id];
+      const group=id==='more'?Object.values(view.groups).flat():view.groups[id];
       if(id==='presence')append(panel,'p','',signalText(view.presence)+' · '+zone.scope.anchor);
-      if(id==='mood'&&group.some(x=>x.row.domain==='media_player'))make(panel,'Stimmung auswählen',()=>open('ps-profile','fieldset select'));
+      if(ref&&reloadZone&&['presence','lux','light','climate','mood'].includes(id))
+        make(panel,'Sammelsensoren & Helfer',()=>draw('manage',true));
+      if(id==='mood'&&moodPanel){
+        moodPanel.place(panel);
+        append(panel,'small','ps-z-meta','Deine Auswahl gilt für diese Zonenansicht bis zur nächsten Aktualisierung.');
+      }else if(id==='mood'&&group.some(x=>x.row.domain==='media_player'))
+        make(panel,'Stimmung auswählen',()=>open('ps-profile','fieldset select'));
       if(edit&&['presence','lux'].includes(id))make(panel,'Präsenz- und Lichtregel planen',b=>edit.open(null,b));
       if(!group.length)append(panel,'p','ps-z-meta',({presence:'Keine weiteren Melder oder Timer zugeordnet.',lux:'Kein Helligkeitssensor zugeordnet.',mood:'Keine Szene und kein Player zugeordnet.'})[id]??'Keine passenden Geräte zugeordnet.');
       const list=append(panel,'div','ps-z-list');
-      for(const row of group)control(list,row);
+      for(const {group:device,entries} of zoneDeviceSections(group,devices)){
+        if(!device){
+          if(id==='more')append(list,'h4','ps-z-unbound','Einzelne Entitäten ohne Gerätezuordnung');
+          if(id==='more'&&entries.length>6){
+            for(const [label,rows] of zoneSections(zone,entries)){
+              const section=append(list,'details','ps-zone-device ps-loose-set');
+              const title=append(section,'summary');
+              append(title,'strong','',label+' ('+rows.length+')');
+              for(const row of rows)control(section,row);
+            }
+          }else for(const row of entries)control(list,row);
+          continue;
+        }
+        const wrapper=append(list,'details','ps-zone-device');
+        wrapper.dataset.zoneDevice=device.device_id;
+        wrapper.open=id!=='more';
+        const header=append(wrapper,'summary');
+        append(header,'strong','',device.label);
+        append(header,'small','ps-z-meta',entries.length===1?'1 Entität':entries.length+' Entitäten');
+        if(selected&&brain&&!brain.hasAttribute('data-brain-held'))
+          make(wrapper,'Gerät im Brain',origin=>goBrain(origin,device.device_id));
+        for(const row of entries)control(wrapper,row);
+      }
+      if(id!=='more'){
+        const members=new Set(group.map(x=>x.row));
+        const affected=view.rules.filter(r=>id==='presence'&&r.anchor||r.refs.some(row=>members.has(row)));
+        if(affected.length){
+          append(panel,'h4','','Zugehörige Automationen · '+affected.length);
+          renderRules(affected);
+        }
+      }
     }
     paint();if(move)visit(h);
+    if(move&&initialKind)editor?.focus();
   }
   section(preferences.section??'house');
   draw(preferences.module);

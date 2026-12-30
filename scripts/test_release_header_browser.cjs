@@ -74,7 +74,12 @@ async function run(browser, width, ingress, fixture, canonical) {
     await route.fulfill({ response, json: payload });
   });
   try {
-    const start = () => page.goto(url + prefix + '/');
+    const start = async () => {
+      await page.goto(url + prefix + '/');
+      // This fixture reloads the same page across six release scenarios. Let its
+      // initial local requests finish before a reload can abort the preceding view.
+      await page.waitForLoadState('networkidle');
+    };
     const version = page.locator('#app-installed-version');
     const update = page.locator('#app-update-status');
     const dialog = page.getByRole('dialog', { name: 'Was ist neu?' });

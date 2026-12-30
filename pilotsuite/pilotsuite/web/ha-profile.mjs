@@ -230,8 +230,9 @@ export function profileFor(view){
       }
       if(!state.pins.size)el(list,'li','Mit „Anheften“ auf einer Gerätekarte setzt du sie hier an die erste Stelle.');
     }
+    let moodBox=null,notify=null;
     if(players.length){
-      const field=el(panel,'fieldset');
+      const field=el(panel,'fieldset');moodBox=field;field.className='ps-zone-mood';
       el(field,'legend','Atmosphäre · persönliche Auswahl');
       const player=el(el(field,'label','Player'),'select');
       for(const m of players)el(player,'option',text(m)).value=m.member_id;
@@ -245,12 +246,16 @@ export function profileFor(view){
         const m=players.find(p=>p.member_id===player.value);
         state.mood=m&&mood.selectedIndex>0?{player:m,value:mood.value}:null;
         note.textContent=state.mood?text(m)+' · Wunsch „'+mood.value+'“. Gemeldet: '+(z.cardReadings?.get(m)??format(readings.get(m.member_id))):'Keine Stimmung gewählt.';
-        see.hidden=!state.mood;draw();
+        see.hidden=!state.mood;draw();notify?.(state.mood);
       };
       player.onchange=mood.onchange=update;update();
       el(field,'small','Diese Auswahl startet keine Wiedergabe und verändert keine Szene oder Regel.');
     }
     panel.hidden=!controls.size;
     draw();
+    if(moodBox)return {
+      place(host=panel){if(current()&&moodBox.parentElement!==host)host.append(moodBox);},
+      watch(fn){notify=fn;if(current())notify(state.mood);}
+    };
   }};
 }

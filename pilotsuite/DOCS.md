@@ -1,8 +1,8 @@
 # PilotSuite für Home Assistant
 
-> Dokumentation für PilotSuite 0.1.0-alpha.157.
+> Dokumentation für PilotSuite 0.1.0-alpha.158.
 
-- Release: `0.1.0-alpha.157`
+- Release: `0.1.0-alpha.158`
 
 ## Öffnen
 
@@ -19,6 +19,16 @@ Der vorherige Eintrag für die Adresse bleibt beim Update zulässig und wird ign
 **Einschalten**, **Ausschalten**, **Pause** und **Fortsetzen** senden für ein unterstütztes Einzelgerät sofort den angezeigten Befehl. Helligkeit und Lautstärke sendest du über **Helligkeit einstellen** oder **Lautstärke einstellen**. Das gilt auch im Brain. Das Öffnen eines Geräts schaltet nichts. Bei einer Szene unter **Stimmung** prüfst du die Vorschau und bestätigst gesondert. Eine HA-Rückmeldung kann der tatsächlichen Gerätewirkung vorausgehen. Die persönliche Stimmungsauswahl startet keine Szene und keine Musik.
 
 **Verbindungen** zeigt auch deaktivierte Automationen. Gestrichelte Linien im Brain markieren eingerichtete Bezüge. Gold kennzeichnet einen gemeldeten Regelstart für höchstens 20 Sekunden. Ein Start belegt weder den ausgeführten Zweig noch die Gerätewirkung. Wähle **Verwalten** und **Weitere Gerätezuordnungen prüfen**, um Vorschläge anhand desselben Geräts oder eines markierten HA-Bereichs zu sehen. Wenn eine bestehende Blueprint-Regel die Zone, ihren Melder und ihr Licht nennt, kann PilotSuite ein fehlendes Zonenlabel vorschlagen. Der Hinweis bestätigt keine Gerätezuordnung. Prüfe das Label in HA. Die App ändert dabei keine Tags und legt keine Automation an. Die Suche ist begrenzt. Ausbleibende Vorschläge belegen keine Lücke.
+
+### Geräte, Sammelsensoren und Helfer in einer Zone
+
+Öffne **Geräte** oder wähle im Brain erst die Zone, dann ein Gerät und anschließend eine Entität. Klappe **Entitätsdetails** für weitere Angaben auf. Das gemeinsame HA-Gerät bestimmt die Gruppe. Einzelne Helfer und Sensoren ohne Gerät bleiben separat erreichbar. Klappe bei längeren Listen die passende Gruppe auf, etwa **Timer** oder **Zahlenhelfer · lx**. In der Automation findest du die zugehörigen Helfer direkt am Regelpfad. Beim Wechsel in eine andere Zone siehst du nur die dort zugeordneten Entitäten.
+
+Öffne **Verwalten** und dort **Sammelsensoren & Helfer**. Wenn passende Einzelquellen vorliegen, kannst du einen Vorschlag prüfen und die Quellen aus den Teilbereichen anpassen. Für Präsenz genügt ein aktiver Melder. Für Helligkeit, Temperatur und Luftfeuchte wählst du bei gleicher Einheit Minimum, Maximum, Mittelwert oder Median. Prüfe die Auswahl mit **Vorschau prüfen** und bestätige erst dann **In HA anlegen**. Unter **HA-Sammelwerte** zeigt beispielsweise *2/3 Quellen*, dass bei einer Quelle die verwertbare Meldung fehlt. Ein Sammelwert ersetzt weder den Zonenanker noch eine vorhandene Raumreferenz.
+
+Bei der Automation zeigt der Regelpfad, wo ein Wert verwendet wird. Du kannst einen Nachlauf in Minuten, eine Lichtschwelle in Lux, eine Lichtstärke in Prozent oder einen Timer anlegen. Neue Zahlenhelfer starten nach HA-Neustart mit ihrem Startwert. Prüfe vor dem Ändern eines Helfers, welche Regeln ihn noch verwenden. Wähle die passenden Zahlenhelfer beim Bearbeiten einer eigenen Präsenz- und Lichtregel aus. Erst mit dem Speichern der Regel gilt die Bindung. Das Anlegen eines Helfers allein verändert keine bestehende Automation.
+
+Unter **Stimmung** kannst du für die aktuelle Zonenansicht einen Player und einen Wunsch auswählen. Die Auswahl endet bei der nächsten Aktualisierung. Ein SoundCloud-Hinweis in einem konfigurierten Schritt sagt nur aus, was dort vorgesehen ist. Den gemeldeten Wiedergabestatus siehst du am Player.
 
 ### Geräte unter weiteren Namen finden
 

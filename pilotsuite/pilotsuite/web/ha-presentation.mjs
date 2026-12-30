@@ -6,7 +6,7 @@ import {bindRules,windowStarts} from './ha-rules.mjs';
 import {brainShapeKeys,brainVolumeSlot,connectBrainRules} from './brain-scene-renderer.mjs';
 import {exchange} from './ha-actions.mjs';
 import {cardLabels,memberTools,readMeasurement,selectedMeasurement} from './ha-member.mjs';
-import {collectHaZones} from './ha-zone-data.mjs';
+import {collectHaZones,zoneDeviceGroups} from './ha-zone-data.mjs';
 import {composeSelectedStockZonePane} from './stock-selected-zone-pane.mjs';
 import {mountPilotSuitePresentation} from './passive-presentation-entry.mjs';
 import {BRAIN_DESIGN_MESH} from './brain-semantic-mesh.mjs';
@@ -396,7 +396,10 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
             if(!current())return;
             const zoneHost=doc.getElementById('ps-zones');
             const local=byKey(zoneHost,'[data-direct-member]','data-direct-member',row.member_id);
-            const fallback=()=>{const b=(part&&local?.querySelector('[data-direct-part="'+part+'"]'))||
+            const fallback=()=>{
+              const device=local?.closest?.('.ps-zone-device');
+              if(device)device.open=true;
+              const b=(part&&local?.querySelector('[data-direct-part="'+part+'"]'))||
               local?.querySelector('.ps-z-name')||target;attach(b);visit(b);};
             const panel=root.querySelector('.ps-anatomical');
             if(part==='segment'&&panel){
@@ -438,9 +441,18 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
             visit(target);
           }};
       });
-      profile.bind(root,zone,current,(member,origin)=>revealMember(root,member,origin),actions,reportText);
+      const moodPanel=profile.bind(root,zone,current,(member,origin)=>revealMember(root,member,origin),actions,reportText);
       closeCameras=cameraView(root,zone,result,current);
       const note=bindStyx(doc,zone,out.result.appView,result.layout_ref,current);
+      moodPanel?.watch(mood=>{
+        if(!current()||!note)return;
+        const row=mood?.player;
+        const valid=row?.domain==='media_player'&&row.snapshot_id===zone.scope.snapshot_id&&
+          zone.input.deviceContent.entity_metadata.includes(row);
+        const live=valid?zone.cardReadings?.get(row):null;
+        note('mood',valid?'Atmosphäre für '+row.entity_id+' · Wunsch „'+mood.value+'“ · '+
+          (live?'Gemeldet · '+live:'Keine Wiedergabe belegt')+' · Erfüllung offen':null);
+      });
       bindInsights(doc,result,zone,current,next=>{
         picker.focus({preventScroll:true});
         if(current()&&doc.activeElement===picker)choice(next);
@@ -470,7 +482,8 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
           }
         };
         const chosen=brainLayout?.zones.find(z=>z.scope.zone_id===id);
-        const goBrain=()=>{
+        const {groups:devices}=zoneDeviceGroups(zone);
+        const goBrain=(_origin,deviceId=null)=>{
           if(!current())return;
           if(!chosen){
             const box=doc.getElementById('brain-options');
@@ -484,7 +497,12 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
           if(!brain||!visit(brain))return;
           const zoom=()=>{
             if(!current()||!target.isConnected||doc.activeElement!==brain||target.disabled)return;
-            target.click();brain.scrollIntoView({block:'start'});brain.querySelector('canvas')?.focus({preventScroll:true});
+            target.click();
+            if(deviceId&&current()&&brain.isConnected){
+              const group=byKey(brain,'[data-brain-device]','data-brain-device',deviceId);
+              if(group&&!group.hidden)group.click();
+            }
+            brain.scrollIntoView({block:'start'});brain.querySelector('canvas')?.focus({preventScroll:true});
           };
           if(target.disabled)brain.addEventListener('ps-atlas-ready',zoom,{once:true});else zoom();
           return true;
@@ -494,7 +512,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
           if(current()&&form?.isConnected&&form.getAttribute('action')==='./original')
             form.requestSubmit();
         };
-        const activity=showZoneControls({openOriginal:original,house:out.result.appView.houseState,host:doc.getElementById?.('ps-zones'),zones,zone,facts,
+        const activity=showZoneControls({moodPanel,openOriginal:original,ref:result.layout_ref,refresh:load,devices,house:out.result.appView.houseState,host:doc.getElementById?.('ps-zones'),zones,zone,facts,
           selected:!!chosen,current,labels,index:profile.index,preferences,goBrain,goRule:open,edit:editorLink,actions,format:reportText,visit,
           brain:root.querySelector('.ps-brain-3d'),firstMember:[...cards].find(([,card])=>card)?.[0],
           showMember:(member,b)=>revealMember(root,member,b),
@@ -540,7 +558,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
               actions.openQuick(entry.row,current,origin,intent.action,{},
                 {name:labels.get(member),title:intent.title,state:entry.value.state});
             }};
-          },{host:doc.getElementById('ps-zones')?.querySelector('.ps-zone-segment'),original,
+          },{host:doc.getElementById('ps-zones')?.querySelector('.ps-zone-segment'),devices,original,
              visit:member=>{if(current())revealMember(root,member,doc.activeElement,chosen?.geometry.shape_id);},
              undock:()=>activity?.dock(false),
              classic:()=>{if(current()){activity?.dock(false);visit(doc.getElementById('ps-zone-title'));}}});
