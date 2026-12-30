@@ -393,6 +393,8 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
             if(box&&!box.hidden){box.open=true;visit(doc.getElementById('brain-suggest'));}
             return;
           }
+          const fallback=root.querySelector('.ps-brain-3d[data-brain-held] .ps-brain-fallback button');
+          if(fallback){visit(fallback);return;}
           const target=byKey(root,'[data-shape-id]','data-shape-id',chosen.geometry.shape_id);
           const brain=target?.closest('.ps-brain-3d');
           if(!brain)return;
@@ -405,6 +407,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
         };
         const activity=showZoneControls({house:out.result.appView.houseState,host:doc.getElementById?.('ps-zones'),zones,zone,facts,
           selected:!!chosen,current,labels,preferences,goBrain,goRule:open,edit:editorLink,actions,format:reportText,visit,
+          brain:root.querySelector('.ps-brain-3d'),firstMember:[...cards].find(([,card])=>card)?.[0],
           showMember:(member,b)=>revealMember(root,member,b),
           goZone:next=>{
             picker.focus({preventScroll:true});
@@ -675,7 +678,9 @@ function visit(target){
   for(let parent=target.parentElement;parent;parent=parent.parentElement)
     if(parent.tagName==='DETAILS')parent.open=true;
   if(!target.matches('button,input,select,summary,a[href]'))target.tabIndex=-1;
-  target.focus();target.scrollIntoView({block:'start'});
+  target.focus();
+  if(target.ownerDocument.activeElement!==target)return false;
+  target.scrollIntoView({block:'start'});return true;
 }
 function controls(parent){
   const box=parent.ownerDocument.createElement('div');box.className='ps-tools';parent.append(box);return box;
@@ -698,8 +703,12 @@ function restoreBrainLink(root,opener,id,shape,current){
       region.click();
       const marker=byKey(panel,'[data-brain-member]','data-brain-member',id);
       if(!current()||!marker?.isConnected||marker.disabled)return;
-      marker.click();visit(marker);b.parentElement.remove();
+      marker.click();if(visit(marker))b.parentElement.remove();
     };
+    if(panel.hasAttribute('data-brain-held')){
+      if(visit(panel.querySelector('.ps-brain-fallback button')))b.parentElement.remove();
+      return;
+    }
     b.focus({preventScroll:true});
     if(region.disabled)panel.addEventListener('ps-atlas-ready',show,{once:true});
     else show();
@@ -716,7 +725,17 @@ function revealMember(root,id,origin,shape=null){
 function linkMember(root,card,origin,shape=null){
   root.querySelector('.ps-return-link')?.remove();
   if(origin){
-    const link=button(controls(card),'Zurück zur Auswahl',b=>{visit(origin);b.parentElement.remove();});
+    const search=origin.dataset?.searchMember===card.dataset.memberId?origin.closest('.ps-member-search'):null;
+    const link=button(controls(card),'Zurück zur Auswahl',b=>{
+      if(!b.isConnected||!root.contains(card))return;
+      let target=origin;
+      if(search&&!origin.isConnected){
+        if(!search.isConnected)return;
+        target=byKey(search,'button[data-search-member]','data-search-member',card.dataset.memberId)||
+          search.querySelector('input[type="search"]');
+      }
+      if(visit(target))b.parentElement.remove();
+    });
     if(shape)link.dataset.returnShape=shape;
     if(origin.dataset?.searchMember)link.dataset.searchOrigin=origin.dataset.searchMember;
     link.parentElement.classList.add('ps-return-link');

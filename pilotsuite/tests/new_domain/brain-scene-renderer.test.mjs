@@ -277,11 +277,14 @@ export function registerSemanticBrainRendererTests({test,assert,visual,mesh,brid
     for(const gl of [null,glFixture({badShader:true}),glFixture({depth:false})]){
       const impossible=visual.renderBrainScene3D(docFixture({gl}),fixture.scene,{});
       assert.equal(impossible.status,'held');assert.equal(byClass(impossible.element,'ps-brain-3d__canvas').length,0);
+      assert.equal(impossible.element.getAttribute('data-brain-held'),'true');
       assert.match(impossible.element.textContent,/3D-Darstellung nicht verfügbar/);impossible.dispose();
     }
     const lossDoc=docFixture(),intents=[],loss=visual.renderBrainScene3D(lossDoc,fixture.scene,{onIntent:i=>intents.push(i)});
     const c=byClass(loss.element,'ps-brain-3d__canvas')[0],b=byClass(loss.element,'ps-brain-3d__button').find(x=>x.getAttribute('data-shape-id'));
+    assert.equal(loss.element.getAttribute('data-brain-held'),null);
     c.fire('webglcontextlost');assert.equal(loss.status,'held');b.fire('click');assert.equal(intents.length,0);
+    assert.equal(loss.element.getAttribute('data-brain-held'),'true');
     assert.match(loss.element.textContent,/3D-Kontext verloren/);loss.dispose();
   });
   test('Shared JSON numeric revision equivalence accepts signed zero but not string zero',()=>{

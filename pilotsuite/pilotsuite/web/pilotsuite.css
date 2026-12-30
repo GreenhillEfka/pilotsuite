@@ -784,3 +784,7 @@ html[data-brain-atlas] .ps-presentation-root__brain{grid-row:1;grid-template-col
 }
 
 .ps-anatomical [data-brain-quick]{background:var(--ps-accent);color:var(--ps-panel);font-weight:650;overflow-wrap:anywhere;white-space:normal;max-width:100%}
+
+.ps-brain-3d:not([data-brain-held]) > .ps-brain-fallback,
+.ps-brain-3d[data-brain-held] > :not(.ps-brain-3d__heading,.ps-brain-3d__status,.ps-brain-fallback){display:none}
+.ps-brain-3d[data-brain-held] .ps-brain-fallback{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:.6rem}

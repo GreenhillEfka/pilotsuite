@@ -92,7 +92,7 @@ export function roomSummary(zone,house){
   return values;
 }
 export function showZoneControls({house,host,zones,zone,facts,selected,labels,visit,current,showMember,
-  goZone,goBrain,goRule,edit,actions,format,preferences}){
+  goZone,goBrain,goRule,edit,actions,format,preferences,brain,firstMember}){
   if(!host?.replaceChildren)return;
   host.replaceChildren();host.hidden=false;
   const doc=host.ownerDocument,view=facts.get(zone),allCards=new Map(),badges=new Map();
@@ -264,6 +264,13 @@ export function showZoneControls({house,host,zones,zone,facts,selected,labels,vi
       const target=doc.getElementById(id);
       if(target&&!target.hidden)make(bar,title,()=>open(id));
     }
+  }
+  // These are current zone links, independent of GPU picks and the 3D intent channel.
+  if(brain){
+    const routes=append(brain,'div','ps-brain-fallback ps-z-actions');
+    make(routes,'Zur Zonenübersicht',()=>toggle(true));
+    if(firstMember)make(routes,'Zu den Geräten',b=>showMember(firstMember,b));
+    if(view.rules.length)make(routes,'Zu den Verbindungen',()=>draw('rules',true));
   }
   const nav=doc.getElementById('ps-navigation');
   if(nav){

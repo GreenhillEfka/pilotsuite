@@ -493,6 +493,7 @@ export function renderBrainScene3D(document,scene,options={}){
   }
   function hold(message){
     liveStatus='held';status.textContent=message;
+    element.setAttribute('data-brain-held','true');
     stop();for(const b of allButtons)b.disabled=true;
   }
   let prepared;
@@ -1112,7 +1113,7 @@ export function renderBrainScene3D(document,scene,options={}){
         element.dispatchEvent(new win.Event('ps-atlas-ready'));
       }
     }).catch(()=>{
-      if(usable())hold('Das Gehirnmodell konnte nicht vollständig geladen werden. Die Zonen bleiben in der Liste verfügbar.');
+      if(usable())hold('Das Gehirnmodell konnte nicht vollständig geladen werden.');
     });
   }
   refreshDetails();draw();

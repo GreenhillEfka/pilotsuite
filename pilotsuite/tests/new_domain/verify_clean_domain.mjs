@@ -243,8 +243,8 @@ const pins = [
   ],
   [
     "../../pilotsuite/web/brain-scene-renderer.mjs",
-    58596,
-    "883535419504bd1326796f8f923df24bfa7beaf6d3ff227802e8ff9f1d1a4e62"
+    58605,
+    "35b42c173b32d2bd5e68ec172d7831651f21d815d08097889804c6497bb2da54"
   ],
   [
     "./semantic-brain-mesh.test.mjs",
@@ -258,8 +258,8 @@ const pins = [
   ],
   [
     "./brain-scene-renderer.test.mjs",
-    31738,
-    "161f64d7b94d6907cfc3932335f9a9aa914e0dbba8081d065a9806b6ca391ff5"
+    31957,
+    "7244ac2d92cf7241ad1132786394884c83455543c676761dc84a800df9525121"
   ],
   [
     "./fixtures/brain-scene-bridge-prior-v2.mjs",
@@ -283,8 +283,8 @@ const pins = [
   ],
   [
     "../../pilotsuite/web/pilotsuite.css",
-    44809,
-    "80754ff752728e0039779a1ab575e79cf24f30e9eeaf873d6c37b2bdd3e061a7"
+    45087,
+    "aa2ef94ac56800bc82a67a34cdd469247f537a2d3bac45b6467073426bc7005f"
   ],
   [
     "./passive-presentation-entry.test.mjs",
@@ -1458,8 +1458,8 @@ const pins = [
   ],
   [
     "../../pilotsuite/web/ha-presentation.mjs",
-    50369,
-    "329978476fdb889f525e18927d04987e10ab64d110452cafb978047fa18a8db4"
+    51313,
+    "6e8773d83a3f0f6d749a38b9c25dfc17164dca8ae23ee766b5c2a8ef4fd918ac"
   ],
   [
     "../../pilotsuite/web/connected.html",
@@ -1968,8 +1968,8 @@ const pins = [
   ],
   [
     "../../pilotsuite/web/ha-zone-controls.mjs",
-    18441,
-    "024b5f9997440d6fff57ae91542497e8bc28653ba73117c3215714012cd04091"
+    18855,
+    "269438ab6206aca324501b5722824488e0d1bde7ce50abe90c813928a5ad0d73"
   ]
 ];
 const texts = new Map();
