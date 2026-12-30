@@ -5,6 +5,7 @@ which is checked separately. Only the active HA owner can confirm actions.
 """
 from contextlib import contextmanager
 from hashlib import sha256
+from ipaddress import ip_address, ip_network
 from datetime import datetime
 import json
 import re
@@ -39,19 +40,55 @@ def unique_object(items):
     return result
 
 
+_HOME_NETS = tuple(map(ip_network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7")))
+
+
+def _local_host(host):
+    """Only LAN addresses or local names, optionally with an explicit HA port."""
+    parts = re.fullmatch(r"(\[[a-f0-9:]+\]|[a-z0-9.-]{1,253})(?::([1-9][0-9]{0,4}))?", host)
+    if not parts or (parts[2] and int(parts[2]) > 65535):
+        return False
+    name = parts[1]
+    if name.startswith("[") or re.fullmatch(r"[0-9.]+", name):
+        try:
+            address = ip_address(name.strip("[]"))
+        except ValueError:
+            return False
+        return any(address in net for net in _HOME_NETS)
+    return (("." not in name or name.endswith((".local", ".lan", ".home.arpa", ".fritz.box")))
+            and all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label)
+                    for label in name.split(".")))
+
+
+def _local_ingress_origin(headers):
+    """Local HTTP WebKit omits Fetch Metadata. Bind both browser signals to Core."""
+    hosts = headers.get_all("X-Forwarded-Host", [])
+    if len(hosts) != 1 or not _local_host(hosts[0]):
+        return False
+    origin = "http://" + hosts[0]
+    return (headers.get_all("X-Hass-Source", []) == ["core.ingress"]
+            and headers.get_all("X-Forwarded-Proto", []) == ["http"]
+            and headers.get_all("Host", []) == hosts
+            and headers.get_all("Origin", []) == [origin]
+            and headers.get_all("Referer", []) == [origin + "/"]
+            and headers.get_all("X-Forwarded-Prefix", []) == headers.get_all("X-Ingress-Path", [])
+            and len(headers.get_all("X-Ingress-Path", [])) == 1)
+
+
 def actor(headers, *, form=False):
     """Called only behind the dedicated Supervisor peer check, never the health listener."""
     user = ha.owner(headers)
     groups = headers.get_all("X-Remote-User-Groups", [])
     if len(groups) != 1 or "system-admin" not in groups[0].split(","):
         raise Problem("admin_required")
-    if headers.get_all("Sec-Fetch-Site", []) != ["same-origin"]:
+    if not form and headers.get_all("X-PilotSuite-View", []) != ["zones"]:
         raise Problem("open_in_ha")
-    if form:
-        if headers.get_all("Sec-Fetch-Mode", []) != ["navigate"]:
+    site = headers.get_all("Sec-Fetch-Site", [])
+    mode = headers.get_all("Sec-Fetch-Mode", [])
+    if not site and not mode:
+        if not _local_ingress_origin(headers):
             raise Problem("open_in_ha")
-    elif (headers.get_all("X-PilotSuite-View", []) != ["zones"]
-          or headers.get_all("Sec-Fetch-Mode", []) not in (["same-origin"], ["cors"])):
+    elif site != ["same-origin"] or (mode != ["navigate"] if form else mode not in (["same-origin"], ["cors"])):
         raise Problem("open_in_ha")
     return user, digest([user, ha.prefix(headers)])
 

@@ -81,17 +81,19 @@ class AppAccess(unittest.TestCase):
         self.app = gateway.InstalledApp({"ha_url":"ignored"}, Path(temp.name), "synthetic")
         self.action = dict(action="scene.turn_on", target={"entity_id":"scene.evening"}, data={"transition":2})
 
-    def request(self, path, body=None, user=USER, group="system-admin", scope=PREFIX, site="same-origin", extra=None):
+    def request(self, path, body=None, user=USER, group="system-admin", scope=PREFIX, site="same-origin", extra=None,
+                mode="same-origin", view="zones"):
         cls = runtime.create_handler({}, self.app)
         h = cls.__new__(cls)
         h.client_address = (runtime.SUPERVISOR_PEER, 1234)
         raw = json.dumps(body).encode() if body is not None else b""
         h.headers = Message()
         for k,v in {"X-Remote-User-Id":user,"X-Remote-User-Groups":group,
-                    "X-Forwarded-Prefix":scope, "Sec-Fetch-Site":site,"Sec-Fetch-Mode":"same-origin",
-                    "X-PilotSuite-View":"zones","Content-Length":str(len(raw)),
+                    "X-Forwarded-Prefix":scope, "Sec-Fetch-Site":site,"Sec-Fetch-Mode":mode,
+                    "X-PilotSuite-View":view,"Content-Length":str(len(raw)),
                     "Content-Type":"application/json"}.items():
-            h.headers[k] = v
+            if v is not None:
+                h.headers[k] = v
         for k,v in (extra or {}).items():
             h.headers[k] = v
         h.command = "POST"
@@ -128,6 +130,67 @@ class AppAccess(unittest.TestCase):
                         dict(extra={"X-Remote-User-Id":USER}),dict(extra={"Transfer-Encoding":"chunked"})]:
             self.assertNotEqual(self.request("/snapshot", **changed)["status"], "supplied")
         self.assertEqual(self.client.writes, [])
+
+    @staticmethod
+    def local_ingress(host="homeassistant.local:8123"):
+        origin = "http://" + host
+        return {"Host":host, "X-Hass-Source":"core.ingress", "X-Ingress-Path":PREFIX,
+                "X-Forwarded-Proto":"http", "X-Forwarded-Host":host,
+                "Origin":origin, "Referer":origin+"/"}
+
+    def test_local_webkit_ingress_without_fetch_metadata(self):
+        for host in ("homeassistant.local:8123", "192.168.3.8:8123", "ha.home.arpa:8123", "[fd00::42]:8123"):
+            with self.subTest(host=host):
+                args = dict(site=None, mode=None, extra=self.local_ingress(host))
+                snap = self.request("/snapshot", **args)
+                self.assertEqual(snap["status"], "supplied")
+                self.assertIn("layout_ref", snap)
+                self.assertIn("sensor.only_elsewhere", self.request("/catalog", {}, **args)["entities"])
+        self.assertEqual(self.client.writes, [])
+
+    def test_local_ingress_needs_matching_browser_and_core_evidence(self):
+        good = self.local_ingress()
+        for key in good:
+            for replacement in (None, "", good[key]+",other"):
+                with self.subTest(key=key, replacement=replacement):
+                    headers = {k:v for k,v in good.items() if k != key}
+                    if replacement is not None:
+                        headers[key] = replacement
+                    self.assertNotEqual(self.request("/snapshot", site=None, mode=None,
+                                                     extra=headers)["status"], "supplied")
+        for changed in ({"Origin":"null"}, {"Referer":"http://ha.local:8123/"},
+                        {"Origin":"http://homeassistant.local"}, {"Host":"ha.local:8123"},
+                        {"X-Forwarded-Host":"ha.local:8123"}, {"X-Forwarded-Proto":"https"},
+                        {"X-Hass-Source":"other"}, {"X-Ingress-Path":PREFIX+"-elsewhere"}):
+            self.assertNotEqual(self.request("/snapshot", site=None, mode=None,
+                                            extra=good | changed)["status"], "supplied")
+        for host in ("ha.local:0", "ha.local:65536", "user@ha.local", "ha.local/path",
+                     "ha.local#x", "ha.local?x", "ha.local,ha.local", "203.0.113.1", "public.example.org"):
+            self.assertNotEqual(self.request("/snapshot", site=None, mode=None,
+                                            extra=self.local_ingress(host))["status"], "supplied")
+        self.connect.assert_not_called()
+
+    def test_local_ingress_retains_mode_view_actor_and_original_scope(self):
+        good = self.local_ingress()
+        for changed in (dict(group="system-users"), dict(view=None), dict(site="cross-site"),
+                        dict(mode="navigate"), dict(site="same-origin"), dict(mode="same-origin"),
+                        dict(site="", mode=""), dict(site="cross-site", mode="cors")):
+            args = dict(site=None, mode=None, extra=good) | changed
+            self.assertNotEqual(self.request("/snapshot", **args)["status"], "supplied")
+        form = Message()
+        for key,value in (good | {"X-Forwarded-Prefix":PREFIX,"X-Remote-User-Id":USER,
+                                  "X-Remote-User-Groups":"system-admin"}).items():
+            form[key] = value
+        self.assertEqual(gateway.actor(form, form=True), (USER, gateway.digest([USER, PREFIX])))
+        for key in good:
+            with self.subTest(duplicate=key), self.assertRaises(ha.Problem):
+                form[key] = good[key]
+                try:
+                    gateway.actor(form, form=True)
+                finally:
+                    del form[key]
+                    form[key] = good[key]
+        self.connect.assert_not_called()
 
     def test_catalog_includes_unlabelled_entity_and_registered_custom_actions(self):
         reply = self.request("/catalog", {})

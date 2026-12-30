@@ -4,6 +4,11 @@
 
 Weitere Änderungen nach dieser Fassung folgen hier.
 
+## [0.1.0-alpha.153] - 2026-12-30
+
+- Die iPhone-App kann im Heimnetz die Zonen über den vorhandenen HA-Menüeintrag laden, wenn WebKit die Angaben zum Aufrufkontext weglässt. PilotSuite gleicht dafür die Herkunft mit der lokalen HA-Adresse und dem Ingress-Pfad ab.
+- Die 3D-Ansicht prüft ihre Modelldateien auch bei lokalem HTTP. Bei fehlender Web-Crypto-Schnittstelle übernimmt der Browser die Prüfung derselben SHA-256-Werte beim Laden.
+
 ## [0.1.0-alpha.152] - 2026-12-30
 
 - Eigene Regeln mit bestätigtem Helligkeitssensor bleiben im Brain bearbeitbar, wenn gerade der Messwert fehlt. Die Simulation startet mit leerem Beispielwert und behält die Luxgrenze bei.

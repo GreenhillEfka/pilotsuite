@@ -27,7 +27,7 @@ const messages=new Map([
   ['app_rejected','Home Assistant hat die App-Verbindung abgelehnt. Bitte den App-Zugriff im Supervisor prüfen.'],
   ['ingress_missing','Die HA-Einbettung fehlt. Öffne PilotSuite erneut über die HA-Seitenleiste.'],
   ['admin_required','Bitte PilotSuite als aktiver HA-Administrator öffnen.'],
-  ['open_in_ha','Öffne PilotSuite direkt im Menü von Home Assistant über eine sichere Verbindung.'],
+  ['open_in_ha','Die Herkunft des Aufrufs ist unklar. Öffne PilotSuite erneut im Home-Assistant-Menü. Falls das im WLAN weiter auftritt, verwende die sichere HA-Adresse.'],
   ['unsupported_transport','HA hat eine unerwartete Anfragemethode übermittelt.'],
   ['approval_required','Verbinde PilotSuite einmalig mit deinem Home-Assistant-Konto. Die Freigabe erfolgt in einem eigenen HA-Tab.'],
   ['disconnected','Verbindung getrennt. Es werden keine Hausdaten angezeigt.'],

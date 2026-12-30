@@ -1,8 +1,8 @@
 # PilotSuite für Home Assistant
 
-> Dokumentation für PilotSuite 0.1.0-alpha.152.
+> Dokumentation für PilotSuite 0.1.0-alpha.153.
 
-- Release: `0.1.0-alpha.152`
+- Release: `0.1.0-alpha.153`
 
 ## Öffnen
 
@@ -11,6 +11,8 @@ Aktualisiere den vorhandenen Eintrag **PilotSuite** im App-Store deines Home Ass
 Der vorherige Eintrag für die Adresse bleibt beim Update zulässig und wird ignoriert. Alte persönliche Freigaben kannst du in deinem HA-Profil widerrufen. Die App verbindet sich über ihren eigenen von HA vergebenen Zugang mit Core. Dieser bleibt im App-Prozess. Die bisherige Zusatzintegration ist für diesen Einstieg nicht erforderlich. Der alte persönliche Verbindungsordner wird weder importiert noch gelöscht.
 
 Öffne den Eintrag mit dem **Gehirnsymbol**. Falls eine ältere Zusatzintegration auch ein Haussymbol zeigt, blende nur diesen alten Eintrag in der Seitenleiste aus. Ein bereits geöffnetes Fenster nach dem Update einmal neu laden. Eine Versionsanzeige bestätigt zunächst nur die Oberfläche. Erst wenn die ausgewählte Zone und ihre aktuellen Werte erscheinen, ist der Datenweg für diese Ansicht belegt.
+
+Auf dem iPhone kannst du PilotSuite auch über die lokale HA-Adresse im vertrauten WLAN öffnen. Wähle im HA-Menü **PilotSuite** und tippe auf **Zonen aktualisieren**. Kontrolliere, ob die Zonenauswahl und aktuelle Werte erscheinen. Du musst keine Adresse in PilotSuite eintragen. Verwende außerhalb deines Heimnetzes die sichere HA-Verbindung. HTTPS bleibt auch zuhause empfehlenswert, da lokales HTTP den Datenverkehr nicht verschlüsselt.
 
 Bei verzögertem Start bleibt eine Statusmeldung sichtbar. **Erneut laden** öffnet die Oberfläche neu. Wenn „Beim Start fehlte die HA-App-Verbindung“ erscheint, kontrolliere die Version und die Zeile „HA app environment“ im App-Protokoll. „missing“ bedeutet, dass die App beim Start keine Verbindungsvorgabe erhielt. „present“ bestätigt die Übergabe. Die Antwort von Home Assistant wird gesondert geprüft. Bitte keine Schlüssel, Zugangsdaten oder vollständigen Protokolle veröffentlichen.
 
