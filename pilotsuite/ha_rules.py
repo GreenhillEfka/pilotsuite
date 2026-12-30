@@ -28,7 +28,23 @@ def signature(data):
 def config_request(key, uid, config=None):
     if not ID.fullmatch(uid):
         raise Problem("invalid_request")
-    conn = HTTPConnection("supervisor", timeout=12)
+    return _config_exchange(key, uid, config, 12)
+
+
+def blueprint_source(key, uid, timeout):
+    """Read the stored input block only. Never edit a pre-existing automation."""
+    if not isinstance(uid, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", uid):
+        raise Problem("invalid_request")
+    data = _config_exchange(key, uid, None, min(2, timeout))
+    if data and data.get("id") == uid and isinstance(data.get("use_blueprint"), dict):
+        return {"id": uid, "use_blueprint": data["use_blueprint"]}
+    return None
+
+
+def _config_exchange(key, uid, config, timeout):
+    if config is not None and not ID.fullmatch(uid):
+        raise Problem("invalid_request")
+    conn = HTTPConnection("supervisor", timeout=timeout)
     path = "/core/api/config/automation/config/" + uid
     headers = {"Authorization":"Bearer " + key, "Content-Type":"application/json"}
     try:

@@ -3,7 +3,7 @@ import {cameraView} from './ha-camera.mjs';
 import {profileFor} from './ha-profile.mjs';
 import {bindInsights} from './ha-insights.mjs';
 import {bindRules,windowStarts} from './ha-rules.mjs';
-import {connectBrainRules} from './brain-scene-renderer.mjs';
+import {brainShapeKeys,brainVolumeSlot,connectBrainRules} from './brain-scene-renderer.mjs';
 import {exchange} from './ha-actions.mjs';
 import {cardLabels,memberTools,readMeasurement,selectedMeasurement} from './ha-member.mjs';
 import {collectHaZones} from './ha-zone-data.mjs';
@@ -64,12 +64,12 @@ export async function post(path, signal){
 
 // Identity is the HA anchor registry ID and the selected label together.
 // Only current, explicit, non-conflicting choices can claim a design shape.
-const shapes=BRAIN_DESIGN_MESH.slots;
 const slotName=id=>{
-  const [side,part,height]=id.split(':')[1].split('-');
-  if(side==='C')return 'Mitte oben';
-  return [side==='L'?'Links':'Rechts',({front:'vorne',mid:'mittig',rear:'hinten'})[part],
-    height==='upper'?'oben':'unten'].join(' · ');
+  const [basis,level]=id.split('~');
+  const [side,part,height]=basis.split(':')[1].split('-');
+  const title=side==='C'?'Mitte oben':[side==='L'?'Links':'Rechts',
+    ({front:'vorne',mid:'mittig',rear:'hinten'})[part],height==='upper'?'oben':'unten'].join(' · ');
+  return level?title+' · Teil '+(Number(level)+1):title;
 };
 // Symbolic positions only within an explicitly assigned design volume.
 // Convex combinations of the cell centre and verified mesh vertices stay
@@ -90,15 +90,22 @@ function visualMarkers(zone,slot){
 
 
 export function designFor({zones,slots},showMembers=false){
-  if(!Array.isArray(slots)||!slots.length||slots.length>shapes.length||!zones.length)return null;
-  const snapshot_id=zones[0].scope.snapshot_id;
-  const valid=slots.filter(c=>c&&typeof c==='object'&&shapes.some(s=>s.shape_id===c.shape_id));
+  if(!Array.isArray(slots)||!slots.length||slots.length>brainShapeKeys.length||!zones.length)return null;
+  const snapshot_id=zones[0].scope.snapshot_id,claims=new Map(),claimed=new Set(),duplicate=new Set();
+  for(const entry of slots){
+    if(!brainVolumeSlot(entry?.shape_id))continue;
+    const {shape_id,zone_id}=entry;
+    if(claimed.has(zone_id))duplicate.add(zone_id);
+    claimed.add(zone_id);
+    claims.set(shape_id,claims.has(shape_id)?null:entry);
+  }
   const result=[];
-  for(const slot of shapes){
-    const hits=valid.filter(c=>c.shape_id===slot.shape_id);
-    if(hits.length!==1)continue;
-    const {zone_id,label_id}=hits[0];
-    if(valid.filter(c=>c.zone_id===zone_id).length!==1)continue;
+  // Keep the original display order and use stable identifiers for subdivisions.
+  const order=[...BRAIN_DESIGN_MESH.slots.map(s=>s.shape_id),...brainShapeKeys.slice(BRAIN_DESIGN_MESH.slots.length)];
+  for(const key of order){
+    const row=claims.get(key);
+    if(!row||duplicate.has(row.zone_id))continue;
+    const {zone_id,label_id}=row,slot=brainVolumeSlot(key);
     const match=zones.filter(({scope})=>scope.zone_id===zone_id&&scope.tag===label_id&&
       scope.snapshot_id===snapshot_id&&scope.revision===snapshot_id);
     if(match.length!==1)continue;
@@ -106,6 +113,7 @@ export function designFor({zones,slots},showMembers=false){
   }
   return result.length?{snapshot_id,zones:result}:null;
 }
+
 
 export async function saveLayout(data,signal){
   const res=await fetch('./layout',{method:'POST',credentials:'same-origin',mode:'same-origin',
@@ -119,27 +127,56 @@ export async function saveLayout(data,signal){
 
 export function editLayout(doc,editor,view,current,save,apply){
   const {box,fields,suggest,save:submit,note}=editor;
-  const selected=new Map(designFor(view)?.zones.map(x=>[x.scope.zone_id,x.geometry.shape_id]));
   const controls=[];
   const option=(parent,text,value)=>{
     const opt=doc.createElement('option');
     opt.textContent=text;opt.value=value;parent.append(opt);
   };
   fields.textContent='';note.textContent='';submit.disabled=false;suggest.disabled=false;
+  const choices=new Set(brainShapeKeys.slice(0,Math.max(BRAIN_DESIGN_MESH.slots.length,view.zones.length)));
+  for(const row of view.slots??[])if(brainVolumeSlot(row?.shape_id))choices.add(row.shape_id);
+  const assign=(select,key)=>{
+    if(key&&choices.size>64&&select.children.length<=2){
+      select.textContent='';option(select,'Ohne Form','');option(select,slotName(key),key);
+    }
+    select.value=key;
+  };
   for(const {title,scope} of view.zones){
     const label=doc.createElement('label'),select=doc.createElement('select');
     label.textContent=title;
     option(select,'Ohne Form','');
-    for(const shape of shapes)option(select,slotName(shape.shape_id),shape.shape_id);
-    select.value=selected.get(scope.zone_id)??'';
+    // Large installations only need a full option list on the active row.
+    const fill=()=>{
+      if(select.children.length===choices.size+1)return;
+      const value=select.value;
+      select.textContent='';option(select,'Ohne Form','');
+      for(const key of choices)option(select,slotName(key),key);
+      select.value=value;
+    };
+    if(choices.size>64)select.onfocus=select.onpointerdown=fill;
+    else fill();
     label.append(select);fields.append(label);controls.push({select,scope});
   }
-  box.hidden=false;
+  const sync=()=>{
+    const main=designFor(view);
+    const selected=new Map(main?.zones.map(x=>[x.scope.zone_id,x.geometry.shape_id]));
+    for(const {select,scope:{zone_id:id}} of controls)assign(select,selected.get(id)??'');
+    return main;
+  };
+  sync();box.hidden=false;
+  if(view.layout_unavailable){
+    for(const {select} of controls)select.disabled=true;
+    submit.disabled=suggest.disabled=true;
+    submit.onclick=suggest.onclick=null;
+    note.textContent='Gespeicherte Zuordnung nicht verfügbar. Bitte aktualisiere die Hausansicht.';
+    return;
+  }
+  submit.disabled=suggest.disabled=false;
   suggest.onclick=()=>{
     if(!current())return;
     const used=new Set(controls.map(c=>c.select.value));
-    const free=shapes.filter(s=>!used.has(s.shape_id));
-    for(const {select} of controls)if(!select.value&&free.length)select.value=free.shift().shape_id;
+    const free=[...choices].filter(key=>!used.has(key));
+    for(const {select} of controls)if(!select.value&&free.length)assign(select,free.shift());
     note.textContent='Vorschlag zur Prüfung. Erst beim Speichern wird er übernommen.';
   };
   const disable=value=>{
@@ -159,8 +196,9 @@ export function editLayout(doc,editor,view,current,save,apply){
       const data=await save({ref:view.layout_ref,slots});
       if(!current())return;
       view.slots=data.slots;view.layout_ref=data.layout_ref;
+      view.layout_overflow=data.layout_overflow;
       note.textContent='Zuordnung gespeichert.';
-      const chosen=designFor(view);
+      const chosen=sync();
       apply(chosen);
       if(chosen&&doc.querySelector?.('[data-brain-jump]')){
         button(note,'Brain öffnen',()=>{
@@ -177,6 +215,7 @@ export function editLayout(doc,editor,view,current,save,apply){
 export function startHaPresentation({root,status,picker,connect,disconnect,refresh,plan,request=post,editor=null,save=saveLayout,readSeries=readMeasurement,actions=null}){
   const doc=root.ownerDocument;
   let active=null,session=null,choice=null,selected=null,seq=0,stopped=false,disconnecting=false;
+  let dockZone=null;
   const preferences={section:'house',module:null,defaults:new Map()};
   let interacted=false,paused=false,closeCameras=()=>{},refreshStarts=null,endStarts=null;
   const live=doc.getElementById?.('ps-live');
@@ -186,6 +225,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
     clearView();
   };
   function clearView(){
+    dockZone?.(false);dockZone=null;
     endStarts?.();endStarts=refreshStarts=null;
     closeCameras();closeCameras=()=>{};
     notify('');
@@ -222,11 +262,10 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
 
   function display(result){
     const {zones}=result;
-    let brainLayout=designFor(result);
     if(!zones.length){inform(result.reason);return;}
     const markers=doc.getElementById?.('brain-markers');
+    let brainLayout=designFor(result,markers?.checked);
     if(markers){
-      brainLayout=designFor(result,markers.checked);
       markers.onchange=()=>{
         if(active!==generationId||stopped)return;
         brainLayout=designFor(result,markers.checked);
@@ -240,7 +279,8 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
     let observed=performance.now();
     const programs=new Map();
     for(const z of zones)for(const item of z.programs)
-      if(item.hasGraph&&item.row.domain==='automation')programs.set(item.row.entity_id,item);
+      if(item.row.domain==='automation'&&(item.hasGraph||item.startRevision))
+        programs.set(item.row.entity_id,item);
     result.hasRules=programs.size>0;
     const formatZone=id=>titles.get(id)??id;
     const labels=new Map();
@@ -253,6 +293,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
     let detailSeq=0;
     function choose(id,history=null){
       if(generationId!==active||stopped||!root.isConnected)return;
+      dockZone?.(false);dockZone=null;
       const zone=zones.find(z=>z.scope.zone_id===id);
       if(!zone)throw new Error('display');
       // A shared player's name may be unique in the next zone but collide here.
@@ -350,6 +391,42 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
         const target=card||(own&&byKey(own,'[data-native-id]','data-native-id',row.entity_id));
         if(!target?.isConnected)return null;
         return {key:JSON.stringify([zone_id,tag,anchor,row.entity_id,row.member_id]),
+          selection:result.layout_ref&&{ref:result.layout_ref,zone_id,label_id:tag,member_id:row.member_id,entity_id:row.entity_id},
+          resume:({brain,part,attach})=>{
+            if(!current())return;
+            const zoneHost=doc.getElementById('ps-zones');
+            const local=byKey(zoneHost,'[data-direct-member]','data-direct-member',row.member_id);
+            const fallback=()=>{const b=(part&&local?.querySelector('[data-direct-part="'+part+'"]'))||
+              local?.querySelector('.ps-z-name')||target;attach(b);visit(b);};
+            const panel=root.querySelector('.ps-anatomical');
+            if(part==='segment'&&panel){
+              const dock=zoneHost?.querySelector('.ps-zone-segment');
+              const ready=()=>{
+                const select=dock?.querySelector('select');
+                if(!current()||!select||![...select.options].some(o=>o.value===row.member_id))return fallback();
+                select.value=row.member_id;select.dispatchEvent(new doc.defaultView.Event('change'));
+                const b=dock.querySelector('[data-direct-part]')??select;attach(b);visit(b);
+              };
+              if(panel.dataset.brainHeld!==undefined)return fallback();
+              if(!dock?.querySelector('select'))panel.addEventListener('ps-atlas-ready',ready,{once:true});
+              else ready();
+              return;
+            }
+            if(!brain||!panel||panel.dataset.brainHeld!==undefined)return fallback();
+            const placed=brainLayout?.zones.find(z=>z.scope.zone_id===zone_id);
+            const region=placed&&byKey(panel,'[data-shape-id]','data-shape-id',placed.geometry.shape_id);
+            if(!region)return fallback();
+            const ready=()=>{
+              if(!current()||!region.isConnected)return;
+              region.click();
+              const point=byKey(panel,'[data-brain-member]','data-brain-member',row.member_id);
+              if(!point)return fallback();
+              point.click();
+              const primary=panel.querySelector('[data-brain-quick]');
+              const focus=primary&&!primary.hidden?primary:point;attach(focus);visit(focus);
+            };
+            if(region.disabled)panel.addEventListener('ps-atlas-ready',ready,{once:true});else ready();
+          },
           shape:card?.querySelector('.ps-return-link [data-return-shape]')?.dataset.returnShape,
           visit:shape=>{
             if(!current()||!target.isConnected)return;
@@ -412,7 +489,12 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
           if(target.disabled)brain.addEventListener('ps-atlas-ready',zoom,{once:true});else zoom();
           return true;
         };
-        const activity=showZoneControls({house:out.result.appView.houseState,host:doc.getElementById?.('ps-zones'),zones,zone,facts,
+        const original=member=>{
+          const form=cards.get(member)?.querySelector('form');
+          if(current()&&form?.isConnected&&form.getAttribute('action')==='./original')
+            form.requestSubmit();
+        };
+        const activity=showZoneControls({openOriginal:original,house:out.result.appView.houseState,host:doc.getElementById?.('ps-zones'),zones,zone,facts,
           selected:!!chosen,current,labels,index:profile.index,preferences,goBrain,goRule:open,edit:editorLink,actions,format:reportText,visit,
           brain:root.querySelector('.ps-brain-3d'),firstMember:[...cards].find(([,card])=>card)?.[0],
           showMember:(member,b)=>revealMember(root,member,b),
@@ -421,11 +503,16 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
             if(!current()||doc.activeElement!==picker)return;
             choice(next);visit(doc.getElementById('ps-zone-title'));
           }});
+        dockZone=activity?.dock;
         const local=facts.get(zone);
         const entries=new Map(Object.values(local.groups).flat().map(x=>[x.row.member_id,x]));
         const legend=connectBrainRules(root.querySelector('.ps-anatomical'),open,
           new Map([...rules].map(([id,item])=>[id,item.row.member_id])),
-          new Map(rows.map(row=>[row.member_id,row])),preview=>editorLink?.onSimulation(sample=>{
+          new Map(rows.map(row=>{
+            const entry=entries.get(row.member_id);
+            const status=zone.cardReadings?.get(row)??(entry?reportText(entry.value):local.rules.find(x=>x.member===row.member_id)?.state);
+            return [row.member_id,{...row,status}];
+          })),preview=>editorLink?.onSimulation(sample=>{
             if(!current())return;
             const item=sample?.item,recipe=item?.recipe;
             const destination=recipe&&rows.find(r=>r.entity_id===recipe.target);
@@ -449,11 +536,14 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
             if(!card?.isConnected||!intent||!actions?.openQuick)return null;
             return {title:intent.title,invoke:origin=>{
               if(!current()||!card.isConnected)return;
-              linkMember(root,card,origin,chosen.geometry.shape_id);
+              if(entry.row.domain==='scene')linkMember(root,card,origin,chosen.geometry.shape_id);
               actions.openQuick(entry.row,current,origin,intent.action,{},
                 {name:labels.get(member),title:intent.title,state:entry.value.state});
             }};
-          });
+          },{host:doc.getElementById('ps-zones')?.querySelector('.ps-zone-segment'),original,
+             visit:member=>{if(current())revealMember(root,member,doc.activeElement,chosen?.geometry.shape_id);},
+             undock:()=>activity?.dock(false),
+             classic:()=>{if(current()){activity?.dock(false);visit(doc.getElementById('ps-zone-title'));}}});
         for(const [id,item] of rules){
           const graph=byKey(root,'article[data-rule-id]','data-rule-id',id);
           const native=own&&byKey(own,'[data-native-id]','data-native-id',id);
@@ -511,7 +601,8 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
       const time=new Date(zone.scope.snapshot_id.split(' · ')[0]).toLocaleTimeString('de-DE');
       status.textContent=zones.length+(zones.length===1?' Zone · ':' Zonen · ')+zone.title+' · Abgerufen um '+time+
         (result.incomplete?' · Weitere Zuordnungen unklar.':result.excluded?' · '+result.excluded+' nicht eindeutig zugeordnet.':'')+
-        (brainLayout?' · Brain mit '+brainLayout.zones.length+' von '+zones.length+' Zonen.':
+        (result.layout_unavailable?' · Brain-Zuordnung momentan nicht verfügbar.':
+          brainLayout?' · Brain mit '+brainLayout.zones.length+' von '+zones.length+' Zonen.':
           editor?' · Unter „Brain anordnen“ kannst du die Regionen zuweisen.':'');
     }
     choice=id=>{
@@ -530,7 +621,8 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
           revealMember(root,intent.member_id,marker,intent.shape_id);
           return;
         }
-        if(intent.kind!=='zone'||intent.scope.zone_id===selected)return;
+        if(intent.kind!=='zone')return;
+        if(intent.scope.zone_id===selected){dockZone?.(true);return;}
         picker.focus({preventScroll:true});
         if(doc.activeElement===picker){
           preferences.section='brain';
@@ -558,7 +650,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
     if(editor&&result.layout_ref)editLayout(doc,editor,result,
       ()=>generationId===active&&!stopped&&!doc.hidden&&root.isConnected,
       body=>save(body,AbortSignal.any([generationId.signal,AbortSignal.timeout(15000)])),
-      next=>{brainLayout=markers?.checked?designFor(result,true):next;choice(selected);});
+      ()=>{brainLayout=designFor(result,markers?.checked);choice(selected);});
     choose(titles.has(selected)?selected:zones[0].scope.zone_id);
   }
 
@@ -585,29 +677,43 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
     }
     const win=doc.defaultView;
     if(!win?.setTimeout)return;
-    notify('Änderungen werden alle 12 Sekunden geprüft.'+(events.gap?' Frühere Unterbrechung.':''));
-    let timer;
+    const validCursor=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
+    const live=!!(view.hasRules&&view.layout_ref&&validCursor(events.signal));
+    let after=events.signal,timer;
+    notify((live?'Automationsstarts werden live gemeldet.':'Zustandsabgleich aktiv.')+
+      (events.gap?' Frühere Unterbrechung.':''));
     local.signal.addEventListener('abort',()=>win.clearTimeout(timer),{once:true});
-    const schedule=()=>{if(current())timer=win.setTimeout(tick,12000);};
+    const schedule=()=>{if(current())timer=win.setTimeout(tick,live?0:12000);};
     async function tick(){
       if(!current())return;
+      const ref=view.layout_ref;
       try{
         const t=performance.now();
-        const reply=await exchange('events',view.hasRules&&view.layout_ref?{ref:view.layout_ref}:{},
-          AbortSignal.any([local.signal,AbortSignal.timeout(12000)]));
+        const reply=await exchange('events',live?{ref,after}:view.hasRules&&ref?{ref}:{},
+          AbortSignal.any([local.signal,AbortSignal.timeout(live?35000:12000)]));
         if(!current())return;
+        if(live&&ref!==view.layout_ref){schedule();return;}
         if(reply?.status!=='events'||!streamReady(reply.events))throw Error('ha_unavailable');
         if(reply.events.structure!==events.structure){clear();inform('selection_expired');notify(manual);return;}
-        refreshStarts?.(reply.starts,performance.now()-t);
+        if(live&&(!validCursor(reply.events.signal)||!Number.isInteger(reply.waited_ms)||
+           reply.waited_ms<0||reply.waited_ms>15000))throw Error('ha_unavailable');
+        const signaled=live&&after!==reply.events.signal;
+        after=reply.events.signal;
+        // Only time actually spent waiting for HA precedes the sample.
+        refreshStarts?.(reply.starts,Math.max(0,performance.now()-t-(live?reply.waited_ms:0)));
         if(reply.events.revision!==events.revision){
-          if(quiet())return read(true);
-          interacted=true;
-          notify(manual);
+          if(!signaled&&quiet())return read(true);
+          if(!quiet())interacted=true;
+          notify(live?'Automationsstarts live · '+manual:manual);
         }
-        schedule(); // one timer, only after this request has settled
-      }catch(error){if(current())failed(error.message);}
+        schedule();
+      }catch(error){
+        if(!current())return;
+        if(live&&ref!==view.layout_ref){schedule();return;}
+        failed(error.message);
+      }
     }
-    schedule();
+    if(live)void tick();else schedule();
   }
   function load(){return read(false);}
   async function read(automatic){

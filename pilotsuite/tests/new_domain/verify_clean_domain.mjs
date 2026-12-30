@@ -243,8 +243,8 @@ const pins = [
   ],
   [
     "../../pilotsuite/web/brain-scene-renderer.mjs",
-    59777,
-    "ee2f3de69373663a5365f231439d5d14af695124b1b4113bae8a995655d37cfb"
+    74903,
+    "aca97ea0fed3ee735ebb45b11f37326c53ac8a8ba1061291c1e0eb199385ef13"
   ],
   [
     "./semantic-brain-mesh.test.mjs",
@@ -278,13 +278,13 @@ const pins = [
   ],
   [
     "../../pilotsuite/web/ha-index.html",
-    5011,
-    "fda57339d2a281aa0cd6feef7336d74e6b98a21203df09bc8d4a2943c3646e80"
+    5083,
+    "678a64fcb601b393b0157e74dd43b8bd052a77da8d32d381e22e21ef91ec2c7f"
   ],
   [
     "../../pilotsuite/web/pilotsuite.css",
-    46017,
-    "1040270cc66353891debf7422df6802c476d544b38f58aed1cd22a63a66dd9ae"
+    48764,
+    "e1da6aa71c0e50642b941da7ff56cffa5c1700281a5b0256183b8f3a76b76096"
   ],
   [
     "./passive-presentation-entry.test.mjs",
@@ -1453,13 +1453,13 @@ const pins = [
   ],
   [
     "../../pilotsuite/web/ha-zone-data.mjs",
-    20903,
-    "44e8c2573504e245915f54c894e2c1d03fa9748d4c0119905fdbff2a9a08caa9"
+    22771,
+    "3f405b7066aa31fd56fe5b2da044b4c18e3cbae60847d067251ff8e2671d8656"
   ],
   [
     "../../pilotsuite/web/ha-presentation.mjs",
-    51884,
-    "e7e92a3c66f211a069ea4702ab63436d758465fa233abd0eaf0d033ca87b2555"
+    57765,
+    "00e95ddf241e130924860a8b685a76607b19a425da03f1c6d845c0bb69d45e00"
   ],
   [
     "../../pilotsuite/web/connected.html",
@@ -1473,18 +1473,18 @@ const pins = [
   ],
   [
     "./check_ha_bundle.py",
-    16124,
-    "22b0557504fc7110433a9a409e73efd0800c64ecd85517a48ff8e33415749522"
+    16265,
+    "469d4094483af08a6ab98fc45727e0e5d1f2a785829ceffc0533cdcd484d8add"
   ],
   [
     "../../DOCS.md",
-    17579,
-    "da08dc688acdeac60784945b522bd5bb524d2103dbfba8b5a10f98188ba9eb78"
+    18845,
+    "edf98cae7d8c4337410bb617d3e8a20204e56056b18e776944ea045bf073fa22"
   ],
   [
     "./ha-zone-data.test.mjs",
-    28596,
-    "f972ea250c9f39a63142b43cdc22486f60fbd11b7a5b379db13f95c3572d06e7"
+    35662,
+    "c1ccc943de1e03dbf2470fa1e2e733f1ce928654f39d456133c9370ba28b1a31"
   ],
   [
     "./test_ha_user_data.py",
@@ -1503,23 +1503,23 @@ const pins = [
   ],
   [
     "../../pilotsuite_runtime.py",
-    14627,
-    "120c45dd242c2acb76a3b06591daefc48e3ea7c0aac9ff1d05c4b808320c3ae7"
+    14698,
+    "b28a4b926301cd80f02658277e17c351f0923ed4dfb80f062a2f25e5e1f73c4b"
   ],
   [
     "../../Dockerfile",
     8289,
-    "d4f9e98b3ce115a425dec7f74e675f12402a12b64ff61af8f43595ccb80fcf6c"
+    "b58effca708f9b0499fbc8b7dfc000557326b47bdeb6228252395fef6f9489d9"
   ],
   [
     "../../config.yaml",
-    2643,
-    "440eb1e543323c40c4185a8acb7ce01bcc83e9e443db27a96774bcb9371ff952"
+    2663,
+    "54fab53389c0de3c26352ff61f4bd9fcbdb9dcaff34976b1f2055c417010ff12"
   ],
   [
     "../../../CHANGELOG.md",
-    142791,
-    "d85c6e0f5e1b4dbb1959a74fe407d35f2083e7b3da89c2848ea716ffb13e5b03"
+    143364,
+    "507bf7ed8aebb0f93683c9733c4caed8e0cf7c27d759e75cd3d123e8b9324263"
   ],
   [
     "../../../CURRENT_STATE.md",
@@ -1533,13 +1533,13 @@ const pins = [
   ],
   [
     "../../../README.md",
-    4218,
-    "92d2c4e88805dd69f6582ddc863537e8f29f494de1ff65c8192bd28d1b91a690"
+    4215,
+    "178e01bfac61aab44d65ed6fb9192abc69ee7b575835ffdc5e4a5180b400fc03"
   ],
   [
     "../../../VERSION",
     16,
-    "77b40315db8c35d9e43c5634fe8a75ed87218bc49d711deb61963fc87b595b74"
+    "ce7a1adc2cd4b9f02c7f1b44b29c5f6d60634f2d50650c48dbf6cd0f4cdb360b"
   ],
   [
     "../../.dockerignore",
@@ -1548,18 +1548,18 @@ const pins = [
   ],
   [
     "../../CHANGELOG.md",
-    141295,
-    "a084e94bb9ceedff49b281ba2192af3ea48edabfa4dba00f1eb03b91e23d25ab"
+    141974,
+    "f74ba4a96a8634ca2f05064998dfc6b4e0822089e64a0724be9874a0c88767b2"
   ],
   [
     "../../README.md",
-    1968,
-    "221d2321469e1f1d388a786c9b5944b6f172b93a6f63037be730d02c2aeadb99"
+    1965,
+    "d21d297d56ddc742ac5b7fb6c160b9267bb573e67294797e12448bf300e3086a"
   ],
   [
     "../../brain_layout.py",
-    4014,
-    "2f54d9498cb738f8b75ad45f4bccd20cc0de64e5909bc27365e1f67052a99424"
+    8667,
+    "f8468635e3317bc196c2192ac51922aa8093b46a33b79ac840fb591a36c28315"
   ],
   [
     "../../member_view.py",
@@ -1569,7 +1569,7 @@ const pins = [
   [
     "../../pilotsuite/__init__.py",
     113,
-    "7eb258b5e1e6b4e0118a6fc2609e1da3558b7a4a7906b466ab2e4886081622f2"
+    "b240ff65f99ba5a2d8e948959c3bedbd6fe91b4f0c17bf7c3bd466a30af274c9"
   ],
   [
     "../../pilotsuite/core/w08_learning_context.py",
@@ -1614,7 +1614,7 @@ const pins = [
   [
     "../../pilotsuite/workspace_api.py",
     9206,
-    "cc394373b9db3498e60a11f17a1cee8421aec60fc9d7cf53068aa5befb841b0f"
+    "13b77d62738c15de31b5fa6ddf4569feba5e8ed221abec89aecbb646df589d06"
   ],
   [
     "../../requirements.txt",
@@ -1683,8 +1683,8 @@ const pins = [
   ],
   [
     "./test_layout.py",
-    3136,
-    "a36db392547ce98970e270c90a90658ce298f67001156b19b1e3f1fc789eb8e6"
+    15595,
+    "816fc654907d16d14b5ff417eb29359126821d7f8258e75940e4e8d039b87421"
   ],
   [
     "./test_w08_common_dto_interop.py",
@@ -1793,33 +1793,33 @@ const pins = [
   ],
   [
     "../../ha_gateway.py",
-    41206,
-    "26ef83651a76d4ac9c39ad82256735fca3a04eaad5b45a083d63738063f83444"
+    55741,
+    "dd18731d3e64486d79ece8c5d2c76a2080b54027145fed12fddca119a9467309"
   ],
   [
     "../../ha_rules.py",
-    16668,
-    "387b8bc01a27104117080a2d1414a38dd574a411f234407a4eb835e35ff6e6b5"
+    17348,
+    "7da3265e2040a5448818ad1b30034df605bb60533ed8d2953fe21ac5bde9b9bd"
   ],
   [
     "../../pilotsuite/web/ha-actions.mjs",
-    16978,
-    "3ddc5857ef062c713d0590a6f1ee345b1ae2aff8d0412c5780983eae9a1be9af"
+    20100,
+    "5d1da16f32efc466eddaa9f012360a3512128a716cec3ecd72e358a612e47b2a"
   ],
   [
     "../../pilotsuite/web/ha-rules.mjs",
-    18304,
-    "3eaf1023d12563025f4657ac2abdff1a1c4efdb79180e1eae195f836d90af916"
+    18340,
+    "682c30e7f7984fe452f981ea00e76af35053eb86c882cec593dff0cc69bb75d7"
   ],
   [
     "./test_app_access.py",
-    31995,
-    "b469553b5f84767205e364a4b0ffd22d30ea5632b2d4913cb3171448641d1243"
+    33968,
+    "50de75f5c7f2c26f19cab01065c4d24515916475d794284772d82306c933f6d5"
   ],
   [
     "./ha-actions.test.mjs",
-    13788,
-    "68009da7cac013240ec73db907b441327a03959b60abf702ee7416d3bc36203d"
+    15716,
+    "37788bf4690dc93c20ed8c304c85dc5dfd3ee6ed2537a4d6b4e64b93dc2d2ed7"
   ],
   [
     "../../../scripts/direct_app_journey.cjs",
@@ -1833,13 +1833,13 @@ const pins = [
   ],
   [
     "../../pilotsuite/web/brain-atlas.mjs",
-    4932,
-    "9af93733a0869643852336fb668c58a28890580d5320be25179f6c11e2aef308"
+    11500,
+    "ddadae6656d1148623f05a3f495ba65314bbe4c3db2543fc808c63488039544c"
   ],
   [
     "../../pilotsuite/web/brain-orbit.mjs",
-    3349,
-    "b6b26a7c93a47fbd6e75b6c9b05849028913c0c16f8ec9308c200da2217e2498"
+    5165,
+    "873faa345040a68a743b85edc1d2a01b14088bf52e40892a381b18e1ae1ca4c3"
   ],
   [
     "../../pilotsuite/web/start.js",
@@ -1873,8 +1873,8 @@ const pins = [
   ],
   [
     "../test_alpha149_events.py",
-    7376,
-    "e8623131753e907f0737738d615f7621792327d9e05df74ee9605d7e6d309fbc"
+    7505,
+    "cb2134fc06f6dcd6e3b3850f77c57d3734f0a7a401d7e327246790e28f652d0d"
   ],
   [
     "../test_alpha149_flow.py",
@@ -1928,8 +1928,8 @@ const pins = [
   ],
   [
     "../../pilotsuite/web/ha-profile.mjs",
-    10374,
-    "38bab8d45ea751622154b07e7cdc2526f8f441e06e3050579c7c710a132e71d8"
+    13435,
+    "ec7c67423384158bf4813520929d335825d1ad0d60ef090e9afefe44927845b6"
   ],
   [
     "../../pilotsuite/web/ha-insights.mjs",
@@ -1948,8 +1948,8 @@ const pins = [
   ],
   [
     "./test_rule_starts.py",
-    3563,
-    "1ac940e7f9c7e19911bee207379e5ce78bf9826715d2e7104dd5ec78e2c77d17"
+    5410,
+    "3254d5a86325a71e065ee9d331275ce499d1311351fb40ff9dcabab895c9064e"
   ],
   [
     "./test_rule_revision.py",
@@ -1968,8 +1968,8 @@ const pins = [
   ],
   [
     "../../pilotsuite/web/ha-zone-controls.mjs",
-    21252,
-    "675fb6964461ec6e9b02c559562354aa8325aee96b7d5e742db338b83fd0e466"
+    23795,
+    "2f5e02e3c9ee8f28da4e72d3c4466c12924b458cc97c3012c4d80738de443a67"
   ]
 ];
 const texts = new Map();

@@ -7,9 +7,12 @@ const derived=new Set(['template','integration','utility_meter','derivative','fi
 const registry=/^registry:[a-f0-9]{32}$/;
 export function memberIndex(zones){
   const found=new Map();
+  found.discoveryZones=zones.map(z=>({zone:z.scope.zone_id,title:z.title,snapshot:z.scope.snapshot_id,
+    anchor:z.scope.anchor,areas:z.discovery_areas}));
   for(const z of zones)for(const m of rows(z)){
     if(!found.has(m.entity_id))found.set(m.entity_id,[]);
-    found.get(m.entity_id).push({member:m.member_id,zone:z.scope.zone_id,title:z.title});
+    found.get(m.entity_id).push({member:m.member_id,zone:z.scope.zone_id,title:z.title,
+      snapshot:m.snapshot_id,device:m.device_id});
   }
   return found;
 }
@@ -20,6 +23,45 @@ export function catalogMatch(id,row,index){
   if(matches.some(m=>m.member!==row.member)||new Set(matches.map(m=>m.zone)).size!==matches.length)
     return ['conflict','Identität geändert oder nicht eindeutig'];
   return [matches.length===1?'single':'shared',matches.map(m=>m.title).join(' · ')];
+}
+// Compare the optional catalog evidence with this mounted index only.
+// A hint never adds an entity to the member index or changes an HA label.
+export function assignmentHints(entries,index){
+  const out=new Map(),zones=index?.discoveryZones;
+  const key=s=>typeof s==='string'&&s.length>0&&s.trim()===s;
+  if(!zones?.length||!zones.every(z=>key(z.zone)&&key(z.title)&&key(z.snapshot)&&z.snapshot===zones[0].snapshot)||
+    new Set(zones.map(z=>z.zone)).size!==zones.length)return out;
+  const owners=new Map(),anchors=new Set(zones.map(z=>z.anchor)),catalog=Object.entries(entries);
+  function claim(member,id){
+    if(typeof member==='string'&&registry.test(member))
+      owners.set(member,owners.has(member)&&owners.get(member)!==id?null:id);
+  }
+  for(const [id,row] of catalog)claim(row?.member,id);
+  for(const [id,links] of index)for(const link of links)claim(link.member,id);
+  const known=(id,row)=>row&&owners.get(row.member)===id&&!anchors.has(id)&&
+    /^[a-z0-9_]{1,48}\.[a-z0-9_]{1,192}$/.test(id)&&catalogMatch(id,row,index)[0]!=='conflict'&&
+    (index.get(id)??[]).every(l=>l.snapshot===zones[0].snapshot&&
+      (!Object.hasOwn(row,'device_id')||row.device_id===l.device));
+  const devices=new Map();
+  for(const [id,links] of index){
+    const row=entries[id];
+    if(!known(id,row)||!key(row.device_id))continue;
+    if(!devices.has(row.device_id))devices.set(row.device_id,new Map());
+    const peers=devices.get(row.device_id);
+    for(const l of links)if(!peers.has(l.zone))peers.set(l.zone,id);
+  }
+  for(const [id,row] of catalog){
+    if(!known(id,row))continue;
+    const matches=index.get(id)??[],hints=[];
+    for(const {zone,title,areas} of zones){
+      if(matches.some(l=>l.zone===zone))continue;
+      const peer=devices.get(row.device_id)?.get(zone)??null;
+      const area=key(row.area_id)&&Array.isArray(areas)&&areas.includes(row.area_id)?row.area_id:null;
+      if(peer||area)hints.push({zone,title,peer,area});
+    }
+    if(hints.length)out.set(id,hints);
+  }
+  return out;
 }
 export function originText(platform,unit){
   const kind=['W','kW','MW','mW'].includes(unit)?'Leistung':
@@ -63,26 +105,39 @@ export function discovery(panel,entries,readIndex,pick,current){
   panel.open=false;
   el(panel,'summary','Zonenzuordnungen prüfen');
   el(panel,'p','Vergleich mit der aktuellen Zonenansicht. Auch ausgeblendete Geräte können fehlen. Nur in Home Assistant geänderte Labels werden nach „Zonen aktualisieren“ sichtbar.');
+  el(panel,'p','„Zuordnungsvorschläge“ zeigt weitere mögliche Zonen anhand desselben Geräts oder eines zugeordneten HA-Bereichs. Es wird nichts geändert.');
   const filter=el(el(panel,'label','Status'),'select');
-  for(const [key,name] of [['outside','Ohne sichtbare Zuordnung'],['shared','Mehrere Zonen'],['single','Eine Zone'],
+  for(const [key,name] of [['outside','Ohne sichtbare Zuordnung'],['suggestions','Zuordnungsvorschläge'],['shared','Mehrere Zonen'],['single','Eine Zone'],
     ['conflict','Abweichende Identität'],['unknown','Ungeklärt']])el(filter,'option',name).value=key;
   const field=el(el(panel,'label','Nach Name oder Entitäts-ID filtern'),'input');field.type='search';
   const status=el(panel,'p');status.setAttribute('role','status');
   const results=el(panel,'ul','','ps-profile-list');
+  const source=current()?readIndex():null;
+  let hints;
   function draw(){
     results.replaceChildren();
     if(!panel.open||!current())return;
     const index=readIndex();
-    if(!index){status.textContent='Aktualisiere zuerst die Zonen und den Bestand.';return;}
+    const suggest=filter.value==='suggestions';
+    if(!index||(suggest&&index!==source)){status.textContent='Aktualisiere zuerst die Zonen und den Bestand.';return;}
+    if(suggest)hints??=assignmentHints(entries,index);
     const term=field.value.trim().normalize('NFKC').toLowerCase();
     let n=0;
     for(const [id,row] of Object.entries(entries)){
       const [kind,detail]=catalogMatch(id,row,index);
-      if(kind!==filter.value||!(row.name+' '+id).normalize('NFKC').toLowerCase().includes(term))continue;
+      const options=suggest?hints.get(id):null;
+      if(suggest ? !options : kind!==filter.value)continue;
+      const names=options?.map(x=>x.title).join(' ')??'';
+      if(!(row.name+' '+id+' '+names).normalize('NFKC').toLowerCase().includes(term))continue;
       if(++n>40)continue;
       const item=el(results,'li');
-      action(item,row.name+' · '+id,()=>{if(current()&&index===readIndex())pick(id);});
+      if(suggest)el(item,'strong',row.name+' · '+id);
+      else action(item,row.name+' · '+id,()=>{if(current()&&index===readIndex())pick(id);});
       el(item,'small',detail);
+      for(const h of options??[]){
+        const reasons=[h.peer&&'gleiches Gerät wie '+h.peer,h.area&&'HA-Bereich '+h.area].filter(Boolean);
+        el(item,'small','Vorschlag für '+h.title+' · '+reasons.join(' · '));
+      }
     }
     status.textContent=n+' Treffer'+(n>40?' · Erste 40 sichtbar. Suche eingrenzen.':'');
   }

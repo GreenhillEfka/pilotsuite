@@ -50,6 +50,163 @@ export async function anatomicalRegions(){
   });
 }
 
+// Subdivide only occupied siblings. One mesh, including the neutral foreground,
+// is shared by the GPU, the miniature, marker placement and ray picking.
+export function partitionAtlas(rows,shapeIds){
+  const groups=new Map(rows.filter(r=>r.shape).map(r=>[r.shape,[]]));
+  if(!Array.isArray(shapeIds)||new Set(shapeIds).size!==shapeIds.length)throw TypeError('Atlas slots');
+  for(const shape of shapeIds){
+    if(typeof shape!=='string')throw TypeError('Atlas slot');
+    const [base,suffix]=shape.split('~'),group=groups.get(base);
+    const n=suffix===undefined?0:Number(suffix);
+    if(!group||!Number.isSafeInteger(n)||n<0||shape!==(n?base+'~'+n:base))throw TypeError('Atlas slot');
+    group.push({shape,n});
+  }
+  return rows.flatMap(row=>{
+    const group=groups.get(row.shape);
+    if(!group?.length)return [{...row}]; // Unassigned shapes remain neutral in the renderer.
+    group.sort((a,b)=>a.n-b.n);
+    const parts=group.length===1?[row]:sliceRegion(row,group.length);
+    return parts.map((part,i)=>{
+      const {shape,n}=group[i];
+      if(!n)return {...part,shape};
+      const [r,g,b]=row.rgb;
+      const hue=Math.atan2(Math.sqrt(3)*(g-b),2*r-g-b)+n*2.39996323;
+      const code=[0,1,2].map(j=>Math.round(151+84*Math.cos(hue-j*2*Math.PI/3)));
+      const color='#'+code.map(c=>c.toString(16).padStart(2,'0')).join('');
+      return {...part,shape,color,rgb:code.map(c=>c/255)};
+    });
+  });
+}
+
+// Cut between Float32 vertex coordinates, near quantiles on the longest axis.
+// Some source meshes have open edges. Prefer a nearby level clear of these.
+function cutLevels(data,k,count){
+  const levels=new Set(),odd=new Map();
+  for(let i=0;i<data.length;i+=18)for(let j=0;j<3;j++){
+    const a=data[i+j*6+k],b=data[i+(j+1)%3*6+k];
+    levels.add(a);
+    const lo=Math.min(a,b),hi=Math.max(a,b),key=lo+','+hi;
+    if(lo!==hi&&!odd.delete(key))odd.set(key,[lo,hi]);
+  }
+  const sorted=[...levels].sort((a,b)=>a-b),gaps=[],open=[...odd.values()];
+  for(let i=1;i<sorted.length;i++){
+    const a=sorted[i-1],b=sorted[i],mid=Math.fround((a+b)/2);
+    if(a<mid&&mid<b)gaps.push([a,b]);
+  }
+  const clean=gaps.filter(([a,b])=>!open.some(([lo,hi])=>lo<b&&hi>a));
+  const usable=clean.length?clean:gaps;
+  if(!usable.length)throw RangeError('Atlas resolution');
+  const perGap=Math.ceil((count-1)/usable.length);
+  let previous=-Infinity;
+  return Array.from({length:count-1},(_,i)=>{
+    const rank=Math.floor((i+1)*perGap*usable.length/count);
+    const [a,b]=usable[Math.floor(rank/perGap)];
+    const cut=Math.fround(a+(b-a)*((rank%perGap+1)/(perGap+1)));
+    if(cut<=previous||cut<=a||cut>=b)throw RangeError('Atlas resolution');
+    previous=cut;
+    return cut;
+  });
+}
+
+function sliceRegion(row,count){
+  const {data,extent}=row,k=extent.indexOf(Math.max(...extent));
+  const cuts=cutLevels(data,k,count);
+  const parts=Array.from({length:count},()=>({skin:[],caps:[]}));
+  const contours=cuts.map(()=>[]);
+  function emit(index,polygon){
+    for(let j=2;j<polygon.length;j++)parts[index].skin.push(...polygon[0],...polygon[j-1],...polygon[j]);
+  }
+  for(let i=0;i<data.length;i+=18){
+    let poly=[0,6,12].map(j=>data.subarray(i+j,i+j+6));
+    const a=poly[0][k],b=poly[1][k],c=poly[2][k];
+    const lo=Math.min(a,b,c),hi=Math.max(a,b,c);
+    let s=0;
+    while(cuts[s]<lo)s++;
+    for(;cuts[s]<hi;s++){
+      const cut=cuts[s],lower=[],upper=[],line=[];
+      for(let j=0;j<poly.length;j++){
+        const p=poly[j],q=poly[(j+1)%poly.length];
+        (p[k]<cut?lower:upper).push(p);
+        if((p[k]<cut)===(q[k]<cut))continue;
+        // Interpolate in the same direction on either incident triangle.
+        const [u,v]=p[k]<cut?[p,q]:[q,p],t=(cut-u[k])/(v[k]-u[k]);
+        const cross=u.map((x,d)=>d===k?cut:x+t*(v[d]-x));
+        line.push(cross);lower.push(cross);upper.push(cross);
+      }
+      emit(s,lower);poly=upper;contours[s].push(line);
+    }
+    emit(s,poly);
+  }
+  contours.forEach((lines,i)=>capSection(lines,k,parts[i].caps,parts[i+1].caps));
+  return parts.map(({skin,caps})=>{
+    if(!skin.length)throw RangeError('Empty atlas region');
+    const min=[Infinity,Infinity,Infinity],max=min.map(x=>-x);
+    for(let i=0;i<skin.length;i+=6)for(let d=0;d<3;d++){
+      min[d]=Math.min(min[d],skin[i+d]);max[d]=Math.max(max[d],skin[i+d]);
+    }
+    const data=new Float32Array(skin.length+caps.length);
+    data.set(skin);data.set(caps,skin.length);
+    return {shape:row.shape,color:row.color,rgb:row.rgb,data,
+      center:min.map((x,i)=>(x+max[i])/2),extent:min.map((x,i)=>max[i]-x),surfaceLength:skin.length};
+  });
+}
+
+// Slice the planar section into strips at endpoints and crossings. Even/odd
+// pairs preserve folds, disconnected components and holes. Never bridge a
+// broken contour from the input. Adjacent pieces get opposite face normals.
+function capSection(lines,k,low,high){
+  const x=(k+1)%3,y=(k+2)%3,odd=new Set(),events=new Set(),edges=[];
+  for(const line of lines){
+    for(const p of line){
+      const key=p[x]+','+p[y];
+      if(!odd.delete(key))odd.add(key);
+      events.add(p[y]);
+    }
+    let [a,b]=line;
+    if(a[y]===b[y])continue;
+    if(a[y]>b[y])[a,b]=[b,a];
+    const at=v=>a[x]+(b[x]-a[x])*((v-a[y])/(b[y]-a[y]));
+    for(const e of edges){
+      const l=Math.max(a[y],e.a),r=Math.min(b[y],e.b);
+      if(l>=r)continue;
+      const u=at(l)-e.at(l),w=at(r)-e.at(r);
+      if(u*w<0)events.add(l+(r-l)*u/(u-w));
+    }
+    edges.push({a:a[y],b:b[y],at});
+  }
+  if(odd.size||!lines.length)return;
+  const levels=[...events].sort((a,b)=>a-b),plane=lines[0][0][k];
+  const point=(e,h)=>{
+    const p=[0,0,0];p[k]=plane;p[x]=Math.fround(e.at(h));p[y]=Math.fround(h);return p;
+  };
+  const n=[0,0,0];n[k]=1;
+  const m=n.map(v=>-v);
+  function face(p,q,r){
+    low.push(...p,...n,...q,...n,...r,...n);
+    high.push(...p,...m,...r,...m,...q,...m);
+  }
+  let previous=new Map();
+  for(let i=0;i<levels.length;i++){
+    const h=levels[i],mid=(h+(levels[i+1]??h))/2;
+    const active=edges.filter(e=>e.a<=h&&h<e.b).sort((a,b)=>a.at(mid)-b.at(mid));
+    const current=new Map();
+    for(let j=0;j<active.length;j+=2){
+      const left=active[j],right=active[j+1],old=previous.get(left);
+      if(old&&old.right===right){current.set(left,old);previous.delete(left);}
+      else current.set(left,{right,start:h});
+    }
+    for(const [left,{right,start}] of previous){
+      const a=point(left,start),b=point(right,start),c=point(right,h),d=point(left,h);
+      if(a[y]<c[y]){
+        if(a[x]<b[x])face(a,b,d);
+        if(d[x]<c[x])face(d,b,c);
+      }
+    }
+    previous=current;
+  }
+}
+
 // Intersect the actual cortical triangles including unassigned foreground.
 // Conflicting first hits stay neutral, including the cerebellum and stem.
 export function corticalHit(rows,frame,x,y){
@@ -82,7 +239,7 @@ export function corticalHit(rows,frame,x,y){
 // membership. Use the same triangle anchors in full, mini and entity zoom.
 export function regionMarkers(region,positions){
   const {data,center}=region;
-  const candidates=[],count=data.length/18;
+  const candidates=[],count=(region.surfaceLength??data.length)/18;
   for(let n=0;n<Math.min(384,count);n++){
     const i=Math.floor(n*count/Math.min(384,count))*18;
     candidates.push([0,1,2].map(k=>.15*center[k]+.85*(data[i+k]+data[i+k+6]+data[i+k+12])/3));

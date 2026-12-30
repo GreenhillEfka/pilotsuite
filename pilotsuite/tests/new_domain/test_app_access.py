@@ -113,6 +113,38 @@ class AppAccess(unittest.TestCase):
         self.assertNotIn(b"omit-me", body)
         return json.loads(body) if body.startswith(b"{") else None
 
+
+    def _single_light(self):
+        eid = "light.test"
+        self.client.home["entities"].append(dict(entity_id=eid, id="f"*32, labels=["Flur"],
+                                                  hidden_by=None, disabled_by=None, platform="test"))
+        self.client.home["states"].append(dict(entity_id=eid, state="off", attributes={}))
+        self.client.services["light"] = {"turn_on":{"target":{},"fields":{"brightness_pct":{}}}}
+        snap = self.request("/snapshot")
+        zid,tag = next(iter(self.app.layouts[USER].allowed))
+        return dict(direct=dict(ref=snap["layout_ref"],zone_id=zid,label_id=tag,entity_id=eid,member_id="registry:"+"f"*32),
+                    state="off",action=dict(action="light.turn_on",target=dict(entity_id=eid),data={}))
+
+    def test_device_direct_once_in_same_zone_and_observation_independent(self):
+        click = self._single_light()
+        self.assertFalse(self.client.writes)
+        answer = self.request("/execute",click)
+        self.assertEqual(answer["status"],"completed")
+        self.assertEqual(answer["observed"]["state"],"off")
+        self.assertEqual(self.request("/execute",click)["status"],"target_changed")
+        self.assertEqual(len(self.client.writes),1)
+
+    def test_direct_is_only_the_displayed_single_device(self):
+        click = self._single_light()
+        for change in (dict(state="on"),dict(direct=dict(click["direct"],label_id="Elsewhere")),
+                       dict(action=dict(click["action"],target={"entity_id":"all"})),
+                       dict(action=dict(click["action"],data={"entity_id":"light.other"})),
+                       dict(action=dict(click["action"],action="scene.turn_on"))):
+            self.assertNotEqual(self.request("/execute", click | change)["status"],"completed")
+        self.client.home["entities"][-1]["labels"] = []
+        self.assertEqual(self.request("/execute",click)["status"],"target_changed")
+        self.assertFalse(self.client.writes)
+
     def test_scoped_search_names_one_batch_only_local_confirmed_rows(self):
         item = self.client.home["entities"][1]
         for row in self.client.home["entities"]:

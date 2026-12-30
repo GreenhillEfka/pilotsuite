@@ -159,7 +159,16 @@ function nativePrograms(scope,input,programs){
     if(kind==='automation'){
       native.enabled=state==='on'?true:state==='off'?false:null;
       partial=true;
-      if(/^[a-f0-9]{64}$/.test(detail?.revision)&&Array.isArray(detail.steps)&&
+      const revisionKnown=/^[a-f0-9]{64}$/.test(detail?.revision);
+      const inputs=detail?.blueprint_inputs;
+      if(revisionKnown&&detail.partial===true&&Array.isArray(inputs)&&inputs.length<=384){
+        for(const eid of inputs){
+          if(typeof eid!=='string'||!/^(binary_sensor|sensor|light)\.[a-z0-9_]+$/.test(eid))continue;
+          if(eid===scope.anchor)anchor=true;
+          else if(local.has(eid))refs.add(eid);
+        }
+      }
+      if(revisionKnown&&Array.isArray(detail.steps)&&
          detail.steps.length>0&&detail.steps.length<=96&&Array.isArray(detail.edges)&&
          detail.steps.every(s=>['trigger','condition','action'].includes(s?.kind)&&text(s.label)&&Array.isArray(s.references))&&
          detail.edges.every(pair=>Array.isArray(pair)&&pair.length===2&&pair.every(i=>Number.isSafeInteger(i)&&i>=0&&i<detail.steps.length))){
@@ -228,6 +237,7 @@ function nativePrograms(scope,input,programs){
     records.push(native);
     associations.push({scope:zone,kind,native_id});
     items.push({row,partial,revision:graph?.rule_revision??null,
+      startRevision:kind==='automation'&&/^[a-f0-9]{64}$/.test(detail?.revision)?detail.revision:null,
       recipe:graph&&!partial?managedRecipe(detail,scope.anchor):null,managed:kind==='automation'&&!!graph&&detail.managed===true,hasGraph:!!graph,anchor,references:[...refs].map(eid=>local.get(eid))});
   }
   if(records.length)input.appRequests={nativeInventoryRequests:[
@@ -251,7 +261,7 @@ function nativePrograms(scope,input,programs){
 }
 
 
-export function prepareHaZones({labels,entities,areas,devices,states,programs,incomplete=false},snapshot_id,marker='habitus_zone'){
+export function prepareHaZones({labels,entities,areas,devices,states,programs,automation_hints,discovery_areas:relations,incomplete=false},snapshot_id,marker='habitus_zone'){
   if(!text(snapshot_id)||!text(marker))throw new Error('HA_CONTEXT_MISSING');
   const labelIndex=index(labels,'label_id'),stateIndex=index(states,'entity_id');
   const areaIndex=index(areas,'area_id'),deviceIndex=index(devices,'id');
@@ -324,7 +334,10 @@ export function prepareHaZones({labels,entities,areas,devices,states,programs,in
       scopeAliasInput.areaMeasurements={declaration,reporter_metadata};
     }
     const input={layout:{surface:'settings',slot_id:'hero'},scopeAliasInput,companions:{},deviceContent:{entity_metadata}};
-    zones.push({name,scope,input,cardReadings,platforms,sounds,unreportedLux,programs:nativePrograms(scope,input,programs)});
+    const discovery_areas=Array.isArray(relations)?relations.filter(a=>text(a?.area_id)&&a.label_id===tag).map(a=>a.area_id):[];
+    // A suggested label is not a member, a rule path or an executable action.
+    const hints=tagHints(scope,entity_metadata,automation_hints);
+    zones.push({name,scope,input,cardReadings,platforms,sounds,unreportedLux,discovery_areas,hints,programs:nativePrograms(scope,input,programs)});
   }
   for(const z of zones)z.title=zones.some(other=>other!==z&&other.name===z.name)?z.name+' · '+z.scope.tag:z.name;
   return {zones,reason:zones.length?null:'no_matching_zones',incomplete,excluded:anchors.length-zones.length};
@@ -337,5 +350,25 @@ export async function collectHaZones(request,current,snapshot_id){
   if(current()!==true)throw new Error('HA_CONTEXT_EXPIRED');
   if(result?.status!=='supplied'||!text(result.marker))throw new Error('HA_CONTEXT_MISSING');
   const view=prepareHaZones(result.rows,snapshot_id,result.marker);
-  return {...view,slots:result.slots,layout_ref:result.layout_ref,events:result.events,eligible:result.eligible,starts:result.starts};
+  return {...view,slots:result.slots,layout_ref:result.layout_ref,
+    layout_overflow:result.layout_overflow,layout_unavailable:result.layout_unavailable===true,
+    events:result.events,eligible:result.eligible,starts:result.starts};
+}
+
+export function tagHints(scope,members,items){
+  if(!Array.isArray(items))return [];
+  const byId=new Map(members.map(m=>[m.entity_id,m]));
+  const matches=(a,kind)=>Array.isArray(a)&&a.length>0&&a.every(ref=>{
+    const row=byId.get(ref?.entity_id);
+    return row?.domain===kind&&row.snapshot_id===scope.snapshot_id&&row.member_id===ref.member_id;
+  });
+  const result=new Map();
+  for(const item of items){
+    if(item?.zone_id!==scope.zone_id||item.label_id!==scope.tag||
+       !/^automation\.[a-z0-9_]+$/.test(item.entity_id)||byId.has(item.entity_id)||
+       !/^registry:[a-f0-9]{32}$/.test(item.member_id)||!/^[a-f0-9]{64}$/.test(item.revision)||
+       !['on','off'].includes(item.state)||!matches(item.motion,'binary_sensor')||!matches(item.lights,'light'))continue;
+    result.set(item.entity_id,result.has(item.entity_id)?null:item);
+  }
+  return [...result.values()].filter(Boolean);
 }

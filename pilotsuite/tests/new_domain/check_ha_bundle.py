@@ -119,7 +119,7 @@ def bundle(tmp):
     assert {p.name for p in (tmp/"web").iterdir()} == set(rt.ASSET_FILES)
     assert assets["/"] == assets["/index.html"]
     check_brain_assets(assets, copied)
-    assert rt.VERSION == config["version"] == "0.1.0-alpha.156"
+    assert rt.VERSION == config["version"] == "0.1.0-alpha.157"
     assert rt.VERSION in config["breaking_versions"]
     assert ('name="application-version" content="'+rt.VERSION+'"').encode() in assets["/"].body
     for status in (rt.HEALTH, rt.READINESS):
@@ -188,12 +188,14 @@ def program_case(case):
         "actions":[{"action":"scene.turn_on","target":{"entity_id":"scene.evening"}},
                    {"action":"script.finish"}]}
     data=case.request("/snapshot")
-    assert data["status"]=="supplied" and not data["slots"]
+    assert data["status"]=="supplied" and not case.client.writes
     by_label={row["labels"][1]:"ha-zone-"+row["id"] for row in data["rows"]["entities"]
               if row["entity_id"].startswith("binary_sensor.p")}
     choices=[{"zone_id":by_label[f"z{i:02}"],"label_id":f"z{i:02}","shape_id":s}
              for i,s in enumerate(sorted(SHAPES))]
-    assert case.request("/layout",dict(ref=data["layout_ref"],slots=choices))["status"]=="saved"
+    assert data["slots"] == choices and data["layout_overflow"] == []
+    saved = case.request("/layout",dict(ref=data["layout_ref"],slots=choices))
+    assert saved["status"] == "saved" and saved["layout_ref"] != data["layout_ref"]
     data=case.request("/snapshot")
     assert data["slots"]==choices and not case.client.writes
     return data

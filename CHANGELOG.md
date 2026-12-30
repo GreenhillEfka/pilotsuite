@@ -4,6 +4,13 @@
 
 Weitere Änderungen nach dieser Fassung folgen hier.
 
+## [0.1.0-alpha.157] - 2026-12-30
+
+- Einzelgeräte in Zone und Brain lassen sich direkt schalten. Die Vorschau für Szenen bleibt erhalten.
+- Automatische Regionszuordnung, Zoom mit Mausrad und zwei Fingern, Gerätesymbole und Originalkarten verbinden das Brain mit der Zonensteuerung.
+- Die Gesamtansicht zeigt die erkannten Regelbezüge aller dargestellten Zonen. Bestätigte Automationsstarts wecken die sichtbare Ansicht und markieren die Region.
+- Fehlende Zonenlabels passender Blueprint-Regeln sowie mögliche weitere Gerätezuordnungen erscheinen als Vorschläge.
+
 ## [0.1.0-alpha.156] - 2026-12-30
 
 - Das Menü markiert den aktuellen Bereich. Haus und Habituszonen öffnen die jeweilige Übersicht mit eigener Überschrift und Tastaturziel.

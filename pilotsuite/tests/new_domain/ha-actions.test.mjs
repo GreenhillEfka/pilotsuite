@@ -262,11 +262,11 @@ test('confirmed zone actions offer a one-shot return to a freshly resolved card 
   }
 });
 
-test('Brain and zone controls preview only the current lamp, cancel returns to the opener',async()=>{
+test('an explicit guided preview still checks the current lamp and cancel returns to the opener',async()=>{
   for(const state of ['off','on']){
     const {app,el,calls,doc}=lights(()=>assert.fail('cancel must not execute'));
     const origin=el('lamp');
-    await app.openQuick(north,()=>true,origin,'light.turn_on',{}, {name:'Nord',title:'Einschalten',state});
+    await app.openEntity(north,()=>true,origin,'light.turn_on',{}, {name:'Nord',title:'Einschalten',state});
     assert.equal(el('tools').classList['ps-guided'],true);
     assert.deepEqual(calls.map(c=>c[0]),state==='off'?['catalog','preview']:['catalog']);
     assert.equal(el('confirm').hidden,state!=='off');
@@ -276,4 +276,38 @@ test('Brain and zone controls preview only the current lamp, cancel returns to t
     assert.equal(el('confirm').hidden,true);
     assert.equal(calls.some(([path])=>path==='execute'),false);
   }
+});
+
+test('zone and Brain quick buttons send only one explicit direct click with the mounted member, no preview',async()=>{
+  for(const brain of [true,false]){
+    let finish;
+    const {app,el,calls,doc}=lights(()=>new Promise(r=>{finish=r;}));
+    const host=doc.createElement('div');host.isConnected=true;
+    const origin=Object.assign(el('lamp'),{parentElement:host,closest:()=>brain?host:null,
+      setAttribute(k,v){this[k]=v;},removeAttribute(k){delete this[k];}});
+    const selection={ref:'view',zone_id:'z',label_id:'tag',entity_id:'light.a',member_id:'registry:1'};
+    const tap=()=>app.openQuick(north,()=>true,origin,'light.turn_on',{}, {name:'Nord',title:'Einschalten',state:'off'});
+    await tap();
+    app.membership(()=>null,()=>({key:'z',selection:{...selection,member_id:'registry:2'}}));
+    await tap();
+    assert.deepEqual(calls,[]);
+    app.membership(()=>null,()=>({key:'z',selection}));
+    const first=tap();await tap();
+    assert.deepEqual(calls,[['execute',{direct:selection,state:'off',
+      action:{action:'light.turn_on',target:{entity_id:'light.a'},data:{}}}]]);
+    finish({status:'uncertain'});await first;
+    assert.equal(calls.length,1);
+    assert.match(host.children[0].textContent,/Kein automatischer/);
+    assert.equal(origin['aria-busy'],undefined);
+  }
+});
+
+test('scenes keep the explicit preview even if launched in the segment',async()=>{
+  const {app,calls,el}=fixture(path=>path==='catalog'?{status:'catalog',entities:{
+    'scene.home':{name:'Home',state:'0',member:'s'}},actions:{'scene.turn_on':{fields:[]}},
+    can_execute:true,events:{connected:true,count:1,since:0}}:undefined);
+  await app.openQuick({entity_id:'scene.home',domain:'scene',member_id:'s'},()=>true,
+    el('origin'),'scene.turn_on',{}, {name:'Home',title:'Szene aktivieren',state:'0'});
+  assert.deepEqual(calls.map(c=>c[0]),['catalog','preview']);
+  assert.equal(el('confirm').hidden,false);
 });

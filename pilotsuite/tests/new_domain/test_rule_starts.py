@@ -81,3 +81,39 @@ class Starts(TestCase):
             self.events.subscribe(link)
         self.ref=self.request("/snapshot")["layout_ref"]
         self.assertEqual([],self.read())
+
+    def test_scoped_wait_wakes_on_start_and_catches_between_requests(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Event
+        watch = self.events.changed
+        cursor = self.view["events"]["signal"]
+        self.event(item_id="prior")
+        self.event(age=61)
+        self.assertEqual(self.events.summary()["signal"],cursor)
+        waiting = Event()
+        original = watch.wait
+        def entered(timeout=None):
+            waiting.set()
+            return original(timeout)
+        with patch.object(watch, "wait", side_effect=entered), ThreadPoolExecutor(1) as pool:
+            result = pool.submit(self.request, "/events", dict(ref=self.ref,after=cursor))
+            self.assertTrue(waiting.wait(2))
+            self.event()
+            delivered = result.result(timeout=2)
+        self.assertEqual(ACT,delivered["starts"][0]["entity_id"])
+        self.assertNotEqual(cursor,delivered["events"]["signal"])
+        self.assertLess(delivered["waited_ms"],2000)
+        with patch.object(watch,"wait",side_effect=AssertionError):
+            again = self.request("/events",dict(ref=self.ref,after=cursor))
+        self.assertEqual(again["starts"][0]["started_ms"],delivered["starts"][0]["started_ms"])
+        self.assertFalse(self.lab.client.writes)
+
+    def test_signal_is_not_a_state_or_a_lease(self):
+        before = self.events.summary()["signal"]
+        self.event("state_changed",new_state={"state":"on"})
+        self.assertEqual(before,self.events.summary()["signal"])
+        self.assertFalse(self.read())
+        self.events.lost()
+        self.assertNotEqual(before,self.events.summary()["signal"])
+        with self.assertRaisesRegex(gw.Problem,"selection_expired"):
+            self.lab.app.workspace(stock.USER,stock.PREFIX,"/events",dict(ref=self.ref,after=before))
