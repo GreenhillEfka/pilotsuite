@@ -364,7 +364,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
         const open=(id,origin)=>{
           const item=rules.get(id);
           if(!item||!current())return;
-          if(item.managed&&item.recipe&&editorLink){
+          if(editorLink?.canEdit(item)){
             editorLink.open(item,origin);return;
           }
           const target=presentations.get(id)?.detail;
@@ -398,7 +398,13 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
           const status=doc.createElement('span');status.className='ps-next-run';status.hidden=true;
           detail.prepend(status);
           presentations.set(id,{detail,status});
-          if(editorLink&&item.managed&&item.recipe)for(const host of [graph,native,card].filter(Boolean)){
+          const editable=editorLink?.canEdit(item);
+          if(item.managed&&item.recipe&&!editable){
+            const hint=doc.createElement('p');
+            hint.textContent='Bearbeiten pausiert. Prüfe Ziel und Helligkeitssensor in HA und aktualisiere die Zone. Die Regel bleibt unverändert.';
+            detail.append(hint);
+          }
+          if(editable)for(const host of [graph,native,card].filter(Boolean)){
             button(controls(host),'Anpassen und simulieren',origin=>open(id,origin));
           }else if(card){
             button(controls(card),'Konfiguration ansehen',origin=>open(id,origin));

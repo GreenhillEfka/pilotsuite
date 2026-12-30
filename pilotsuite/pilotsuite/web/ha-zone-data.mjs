@@ -285,11 +285,16 @@ export function prepareHaZones({labels,entities,areas,devices,states,programs,in
     if(report)presenceAnchor.record=report;
     const records=[],entity_metadata=[],reporter_metadata=[],cardReadings=new Map(),platforms=new Map(),sounds=new Map();
     const area=areaIndex.get(areaOf(a));
+    // Keep confirmed configuration metadata separate from measured values.
+    const unreportedLux=new Set();
     for(const {entity_id,member_id,stock_member} of preparation.registry_member_links){
       const e=registry.get(entity_id),s=stateIndex.get(entity_id),device=deviceIndex.get(e.device_id);
       const record=observation(snapshot_id,e,s,stock_member);
       if(record)records.push({member_id,record});
       const device_class=text(klass(e))?klass(e):null;
+      if(domain(entity_id)==='sensor'&&device_class==='illuminance'&&
+         ['unknown','unavailable'].includes(stock_member.state)&&s.attributes?.unit_of_measurement==='lx')
+        unreportedLux.add(entity_id);
       const label=[s.attributes?.friendly_name,e.name,e.original_name,entity_id].find(text);
       entity_metadata.push({snapshot_id,member_id,entity_id,domain:domain(entity_id),device_class,
         device_id:device?.id??null,device_label:[device?.name_by_user,device?.name].find(text)??null,
@@ -312,7 +317,7 @@ export function prepareHaZones({labels,entities,areas,devices,states,programs,in
       scopeAliasInput.areaMeasurements={declaration,reporter_metadata};
     }
     const input={layout:{surface:'settings',slot_id:'hero'},scopeAliasInput,companions:{},deviceContent:{entity_metadata}};
-    zones.push({name,scope,input,cardReadings,platforms,sounds,programs:nativePrograms(scope,input,programs)});
+    zones.push({name,scope,input,cardReadings,platforms,sounds,unreportedLux,programs:nativePrograms(scope,input,programs)});
   }
   for(const z of zones)z.title=zones.some(other=>other!==z&&other.name===z.name)?z.name+' · '+z.scope.tag:z.name;
   return {zones,reason:zones.length?null:'no_matching_zones',incomplete,excluded:anchors.length-zones.length};
