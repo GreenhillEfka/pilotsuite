@@ -1,8 +1,8 @@
 # PilotSuite für Home Assistant
 
-> Dokumentation für PilotSuite 0.1.0-alpha.154.
+> Dokumentation für PilotSuite 0.1.0-alpha.155.
 
-- Release: `0.1.0-alpha.154`
+- Release: `0.1.0-alpha.155`
 
 ## Öffnen
 
@@ -19,6 +19,18 @@ Der vorherige Eintrag für die Adresse bleibt beim Update zulässig und wird ign
 Wähle unter **Licht & Schalter** ein Gerät oder unter **Stimmung** eine Szene. Prüfe Ziel und Wunsch vor dem Bestätigen. Eine HA-Rückmeldung kann der tatsächlichen Gerätewirkung vorausgehen. Die persönliche Stimmungsauswahl startet keine Szene und keine Musik.
 
 **Verbindungen** zeigt auch deaktivierte Automationen. Gestrichelte Linien im Brain markieren eingerichtete Bezüge. Gold kennzeichnet einen gemeldeten Regelstart für höchstens 20 Sekunden. Ein Start belegt weder den ausgeführten Zweig noch die Gerätewirkung. Bei der ersten Einrichtung unter **Brain einrichten** die Regionen vorschlagen lassen, prüfen und speichern.
+
+### Geräte unter weiteren Namen finden
+
+Öffne **Gerät finden** in der ausgewählten Zone. Suche mit Name, HA-Alias oder Entitäts-ID. Bei gleichen Namen steht die ID neben dem Treffer. Wenn dein bisheriger Treffer nach einer Eingabe wegfällt, führt **Zurück zur Auswahl** ins Suchfeld.
+
+Die App liest zusätzliche Namen für bereits zugeordnete Entitäten in einer gemeinsamen Anfrage beim Laden der Zonen. Sie zeigt bis zu 16 Aliasse mit jeweils bis zu 180 Zeichen pro Entität. Fehlen die Angaben oder umfasst die Auswahl mehr als 1.024 geeignete Einträge, bleibt die Suche nach Name und ID verfügbar.
+
+### Regelpfade und Meldungen lesen
+
+Unter **Verbindungen** siehst du die Werte der in der Zone verknüpften Zahlenhelfer und den separat gemeldeten Timerzustand. Beim Filtern im **Brain** bleibt eine Simulation als Beispiel erkennbar. Zeitbedingungen und Wartezeiten ohne eigenen Ort stehen im Text des Regelpfads.
+
+Unter **Lernen & Styx** zeigt der Vergleich von Licht und Präsenz, ab wann beide Meldereihen gemeinsam vorlagen. Die Rückkehrabstände beziehen sich auf die Zonenpräsenz. Nach einer freiwilligen Einschätzung kannst du denselben Vergleich erneut aufrufen. Bei überlappenden Zeitfenstern wird eine neue Meldung separat ausgewiesen, sofern sie belegt ist. Die Einschätzung gilt nur in der offenen Ansicht und entfällt beim Schließen, Wechsel der Auswahl oder Aktualisieren der Zonen.
 
 Auf dem iPhone kannst du PilotSuite auch über die lokale HA-Adresse im vertrauten WLAN öffnen. Wähle im HA-Menü **PilotSuite** und tippe auf **Zonen aktualisieren**. Kontrolliere, ob die Zonenauswahl und aktuelle Werte erscheinen. Du musst keine Adresse in PilotSuite eintragen. Verwende außerhalb deines Heimnetzes die sichere HA-Verbindung. HTTPS bleibt auch zuhause empfehlenswert, da lokales HTTP den Datenverkehr nicht verschlüsselt.
 

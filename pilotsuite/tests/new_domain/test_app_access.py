@@ -63,6 +63,11 @@ class Client:
             cfg = self.rules.get(m["entity_id"])
             self.pending = dict(type="result", success=cfg is not None, id=m["id"], result={"config":cfg})
             return
+        if kind == "config/entity_registry/get_entries":
+            values = {r["entity_id"]:dict(r) for r in self.home["entities"] if r["entity_id"] in m["entity_ids"]}
+            self.pending = dict(type="result", success=True, id=m["id"],
+                                result=getattr(self, "extended", values))
+            return
         values = {name:self.home[key] for key, name in ha.READS}
         values.update({"config/auth/list":self.users, "get_services":self.services,
                        "history/history_during_period":{m.get("entity_ids",[""])[0]:self.history}, "call_service":{"context":{}},
@@ -107,6 +112,40 @@ class AppAccess(unittest.TestCase):
         self.assertNotIn(b"synthetic", body)
         self.assertNotIn(b"omit-me", body)
         return json.loads(body) if body.startswith(b"{") else None
+
+    def test_scoped_search_names_one_batch_only_local_confirmed_rows(self):
+        item = self.client.home["entities"][1]
+        for row in self.client.home["entities"]:
+            row["modified_at"] = 42
+        entry = dict(item, aliases=[None,"Fest","Fest","",{"extra":"omit-me"},"Antenne","x"*181],
+                     private_field="omit-me")
+        self.client.extended = {"sensor.temp":entry,"sensor.only_elsewhere":{"aliases":["omit-me"]}}
+        result = self.request("/snapshot")
+        rows = result["rows"]["entities"]
+        self.assertEqual(next(r for r in rows if r["entity_id"]=="sensor.temp")["aliases"], ["Fest","Antenne"])
+        request, = [c for c in self.client.commands if c["type"]=="config/entity_registry/get_entries"]
+        self.assertEqual(request["entity_ids"], sorted(r["entity_id"] for r in rows if "habitus_zone" not in r["labels"]))
+        self.assertNotIn("omit-me", json.dumps(result))
+        self.assertEqual(self.client.writes, [])
+
+    def test_replaced_or_unconfirmed_name_does_not_remove_member_or_attach_stale_alias(self):
+        item = self.client.home["entities"][1]
+        item["modified_at"] = 42
+        for change in (dict(id="f"*32), dict(entity_id="sensor.other"), dict(modified_at=45),
+                       dict(hidden_by="user"), dict(disabled_by="user"), dict(aliases="Fest")):
+            with self.subTest(change=change):
+                self.client.extended = {"sensor.temp":{**item, "aliases":["Fest"], **change}}
+                rows = self.request("/snapshot")["rows"]["entities"]
+                self.assertEqual(next(r for r in rows if r["entity_id"]=="sensor.temp").get("aliases",[]), [])
+
+    def test_optional_alias_read_without_result_preserves_the_original_zone(self):
+        item = self.client.home["entities"][1]
+        item["modified_at"] = 42
+        view = {"entities":[dict(item)]}
+        with patch.object(gateway.Link, "ask", side_effect=gateway.Problem("read_unavailable")) as ask:
+            gateway._attach_search_names(gateway.Link(self.client), [item], view, "habitus_zone")
+            ask.assert_called_once_with("config/entity_registry/get_entries", entity_ids=["sensor.temp"])
+        self.assertEqual(view["entities"], [item])
 
     def preview(self):
         reply = self.request("/preview", self.action)

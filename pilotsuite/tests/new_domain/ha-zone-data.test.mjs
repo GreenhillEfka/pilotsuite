@@ -492,3 +492,18 @@ test('only the selected zone can supply the rule target. No inferred legacy owne
     assert.throws(()=>ruleInput(a,'x',{...pick,...d}));
   assert.equal(a.programs.find(i=>i.row.domain==='automation').managed,false);
 });
+
+test('HA search aliases stay on the admitted member in both zone views, never replace its name or ID',()=>{
+  const f=fixture();
+  f.entities[4].aliases=['Fest','Abend','Fest',null,'',{},'x'.repeat(181)];
+  f.entities[5].aliases=['Unrelated'];
+  const {zones}=prepare(f);
+  assert.equal(zones.length,2);
+  for(const z of zones){
+    const row=z.input.deviceContent.entity_metadata.find(m=>m.entity_id==='light.common');
+    assert.equal(row.label,'Wand');
+    assert.deepEqual(row.aliases,['Fest','Abend']);
+    assert.equal(compose(z).device_content_status,'included');
+    assert.doesNotMatch(JSON.stringify(z),/Unrelated/);
+  }
+});

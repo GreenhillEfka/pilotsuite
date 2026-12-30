@@ -111,3 +111,31 @@ test('Branch captions accept only the fixed vocabulary and admitted depth',async
   for(const node of scene.zones[0].modules[0].ruleProjection.rules[0].nodes)
     assert.equal(node.label,'light.turn_on · Lampe');
 });
+
+test('Brain benennt beide gleichartigen Wartezeiten eindeutig und erzeugt keine vermeintliche Linie',async()=>{
+  const {render}=await fixture([delay,delay,light],[[0,2],[1,2]]);
+  const {binding,captions}=render();
+  assert.equal(binding.edges.length,0);
+  assert.equal(captions.length,2);
+  assert.match(captions[0],/Wartezeit \(n0\) → light.turn_on/);
+  assert.match(captions[1],/Wartezeit \(n1\) → light.turn_on/);
+});
+test('Zeitbedingung bleibt zwischen zwei echten Schritten lesbar ohne Position oder Abkürzung',async()=>{
+  const {render}=await fixture([trigger,step('condition','time'),light],[[0,1],[1,2]]);
+  const {binding,captions}=render();
+  assert.equal(binding.edges.length,0);
+  assert.deepEqual(binding.captions.map(p=>[p.edge.edge_id,p.drawn,p.status]),[['e0',false,'configured'],['e1',false,'configured']]);
+  assert.match(captions[0],/Zonenpräsenz → Zeitfenster.*Ohne räumliche Zuordnung/);
+  assert.match(captions[1],/Zeitfenster → light.turn_on.*Ohne räumliche Zuordnung/);
+  const foreign=await fixture([trigger,step('condition','state','sensor.foreign'),light],[[0,1],[1,2]]);
+  assert.deepEqual(foreign.render().captions,[]);
+});
+
+test('Eine Zeitbedingung im Zweig behält beide Kanten, ein fremder Bezug bleibt ohne Zuordnung',async()=>{
+  const r=await fixture([trigger,{...step('condition','time'),branch:['Wenn']},light],[[0,1],[1,2]]);
+  const {captions}=r.render();
+  assert.equal(captions.length,2);
+  assert.match(captions[0],/Zeitfenster.*Wenn/);
+  const x=await fixture([trigger,step('condition','time','sensor.foreign'),light],[[0,1],[1,2]]);
+  assert.deepEqual(x.render().captions,[]);
+});
