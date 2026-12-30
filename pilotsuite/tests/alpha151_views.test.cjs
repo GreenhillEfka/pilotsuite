@@ -1,0 +1,77 @@
+const test=require('node:test');
+const assert=require('node:assert/strict');
+const load=()=>import('../pilotsuite/web/ha-profile.mjs');
+const learn=()=>import('../pilotsuite/web/ha-insights.mjs');
+const light={domain:'light',label:'Licht',entity_id:'light.desk',member_id:'registry:'+'a'.repeat(32)};
+const other={...light,entity_id:'light.floor',member_id:'registry:'+'b'.repeat(32)};
+function zone(title,rows){return {scope:{zone_id:title},title,input:{deviceContent:{entity_metadata:rows}}};}
+const z=zone('A',[light,other]),y=zone('B',[other]);
+
+test('Übersicht vergleicht bestätigte IDs, trennt fehlende, ersetzte und geteilte Geräte',async()=>{
+ const {catalogMatch,memberIndex}=await load(),idx=memberIndex([z,y]);
+ assert.deepEqual(catalogMatch(light.entity_id,{member:light.member_id},idx),['single','A']);
+ assert.deepEqual(catalogMatch(other.entity_id,{member:other.member_id},idx),['shared','A · B']);
+ assert.equal(catalogMatch(other.entity_id,{member:light.member_id},idx)[0],'conflict');
+ assert.equal(catalogMatch(other.entity_id,{member:null},idx)[0],'unknown');
+ assert.equal(catalogMatch('light.new',{member:'registry:'+'c'.repeat(32)},idx)[0],'outside');
+ assert.equal(catalogMatch(other.entity_id,{member:other.member_id},null)[0],'unknown');
+});
+test('Mehrfachzuordnung behält pro Zone eigene Ansicht und nur eine Geräteidentität',async()=>{
+ const {memberIndex}=await load(),idx=memberIndex([z,y]);assert.equal(idx.size,2);
+ assert.equal(idx.get(other.entity_id).length,2);
+});
+test('Herkunft erklärt W und kWh ohne Verbrauch oder Unabhängigkeit zu erfinden',async()=>{
+ const {originText}=await load();
+ assert.match(originText('integration','kWh'),/abgeleitet/i);
+ assert.match(originText('template','W'),/Leistung/);
+ assert.match(originText('mqtt','kWh'),/Energie/);
+ assert.match(originText(null,'W'),/unbekannt/);
+ assert.doesNotMatch(originText('mqtt','W'),/unabhängige Messung/);
+ assert.doesNotMatch(originText('template','Wh'),/Leistung/);
+});
+test('Medien verwenden nur explizite Merkmale und aktuelle Werte',async()=>{
+ const {mediaOptions}=await load();
+ const a={supported_features:4+8+65536+1,volume_level:0,is_volume_muted:false,sound_mode_list:['Sprache','Musik']};
+ assert.deepEqual(mediaOptions('playing',a),{level:0,muted:false,modes:['Sprache','Musik'],transport:'media_pause'});
+ for(const s of ['unavailable','unknown','standby','off',undefined])assert.deepEqual(mediaOptions(s,a),{});
+ for(const k of ['assumed_state','restored'])assert.deepEqual(mediaOptions('playing',{...a,[k]:null}),{});
+ assert.deepEqual(mediaOptions('paused',{...a,supported_features:0}),{});
+ assert.deepEqual(mediaOptions('playing',{supported_features:12,volume_level:false,is_volume_muted:0}),{});
+});
+test('Die Übersicht lässt geteilte und nicht bestätigte Sensoren aus',async()=>{
+ const {candidates}=await learn(),a=zone('A',[light,other]),b=zone('B',[other]);
+ const pick=candidates({eligible:[other.member_id,light.member_id],zones:[a,b]},a);
+ assert.deepEqual(pick.lights.map(e=>e.id),[light.member_id]);
+ assert.deepEqual(candidates({eligible:[],zones:[a,b]},b).lights,[]);
+});
+test('Keine erfundenen Wege, überzähligen Richtungen oder Vollständigkeitsbelege',async()=>{
+ const {validResult}=await learn();
+ const r={status:'insights',complete:false,coverage:'limited',mode:'motion',start_us:0,end_us:21600e6,
+  streams:2,first_common_us:1,rises:{A:2,B:2},pairs:[['A','B',2],['B','A',1]]};
+ const ok=p=>validResult({...r,...p},'motion',[{zone:'A'},{zone:'B'}]);
+ assert(ok({}));
+ for(const p of [{rises:{A:1,B:1}},{pairs:[['A','C',1]]},{pairs:[['B','A',1],['B','A',1]]},{pairs:[['A','B',3]]},
+  {complete:true},{first_common_us:null},{first_common_us:-1},{end_us:r.end_us+1}]){
+  assert.equal(ok(p),false,JSON.stringify(p));
+ }
+});
+test('Lichtvergleich akzeptiert keine unterstellte Abdeckung oder falsch datierte Wechsel',async()=>{
+ const {validResult}=await learn();
+ const r={status:'insights',complete:false,coverage:'gaps',mode:'habitus',start_us:0,end_us:900e6,
+  streams:2,first_common_us:1,starts:1,with_light:1,reference:0,eligible:0,omitted:0,
+  return_seconds:[59],timeline:[[1,'presence','on'],[2,'light','on']]};
+ const ok=p=>validResult({...r,...p},'habitus',[{zone:'A'}]);
+ assert(ok({}));
+ for(const p of [{eligible:1},{with_light:2},{timeline:[[900e6+1,'light','on']]},
+  {timeline:r.timeline.toReversed()},{return_seconds:[0]}])assert.equal(ok(p),false);
+});
+test('Liveziel bleibt bei der ausgewählten HA-Kamera. Freigabe löst das konkrete Video.',async()=>{
+ const {master,disposeVideo}=await import('../pilotsuite/web/ha-camera.mjs');
+ const id='camera.stub',path='/api/hls/'+'a'.repeat(64)+'/master_playlist.m3u8';
+ const reply={status:'live',entity_id:id,path};
+ assert.equal(master(reply,id),path);assert.equal(master(reply,'camera.other'),null);
+ for(const p of ['https://other.invalid/',path+'\n',path+'?q=1'])assert.equal(master({...reply,path:p},id),null);
+ const calls=[],video={pause(){calls.push('pause')},removeAttribute(n){calls.push(n)},load(){calls.push('load')},remove(){calls.push('remove')}};
+ disposeVideo(video);
+ assert.equal(video.srcObject,null);assert.deepEqual(calls,['pause','src','load','remove']);
+});

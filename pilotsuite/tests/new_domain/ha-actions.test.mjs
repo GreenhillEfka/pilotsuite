@@ -2,14 +2,21 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {actionInput,eventReport,outcome,exchange,startActions} from '../../pilotsuite/web/ha-actions.mjs';
 
-function fixture(override){
+function fixture(override,refresh){
   const nodes=new Map();
   const el=id=>{
     if(!nodes.has(id))nodes.set(id,Object.assign(new EventTarget(),{isConnected:true,open:true,value:'',children:[],
       focus(){},append(node){this.children.push(node);}}));
     return nodes.get(id);
   };
-  const doc=Object.assign(new EventTarget(),{getElementById:id=>el(id.slice(3)),hidden:false,createElement:()=>({})});
+  const child=()=>({ownerDocument:doc,children:[],
+    append(...items){this.children.push(...items);},
+    replaceChildren(...items){this.children=items;},
+    setAttribute(k,v){this[k]=v;},
+    querySelector(tag){return this.children.find(x=>x.tagName===tag);}});
+  const doc=Object.assign(new EventTarget(),{getElementById:id=>el(id.slice(3)),hidden:false,
+    createElement:tag=>Object.assign(child(),{tagName:tag})});
+  Object.assign(el('discovery'),child());
   const calls=[];
   const request=async(path,args)=>{
     calls.push([path,args]);
@@ -23,7 +30,7 @@ function fixture(override){
     if(path==='execute')return {status:'completed'};
     throw Error('unlisted');
   };
-  const app=startActions(doc,request);
+  const app=startActions(doc,request,refresh);
   return {app,el,calls,doc};
 }
 
@@ -215,4 +222,41 @@ test('the most recent recorded value of zero is preserved and an older reply can
   assert.match(el('reading').textContent,/Nord.*0 %/);
   await el('check').onclick();await el('confirm').onclick();
   assert.match(el('reading').textContent,/neu abrufen/);
+});
+
+test('confirmed zone actions offer a one-shot return to a freshly resolved card only on demand',async()=>{
+  for(const mode of ['same','new zone','replacement','failed refresh','unmounted','late change','changed selection','expired']){
+    const row={entity_id:'scene.home',member_id:'registry:'+'b'.repeat(32),domain:'scene'};
+    let returned=[],mounted=true,rev=0;
+    const link=()=>mounted?{key:mode==='replacement'&&rev?'changed':mode==='new zone'&&rev?'other':'same',
+      shape:'atlas',visit:shape=>returned.push([rev,shape])}:null;
+    const {app,el,calls}=fixture((path,args)=>{
+      if(path==='catalog')return {status:'catalog',entities:{'scene.home':{member:row.member_id,name:'Home',state:'0'}},
+        actions:{'scene.turn_on':{fields:['transition']}},can_execute:true,events:{connected:true,count:1,since:0}};
+      if(path==='execute'&&mode==='expired')return {status:'uncertain'};
+    },async()=>{
+      rev++;
+      app.membership(()=>null);
+      if(mode==='unmounted')mounted=false;
+      app.membership(()=>null,link);
+      return mode!=='failed refresh';
+    });
+    app.membership(()=>null,link);
+    await app.openEntity(row,()=>true,{isConnected:true,focus(){}});
+    await el('check').onclick();
+    await el('confirm').onclick();
+    await Promise.resolve();
+    assert.deepEqual(returned,[],mode);
+    if(mode==='expired'){assert.equal(rev,0);continue;}
+    if(mode==='changed selection'){el('entity').value='';el('entity').onchange();}
+    const back=el('return');
+    if(['same','late change'].includes(mode)){
+      assert.equal(back.hidden,false,mode);
+      if(mode==='late change')mounted=false;
+      back.onclick();
+      assert.equal(back.hidden,true);
+      assert.deepEqual(returned,mode==='same'?[[1,'atlas']]:[],mode);
+    }else assert.equal(back.hidden,true,mode);
+    assert.deepEqual(calls.map(x=>x[0]),['catalog','preview','execute'],mode);
+  }
 });

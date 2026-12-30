@@ -4,13 +4,13 @@
   <meta charset="utf-8">
   <meta name="color-scheme" content="light dark">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="application-version" content="0.1.0-alpha.150">
+  <meta name="application-version" content="0.1.0-alpha.151">
   <title>PilotSuite</title>
   <link rel="stylesheet" href="./pilotsuite.css">
 </head>
 <body>
   <header class="ps-connect">
-    <strong class="ps-brand">PilotSuite <span>Alpha 150</span></strong>
+    <strong class="ps-brand">PilotSuite <span>Alpha 151</span></strong>
     <p id="pilotsuite-start-status" role="status">Die Übersicht wird geladen …</p>
     <p id="ps-live" role="status"></p>
     <noscript>Für die Zonenansicht benötigt PilotSuite JavaScript im Home-Assistant-Fenster.</noscript>
@@ -20,7 +20,9 @@
     </div>
     <nav id="ps-jumps" class="ps-tools" aria-label="In dieser Zone" hidden></nav>
     <p id="ps-rule-receipt" role="status"></p>
+    <details class="ha-tools" id="ps-profile" hidden></details>
     <details class="ha-tools" id="ps-rules" hidden></details>
+    <details class="ha-tools" id="ps-insights" hidden></details>
     <details class="ha-tools" id="ps-styx" hidden></details>
     <details id="ha-tools" class="ha-tools">
       <summary>Home Assistant · Alle Entitäten, Verlauf und Aktionen</summary>
@@ -29,6 +31,7 @@
       <p id="ha-events"></p>
       <button type="button" id="ha-reload">Bestand und Ereignisstand aktualisieren</button>
       <div id="ha-area" hidden>
+        <details id="ha-discovery" class="ps-discovery"></details>
         <div class="ha-columns">
           <section aria-labelledby="ha-read-title">
             <h2 id="ha-read-title">Zustand und Verlauf</h2>
@@ -68,9 +71,9 @@
       Die Zuordnung gilt nur für dein Konto und verändert keine Geräte oder HA-Labels.</p>
       <label><input id="brain-markers" type="checkbox"> Mitglieder und Regelbezüge als symbolische Punkte anzeigen</label>
       <p>Die Positionen dienen der Navigation und zeigen keine tatsächlichen Standorte.</p>
+      <button type="button" id="brain-suggest">Freie Regionen vorschlagen</button>
       <div id="brain-fields"></div>
       <div class="ps-tools">
-        <button type="button" id="brain-suggest">Freie Regionen vorschlagen</button>
         <button type="button" id="brain-save">Zuordnung speichern</button>
       </div>
       <p id="brain-note" role="status"></p>

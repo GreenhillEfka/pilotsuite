@@ -1,7 +1,7 @@
-"""Create-only HA rules. HA owns the automation, scheduling and runtime.
+"""Create and revise explicitly confirmed PilotSuite rules. HA owns the automation, scheduling and runtime.
 
-Never upload a caller-supplied HA definition or change the configuration of an
-existing automation. A receipt contains a hash, not a second editable rule.
+Only the exact receipt-backed, unchanged native definition can be revised.
+A receipt contains a hash. HA remains the sole editable definition.
 """
 from http.client import HTTPConnection
 from hashlib import sha256
@@ -63,7 +63,12 @@ class Rules:
             return False
 
     def prepare(self, app, user, link, fields):
-        if set(fields) != {"ref","zone_id","label_id","when","target","action","minutes","lux","below"}:
+        edit = fields.get("edit")
+        if "edit" in fields and (not isinstance(edit,dict) or set(edit)!={"entity_id","revision"}
+            or not isinstance(edit["entity_id"],str) or not edit["entity_id"].startswith("automation.")
+            or not isinstance(edit["revision"],str) or not re.fullmatch("[a-f0-9]{64}",edit["revision"])):
+            raise Problem("invalid_request")
+        if set(fields)-{"edit"} != {"ref","zone_id","label_id","when","target","action","minutes","lux","below"}:
             raise Problem("invalid_request")
         layout = app.layouts.get(user)
         zone,tag = fields["zone_id"],fields["label_id"]
@@ -104,7 +109,31 @@ class Rules:
         if not isinstance(link.ask("get_services").get(domain,{}).get(service),dict):
             raise Problem("unlisted")
         uid = "pilotsuite_v1_"+signature([zone,tag,when,target])[:40]
-        if (any(s["entity_id"].startswith("automation.") and (s.get("attributes") or {}).get("id")==uid
+        editing = None
+        if edit:
+            editing = edit["entity_id"]
+            row = local.get(editing)
+            matches = [s for s in raw["states"] if s["entity_id"].startswith("automation.")
+                       and (s.get("attributes") or {}).get("id")==uid]
+            registry = [r for r in raw["entities"] if r["entity_id"]==editing]
+            if (not row or row.get("platform")!="automation" or row.get("labels")!=[tag]
+                    or len(registry)!=1 or registry[0].get("labels")!=[tag]
+                    or registry[0].get("unique_id")!=uid
+                    or any(r["entity_id"]!=editing and r["entity_id"].startswith("automation.") and
+                           r.get("unique_id")==uid for r in raw["entities"])
+                    or len(matches)!=1 or matches[0]["entity_id"]!=editing or matches[0].get("state") not in ("on","off")
+                    or any(matches[0]["attributes"].get(flag, False) is not False for flag in ("assumed_state","restored"))
+                    or getattr(layout,"program_keys",{}).get(editing)!=(uid,edit["revision"])):
+                raise Problem("selection_expired")
+            k = (zone,tag,"registry:"+str(row.get("id")),editing)
+            if k not in members or members[k]!=layout.members.get(k):
+                raise Problem("selection_expired")
+            old = config_request(app.key,uid)
+            if (not isinstance(old,dict) or old.get("id")!=uid or not self.managed(old)
+                    or signature(old)!=edit["revision"] or link.ask("automation/config",entity_id=editing).get("config")!=old):
+                raise Problem("rule_receipt_mismatch")
+            identities.append([editing,row["id"],edit["revision"]])
+        elif (any(s["entity_id"].startswith("automation.") and (s.get("attributes") or {}).get("id")==uid
                 for s in raw["states"])
                 or any(r["entity_id"].startswith("automation.") and r.get("unique_id")==uid
                        for r in raw["entities"])
@@ -123,6 +152,19 @@ class Rules:
                "actions":[{"action":action,"target":{"entity_id":target}}],"mode":"single"}
         legacy = sorted((eid,row["id"],states[eid].get("state")) for eid,row in local.items()
                         if eid.startswith("automation."))
+        if editing:
+            # Keep HA id, trigger direction, anchor, zone and target fixed. A
+            # renamed target, new scene or changed owner needs a new review.
+            prev=old.get("triggers",[{}])[0]
+            if (prev.get("entity_id")!=anchor or prev.get("from")!=trigger["from"] or prev.get("to")!=trigger["to"]
+                    or old.get("actions",[{}])[0].get("target")!={"entity_id":target}
+                    or old.get("description")!=cfg["description"]):
+                raise Problem("selection_expired")
+            cfg["alias"]=old["alias"]
+            if dict(cfg,id=uid)==old:
+                raise Problem("invalid_request")
+            return (dict(rule_id=uid,definition=cfg,legacy_count=len(legacy),recreate=False,editing=editing),
+                    signature([uid,cfg,identities,legacy,edit]))
         # A local receipt is evidence of a past save, never a current HA rule.
         # Only the very same definition can reuse it after HA removal.
         try:
@@ -147,8 +189,10 @@ class Rules:
                 ticket=secrets.token_urlsafe(24)
                 self.pending[user]=(ticket,scope,monotonic()+120,dict(data),proof)
                 return dict(status="rule_preview",ticket=ticket,**draft)
-            if (not previous or set(data) not in ({"ticket"},{"ticket","recreate"})
+            if (not previous or set(data) not in ({"ticket"},{"ticket","recreate"},{"ticket","edit"})
                     or ("recreate" in data and data["recreate"] is not True)
+                    or ("edit" in data and data["edit"] is not True)
+                    or ("edit" in previous[3]) != ("edit" in data)
                     or data.get("ticket")!=previous[0]
                     or scope!=previous[1] or monotonic()>=previous[2]):
                 raise Problem("expired")
@@ -160,12 +204,56 @@ class Rules:
                 raise Problem("expired")
             self.directory.mkdir(mode=0o700,parents=True,exist_ok=True)
             receipt=self.directory/uid
-            if not draft["recreate"] and receipt.exists():
+            if "editing" not in draft and not draft["recreate"] and receipt.exists():
                 raise Problem("rule_exists")
             link.human(user,owner=True)
             if monotonic()>=previous[2]:
                 raise Problem("expired")
             expected=dict(cfg,id=uid)
+            if "editing" in draft:
+                # The stock HA endpoint has no conditional update. Re-read
+                # directly before the single confirmed write. On uncertainty,
+                # never retry, roll back HA or claim continued management.
+                current=config_request(app.key,uid)
+                if (not isinstance(current,dict) or signature(current)!=fields["edit"]["revision"]
+                        or not self.managed(current) or monotonic()>=previous[2]):
+                    raise Problem("expired")
+                try:
+                    config_request(app.key,uid,cfg)
+                    if config_request(app.key,uid)!=expected:
+                        return {"status":"rule_uncertain"}
+                    link.human(user,owner=True)
+                    eid=draft["editing"]
+                    # Reload in HA can trail the saved document. Only wait
+                    # for the exact previous revision; never resend an edit.
+                    for pause in (0,.25,.5,1,1.5):
+                        if pause:
+                            sleep(pause)
+                        loaded=link.ask("automation/config",entity_id=eid).get("config")
+                        if loaded==expected:
+                            break
+                        if loaded!=current:
+                            return {"status":"rule_uncertain"}
+                    else:
+                        return {"status":"rule_uncertain"}
+                    row,=[r for r in link.ask("config/entity_registry/list")
+                          if r["entity_id"]==eid or (r["entity_id"].startswith("automation.")
+                                                   and r.get("unique_id")==uid)]
+                    layout=app.layouts[user]
+                    if (row["entity_id"]!=eid or row.get("platform")!="automation" or row.get("unique_id")!=uid
+                            or row.get("hidden_by") or row.get("disabled_by") or row.get("labels")!=[fields["label_id"]]
+                            or layout.ref!=fields["ref"] or layout.until<=monotonic()
+                            or (fields["zone_id"],fields["label_id"],"registry:"+row["id"],eid) not in layout.members
+                            or config_request(app.key,uid)!=expected):
+                        return {"status":"rule_uncertain"}
+                    link.human(user,owner=True)
+                    tmp=receipt.with_suffix("."+secrets.token_hex(8))
+                    with tmp.open("x") as f:
+                        f.write(signature(expected))
+                    tmp.replace(receipt)
+                    return dict(status="rule_updated",entity_id=eid)
+                except Exception:
+                    return {"status":"rule_uncertain"}
             try:
                 config_request(app.key,uid,cfg)
                 if config_request(app.key,uid)!=expected:

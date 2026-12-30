@@ -4,6 +4,13 @@
 
 Weitere Änderungen nach dieser Fassung folgen hier.
 
+## [0.1.0-alpha.151] - 2026-12-30
+
+- Das Brain führt von der Region zur Gerätekarte und zum Regelpfad. Große Zonen haben einen Filter für Regelbezüge, Gerätetyp und Suchtext. Ein gemeldeter Start hebt die betroffene Regel hervor.
+- Eigene Regeln lassen sich schrittweise simulieren und nach einem Vergleich in HA ändern. Die Simulation führt keine Aktionen aus. Bestehende fremde oder extern geänderte Definitionen bleiben unangetastet.
+- Die Wegkarte und der Vergleich von Licht und Präsenz verwenden bewusst ausgewählte Zeitfenster im HA-Verlauf. Sie leiten keine Personen, Ursachen oder automatische Regeländerungen ab.
+- Geräte und Messwerte können für die aktuelle Zonenansicht angeheftet werden. Medien zeigen geteilte Zonen und unterstützte Klangeinstellungen. Standbild und Livebild werden jeweils erst auf Wunsch geladen.
+
 ## [0.1.0-alpha.150] - 2026-12-30
 
 - Eine Habituszone kann mehrere HA-Bereiche umfassen. Für die Auswahl genügt ein eindeutiges Zonenlabel am Präsenzsensor und seinem eigenen Bereich. Bei konkurrierenden Präsenzsensoren bleibt die Zuordnung offen.

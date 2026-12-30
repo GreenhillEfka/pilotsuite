@@ -1,6 +1,7 @@
 // Read-only handoff. Use one server-supplied, user-scoped Home Assistant snapshot.
 // Registry data outside the declared group and arbitrary state attributes
 // are deliberately dropped before the presentation is given any input.
+import {mediaOptions} from './ha-profile.mjs';
 import {prepareStockScopeAliases} from './stock-scope-aliases.mjs';
 
 const text=x=>typeof x==='string' && x.trim()===x && x.length>0;
@@ -69,7 +70,7 @@ function cardReading(kind,state,a){
   if(kind==='timer'&&state)return timerReading(state,a);
   if(kind==='media_player'&&Object.hasOwn(playback,state)){
     const parts=[playback[state]];
-    for(const [key,title] of [['media_title','Titel'],['source','Quelle']]){
+    for(const [key,title] of [['media_title','Titel'],['source','Quelle'],['sound_mode','Klangmodus']]){
       const value=a[key];
       if(typeof value==='string'&&value.trim()&&value.length<=160&&!/[\x00-\x1f\x7f]/.test(value))
         parts.push(title+' '+value.trim());
@@ -108,6 +109,27 @@ function observation(snapshot_id,row,s,values){
 
 // An explicit, direct HA label is the sole inventory association. A configured
 // reference never admits an extra member. All three views reuse the same graph.
+// Only the editor's exact supported definition can be brought back as inputs.
+// Keep HA's IDs and references. Translated titles are never parsed.
+export function managedRecipe(detail,anchor){
+  if(detail?.managed!==true||detail.partial!==false||!Array.isArray(detail.steps)||
+     ![2,3].includes(detail.steps.length)||!Array.isArray(detail.edges)||
+     detail.edges.length!==detail.steps.length-1||
+     !detail.edges.every((pair,i)=>Array.isArray(pair)&&pair.length===2&&pair[0]===i&&pair[1]===i+1)||
+     !detail.steps.every(s=>text(s?.entity)&&Array.isArray(s.references)&&s.references.length===1&&
+       s.references[0]===s.entity&&!s.branch))return null;
+  const trigger=detail.steps[0],condition=detail.steps.length===3?detail.steps[1]:null,action=detail.steps.at(-1);
+  const when=trigger.from==='off'&&trigger.to==='on'?'entered':trigger.from==='on'&&trigger.to==='off'?'left':null;
+  if(!when||trigger.kind!=='trigger'||trigger.label!=='state'||trigger.entity!==anchor||
+    !Number.isInteger(trigger.minutes)||trigger.minutes<0||trigger.minutes>1440||
+    (condition&&(condition.kind!=='condition'||condition.label!=='numeric_state'||!Number.isInteger(condition.below)||
+     condition.below<1||condition.below>200000))||action.kind!=='action'||
+    !['light.turn_on','light.turn_off','scene.turn_on','script.turn_on'].includes(action.label)||
+    domain(action.label)!==domain(action.entity))return null;
+  return {when,minutes:trigger.minutes,lux:condition?.entity??null,below:condition?.below??null,
+    target:action.entity,action:action.label};
+}
+
 function nativePrograms(scope,input,programs){
   const {zone_id,revision,snapshot_id}=scope;
   const zone={zone_id,revision,snapshot_id},module_id='Automationen';
@@ -199,7 +221,8 @@ function nativePrograms(scope,input,programs){
     }
     records.push(native);
     associations.push({scope:zone,kind,native_id});
-    items.push({row,partial,managed:kind==='automation'&&!!graph&&detail.managed===true,hasGraph:!!graph,references:[...refs].map(eid=>local.get(eid))});
+    items.push({row,partial,revision:graph?.rule_revision??null,
+      recipe:graph&&!partial?managedRecipe(detail,scope.anchor):null,managed:kind==='automation'&&!!graph&&detail.managed===true,hasGraph:!!graph,references:[...refs].map(eid=>local.get(eid))});
   }
   if(records.length)input.appRequests={nativeInventoryRequests:[
     {request_id:'inventory:'+zone_id,scope:zone,records,associations,rule_links}]};
@@ -260,7 +283,7 @@ export function prepareHaZones({labels,entities,areas,devices,states,programs,in
       alias:{member_id:'registry:'+a.id,entity_id:anchor}};
     const state=stateIndex.get(anchor),report=observation(snapshot_id,a,state,reading(state));
     if(report)presenceAnchor.record=report;
-    const records=[],entity_metadata=[],reporter_metadata=[],cardReadings=new Map();
+    const records=[],entity_metadata=[],reporter_metadata=[],cardReadings=new Map(),platforms=new Map(),sounds=new Map();
     const area=areaIndex.get(areaOf(a));
     for(const {entity_id,member_id,stock_member} of preparation.registry_member_links){
       const e=registry.get(entity_id),s=stateIndex.get(entity_id),device=deviceIndex.get(e.device_id);
@@ -272,6 +295,8 @@ export function prepareHaZones({labels,entities,areas,devices,states,programs,in
         device_id:device?.id??null,device_label:[device?.name_by_user,device?.name].find(text)??null,
         label,aliases:[],original_target:null});
       const card=cardReading(domain(entity_id),stock_member.state,s.attributes);
+      if(domain(entity_id)==='sensor')platforms.set(member_id,e.value_origin);
+      if(domain(entity_id)==='media_player')sounds.set(member_id,mediaOptions(stock_member.state,s.attributes));
       if(card)cardReadings.set(entity_metadata.at(-1),card);
       if(area&&areaOf(e)===area.area_id&&domain(entity_id)==='sensor')
         reporter_metadata.push({snapshot_id,member_id,entity_id,registry_id:e.id,
@@ -287,7 +312,7 @@ export function prepareHaZones({labels,entities,areas,devices,states,programs,in
       scopeAliasInput.areaMeasurements={declaration,reporter_metadata};
     }
     const input={layout:{surface:'settings',slot_id:'hero'},scopeAliasInput,companions:{},deviceContent:{entity_metadata}};
-    zones.push({name,scope,input,cardReadings,programs:nativePrograms(scope,input,programs)});
+    zones.push({name,scope,input,cardReadings,platforms,sounds,programs:nativePrograms(scope,input,programs)});
   }
   for(const z of zones)z.title=zones.some(other=>other!==z&&other.name===z.name)?z.name+' · '+z.scope.tag:z.name;
   return {zones,reason:zones.length?null:'no_matching_zones',incomplete,excluded:anchors.length-zones.length};
@@ -300,5 +325,5 @@ export async function collectHaZones(request,current,snapshot_id){
   if(current()!==true)throw new Error('HA_CONTEXT_EXPIRED');
   if(result?.status!=='supplied'||!text(result.marker))throw new Error('HA_CONTEXT_MISSING');
   const view=prepareHaZones(result.rows,snapshot_id,result.marker);
-  return {...view,slots:result.slots,layout_ref:result.layout_ref,events:result.events};
+  return {...view,slots:result.slots,layout_ref:result.layout_ref,events:result.events,eligible:result.eligible,starts:result.starts};
 }

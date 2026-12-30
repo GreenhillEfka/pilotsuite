@@ -1,8 +1,8 @@
 # PilotSuite für Home Assistant
 
-> Dokumentation für PilotSuite 0.1.0-alpha.150.
+> Dokumentation für PilotSuite 0.1.0-alpha.151.
 
-- Release: `0.1.0-alpha.150`
+- Release: `0.1.0-alpha.151`
 
 ## Öffnen
 
@@ -32,9 +32,12 @@ Im Regelpfad kennzeichnen **Wenn**, **Dann**, **Sonst** und nummerierte Variante
 
 ### Das Brain erkunden
 
-1. Öffne **Brain anordnen**. Prüfe **Freie Regionen vorschlagen** oder wähle für jede Zone eine freie Region. **Zuordnung speichern** merkt sich die Auswahl für dein Konto. Bestehende Zuweisungen werden wiederverwendet.
+1. Beim ersten Besuch führt **Brain einrichten** zu **Brain anordnen**. Der Vorschlag belegt nur freie Regionen und bleibt bis zur Bestätigung ein Entwurf. Prüfe **Freie Regionen vorschlagen** oder wähle für jede Zone eine freie Region. **Zuordnung speichern** merkt sich die Auswahl für dein Konto. Bestehende Zuweisungen werden wiederverwendet.
 2. Springe zu **Brain**. Ziehen oder Pfeiltasten drehen das Modell. Plus und Minus ändern den Zoom, **Zentrieren** setzt die Kamera zurück. Das Mini-Brain zeigt die ausgewählte Region. Für das Modell werden WebGL und ein sicherer Browserkontext benötigt. Die Zonenliste bleibt auch ohne 3D verfügbar.
 3. Über **Gerätepunkte einblenden** und dann den Zonennamen oder die farbige Region kommst du in die Zone. Wähle einen Punkt oder Gerätenamen und öffne die **Gerätekarte**. **Zurück zur Auswahl**, **Zur Zonenansicht** und **Zur Gesamtansicht** führen schrittweise zurück. Farben und Positionen sind symbolisch. Die Quellenangabe zum Modell steht unter dem Brain.
+
+4. Bei mehr als 24 Punkten zeigt die App zunächst die erkannten **Regelbezüge**, sofern vorhanden. **Alle** zeigt die ganze Zone. Du kannst nach Gerätetyp, Namen, Alias oder Entität filtern. Der Filter gilt für Punkte und Liste. Die Zugehörigkeit zu HA bleibt unverändert.
+5. Über **Regel öffnen** gelangst du zum Regelpfad oder zum Entwurf einer eigenen Regel. Gold zeigt für bis zu 20 Sekunden einen von HA gemeldeten Automationsstart. Der Start kann auch manuell erfolgt sein. Nur bei einer eindeutig zugeordneten linearen eigenen Regel leuchtet der zugehörige Pfad mit. Das bestätigt keine Ausführung des Zielgeräts. Bei Unterbrechungen oder einem Wechsel der Definition kann die Anzeige entfallen.
 
 Am Gerät öffnet **Verlauf · 2 Stunden** die gespeicherten Werte eines Sensors. Null ist ein Messwert. Lücken, mehrdeutige Zeitpunkte und geänderte Einheiten ergeben keine erfundenen Messungen. Der Zeitraum kann unvollständig sein. Über **In Home Assistant öffnen** erreichst du das HA-Original im eigenen Tab. Schließe ihn für die Rückkehr.
 
@@ -45,7 +48,22 @@ Am Gerät öffnet **Verlauf · 2 Stunden** die gespeicherten Werte eines Sensors
 3. **Regel prüfen** zeigt Auslöser, Dauer, Bedingung, Aktion und Zonenlabel. Der Entwurf hat keine Wirkung. Erst das Häkchen und **In HA anlegen und aktivieren** übergeben die neue Automation an HA. Sie kann danach ohne offenen Browser laufen. Wartezeiten können bei Neustart oder Neuladen verloren gehen.
 4. Prüfe die neue Regel unter **Eigene Regeln** und in den HA-Automationen. Die App prüft die gespeicherte Definition und die Zonenbindung. Bei unklarer Rückmeldung prüfe zuerst in HA, ob die Automation schon gespeichert oder aktiv ist. Eine fehlende Zuordnung kann in HA durch das Zonenlabel ergänzt werden.
 
-Die App legt nur neue Regeln an. Pro Kombination aus Zone, Präsenzwechsel und Ziel ist eine Anlage vorgesehen. Aktivieren und Deaktivieren erfolgt mit separater Vorschau und Bestätigung. Inhalte bearbeitest du in HA. Extern veränderte Definitionen bleiben als Bestand sichtbar, sobald der gespeicherte Prüfwert abweicht. PilotSuite ersetzt keine bestehende Regel. Eigene Regeln verwenden den normalen HA-Automationseditor und dessen Speicher. Bei manueller YAML-Verwaltung kann die Funktion fehlen.
+### Vom Gerät oder Brain zur Regel
+
+- Bei einem Licht, Skript oder einer Szene führt **Regel für dieses Ziel entwerfen** zur gleichen Eingabe wie **Eigene Regeln**. Pro Zone, Präsenzwechsel und Ziel ist eine Regel vorgesehen. Das HA-Original und Sonderregeln bleiben erhalten.
+- Öffne eine eigene Regel über **Anpassen und simulieren**. Du kannst Wartezeit, Luxbedingung und bei Licht auch die Richtung der Aktion ändern. Zone, Präsenzwechsel und Ziel bleiben gebunden. Extern veränderte, unvollständige oder mehrdeutige Regeln bleiben zur Ansicht im HA-Bestand.
+- **Beispiel durchspielen** zeigt lokal, wie weit das Beispiel durch Präsenz, Wartezeit, Helligkeit und Ziel kommt. Bei „unter 30 lx“ blockieren 30 lx bereits. 0 lx ist ein gültiger Messwert. Violett kennzeichnet bei der geöffneten eigenen Regel das Beispiel im Brain. Das Beispiel prüft weder laufende Ausführungen noch die Aktivierung in HA und schaltet nichts.
+- Erst nach der Vorschau, dem Vergleich von bisheriger und neuer Definition und deiner Bestätigung versendet **Änderung in HA speichern** die Änderung. Bearbeite die Regel dabei nicht gleichzeitig in HA. Die App liest die bestätigte Fassung unmittelbar vor dem Speichern und prüft das Ergebnis erneut. HA bietet für diesen Vorgang keine atomare Versionssperre. Bei unklarer Rückmeldung zuerst die tatsächlich gespeicherte Regel in HA prüfen. Ein Neuladen kann laufende Wartezeiten beenden. Bei manueller YAML-Verwaltung kann die Funktion fehlen.
+
+## Meine Zone und Beobachtungen
+
+**Anheften** sammelt Karten in **Meine Zone**. Die Auswahl und die persönliche Atmosphäre gelten nur in der aktuellen Ansicht bis zur nächsten Aktualisierung. Bei geteilten Playern siehst du die bestätigten Zonen. Lautstärke und Klangmodus lassen sich bei passender Gerätemeldung zur Prüfung auswählen. Ein Medienwunsch startet weder eine Szene noch eine Wiedergabe. Die Leistung in W ist eine Momentaufnahme. Ein Zählerstand in kWh allein sagt nichts über den Verbrauch in einer bestimmten Stunde aus.
+
+**Wegkarte** vergleicht auf deine Auswahl hin bis zu sechs Stunden der HA-Historie geeigneter, eindeutig zugeordneter Bewegungsmelder. Zeitlich aufeinanderfolgende Impulse innerhalb von 45 Sekunden zeigen eine Richtung. Sie belegen weder eine Person noch deren Weg. Mehrfach zugeordnete Bewegungsmelder bleiben in den Gerätekarten sichtbar und sind für diesen Vergleich ausgeschlossen.
+
+**Habitus** vergleicht auf Wunsch die letzten 15 Minuten von Zonenpräsenz und einem ausgewählten Licht. Zeitliche Nähe belegt keine Ursache und keine manuelle Bedienung. Lücken, Rückmeldungen und Was-wäre-wenn-Vergleiche ändern keine Regeln. Die Beobachtung kann als Kontext für eine ausdrücklich gestellte Frage an Styx dienen.
+
+Bei zugeordneten Kameras lädt **Standbild laden** ein einzelnes Bild. **Livebild öffnen** fordert erst im Detail Video an. Livevideo setzt eine passende HA-Kamera und HLS-Unterstützung im Browser voraus. Beim Schließen gibt die App den lokalen Player frei.
 
 ## Aktionen und Verlauf
 
