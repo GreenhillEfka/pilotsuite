@@ -567,7 +567,7 @@ html[data-brain-atlas] .ps-presentation-root__brain{grid-row:1;grid-template-col
 .ps-anatomical .ps-mini{grid-column:2;display:flex;flex-direction:column;justify-content:center;gap:.7rem;align-self:stretch}
 .ps-presentation-root .ps-anatomical .ps-mini__title,.ps-cortex__path{color:#d8e6f4;font-size:1rem;font-weight:625}
 .ps-mini canvas{width:100%;height:auto;max-width:24rem;align-self:center}
-.ps-cortex canvas{touch-action:pan-y pinch-zoom;cursor:grab;height:clamp(260px,34vw,485px)!important}
+.ps-cortex canvas{touch-action:pan-y;cursor:grab;height:clamp(260px,34vw,485px)!important}
 .ps-cortex canvas:active{cursor:grabbing}
 .ps-cortex__hover{pointer-events:none;position:absolute;inset:auto 10% 27%;width:max-content;max-width:80%;background:#030d1de8;color:#defbf8;border:1px solid #508b93;border-radius:.65rem;padding:.38rem .74rem;margin:auto}
 .ps-orbit{display:flex;justify-content:center;flex-wrap:wrap;gap:.3rem;align-items:center}
@@ -609,6 +609,18 @@ html[data-brain-atlas] .ps-presentation-root__brain{grid-row:1;grid-template-col
   .ps-presentation-root .ps-anatomical .ps-mini__title{font-size:.98rem}
   .ps-presentation-root .ps-anatomical .ps-mini button{padding:.45rem}
 }
+
+/* Keys and device symbols share the main camera's viewport. */
+.ps-brain-stage{position:relative;min-width:0}
+.ps-brain-marks{position:absolute;inset:0;pointer-events:none;user-select:none;overflow:hidden}
+.ps-brain-key,.ps-brain-symbol{position:absolute;box-sizing:border-box;white-space:nowrap;line-height:1.2}
+.ps-brain-key{max-width:min(32%,10rem);transform:translateY(-50%);padding:.18rem .38rem;
+  font-size:clamp(.72rem,1vw,.85rem);font-weight:600;overflow:hidden;text-overflow:ellipsis;
+  color:#f6fafc;background:#071729e6;border-left:3px solid var(--swatch);border-radius:.32rem}
+.ps-brain-symbol{display:grid;place-items:center;width:15px;height:15px;transform:translate(-50%,-50%);
+  background:#102436;color:#ebfffc;border-radius:50%;font:600 12px/1 system-ui}
+.ps-brain-stage .ps-cortex__hover{inset:auto 2% 2%;max-width:96%;box-sizing:border-box;overflow-wrap:anywhere;z-index:1}
+.ps-anatomical [data-brain-icon]::before{content:attr(data-brain-icon);color:var(--sea);margin-right:.4rem}
 
 /* Explicit, read-only Recorder comparisons in the existing selected-zone header. */
 #ps-insights .insight-sections{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,24rem),1fr));gap:1rem}
@@ -800,3 +812,28 @@ html[data-brain-atlas] .ps-presentation-root__brain{grid-row:1;grid-template-col
 .ps-brain-3d:not([data-brain-held]) > .ps-brain-fallback,
 .ps-brain-3d[data-brain-held] > :not(.ps-brain-3d__heading,.ps-brain-3d__status,.ps-brain-fallback){display:none}
 .ps-brain-3d[data-brain-held] .ps-brain-fallback{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:.6rem}
+
+/* Same selected Brain, same actions, compact controls in the zone. */
+.ps-zone-segment{display:grid;grid-template-columns:minmax(8.5rem,15rem) minmax(0,1fr);align-items:center;gap:1rem;
+  padding:.8rem;margin:.75rem 0 1rem;background:radial-gradient(ellipse at 12%,#284459,#0d1e30 70%);color:#eaf6ff;border-radius:1rem}
+.ps-zone-segment[hidden]{display:none}
+.ps-segment-view{display:block;width:100%;height:auto;cursor:pointer}
+.ps-segment-tools{display:grid;gap:.45rem;min-width:0;overflow-wrap:anywhere}
+.ps-segment-select{width:100%;min-width:0;min-height:44px;background:#1f354b;color:#f1fcff;border:1px solid #679497;border-radius:.55rem;font:inherit;padding:.45rem}
+.ps-segment-reading{font-size:.92rem;color:#c1e3eb}
+.ps-brain-key[data-started=true],.ps-zone-segment[data-started=true]{box-shadow:inset 0 0 0 2px #ffc459}
+.ps-device-result{display:block;flex-basis:100%;overflow-wrap:anywhere;font-size:.95rem;line-height:1.55}
+.ps-tag-hint{border-inline-start:4px solid var(--sea);padding:1rem;overflow-wrap:anywhere}
+.ps-tag-hint small{display:block}
+@media(max-width:620px){
+  .ps-zone-segment{grid-template-columns:minmax(0,1fr);gap:.4rem}
+  .ps-segment-view{width:min(100%,12rem);justify-self:center}
+}
+
+.ps-zone-segment .ps-segment-tools strong{color:#eaf6ff}
+.ps-brain-key{cursor:pointer;pointer-events:auto}
+.ps-brain-key:hover{box-shadow:inset 0 0 0 1px var(--swatch)}
+.ps-anatomical #ps-zones{box-sizing:border-box;width:100%;margin:.6rem 0;color:var(--ps-text);color-scheme:light dark}
+.ps-anatomical #ps-zones :is(h2,h3){color:var(--ps-text)}
+.ps-anatomical #ps-zones .ps-zone-heading h2{font-size:clamp(1.2rem,2vw,1.8rem)}
+.ps-anatomical #ps-zones > .ps-zone-heading{border-radius:.6rem;padding:.45rem;background:var(--ps-panel)}

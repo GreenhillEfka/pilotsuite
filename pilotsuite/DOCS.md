@@ -1,8 +1,8 @@
 # PilotSuite für Home Assistant
 
-> Dokumentation für PilotSuite 0.1.0-alpha.156.
+> Dokumentation für PilotSuite 0.1.0-alpha.157.
 
-- Release: `0.1.0-alpha.156`
+- Release: `0.1.0-alpha.157`
 
 ## Öffnen
 
@@ -16,9 +16,9 @@ Der vorherige Eintrag für die Adresse bleibt beim Update zulässig und wird ign
 
 Über **Haus** siehst du die Hausübersicht. Öffne **Habituszonen**, tippe auf eine Zone und wähle ein Modul. Im Menü markiert ein seitlicher Strich den aktuellen Bereich. Über **Zum Inhalt** erreichst du mit der Tastatur die zugehörige Überschrift. Unter **Verwalten** bestimmst du das Startmodul für die aktuelle Sitzung. HA bleibt für die Zonenlabels zuständig. Ein mehrfach zugeordnetes Gerät ist in jeder seiner Zonen sichtbar.
 
-Wähle unter **Licht & Schalter** ein Gerät oder unter **Stimmung** eine Szene. Prüfe Ziel und Wunsch vor dem Bestätigen. Eine HA-Rückmeldung kann der tatsächlichen Gerätewirkung vorausgehen. Die persönliche Stimmungsauswahl startet keine Szene und keine Musik.
+**Einschalten**, **Ausschalten**, **Pause** und **Fortsetzen** senden für ein unterstütztes Einzelgerät sofort den angezeigten Befehl. Helligkeit und Lautstärke sendest du über **Helligkeit einstellen** oder **Lautstärke einstellen**. Das gilt auch im Brain. Das Öffnen eines Geräts schaltet nichts. Bei einer Szene unter **Stimmung** prüfst du die Vorschau und bestätigst gesondert. Eine HA-Rückmeldung kann der tatsächlichen Gerätewirkung vorausgehen. Die persönliche Stimmungsauswahl startet keine Szene und keine Musik.
 
-**Verbindungen** zeigt auch deaktivierte Automationen. Gestrichelte Linien im Brain markieren eingerichtete Bezüge. Gold kennzeichnet einen gemeldeten Regelstart für höchstens 20 Sekunden. Ein Start belegt weder den ausgeführten Zweig noch die Gerätewirkung. Bei der ersten Einrichtung unter **Brain einrichten** die Regionen vorschlagen lassen, prüfen und speichern.
+**Verbindungen** zeigt auch deaktivierte Automationen. Gestrichelte Linien im Brain markieren eingerichtete Bezüge. Gold kennzeichnet einen gemeldeten Regelstart für höchstens 20 Sekunden. Ein Start belegt weder den ausgeführten Zweig noch die Gerätewirkung. Wähle **Verwalten** und **Weitere Gerätezuordnungen prüfen**, um Vorschläge anhand desselben Geräts oder eines markierten HA-Bereichs zu sehen. Wenn eine bestehende Blueprint-Regel die Zone, ihren Melder und ihr Licht nennt, kann PilotSuite ein fehlendes Zonenlabel vorschlagen. Prüfe die Zuordnung in HA. Die App ändert dabei keine Tags und legt keine Automation an. Die Suche ist begrenzt. Ausbleibende Vorschläge belegen keine Lücke.
 
 ### Geräte unter weiteren Namen finden
 
@@ -54,11 +54,11 @@ Im Regelpfad kennzeichnen **Wenn**, **Dann**, **Sonst** und nummerierte Variante
 
 ### Das Brain erkunden
 
-Wähle im Menü **Brain**, tippe eine Region und dann einen Gerätepunkt an. Im Mini-Brain findest du je nach Gerät beispielsweise **Einschalten** oder **Ausschalten**. Erst die Bestätigung sendet den Befehl. **Abbrechen** bringt dich zum gewählten Punkt zurück. Eine bearbeitbare eigene Regel öffnest du dort mit **Anpassen und simulieren**. Eine deaktivierte Bestandsregel bleibt sichtbar.
+Wähle im Menü **Brain**, tippe eine Region und dann einen Gerätepunkt an. Im Mini-Brain findest du je nach Gerät beispielsweise **Einschalten** oder **Ausschalten**. Der beschriftete Geräteknopf schaltet direkt. **Original in HA** öffnet die native Ansicht. Über **Zur Habituszone** erreichst du die klassische Steuerung. Eine bearbeitbare eigene Regel öffnest du dort mit **Anpassen und simulieren**. Eine deaktivierte Bestandsregel bleibt sichtbar.
 
-1. Beim ersten Besuch führt **Brain einrichten** zu **Brain anordnen**. Der Vorschlag belegt nur freie Regionen und bleibt bis zur Bestätigung ein Entwurf. Prüfe **Freie Regionen vorschlagen** oder wähle für jede Zone eine freie Region. **Zuordnung speichern** merkt sich die Auswahl für dein Konto. Bestehende Zuweisungen werden wiederverwendet.
-2. Springe zu **Brain**. Ziehen oder Pfeiltasten drehen das Modell. Plus und Minus ändern den Zoom, **Zentrieren** setzt die Kamera zurück. Das Mini-Brain zeigt die ausgewählte Region. Für das Modell werden WebGL und ein sicherer Browserkontext benötigt. Die Zonenliste bleibt auch ohne 3D verfügbar.
-3. Über **Gerätepunkte einblenden** und dann den Zonennamen oder die farbige Region kommst du in die Zone. Wähle einen Punkt oder Gerätenamen und öffne die **Gerätekarte**. **Zurück zur Auswahl**, **Zur Zonenansicht** und **Zur Gesamtansicht** führen schrittweise zurück. Farben und Positionen sind symbolisch. Die Quellenangabe zum Modell steht unter dem Brain.
+1. Beim Öffnen erhalten eindeutig zugeordnete Habituszonen automatisch eine freie Region für dein Konto. Weitere Zonen erscheinen in Gruppen von bis zu 13 Regionen des gleichen Modells. **Brain anordnen** passt die erste Gruppe an. Mit **Ohne Form** entfernst du eine bisher belegte Zone aus dem Modell. Die Zone selbst und ihre Geräte bleiben in HA erhalten.
+2. **Brain** öffnet die räumliche Ansicht. In der Gesamtansicht siehst du die Namen und die belegten Verbindungen aller zugeordneten Zonen in der Gruppe. Ziehen oder Pfeiltasten drehen das Modell. Das Mausrad im fokussierten Modell, zwei Finger oder Plus und Minus ändern den Zoom. Beim Hineinzoomen verschwinden die Regionsnamen. Auch ohne WebGL bleibt die Zonenliste verfügbar.
+3. Wähle eine Region, um ihre Habituszone zu öffnen. Namen und Symbole erleichtern die Auswahl. Im Brain-Segment der Zone kannst du ein Gerät über einen Punkt oder die Liste wählen. Erst eine ausdrückliche Bedienung sendet einen Befehl. **Zurück zur Auswahl**, **Zur Zonenansicht** und **Zur Gesamtansicht** führen schrittweise zurück. Farben und Positionen sind symbolisch. Die Quellenangabe zum Modell steht unter dem Brain.
 
 4. Bei mehr als 24 Punkten zeigt die App zunächst die erkannten **Regelbezüge**, sofern vorhanden. **Alle** zeigt die ganze Zone. Du kannst nach Gerätetyp, Namen, Alias oder Entität filtern. Der Filter gilt für Punkte und Liste. Die Zugehörigkeit zu HA bleibt unverändert.
 5. Über **Regel öffnen** gelangst du zum Regelpfad oder zum Entwurf einer eigenen Regel. Gold zeigt für bis zu 20 Sekunden einen von HA gemeldeten Automationsstart. Der Start kann auch manuell erfolgt sein. Nur bei einer eindeutig zugeordneten linearen eigenen Regel leuchtet der zugehörige Pfad mit. Das bestätigt keine Ausführung des Zielgeräts. Bei Unterbrechungen oder einem Wechsel der Definition kann die Anzeige entfallen.
@@ -92,11 +92,11 @@ Bei zugeordneten Kameras lädt **Standbild laden** ein einzelnes Bild. **Livebil
 
 ## Aktionen und Verlauf
 
-Über **Home Assistant · Alle Entitäten, Verlauf und Aktionen** findest du auch Entitäten ohne Zonenlabel. Der Katalog stammt aus dem aktuellen HA-Bestand. Der Verlauf zeigt bis zu 500 Meldungen der letzten zwei Stunden. Die App abonniert die verfügbaren Core-Ereignisse über WebSocket, solange sie läuft. Sie hält Anzahl, Verbindungsstatus und letzten Ereignistyp im Arbeitsspeicher. **Bestand und Ereignisstand aktualisieren** zeigt den aktuellen Stand. Eine Unterbrechung kann Ereignisse kosten. Im sichtbaren Fenster prüft die App bei bestätigtem Ereignisstrom alle zwölf Sekunden, ob sich der Zonenstand geändert hat. Während du liest oder etwas bearbeitest, kannst du neue Daten über **Zonen aktualisieren** übernehmen. Speichere oder verwirf Entwürfe vorher.
+Über **Home Assistant · Alle Entitäten, Verlauf und Aktionen** findest du auch Entitäten ohne Zonenlabel. Der Katalog stammt aus dem aktuellen HA-Bestand. Der Verlauf zeigt bis zu 500 Meldungen der letzten zwei Stunden. Die App abonniert die verfügbaren Core-Ereignisse über WebSocket, solange sie läuft. Sie hält Anzahl, Verbindungsstatus und letzten Ereignistyp im Arbeitsspeicher. **Bestand und Ereignisstand aktualisieren** zeigt den aktuellen Stand. Eine Unterbrechung kann Ereignisse kosten. Solange PilotSuite sichtbar ist, lösen bestätigte Automationsstarts bei zugeordneten Regeln direkt eine Meldung an die Ansicht aus. Die betroffene Region pulsiert kurz. Bei reduzierter Bewegung bleibt die Markierung statisch. Beim Verlassen der Seite pausiert die Anzeige. Nach dem Öffnen wird der Stand neu gelesen. Während du liest oder etwas bearbeitest, kannst du neue Daten über **Zonen aktualisieren** übernehmen. Speichere oder verwirf Entwürfe vorher.
 
 Nur das aktive HA-Eigentümerkonto kann Aktionen bestätigen. Prüfe die konkrete HA-Aktion, das Ziel und die Daten vor jedem Ausführen. Nach der Auswahl einer Entität setzt **Als Aktionsziel übernehmen** das Ziel. Bei einer Szene ist die passende Aktion `scene.turn_on`. Für Aktionen ohne separates Ziel bleibt im Zielfeld `{}`. Manche Aktionen betreffen dann viele oder alle Geräte. Die App zeigt die von HA gemeldeten Felder an. HA entscheidet, welche Daten die Aktion akzeptiert.
 
-**Vorschau prüfen** führt noch nichts aus. Erst **Jetzt in Home Assistant ausführen** sendet die angezeigte Aktion einmal an HA. Die Bestätigung gilt 60 Sekunden. HA führt die Aktion unter dem App-Konto aus. Eine HA-Antwort allein belegt keine physische Wirkung. Bei unklarer Antwort zuerst den Zustand in HA prüfen. Die App wiederholt den Befehl nicht automatisch.
+Im allgemeinen HA-Aktionsformular führt **Vorschau prüfen** noch nichts aus. Erst **Jetzt in Home Assistant ausführen** sendet die angezeigte Aktion einmal an HA. Die Bestätigung gilt 60 Sekunden. HA führt die Aktion unter dem App-Konto aus. Eine HA-Antwort allein belegt keine physische Wirkung. Bei unklarer Antwort zuerst den Zustand in HA prüfen. Die App wiederholt den Befehl nicht automatisch.
 
 ## Styx
 

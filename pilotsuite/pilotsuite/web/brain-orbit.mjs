@@ -1,17 +1,22 @@
 // Camera-only gestures. The surrounding page keeps vertical scrolling,
 // browser pinch zoom and native keyboard navigation.
 export function orbitTools({document,canvas,host,listen,render,usable}){
-  const home=.22;
-  let yaw=home,pitch=.12,zoom=1,drag=null,suppress=false;
+  const home=.22,slop=5;
+  let yaw=home,pitch=.12,zoom=1,origin=null,pinch=null,suppress=false;
+  const pointers=new Map();
   const bar=document.createElement('div');
   bar.className='ps-orbit';bar.setAttribute('role','group');bar.setAttribute('aria-label','Kamera');
   host.append(bar);
   const out=document.createElement('output');
+  const setZoom=value=>{
+    zoom=Math.min(3.75,Math.max(.7,value));
+    out.textContent=Math.round(100*zoom)+' %';
+  };
   const turn=(horizontal=0,vertical=0,factor=1)=>{
     if(!usable())return;
     yaw+=horizontal; pitch=Math.max(-1.26,Math.min(1.26,pitch+vertical));
-    zoom=Math.min(3.75,Math.max(.7,zoom*factor));
-    out.textContent=Math.round(100*zoom)+' %';
+    setZoom(zoom*factor);
+    if(pointers.size===2)rebase();
     render();
   };
   const reset=()=>{yaw=home;pitch=.12;zoom=1;turn();};
@@ -30,7 +35,7 @@ export function orbitTools({document,canvas,host,listen,render,usable}){
   action('Zentrieren','Kamera zurücksetzen',reset);
   canvas.removeAttribute('aria-hidden');
   canvas.setAttribute('role','img');
-  canvas.setAttribute('aria-label','Dreidimensionales Gehirn. Pfeiltasten drehen, Plus und Minus zoomen, Pos1 zentriert. Die Regionen sind auch als Schaltflächen erreichbar.');
+  canvas.setAttribute('aria-label','Dreidimensionales Gehirn. Zwei Finger oder Mausrad zum Zoomen. Pfeiltasten drehen, Plus und Minus zoomen, Pos1 zentriert. Die Regionen sind auch als Schaltflächen erreichbar.');
   canvas.tabIndex=0;
   listen(canvas,'keydown',e=>{
     if(e.ctrlKey||e.altKey||e.metaKey)return;
@@ -39,27 +44,71 @@ export function orbitTools({document,canvas,host,listen,render,usable}){
     if(Object.hasOwn(movement,e.key)){e.preventDefault();turn(...movement[e.key]);}
     if(e.key==='Home'){e.preventDefault();reset();}
   });
+  const point=e=>({x:e.clientX,y:e.clientY,touch:e.pointerType==='touch'});
+  const valid=e=>Number.isFinite(e.clientX)&&Number.isFinite(e.clientY);
+  const span=()=>{
+    if(pointers.size!==2)return 0;
+    const [a,b]=pointers.values(),d=Math.hypot(a.x-b.x,a.y-b.y);
+    return d>=slop&&Number.isFinite(d)?d:0;
+  };
+  function rebase(){
+    origin=pointers.size===1?pointers.values().next().value:null;
+    const distance=span();
+    pinch=distance?{distance,zoom}:null;
+  }
   listen(canvas,'pointerdown',e=>{
-    if(!e.isPrimary||e.button!==0||!usable())return;
-    drag={x:e.clientX,y:e.clientY,id:e.pointerId};
-    suppress=false;canvas.setPointerCapture?.(e.pointerId);
+    if(e.button!==0||!usable()||!valid(e)||pointers.has(e.pointerId))return;
+    const p=point(e);
+    if(!pointers.size){
+      if(!e.isPrimary)return;
+      suppress=false;
+    }else{
+      if(!p.touch||!pointers.values().next().value.touch)return;
+      suppress=true;
+    }
+    pointers.set(e.pointerId,p);rebase();
+    try{canvas.setPointerCapture?.(e.pointerId);}
+    catch{/* Without capture, pointerleave ends this contact. */}
   });
   listen(canvas,'pointermove',e=>{
-    if(!drag||e.pointerId!==drag.id)return;
-    const x=e.clientX-drag.x,y=e.clientY-drag.y;
-    if(!suppress&&Math.hypot(x,y)<5)return;
-    suppress=true;drag.x=e.clientX;drag.y=e.clientY;
+    const previous=pointers.get(e.pointerId);
+    if(!previous||!valid(e)||!usable())return;
+    const p=point(e);
+    pointers.set(e.pointerId,p);
+    if(pointers.size>1){
+      // Measure from the same pair throughout the pinch. Chaining clamped
+      // updates would change scale when both fingers move in parallel.
+      const distance=span();
+      if(!pinch||!distance){rebase();return;}
+      const prior=zoom;
+      setZoom(pinch.zoom*(distance/pinch.distance));
+      if(prior!==zoom)render();
+      return;
+    }
+    const base=origin??previous,x=p.x-base.x,y=p.y-base.y;
+    if((!x&&!y)||(origin&&Math.hypot(x,y)<slop))return;
+    suppress=true;origin=null;
     turn(-x*.012,y*.012);
   });
-  for(const name of ['pointerup','pointercancel','lostpointercapture'])
-    listen(canvas,name,e=>{if(drag?.id===e.pointerId)drag=null;});
+  for(const name of ['pointerup','pointercancel','lostpointercapture','pointerleave'])
+    listen(canvas,name,e=>{
+      if(name==='pointerleave'&&canvas.hasPointerCapture?.(e.pointerId))return;
+      if(!pointers.delete(e.pointerId))return;
+      if(name!=='pointerup')suppress=true;
+      rebase();
+    });
   listen(canvas,'wheel',e=>{
-    if(e.ctrlKey||e.metaKey||!usable()||document.activeElement!==canvas)return;
-    e.preventDefault();turn(0,0,Math.exp(-Math.max(-200,Math.min(200,e.deltaY))*.002));
+    if(e.ctrlKey||e.metaKey||e.defaultPrevented||e.cancelable===false||
+       !usable()||document.activeElement!==canvas)return;
+    const unit=e.deltaMode===1?16:e.deltaMode===2?(canvas.clientHeight||200):1;
+    const dy=e.deltaY*unit;
+    if(!Number.isFinite(dy)||dy===0)return;
+    e.preventDefault();turn(0,0,Math.exp(-Math.max(-200,Math.min(200,dy))*.002));
   });
-  return {get zoom(){return zoom;},get dragging(){return !!drag;},
-    consume(){const b=suppress;suppress=false;return b;},
-    center(){const previous=zoom;zoom=1;out.textContent='100 %';return previous;},
+  return {get zoom(){return zoom;},get dragging(){return pointers.size>0;},
+    // Either finger can release first. Only a fresh primary press arms a tap.
+    consume(){return suppress;},
+    center(){const previous=zoom;setZoom(1);rebase();return previous;},
     // Rotate around the vertical axis. Drag and keyboard offsets stay continuous on both sides.
     direction(rear=0){
       const angle=yaw+rear*(Math.PI-2*home);

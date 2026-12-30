@@ -58,7 +58,13 @@ export function startActions(doc,request=exchange,refresh=null){
   let fromZone=null,picked='',readIndex=()=>null;
   const finder=el('discovery'),back=el('return');
   const guided=el('guided');
-  let locate=null,after=null;
+  let locate=null,after=null,showHints=null;
+  function openHints(current,title){
+    if(!finder||submitting||sending||!current())return;
+    fromZone=null;showHints={current,title};
+    if(panel.open)return load();
+    panel.open=true;
+  }
   function showGuided(source){
     if(!guided)return;
     const guide=source?.guide;
@@ -123,7 +129,8 @@ export function startActions(doc,request=exchange,refresh=null){
     if(submitting)return;
     reset();
     if(!alive(scope))return;
-    const n=scope;
+    const n=scope,hints=showHints;
+    showHints=null;
     showGuided(fromZone);
     if(fromZone?.guide&&guided){guided.focus({preventScroll:true});guided.scrollIntoView({block:'center'});}
     el('info').textContent='HA-Bestand wird geladen …';
@@ -141,6 +148,11 @@ export function startActions(doc,request=exchange,refresh=null){
       el('info').textContent=Object.keys(data.entities).length+' Entitäten · '+
         Object.keys(data.actions).length+' Aktionen'+(data.can_execute?'':' · Ausführen nur als HA-Eigentümer');
       el('area').hidden=false;pick();changed();
+      if(hints?.current()&&finder?.isConnected){
+        const filter=finder.querySelector('select'),input=finder.querySelector('input');
+        finder.open=true;filter.value='suggestions';input.value=hints.title;
+        filter.onchange();input.focus();finder.scrollIntoView({block:'start'});
+      }
       if(fromZone){
         const {row,current}=fromZone,live=data.entities[row.entity_id];
         if(!current()||!live||!row.member_id||live.member!==row.member_id)throw Error('target_changed');
@@ -286,8 +298,57 @@ export function startActions(doc,request=exchange,refresh=null){
     if(panel.open)return load();
     panel.open=true;
   }
+  // The user's named button is the intent. Opening a card or selecting a
+  // point never reaches this function. One target, one round trip, no retry.
+  let sending=false;
+  async function sendDevice(row,current,origin,name,parameters,guide){
+    if(submitting||sending||doc.hidden||!current()||!origin?.isConnected)return;
+    const source=locate?.(row);
+    if(!source?.selection||source.selection.member_id!==row.member_id||
+       source.selection.entity_id!==row.entity_id)return;
+    const brain=!!origin.closest?.('.ps-brain-3d'),part=origin.dataset?.directPart;
+    const pending=doc.createElement('span');
+    pending.className='ps-device-result';pending.setAttribute('role','status');
+    const attach=button=>{
+      const host=button?.parentElement;
+      if(!host?.isConnected)return;
+      host.querySelector('.ps-device-result')?.remove();
+      host.append(pending);
+    };
+    // Mouse activation on WebKit can leave focus on the preceding control.
+    // Capture the actual command here, then respect any subsequent focus move.
+    origin.focus?.({preventScroll:true});
+    attach(origin);
+    pending.textContent=guide.name+' · Wird an Home Assistant gesendet …';
+    origin.setAttribute('aria-busy','true');
+    sending=true;
+    discard();
+    try{
+      const payload={direct:source.selection,state:guide.state,
+        action:{action:name,target:{entity_id:row.entity_id},data:parameters}};
+      const answer=await request('execute',payload,AbortSignal.timeout(55000));
+      if(!current()||doc.hidden)return;
+      const observed=answer?.observed;
+      const exact=observed?.entity_id===row.entity_id&&observed?.member===row.member_id;
+      pending.textContent=guide.name+' · '+outcome(answer?.status==='completed'?
+        {status:'completed',observed:exact?observed:null}:answer);
+      if(answer?.status!=='completed'||!origin.isConnected||!refresh)return;
+      const from=doc.activeElement;
+      if(from!==origin&&from!==doc.body&&!origin.contains(from))return;
+      const mounted=await refresh();
+      const next=mounted&&locate?.(row);
+      if(next?.key===source.key&&!doc.hidden)next.resume?.({brain,part,attach});
+    }catch(error){
+      if(current())pending.textContent=guide.name+' · '+(messages.has(error.message)?failure(error):outcome(null));
+    }finally{
+      sending=false;
+      if(origin.isConnected)origin.removeAttribute('aria-busy');
+    }
+  }
   function openQuick(row,current,origin,suggested,parameters,guide){
     if(!guide||!suggested||!current()||!origin?.isConnected)return;
+    if(['light','switch','input_boolean','fan','media_player'].includes(row.domain))
+      return sendDevice(row,current,origin,suggested,parameters,guide);
     return openEntity(row,current,origin,suggested,parameters,guide);
   }
   if(back)back.onclick=()=>{
@@ -331,5 +392,5 @@ export function startActions(doc,request=exchange,refresh=null){
     retire();locate=resolve;readIndex=reader;
     if(finder){finder.open=false;finder.querySelector('ul')?.replaceChildren();}
   }
-  return {load,reset,openEntity,openQuick,releaseZone,membership};
+  return {load,reset,openEntity,openQuick,openHints,releaseZone,membership};
 }

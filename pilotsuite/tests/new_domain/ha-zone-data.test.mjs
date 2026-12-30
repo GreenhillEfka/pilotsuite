@@ -95,9 +95,9 @@ test('one mounted House and Brain use exactly one snapshot for A → B → A',()
 });
 
 import {BRAIN_DESIGN_MESH} from '../../pilotsuite/web/brain-semantic-mesh.mjs';
-import {startHaPresentation,designFor,zoneEvidence} from '../../pilotsuite/web/ha-presentation.mjs';
+import {startHaPresentation,designFor,zoneEvidence,editLayout} from '../../pilotsuite/web/ha-presentation.mjs';
 
-function ui(request){
+function ui(request,setup){
   const doc=makeStockPresentationDocument();
   const element=tag=>{
     const e=doc.createElement(tag),events=new EventTarget();
@@ -108,6 +108,7 @@ function ui(request){
   doc.addEventListener=()=>{};doc.activeElement=doc.body;
   const nodes={root:element('main'),status:element('p'),picker:element('select'),connect:element('form'),
     disconnect:element('button'),refresh:element('button')};
+  setup?.(nodes);
   const app=startHaPresentation({...nodes,request,plan:planner.plan});
   return {app,...nodes};
 }
@@ -506,4 +507,137 @@ test('HA search aliases stay on the admitted member in both zone views, never re
     assert.equal(compose(z).device_content_status,'included');
     assert.doesNotMatch(JSON.stringify(z),/Unrelated/);
   }
+});
+
+function groupedSnapshot(count=27){
+  const rows=fixture();
+  for(let i=2;i<count;i++){
+    const label_id='z'+i,entity_id='binary_sensor.z'+i;
+    rows.labels.push({label_id,name:'Raum '+i});
+    rows.entities.push({...rows.entities[1],id:(i+50).toString(16).padStart(32,'0'),
+      labels:[marker,label_id],entity_id});
+    rows.states.push({...rows.states[1],entity_id});
+  }
+  const ids=prepare(rows).zones.map(({scope})=>({zone_id:scope.zone_id,label_id:scope.tag}));
+  const slots=ids.slice(0,13).map((r,i)=>({...r,shape_id:BRAIN_DESIGN_MESH.slots[12-i].shape_id}));
+  return {status:'supplied',marker,rows,slots,layout_overflow:ids.slice(13),layout_ref:'ref-1'};
+}
+
+test('one mounted Brain shows 13 + 13 + 1 separately, switching to the exact selected group and back',async()=>{
+  const data=groupedSnapshot(),reads=[];
+  data.layout_overflow.reverse();
+  const t=ui(async path=>{reads.push(path);return data;},({root})=>{
+    const doc=root.ownerDocument,make=doc.createElement.bind(doc),gl=makeBrainGLProtocolFixture(assert);
+    doc.createElement=tag=>{
+      const el=make(tag),events=new EventTarget();
+      el.addEventListener=events.addEventListener.bind(events);
+      el.removeEventListener=events.removeEventListener.bind(events);
+      el.getContext=()=>gl;
+      el.matches=()=>false;
+      el.scrollIntoView=()=>{};
+      el.prepend=node=>{el.append(node);el.children.unshift(el.children.pop());};
+      return el;
+    };
+    const toggle=doc.createElement('input');
+    toggle.checked=true;doc.body.append(toggle);
+    doc.getElementById=id=>id==='brain-markers'?toggle:null;
+    root.querySelector=selector=>doc.created.find(el=>el.isConnected&&'.'+el.className===selector);
+  });
+  await t.app.ready;
+  const doc=t.root.ownerDocument,visible=()=>doc.created.filter(e=>e.isConnected);
+  const shapes=()=>visible().filter(e=>e.getAttribute('data-shape-id')!==null).map(e=>[e.textContent,e.getAttribute('data-shape-id')]);
+  const jump=title=>visible().find(e=>e.getAttribute('data-brain-group-zone')!==null&&e.textContent===title);
+  const first=shapes();
+  assert.equal(first.length,13,t.status.textContent);
+  assert.deepEqual(first.find(([name])=>name==='Flur'),['Flur',data.slots[0].shape_id]);
+  assert.match(t.status.textContent,/Gruppe 1 von 3/);
+  const old=jump('Raum 26');
+  assert.match(old.parentNode.parentNode.children[0].textContent,/Gruppe 1 von 3/);
+  old.parentNode.parentNode.open=true;
+  old.focus();old.onclick();
+  assert.equal(t.picker.value,data.layout_overflow[0].zone_id);
+  assert.deepEqual(shapes().map(([name])=>name),['Raum 26']);
+  assert.match(t.status.textContent,/Gruppe 3 von 3 · 1 Zone in dieser Gruppe/);
+  assert.equal(doc.activeElement.className,'ps-brain-3d__heading');
+  const toggle=doc.getElementById('brain-markers');
+  toggle.focus();toggle.checked=false;toggle.onchange();
+  assert.deepEqual(shapes().map(([name])=>name),['Raum 26']);
+  t.picker.value=t.picker.children[14].value;t.picker.dispatchEvent(new Event('change'));
+  assert.match(t.status.textContent,/Gruppe 2 von 3/);
+  assert.deepEqual(shapes().map(([name])=>name),Array.from({length:13},(_,i)=>'Raum '+(13+i)));
+  old.onclick();assert.equal(t.picker.value,t.picker.children[14].value);
+  const back=jump('Flur');back.parentNode.parentNode.open=true;back.focus();back.onclick();
+  assert.deepEqual(shapes(),first);
+  assert.deepEqual(reads,['./snapshot']);
+  t.app.stop();
+});
+
+test('only explicitly supplied overflow can occupy another group, never duplicate, foreign or opted-out rows',async()=>{
+  const data=groupedSnapshot(16),[a,b,c]=data.layout_overflow;
+  data.layout_overflow=[a,a,{...b,label_id:'foreign'},data.slots[0],null,{...c,shape_id:'invented'}];
+  const t=ui(async()=>data);
+  await t.app.ready;
+  t.picker.value=t.picker.children[13].value;t.picker.dispatchEvent(new Event('change'));
+  assert.match(t.status.textContent,/13 von 16 Zonen/);
+  assert.doesNotMatch(t.status.textContent,/Gruppe/);
+  t.app.stop();
+  const hidden=ui(async()=>({...data,slots:[],layout_overflow:[c]}));
+  await hidden.app.ready;
+  hidden.picker.value=c.zone_id;hidden.picker.dispatchEvent(new Event('change'));
+  assert.match(hidden.status.textContent,/Raum 15.*1 von 16 Zonen/);
+  hidden.app.stop();
+});
+
+test('editor persists only primary claims, refreshes the promoted row, and keeps explicit Ohne Form separate',async()=>{
+  const doc=makeStockPresentationDocument(),data=groupedSnapshot(15);
+  const view=await collectHaZones(async()=>data,()=>true,'snapshot');
+  const editor=Object.fromEntries(['box','fields','suggest','save','note'].map(k=>[k,doc.createElement('div')]));
+  const [promoted,other]=data.layout_overflow,removed=data.slots[0],sent=[];
+  const next=[...data.slots.slice(1),{...promoted,shape_id:removed.shape_id}];
+  editLayout(doc,editor,view,()=>true,async input=>{
+    sent.push(input);return {layout_ref:'ref-'+(sent.length+1),slots:next,layout_overflow:[other]};
+  },()=>{});
+  const select=i=>editor.fields.children[i].children[0];
+  assert.match(select(13).children[0].textContent,/Automatisch.*Gruppe 2/);
+  select(0).value='';
+  await editor.save.onclick();
+  assert.deepEqual(sent,[{ref:'ref-1',slots:data.slots.slice(1)}]);
+  assert.equal(select(0).children[0].textContent,'Ohne Form');
+  assert.equal(select(13).value,removed.shape_id);
+  assert.equal(select(14).value,'');
+  assert.deepEqual(view.layout_overflow,[other]);
+  await editor.save.onclick();
+  assert.deepEqual(sent[1],{ref:'ref-2',slots:next});
+});
+
+test('unavailable preference store keeps confirmed regions readable and never claims a save',async()=>{
+  const doc=makeStockPresentationDocument(),data=groupedSnapshot(14);
+  const view=await collectHaZones(async()=>({...data,layout_unavailable:true}),()=>true,'snapshot');
+  const editor=Object.fromEntries(['box','fields','suggest','save','note'].map(k=>[k,doc.createElement('div')]));
+  let saves=0;
+  editLayout(doc,editor,view,()=>true,()=>{saves++;},()=>{});
+  assert.equal(editor.save.disabled,true);
+  assert.equal(editor.suggest.disabled,true);
+  assert.match(editor.note.textContent,/nicht verfügbar/);
+  assert.equal(designFor(view).zones.length,13);
+  assert.equal(saves,0);
+  editor.fields.textContent='';
+  editLayout(doc,editor,{...view,layout_unavailable:false},()=>true,()=>{saves++;},()=>{});
+  assert.equal(editor.save.disabled,false);
+  assert.equal(editor.suggest.disabled,false);
+});
+
+test('Tagged blueprint inputs keep only same-zone literal references, never an executed edge',()=>{
+  const data=linked();
+  const cfg=data.programs['automation.evening'];
+  Object.assign(cfg,{partial:true,steps:[],edges:[],blueprint_inputs:['binary_sensor.a','light.common','light.common','automation.evening','light.foreign']});
+  const item=row=>row.programs.find(i=>i.row.entity_id==='automation.evening');
+  const current=item(prepare(data).zones[0]);
+  assert.equal(current.hasGraph,false);
+  assert.equal(current.partial,true);
+  assert.equal(current.anchor,true);
+  assert.equal(current.startRevision,cfg.revision);
+  assert.deepEqual(current.references.map(r=>r.entity_id),['light.common']);
+  cfg.revision=null;
+  assert.deepEqual(item(prepare(data).zones[0]).references,[]);
 });

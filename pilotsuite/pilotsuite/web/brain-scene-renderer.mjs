@@ -310,6 +310,61 @@ export function pickBrainMember(frame,positions,x,y,width,height){
   }
   return tied?null:best;
 }
+// The labels are a key at the edge of the viewport, including the far side.
+// Order both columns by the actual camera, never by label or registry order.
+export function brainRegionNames(frame,atlas,names,focused,zoom){
+  if(focused||zoom>1)return [];
+  const labels=[];
+  for(const {shape,center,color} of atlas){
+    if(!shape||!names.has(shape))continue;
+    const projected=screenPoint(frame,center);
+    if(projected)labels.push({...projected,shape,color,name:names.get(shape)});
+  }
+  labels.sort((a,b)=>a.x-b.x);
+  const mid=Math.ceil(labels.length/2);
+  return [labels.slice(0,mid),labels.slice(mid)].flatMap((column,index)=>
+    column.sort((a,b)=>b.y-a.y).map((row,i)=>({...row,side:index?'right':'left',
+      top:100*(i+.5)/column.length})));
+}
+
+// Match the pick radius in CSS pixels. A hidden point or an ambiguous hit
+// cannot supply the foreground icon. The complete member list remains usable.
+export function brainIconPositions(frame,points,width,height){
+  if(!(width>0&&height>0))return [];
+  const anchors=[];
+  for(const p of points){
+    const s=screenPoint(frame,p.position);
+    if(s)
+      anchors.push({id:p.member_id,x:(1+s.x)/2,y:(1-s.y)/2,depth:s.depth});
+  }
+  const near=(a,b,r)=>((a.x-b.x)*width)**2+((a.y-b.y)*height)**2<=r*r;
+  const result=[];
+  for(const a of anchors.sort((a,b)=>a.depth-b.depth)){
+    if(a.x<0||a.x>1||a.y<0||a.y>1||result.some(b=>near(a,b,18)))continue;
+    if(anchors.some(b=>b!==a&&b.depth<=a.depth+1e-8&&near(a,b,9)))continue;
+    result.push(a);
+  }
+  return result;
+}
+
+const brainSymbols=new Map([
+  ['light',['☀','Licht']],['switch',['⏻','Schalter']],['media_player',['♫','Medienplayer']],
+  ['climate',['♨','Klima']],['fan',['✣','Ventilator']],['cover',['▤','Beschattung']],
+  ['camera',['◉','Kamera']],['sensor',['∿','Sensor']],['binary_sensor',['◐','Binärsensor']],
+  ['humidifier',['≋','Luftbefeuchter']],['vacuum',['◎','Saugroboter']],
+  ['scene',['✦','Szene']],['script',['▶','Skript']],['automation',['↯','Automation']],
+  ['timer',['◷','Timer']],['input_boolean',['◒','Schalterhelfer']],
+  ['input_number',['#','Zahlenhelfer']],['number',['#','Zahl']],
+  ['select',['☰','Auswahl']],['input_select',['☰','Auswahlhelfer']]
+]);
+export function brainMemberMark(member,name,detail,snapshot){
+  const row=detail?.member_id===member&&detail.snapshot_id===snapshot?detail:null;
+  const [icon,type]=brainSymbols.get(row?.domain)??['◇','Typ unbekannt'];
+  const status=displayText(row?.status)||Number.isFinite(row?.status)?row.status:'unbekannt';
+  const eid=id(row?.entity_id)?row.entity_id:member;
+  const label=displayText(row?.label)?row.label:name;
+  return {icon,text:label+' · '+type+' · '+eid+' · Status: '+status};
+}
 function triangleData(triangles){
   const data=[];
   for(const tr of triangles){
@@ -326,7 +381,7 @@ function plainData(points){
 // turn two references in a rule into a causal edge between their devices.
 export function brainRuleNetwork(links,points,recent){
   const pos=new Map(points.map(p=>[p.descriptor.member_id,p.position]));
-  const result={ready:[],off:[],unknown:[],starts:[],lines:[],dim:[],targets:[]};
+  const result={ready:[],off:[],unknown:[],starts:[],lines:[],dim:[],targets:[],activeLinks:[]};
   const seen=new Set();
   for(const item of links){
     const a=pos.get(item.member);
@@ -338,7 +393,8 @@ export function brainRuleNetwork(links,points,recent){
       const b=pos.get(ref.member_id);
       if(!b||a===b||length(sub(a,b))<1e-8)continue;
       if(!seen.has(b)){seen.add(b);result.targets.push(b);}
-      const line=item.state==='on'?result.lines:result.dim;
+      const line=start?.revision&&start.revision===item.revision&&start.linear===true?
+        result.activeLinks:item.state==='on'?result.lines:result.dim;
       for(let j=0;j<9;j++)line.push(lerp(a,b,j/9),lerp(a,b,(j+.62)/9));
     }
   }
@@ -494,8 +550,8 @@ function qualifyZoneDisplayLabels(zoneIds,options){
 // A presentation-only link to the mounted anatomy. The caller retains
 // snapshot ownership and provides only verified rule starts for this view.
 const activities=new WeakMap();
-export function connectBrainRules(element,show,members,metadata,subscribe,networks,memberAction){
-  return activities.get(element)?.(show,members,metadata,subscribe,networks,memberAction);
+export function connectBrainRules(element,show,members,metadata,subscribe,networks,memberAction,tools){
+  return activities.get(element)?.(show,members,metadata,subscribe,networks,memberAction,tools);
 }
 
 // Only the positions already present in this region can appear. Neither
@@ -523,7 +579,7 @@ export function renderBrainScene3D(document,scene,options={}){
   const heading=node(document,'h2','ps-brain-3d__heading','Brain');
   const status=node(document,'p','ps-brain-3d__status');status.setAttribute('role','status');
   element.append(heading,status);
-  let liveStatus='held',disposed=false,gpu=null,gl=null,observer=null,animation=null;
+  let undockZone,liveStatus='held',disposed=false,gpu=null,gl=null,observer=null,animation=null;
   const cleanups=[],memberCleanups=[],allButtons=new Set();
   const win=document.defaultView;
   const result=freeze({element,scene,get status(){return liveStatus;},dispose});
@@ -538,6 +594,7 @@ export function renderBrainScene3D(document,scene,options={}){
     gpu?.release();gpu=null;
   }
   function hold(message){
+    undockZone?.();
     liveStatus='held';status.textContent=message;
     element.setAttribute('data-brain-held','true');
     stop();for(const b of allButtons)b.disabled=true;
@@ -578,6 +635,7 @@ export function renderBrainScene3D(document,scene,options={}){
     gpu=buildGPU(gl);
   }catch{hold('Brain: tatsächliche 3D-Darstellung nicht verfügbar.');return result;}
   let surface=element,mini,miniTitle,hover,readout,openCard,miniButton,miniContext,primary,chosenAction;
+  let marks;
   if(anatomy){
     element.className+=' ps-anatomical';heading.textContent='Habitus Brain';
     surface=node(document,'div','ps-cortex');
@@ -585,13 +643,15 @@ export function renderBrainScene3D(document,scene,options={}){
     readout=node(document,'p','ps-cortex__path');
     hover=node(document,'span','ps-cortex__hover');
     hover.hidden=true;
-    surface.append(readout,canvas,hover);
+    const stage=node(document,'div','ps-brain-stage');
+    marks=node(document,'div','ps-brain-marks');marks.setAttribute('aria-hidden','true');
+    stage.append(canvas,marks,hover);surface.append(readout,stage);
     const inspector=node(document,'div','ps-mini');
     miniTitle=node(document,'h3','ps-mini__title');
     mini=node(document,'canvas','ps-mini__view');mini.setAttribute('aria-hidden','true');
     mini.width=360;mini.height=300;
     miniContext=mini.getContext('2d');
-    miniButton=button(document,'Region erkunden');
+    miniButton=button(document,'Region erkunden');miniButton.dataset.brainHome='';
     openCard=button(document,'Zur Gerätekarte');openCard.hidden=true;
     inspector.append(miniTitle,mini,miniButton,openCard);
     element.append(inspector);
@@ -626,6 +686,43 @@ export function renderBrainScene3D(document,scene,options={}){
   const started=b=>b?.captions.some(path=>recent.has(path.rule.rule_id))||
     linksFor(b).some(r=>r.revision&&recent.get(r.id)?.revision===r.revision);
   const programMember=id=>ruleMembers.get(id);
+  // Starts from the current revision light a region briefly. There is no
+  // idle frame loop. Keep the existing static 20 s witness independently.
+  const pulses=new Map();
+  let pulseFrame=null,lastPaint=-Infinity;
+  function cancelPulse(){
+    if(pulseFrame!==null)win.cancelAnimationFrame(pulseFrame);
+    pulseFrame=null;pulses.clear();
+  }
+  cleanups.push(cancelPulse);
+  function illuminate(binding,base){
+    if(!started(binding))return base;
+    const end=pulses.get(binding);
+    if(!end)return [1,.7,.21];
+    const left=Math.max(0,end-performance.now());
+    const wave=(1-Math.cos(left*Math.PI/400))*.5;
+    return [1,.69+.26*wave,.19+.48*wave];
+  }
+  function glow(ms){
+    pulseFrame=null;
+    if(!usable()||document.hidden||prefReduced(win,reducedMotion)){cancelPulse();return;}
+    for(const [b,end] of pulses)if(end<=performance.now()||!started(b))pulses.delete(b);
+    if(ms-lastPaint>=40||!pulses.size){lastPaint=ms;draw();}
+    if(pulses.size)pulseFrame=win.requestAnimationFrame(glow);
+  }
+  function flash(previous){
+    if(document.hidden||prefReduced(win,reducedMotion)||!win?.requestAnimationFrame||!win?.cancelAnimationFrame)return;
+    for(const {binding} of bound){
+      for(const rule of linksFor(binding)){
+        const row=recent.get(rule.id);
+        if(!row||row.revision!==rule.revision||previous.get(rule.id)?.started===row.started)continue;
+        // Don't replay a historical start on a reload or a change of view.
+        const ms=Math.min(1600,row.remaining-18400);
+        if(ms>0)pulses.set(binding,performance.now()+ms);
+      }
+    }
+    if(pulses.size&&pulseFrame===null)pulseFrame=win.requestAnimationFrame(glow);
+  }
   function showStarts(){
     for(const [id,p] of captions){
       const signal=recent.get(id);
@@ -645,9 +742,22 @@ export function renderBrainScene3D(document,scene,options={}){
     draw();
   }
   if(anatomy){
-    activities.set(element,(show,members,metadata,subscribe,networks,memberAction)=>{
+    activities.set(element,(show,members,metadata,subscribe,networks,memberAction,tools)=>{
       network=networks??new Map();
       chosenAction=memberAction;
+      zoneTools=tools;undockZone=tools?.undock;
+      if(tools?.original&&!originalButton){
+        originalButton=button(document,'Original in HA');
+        originalButton.dataset.brainOriginal='';originalButton.hidden=true;
+        openCard.parentElement.append(originalButton);
+        allButtons.add(originalButton);
+        listen(originalButton,'click',()=>{
+          if(usable()&&focusedMember&&focused===selection)zoneTools.original(focusedMember.member_id);
+        });
+        const classic=button(document,'Zur Habituszone · '+formatZone(selection?.scope.zone_id));
+        classic.hidden=!selection;classic.dataset.zoneDetail='';openCard.parentElement.append(classic);
+        listen(classic,'click',()=>{if(usable()&&selection)zoneTools.classic();});
+      }
       if(memberAction&&!primary){
         primary=button(document,'');
         primary.dataset.brainQuick='';primary.hidden=true;
@@ -669,10 +779,12 @@ export function renderBrainScene3D(document,scene,options={}){
         draw();
       });
       detailsById=metadata??new Map();
+      bindSegment(tools);
       openRule=show;
       ruleMembers=members;
       return rows=>{
         if(!usable())return;
+        const previous=new Map(recent);
         recent.clear();
         for(const entry of bound)for(const p of entry.binding.captions){
           const id=p.rule.rule_id,row=rows.get(id);
@@ -682,7 +794,9 @@ export function renderBrainScene3D(document,scene,options={}){
           const signal=rows.get(r.id);
           if(signal&&r.revision&&signal.revision===r.revision)recent.set(r.id,signal);
         }
-        showStarts();
+        flash(previous);
+        if(previous.size||recent.size||!element.dataset.networkReady)showStarts();
+        element.dataset.networkReady="true";
       };
     });
     cleanups.push(()=>{activities.delete(element);recent.clear();openRule=null;});
@@ -705,6 +819,104 @@ export function renderBrainScene3D(document,scene,options={}){
   function shownPoints(){
     const points=pointsFor(focused);
     return visibleIds?points.filter(p=>visibleIds.has(p.member_id)):points;
+  }
+  // A second view of the existing segment, copied from the same GPU frame.
+  // Picking is performed in the exact letterboxed camera used for that frame.
+  let segment=null,zoneTools=null,originalButton;
+  function bindSegment(tools){
+    const host=tools?.host;
+    if(!selection||!host||!miniContext||!selection.positions.length)return;
+    const mirror=node(document,'canvas','ps-segment-view');
+    mirror.width=mini.width;mirror.height=mini.height;
+    const ctx=mirror.getContext?.('2d');
+    if(!ctx)return;
+    const inspector=node(document,'div','ps-segment-tools');
+    const select=node(document,'select','ps-segment-select');
+    select.setAttribute('aria-label','Gerät im Brain-Segment');
+    const status=node(document,'output','ps-segment-reading');
+    const commands=node(document,'div','ps-z-actions');
+    const label=node(document,'strong','',formatZone(selection.scope.zone_id)+' · Brain');
+    const empty=node(document,'option','','Gerätepunkt oder Namen wählen');empty.value='';select.append(empty);
+    const details=new Map();
+    for(const {member_id:id} of selection.positions){
+      const detail=detailsById.get(id);
+      if(!detail||detail.member_id!==id||detail.snapshot_id!==selection.scope.snapshot_id)continue;
+      const mark=brainMemberMark(id,memberName(id),detail,selection.scope.snapshot_id);
+      details.set(id,mark);
+      const option=node(document,'option','',mark.icon+' '+memberName(id)+' · '+detail.entity_id);
+      option.value=id;select.append(option);
+    }
+    if(!details.size)return;
+    const selected=()=>details.has(select.value)?select.value:null;
+    const control=(name,fn)=>{
+      const b=button(document,name);
+      b.onclick=()=>{if(usable()&&b.isConnected&&selected())fn(selected(),b);};
+      commands.append(b);
+      return b;
+    };
+    function choose(){
+      const id=selected();
+      commands.replaceChildren();status.textContent=details.get(id)?.text??'';
+      if(id){
+        const action=chosenAction?.(id);
+        if(action)control(action.title,(key,b)=>chosenAction?.(key)?.invoke(b)).dataset.directPart='segment';
+        control('Gerätekarte',key=>tools.visit(key));
+        control('Original in HA',key=>tools.original(key));
+      }
+      draw();
+    }
+    listen(select,'change',choose);
+    listen(mirror,'click',event=>{
+      if(!usable()||!segment?.projection)return;
+      const rect=mirror.getBoundingClientRect();
+      const {frame,x,y,width,height}=segment.projection;
+      const sx=rect.width/mirror.width,sy=rect.height/mirror.height;
+      if(!(sx>0&&sy>0))return;
+      const px=((event.clientX-rect.left)/sx-x)/width;
+      const py=((event.clientY-rect.top)/sy-y)/height;
+      if(px<0||px>1||py<0||py>1)return;
+      const hit=pickBrainMember(frame,pointsFor(selection),2*px-1,1-2*py,width*sx,height*sy);
+      if(hit&&details.has(hit.member_id)){select.value=hit.member_id;choose();}
+    });
+    mirror.setAttribute('aria-hidden','true');
+    inspector.append(label,select,status,commands);
+    host.replaceChildren(mirror,inspector);
+    segment={host,ctx,selected,projection:null};
+    cleanups.push(()=>{host.replaceChildren();host.hidden=true;segment=null;});
+  }
+  function paintSegment(selected,projection){
+    if(!segment)return;
+    const {host,ctx}=segment;
+    host.hidden=selected!==selection;
+    if(host.hidden)return;
+    segment.projection=projection;
+    ctx.clearRect(0,0,mini.width,mini.height);
+    ctx.drawImage(mini,0,0);
+    const {frame,x,y,width,height}=projection;
+    const points=pointsFor(selected);
+    const n=brainRuleNetwork(linksFor(selected),points,recent);
+    function xy(p){
+      const s=screenPoint(frame,p);
+      return s?{x:x+width*(s.x+1)/2,y:y+height*(1-s.y)/2}:null;
+    }
+    for(const [vertices,color] of [[n.dim,'#acb8ca'],[n.lines,'#73ffe9'],[n.activeLinks,'#ffb535']]){
+      ctx.strokeStyle=color;ctx.beginPath();
+      for(let i=0;i<vertices.length;i+=2){
+        const a=xy(vertices[i]),b=xy(vertices[i+1]);
+        if(a&&b){ctx.moveTo(a.x,a.y);ctx.lineTo(b.x,b.y);}
+      }
+      ctx.stroke();
+    }
+    const hot=new Set(n.starts);
+    for(const p of points){
+      const q=xy(p.position);
+      if(!q)continue;
+      const picked=segment.selected()===p.member_id;
+      ctx.fillStyle=hot.has(p.position)||picked?'#ffc459':'#8ffcf8';
+      ctx.strokeStyle='#10293d';ctx.lineWidth=2;
+      ctx.beginPath();ctx.arc(q.x,q.y,picked?10:6,0,Math.PI*2);ctx.fill();ctx.stroke();
+    }
+    host.dataset.started=String(!!hot.size);
   }
   function bindPointFilter(){
     if(!anatomy||focused.positions.length<=24||!detailsById.size)return;
@@ -754,7 +966,55 @@ export function renderBrainScene3D(document,scene,options={}){
     listen(field,'input',update,memberCleanups);
     update();
   }
-  const wide={target:[0,0,0],radius:1.55};
+  const regionNames=new Map(bound.map(({shape_id,binding})=>[shape_id,formatZone(binding.scope.zone_id)]));
+  const markFor=key=>brainMemberMark(key,memberName(key),
+    focused&&focused===selection?detailsById.get(key):null,focused?.scope.snapshot_id);
+  function tip(text){
+    if(!hover)return;
+    const value=text||(focusedMember?markFor(focusedMember.member_id).text:'');
+    hover.hidden=!value;hover.textContent=value;
+  }
+  function paintMarks(){
+    const labels=brainRegionNames(frame,atlas,regionNames,focused,orbit.zoom);
+    const rect=focused&&canvas.getBoundingClientRect?.();
+    const icons=rect?brainIconPositions(frame,shownPoints(),rect.width,rect.height):[];
+    let used=0;
+    function put(cls,text,left,top){
+      let mark=marks.children[used++];
+      if(!mark){mark=node(document,'span',cls);marks.append(mark);}
+      mark.className=cls;
+      if(mark.textContent!==text)mark.textContent=text;
+      mark.style.left=left;mark.style.top=top+'%';
+      return mark;
+    }
+    for(const {name,shape,color,side,top} of labels){
+      const label=put('ps-brain-key',name,side==='left'?'0':'auto',top);
+      label.style.right=side==='right'?'0':'auto';
+      label.style.setProperty('--swatch',color);
+      label.dataset.regionKey=shape;
+      label.dataset.started=String(!!started(byID.get(shape)));
+    }
+    for(const {id,x,y} of icons){
+      const mark=put('ps-brain-symbol',markFor(id).icon,x*100+'%',y*100);
+      mark.style.right='auto';
+      delete mark.dataset.regionKey;
+      delete mark.dataset.started;
+    }
+    while(marks.children.length>used)marks.lastElementChild.remove();
+  }
+  // Pointer events stay on the canvas so even a drag starting over text
+  // reaches orbitTools. A tap on a name uses its own exact mapped zone.
+  function hitRegion(event,x,y){
+    for(const mark of marks.children){
+      if(!mark.dataset.regionKey)continue;
+      const r=mark.getBoundingClientRect();
+      if(event.clientX>=r.left&&event.clientX<=r.right&&event.clientY>=r.top&&event.clientY<=r.bottom)
+        return mark.dataset.regionKey;
+    }
+    return corticalHit(atlas,frame,x,y);
+  }
+  // Fit the intact atlas more compactly, with one frame for drawing and picking.
+  const wide={target:[0,0,0],radius:1.68};
   const regionPose=b=>{
     const row=region(b);
     return row?{target:row.center,radius:Math.max(...row.extent)*.54}:
@@ -780,6 +1040,7 @@ export function renderBrainScene3D(document,scene,options={}){
       mini.hidden=!selected||!miniContext;
       miniButton.textContent=selected?(focused?'Gesamtes Gehirn':'Region erkunden'):'Brain anordnen';
       openCard.hidden=!focusedMember;
+      if(originalButton)originalButton.hidden=!focusedMember||focused!==selection;
       if(primary){
         const action=focusedMember&&focused===selection&&chosenAction?.(focusedMember.member_id);
         primary.hidden=!action;
@@ -788,10 +1049,12 @@ export function renderBrainScene3D(document,scene,options={}){
       openCard.textContent=focusedMember?'Gerätekarte · '+memberName(focusedMember.member_id):'';
       readout.textContent='Gehirn'+(focused?'  ›  '+label:!selection&&prepared.selectedScope?'  ›  '+miniTitle.textContent:'')+(focusedMember?'  ›  '+memberName(focusedMember.member_id):'');
       status.textContent=atlas?prepared.mappedCount+' von 13 Regionen zugeordnet'+
-        (prepared.mappedCount?' · Zum Drehen ziehen, zum Erkunden antippen.':' · Ordne zuerst deine Zonen unter „Brain anordnen“ zu.'):
+        (prepared.mappedCount?' · Zum Drehen ziehen. Mausrad im fokussierten Modell oder zwei Finger zum Zoomen.':' · Ordne zuerst deine Zonen unter „Brain anordnen“ zu.'):
         'Das Gehirnmodell wird geladen …';
-      legend.hidden=!focused?.captions.length&&!linksFor(selected).length;
+      legend.hidden=focused?!focused.captions.length&&!linksFor(focused).length:
+        !bound.some(s=>linksFor(s.binding).length);
       back.hidden=!focused;
+      tip();
       element.dataset.level=focusedMember?'member':focused?'zone':'full';
     }
     for(const [shape,b] of zoneButtons)b.setAttribute('aria-pressed',String(focused?.slot.shape_id===shape));
@@ -825,19 +1088,21 @@ export function renderBrainScene3D(document,scene,options={}){
       const row=region(selected),w=Math.min(canvas.width,mini.width),h=Math.min(canvas.height,mini.height);
       gl.viewport(0,0,w,h);clear();
       const direction=orbit.direction(row.center[2]<0?1:0);
-      gpu.frame(brainCameraFrame(regionPose(selected),w/h,direction));
-      gpu.draw(row.buffer,gl.TRIANGLES,row.rgb,1,1);
+      const segmentFrame=brainCameraFrame(regionPose(selected),w/h,direction);
+      gpu.frame(segmentFrame);
+      gpu.draw(row.buffer,gl.TRIANGLES,illuminate(selected,row.rgb),1,1);
       miniContext.clearRect(0,0,mini.width,mini.height);
       const s=Math.min(mini.width/w,mini.height/h);
       miniContext.drawImage(canvas,0,canvas.height-h,w,h,(mini.width-w*s)/2,(mini.height-h*s)/2,w*s,h*s);
+      paintSegment(selected,{frame:segmentFrame,x:(mini.width-w*s)/2,y:(mini.height-h*s)/2,width:w*s,height:h*s});
     }
     gl.viewport(0,0,canvas.width,canvas.height);clear();
     frame=brainCameraFrame(pose,aspect,orbit.direction(pose.rear),orbit.zoom);
     gpu.frame(frame);
+    paintMarks();
     for(const row of atlas){
       const attached=byID.get(row.shape);
-      const lit=started(attached);
-      const rgb=!attached?NEUTRAL:lit?[1,.7,.21]:row.shape===hovered?row.rgb.map(x=>Math.min(1,x*1.3+.06)):row.rgb;
+      const rgb=!attached?NEUTRAL:illuminate(attached,row.shape===hovered?row.rgb.map(x=>Math.min(1,x*1.3+.06)):row.rgb);
       gpu.draw(row.buffer,gl.TRIANGLES,rgb,1,1);
     }
     const dpr=Math.max(1,Math.min(3,Number(win?.devicePixelRatio)||1));
@@ -848,18 +1113,25 @@ export function renderBrainScene3D(document,scene,options={}){
       const draw=(vertices,rgb,size)=>{
         if(vertices.length)gpu.dynamic(vertices,size?gl.POINTS:gl.LINES,rgb,size?size*dpr:undefined);
       };
-      draw(n.dim,[.57,.62,.7]);draw(n.lines,[.35,.96,.93]);
+      draw(n.dim,[.57,.62,.7]);draw(n.lines,[.35,.96,.93]);draw(n.activeLinks,[1,.74,.15]);
       if(full)draw(n.targets,[.86,.95,1],3);
       const radius=full?6:points.length>80?11:17;
       draw(n.off,[.58,.63,.7],radius);draw(n.unknown,[1,1,1],radius);
       draw(n.ready,[.21,1,.81],radius);
       draw(n.starts,[1,.74,.15],radius+8);
     };
-    if(!focused&&selection&&linksFor(selection).length){
-      // In house view only the selected zone's links are in the foreground.
-      // Other zones signal starts via their own segment and name.
+    if(!focused){
+      // Every zone supplies its own rule and member set, including shared
+      // device IDs. Do not join two rooms by display name or fabricate edges.
       gl.disable(gl.DEPTH_TEST);
-      paintLinks(selection,pointsFor(selection),true);
+      let shown=0;
+      for(const {binding} of bound){
+        if(!linksFor(binding).length)continue;
+        const positions=pointsFor(binding);
+        if(!positions.length)continue;
+        paintLinks(binding,positions,true);shown++;
+      }
+      element.dataset.networkZones=String(shown);
       gl.enable(gl.DEPTH_TEST);
     }
     if(focused){
@@ -973,6 +1245,12 @@ export function renderBrainScene3D(document,scene,options={}){
     for(const p of focused.positions){
       const b=button(document,memberName(p.member_id));allButtons.add(b);memberButtons.set(p.member_id,b);
       b.setAttribute('data-brain-member',p.member_id);
+      if(anatomy){
+        const {icon,text}=markFor(p.member_id);
+        b.dataset.brainIcon=icon;b.setAttribute('aria-description',text);
+        listen(b,'focus',()=>tip(markFor(p.member_id).text),memberCleanups);
+        listen(b,'blur',()=>tip(),memberCleanups);
+      }
       memberList.append(b);listen(b,'click',()=>inspectMember(p),memberCleanups);
     }
     for(const path of focused.captions){
@@ -1048,6 +1326,7 @@ export function renderBrainScene3D(document,scene,options={}){
       focusedMember=null;caption();animate(regionPose(old));
       memberButtons.get(member.member_id)?.focus?.({preventScroll:true});
     }else{
+      zoneTools?.undock?.();
       focused=null;refreshDetails();animate(anatomy?wide:fullPose);
       zoneButtons.get(old.slot.shape_id)?.focus?.({preventScroll:true});
     }
@@ -1063,7 +1342,7 @@ export function renderBrainScene3D(document,scene,options={}){
       const pick=pickBrainMember(frame,shownPoints(),x,y,rect.width,rect.height);
       if(pick)inspectMember(pick);
     }else{
-      const shape=atlas?corticalHit(atlas,frame,x,y):pickBrainShape(frame,x,y),binding=byID.get(shape);
+      const shape=atlas?hitRegion(event,x,y):pickBrainShape(frame,x,y),binding=byID.get(shape);
       if(binding)inspectZone(binding);
     }
   });
@@ -1084,8 +1363,7 @@ export function renderBrainScene3D(document,scene,options={}){
     listen(openCard,'click',()=>{if(focused&&focusedMember)signal('member',focused,focusedMember);});
     function highlight(shape,text){
       if(disposed||!usable())return;
-      hover.hidden=!text;
-      if(text)hover.textContent=text;
+      tip(text);
       if(hovered!==shape){hovered=shape;draw();}
     }
     const leave=()=>{
@@ -1093,6 +1371,15 @@ export function renderBrainScene3D(document,scene,options={}){
       hoverJob=null;highlight(null,null);
     };
     listen(canvas,'pointerleave',leave);listen(canvas,'pointerdown',leave);
+    listen(marks,'click',e=>{
+      const entry=byID.get(e.target?.dataset?.regionKey);
+      if(usable()&&!focused&&entry&&atlas)inspectZone(entry);
+    });
+    listen(marks,'pointerover',e=>{
+      const key=e.target?.dataset?.regionKey,entry=byID.get(key);
+      if(e.pointerType==='mouse'&&!focused&&entry&&atlas)highlight(key,formatZone(entry.scope.zone_id));
+    });
+    listen(marks,'pointerleave',leave);
     listen(canvas,'pointermove',e=>{
       if(!atlas||e.pointerType==='touch'||orbit.dragging||animation!==null||!usable())return;
       if(hoverJob!==null)win.cancelAnimationFrame(hoverJob);
@@ -1103,9 +1390,9 @@ export function renderBrainScene3D(document,scene,options={}){
         const x=2*(e.clientX-r.left)/r.width-1,y=1-2*(e.clientY-r.top)/r.height;
         if(focused){
           const p=pickBrainMember(frame,shownPoints(),x,y,r.width,r.height);
-          highlight(null,p?memberName(p.member_id):null);
+          highlight(null,p?markFor(p.member_id).text:null);
         }else{
-          const shape=corticalHit(atlas,frame,x,y),b=byID.get(shape);
+          const shape=hitRegion(e,x,y),b=byID.get(shape);
           highlight(b?shape:null,b?formatZone(b.scope.zone_id):null);
         }
       });

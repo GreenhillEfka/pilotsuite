@@ -107,6 +107,52 @@ export function designFor({zones,slots},showMembers=false){
   return result.length?{snapshot_id,zones:result}:null;
 }
 
+// The anatomical atlas has thirteen fixed, one-to-one regions. Show only
+// one group at a time. Additional groups are visual, never editor claims.
+function brainGroups(view,showMembers=false){
+  const first=designFor(view,showMembers),groups=first?[first]:[];
+  const {zones,slots,layout_overflow:extra}=view;
+  if(view.layout_unavailable||!Array.isArray(slots)||slots.length>shapes.length||
+     !Array.isArray(extra)||!extra.length)return groups;
+  const occupied=new Set(slots.map(r=>r?.zone_id)),unique=new Map();
+  for(const row of extra){
+    const id=row?.zone_id;
+    if(typeof id!=='string'||occupied.has(id))continue;
+    unique.set(id,!unique.has(id)&&Object.keys(row).length===2&&Object.hasOwn(row,'zone_id')&&
+      Object.hasOwn(row,'label_id')&&typeof row.label_id==='string'?row:null);
+  }
+  const tags=new Map(zones.map(({scope})=>[scope.zone_id,scope.tag]));
+  const pending=[...unique.values()].filter(r=>r&&tags.get(r.zone_id)===r.label_id)
+    .sort((a,b)=>a.zone_id<b.zone_id?-1:1);
+  for(let i=0;i<pending.length;i+=shapes.length){
+    const claims=pending.slice(i,i+shapes.length).map((r,k)=>({...r,shape_id:shapes[k].shape_id}));
+    const page=designFor({zones,slots:claims},showMembers);
+    if(page)groups.push(page);
+  }
+  return groups;
+}
+
+function groupPicker(root,groups,index,formatZone,pick){
+  if(groups.length<2)return;
+  const host=root.querySelector?.('.ps-brain-3d__controls');
+  if(!host)return;
+  const doc=root.ownerDocument,box=doc.createElement('details'),summary=doc.createElement('summary');
+  summary.textContent='Gruppe '+(index+1)+' von '+groups.length+' · Andere Zonen anzeigen';
+  summary.setAttribute('style','cursor:pointer;min-height:44px;padding-block:.65rem;');
+  box.append(summary);
+  groups.forEach((group,i)=>{
+    if(i===index)return;
+    const row=doc.createElement('div');
+    row.className='ps-z-actions';row.textContent='Gruppe '+(i+1);
+    for(const {scope:{zone_id}} of group.zones){
+      const link=button(row,formatZone(zone_id),b=>pick(zone_id,b));
+      link.setAttribute('data-brain-group-zone',zone_id);
+    }
+    box.append(row);
+  });
+  host.prepend(box);
+}
+
 export async function saveLayout(data,signal){
   const res=await fetch('./layout',{method:'POST',credentials:'same-origin',mode:'same-origin',
     headers:{'X-PilotSuite-View':'zones','Content-Type':'application/json'},
@@ -119,7 +165,6 @@ export async function saveLayout(data,signal){
 
 export function editLayout(doc,editor,view,current,save,apply){
   const {box,fields,suggest,save:submit,note}=editor;
-  const selected=new Map(designFor(view)?.zones.map(x=>[x.scope.zone_id,x.geometry.shape_id]));
   const controls=[];
   const option=(parent,text,value)=>{
     const opt=doc.createElement('option');
@@ -131,10 +176,27 @@ export function editLayout(doc,editor,view,current,save,apply){
     label.textContent=title;
     option(select,'Ohne Form','');
     for(const shape of shapes)option(select,slotName(shape.shape_id),shape.shape_id);
-    select.value=selected.get(scope.zone_id)??'';
     label.append(select);fields.append(label);controls.push({select,scope});
   }
-  box.hidden=false;
+  const sync=()=>{
+    const main=designFor(view);
+    const selected=new Map(main?.zones.map(x=>[x.scope.zone_id,x.geometry.shape_id]));
+    const pages=new Map(brainGroups(view).flatMap((page,i)=>page.zones.map(z=>[z.scope.zone_id,i+1])));
+    for(const {select,scope:{zone_id:id}} of controls){
+      select.children[0].textContent=!selected.has(id)&&pages.has(id)?'Automatisch · Gruppe '+pages.get(id):'Ohne Form';
+      select.value=selected.get(id)??'';
+    }
+    return main;
+  };
+  sync();box.hidden=false;
+  if(view.layout_unavailable){
+    for(const {select} of controls)select.disabled=true;
+    submit.disabled=suggest.disabled=true;
+    submit.onclick=suggest.onclick=null;
+    note.textContent='Gespeicherte Zuordnung nicht verfügbar. Bitte aktualisiere die Hausansicht.';
+    return;
+  }
+  submit.disabled=suggest.disabled=false;
   suggest.onclick=()=>{
     if(!current())return;
     const used=new Set(controls.map(c=>c.select.value));
@@ -159,8 +221,9 @@ export function editLayout(doc,editor,view,current,save,apply){
       const data=await save({ref:view.layout_ref,slots});
       if(!current())return;
       view.slots=data.slots;view.layout_ref=data.layout_ref;
+      view.layout_overflow=data.layout_overflow;
       note.textContent='Zuordnung gespeichert.';
-      const chosen=designFor(view);
+      const chosen=sync();
       apply(chosen);
       if(chosen&&doc.querySelector?.('[data-brain-jump]')){
         button(note,'Brain öffnen',()=>{
@@ -177,6 +240,7 @@ export function editLayout(doc,editor,view,current,save,apply){
 export function startHaPresentation({root,status,picker,connect,disconnect,refresh,plan,request=post,editor=null,save=saveLayout,readSeries=readMeasurement,actions=null}){
   const doc=root.ownerDocument;
   let active=null,session=null,choice=null,selected=null,seq=0,stopped=false,disconnecting=false;
+  let dockZone=null;
   const preferences={section:'house',module:null,defaults:new Map()};
   let interacted=false,paused=false,closeCameras=()=>{},refreshStarts=null,endStarts=null;
   const live=doc.getElementById?.('ps-live');
@@ -186,6 +250,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
     clearView();
   };
   function clearView(){
+    dockZone?.(false);dockZone=null;
     endStarts?.();endStarts=refreshStarts=null;
     closeCameras();closeCameras=()=>{};
     notify('');
@@ -222,14 +287,13 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
 
   function display(result){
     const {zones}=result;
-    let brainLayout=designFor(result);
     if(!zones.length){inform(result.reason);return;}
     const markers=doc.getElementById?.('brain-markers');
+    let groups=brainGroups(result,markers?.checked);
     if(markers){
-      brainLayout=designFor(result,markers.checked);
       markers.onchange=()=>{
         if(active!==generationId||stopped)return;
-        brainLayout=designFor(result,markers.checked);
+        groups=brainGroups(result,markers.checked);
         choice(selected);
       };
     }
@@ -240,7 +304,8 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
     let observed=performance.now();
     const programs=new Map();
     for(const z of zones)for(const item of z.programs)
-      if(item.hasGraph&&item.row.domain==='automation')programs.set(item.row.entity_id,item);
+      if(item.row.domain==='automation'&&(item.hasGraph||item.startRevision))
+        programs.set(item.row.entity_id,item);
     result.hasRules=programs.size>0;
     const formatZone=id=>titles.get(id)??id;
     const labels=new Map();
@@ -253,8 +318,11 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
     let detailSeq=0;
     function choose(id,history=null){
       if(generationId!==active||stopped||!root.isConnected)return;
+      dockZone?.(false);dockZone=null;
       const zone=zones.find(z=>z.scope.zone_id===id);
       if(!zone)throw new Error('display');
+      const group=Math.max(0,groups.findIndex(page=>page.zones.some(z=>z.scope.zone_id===id)));
+      const brainLayout=groups[group]??null;
       // A shared player's name may be unique in the next zone but collide here.
       // Capture precisely the labels shown on the selected zone's device cards.
       const rows=zone.input.deviceContent.entity_metadata,qualified=cardLabels(rows);
@@ -322,6 +390,14 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
           visit(opener);
         }
       }
+      groupPicker(root,groups,group,formatZone,(next,origin)=>{
+        if(!current()||!origin.isConnected)return;
+        picker.focus({preventScroll:true});
+        if(!current()||doc.activeElement!==picker)return;
+        preferences.section='brain';
+        choice(next);
+        if(selected===next&&doc.activeElement===picker)visit(root.querySelector('.ps-brain-3d__heading'));
+      });
       const inspector=root.querySelector?.('.ps-anatomical .ps-mini');
       if(inspector&&markers&&brainLayout?.zones.length){
         const toggle=button(inspector,markers.checked?'Gerätepunkte ausblenden':'Gerätepunkte einblenden',()=>{
@@ -350,6 +426,42 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
         const target=card||(own&&byKey(own,'[data-native-id]','data-native-id',row.entity_id));
         if(!target?.isConnected)return null;
         return {key:JSON.stringify([zone_id,tag,anchor,row.entity_id,row.member_id]),
+          selection:result.layout_ref&&{ref:result.layout_ref,zone_id,label_id:tag,member_id:row.member_id,entity_id:row.entity_id},
+          resume:({brain,part,attach})=>{
+            if(!current())return;
+            const zoneHost=doc.getElementById('ps-zones');
+            const local=byKey(zoneHost,'[data-direct-member]','data-direct-member',row.member_id);
+            const fallback=()=>{const b=(part&&local?.querySelector('[data-direct-part="'+part+'"]'))||
+              local?.querySelector('.ps-z-name')||target;attach(b);visit(b);};
+            const panel=root.querySelector('.ps-anatomical');
+            if(part==='segment'&&panel){
+              const dock=zoneHost?.querySelector('.ps-zone-segment');
+              const ready=()=>{
+                const select=dock?.querySelector('select');
+                if(!current()||!select||![...select.options].some(o=>o.value===row.member_id))return fallback();
+                select.value=row.member_id;select.dispatchEvent(new doc.defaultView.Event('change'));
+                const b=dock.querySelector('[data-direct-part]')??select;attach(b);visit(b);
+              };
+              if(panel.dataset.brainHeld!==undefined)return fallback();
+              if(!dock?.querySelector('select'))panel.addEventListener('ps-atlas-ready',ready,{once:true});
+              else ready();
+              return;
+            }
+            if(!brain||!panel||panel.dataset.brainHeld!==undefined)return fallback();
+            const placed=brainLayout?.zones.find(z=>z.scope.zone_id===zone_id);
+            const region=placed&&byKey(panel,'[data-shape-id]','data-shape-id',placed.geometry.shape_id);
+            if(!region)return fallback();
+            const ready=()=>{
+              if(!current()||!region.isConnected)return;
+              region.click();
+              const point=byKey(panel,'[data-brain-member]','data-brain-member',row.member_id);
+              if(!point)return fallback();
+              point.click();
+              const primary=panel.querySelector('[data-brain-quick]');
+              const focus=primary&&!primary.hidden?primary:point;attach(focus);visit(focus);
+            };
+            if(region.disabled)panel.addEventListener('ps-atlas-ready',ready,{once:true});else ready();
+          },
           shape:card?.querySelector('.ps-return-link [data-return-shape]')?.dataset.returnShape,
           visit:shape=>{
             if(!current()||!target.isConnected)return;
@@ -412,7 +524,12 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
           if(target.disabled)brain.addEventListener('ps-atlas-ready',zoom,{once:true});else zoom();
           return true;
         };
-        const activity=showZoneControls({house:out.result.appView.houseState,host:doc.getElementById?.('ps-zones'),zones,zone,facts,
+        const original=member=>{
+          const form=cards.get(member)?.querySelector('form');
+          if(current()&&form?.isConnected&&form.getAttribute('action')==='./original')
+            form.requestSubmit();
+        };
+        const activity=showZoneControls({openOriginal:original,house:out.result.appView.houseState,host:doc.getElementById?.('ps-zones'),zones,zone,facts,
           selected:!!chosen,current,labels,index:profile.index,preferences,goBrain,goRule:open,edit:editorLink,actions,format:reportText,visit,
           brain:root.querySelector('.ps-brain-3d'),firstMember:[...cards].find(([,card])=>card)?.[0],
           showMember:(member,b)=>revealMember(root,member,b),
@@ -421,11 +538,16 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
             if(!current()||doc.activeElement!==picker)return;
             choice(next);visit(doc.getElementById('ps-zone-title'));
           }});
+        dockZone=activity?.dock;
         const local=facts.get(zone);
         const entries=new Map(Object.values(local.groups).flat().map(x=>[x.row.member_id,x]));
         const legend=connectBrainRules(root.querySelector('.ps-anatomical'),open,
           new Map([...rules].map(([id,item])=>[id,item.row.member_id])),
-          new Map(rows.map(row=>[row.member_id,row])),preview=>editorLink?.onSimulation(sample=>{
+          new Map(rows.map(row=>{
+            const entry=entries.get(row.member_id);
+            const status=zone.cardReadings?.get(row)??(entry?reportText(entry.value):local.rules.find(x=>x.member===row.member_id)?.state);
+            return [row.member_id,{...row,status}];
+          })),preview=>editorLink?.onSimulation(sample=>{
             if(!current())return;
             const item=sample?.item,recipe=item?.recipe;
             const destination=recipe&&rows.find(r=>r.entity_id===recipe.target);
@@ -449,11 +571,14 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
             if(!card?.isConnected||!intent||!actions?.openQuick)return null;
             return {title:intent.title,invoke:origin=>{
               if(!current()||!card.isConnected)return;
-              linkMember(root,card,origin,chosen.geometry.shape_id);
+              if(entry.row.domain==='scene')linkMember(root,card,origin,chosen.geometry.shape_id);
               actions.openQuick(entry.row,current,origin,intent.action,{},
                 {name:labels.get(member),title:intent.title,state:entry.value.state});
             }};
-          });
+          },{host:doc.getElementById('ps-zones')?.querySelector('.ps-zone-segment'),original,
+             visit:member=>{if(current())revealMember(root,member,doc.activeElement,chosen?.geometry.shape_id);},
+             undock:()=>activity?.dock(false),
+             classic:()=>{if(current()){activity?.dock(false);visit(doc.getElementById('ps-zone-title'));}}});
         for(const [id,item] of rules){
           const graph=byKey(root,'article[data-rule-id]','data-rule-id',id);
           const native=own&&byKey(own,'[data-native-id]','data-native-id',id);
@@ -511,7 +636,9 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
       const time=new Date(zone.scope.snapshot_id.split(' · ')[0]).toLocaleTimeString('de-DE');
       status.textContent=zones.length+(zones.length===1?' Zone · ':' Zonen · ')+zone.title+' · Abgerufen um '+time+
         (result.incomplete?' · Weitere Zuordnungen unklar.':result.excluded?' · '+result.excluded+' nicht eindeutig zugeordnet.':'')+
-        (brainLayout?' · Brain mit '+brainLayout.zones.length+' von '+zones.length+' Zonen.':
+        (result.layout_unavailable?' · Brain-Zuordnung momentan nicht verfügbar.':
+          groups.length>1?' · Brain · Gruppe '+(group+1)+' von '+groups.length+' · '+brainLayout.zones.length+(brainLayout.zones.length===1?' Zone':' Zonen')+' in dieser Gruppe.':
+          brainLayout?' · Brain mit '+brainLayout.zones.length+' von '+zones.length+' Zonen.':
           editor?' · Unter „Brain anordnen“ kannst du die Regionen zuweisen.':'');
     }
     choice=id=>{
@@ -530,7 +657,8 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
           revealMember(root,intent.member_id,marker,intent.shape_id);
           return;
         }
-        if(intent.kind!=='zone'||intent.scope.zone_id===selected)return;
+        if(intent.kind!=='zone')return;
+        if(intent.scope.zone_id===selected){dockZone?.(true);return;}
         picker.focus({preventScroll:true});
         if(doc.activeElement===picker){
           preferences.section='brain';
@@ -558,7 +686,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
     if(editor&&result.layout_ref)editLayout(doc,editor,result,
       ()=>generationId===active&&!stopped&&!doc.hidden&&root.isConnected,
       body=>save(body,AbortSignal.any([generationId.signal,AbortSignal.timeout(15000)])),
-      next=>{brainLayout=markers?.checked?designFor(result,true):next;choice(selected);});
+      ()=>{groups=brainGroups(result,markers?.checked);choice(selected);});
     choose(titles.has(selected)?selected:zones[0].scope.zone_id);
   }
 
@@ -585,29 +713,43 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
     }
     const win=doc.defaultView;
     if(!win?.setTimeout)return;
-    notify('Änderungen werden alle 12 Sekunden geprüft.'+(events.gap?' Frühere Unterbrechung.':''));
-    let timer;
+    const validCursor=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
+    const live=!!(view.hasRules&&view.layout_ref&&validCursor(events.signal));
+    let after=events.signal,timer;
+    notify((live?'Automationsstarts werden live gemeldet.':'Zustandsabgleich aktiv.')+
+      (events.gap?' Frühere Unterbrechung.':''));
     local.signal.addEventListener('abort',()=>win.clearTimeout(timer),{once:true});
-    const schedule=()=>{if(current())timer=win.setTimeout(tick,12000);};
+    const schedule=()=>{if(current())timer=win.setTimeout(tick,live?0:12000);};
     async function tick(){
       if(!current())return;
+      const ref=view.layout_ref;
       try{
         const t=performance.now();
-        const reply=await exchange('events',view.hasRules&&view.layout_ref?{ref:view.layout_ref}:{},
-          AbortSignal.any([local.signal,AbortSignal.timeout(12000)]));
+        const reply=await exchange('events',live?{ref,after}:view.hasRules&&ref?{ref}:{},
+          AbortSignal.any([local.signal,AbortSignal.timeout(live?35000:12000)]));
         if(!current())return;
+        if(live&&ref!==view.layout_ref){schedule();return;}
         if(reply?.status!=='events'||!streamReady(reply.events))throw Error('ha_unavailable');
         if(reply.events.structure!==events.structure){clear();inform('selection_expired');notify(manual);return;}
-        refreshStarts?.(reply.starts,performance.now()-t);
+        if(live&&(!validCursor(reply.events.signal)||!Number.isInteger(reply.waited_ms)||
+           reply.waited_ms<0||reply.waited_ms>15000))throw Error('ha_unavailable');
+        const signaled=live&&after!==reply.events.signal;
+        after=reply.events.signal;
+        // Only time actually spent waiting for HA precedes the sample.
+        refreshStarts?.(reply.starts,Math.max(0,performance.now()-t-(live?reply.waited_ms:0)));
         if(reply.events.revision!==events.revision){
-          if(quiet())return read(true);
-          interacted=true;
-          notify(manual);
+          if(!signaled&&quiet())return read(true);
+          if(!quiet())interacted=true;
+          notify(live?'Automationsstarts live · '+manual:manual);
         }
-        schedule(); // one timer, only after this request has settled
-      }catch(error){if(current())failed(error.message);}
+        schedule();
+      }catch(error){
+        if(!current())return;
+        if(live&&ref!==view.layout_ref){schedule();return;}
+        failed(error.message);
+      }
     }
-    schedule();
+    if(live)void tick();else schedule();
   }
   function load(){return read(false);}
   async function read(automatic){

@@ -10,7 +10,7 @@ from datetime import datetime
 import json
 import re
 import secrets
-from threading import Event, Lock, RLock, Thread
+from threading import Condition, Event, Lock, RLock, Thread
 from time import monotonic as now, time
 from websockets.sync.client import connect
 
@@ -153,7 +153,9 @@ class Events:
     ))
 
     def __init__(self):
-        self.lock = Lock()
+        self.lock = RLock()
+        self.changed = Condition(self.lock)
+        self._signal = 0
         self.connected = self.gap = False
         self.count = self.since = 0
         self.last = None
@@ -163,19 +165,37 @@ class Events:
         self._members = None
         self._rules, self._starts = {}, {}
 
+    def _cursor(self):
+        return digest([self._instance, self._structure, self._signal])
+
+    def _wake(self):
+        self._signal += 1
+        self.changed.notify_all()
+
+    def wait(self, cursor):
+        # No HA connection or user lock held. If a start arrived between
+        # two requests, the differing cursor returns immediately.
+        with self.changed:
+            before = now()
+            self.changed.wait_for(lambda: self._cursor() != cursor or not self.connected
+                                  or self.stop.is_set(), timeout=15)
+            return max(0, min(15000, int((now() - before) * 1000)))
+
     def _invalidate(self):
-        # The next successful narrowed snapshot supplies the new membership.
-        # Until then a newly admitted state must not be missed during the read.
-        self._revision += 1
-        self._structure += 1
-        self._members = None
-        self._rules.clear()
-        self._starts.clear()
+        with self.lock:
+            # The next successful narrowed snapshot supplies the new membership.
+            # Until then a newly admitted state must not be missed during the read.
+            self._revision += 1
+            self._structure += 1
+            self._members = None
+            self._rules.clear()
+            self._starts.clear()
+            self._wake()
 
     def stamp(self):
         with self.lock:
             return dict(connected=self.connected, gap=self.gap, count=self.count,
-                        since=self.since, last=self.last,
+                        since=self.since, last=self.last, signal=self._cursor(),
                         structure=digest([self._instance,self._structure]),
                         revision=digest([self._instance, self._revision])), self._structure
 
@@ -207,6 +227,7 @@ class Events:
         old = self._starts.get(eid)
         if old is None or old[0] < stamp:
             self._starts[eid] = stamp, now() - age
+            self._wake()
 
     def starts(self, admitted):
         # Same already-read definition in this particular window. The
@@ -310,6 +331,8 @@ class Events:
 
     def close(self):
         self.stop.set()
+        with self.changed:
+            self._wake()
         if hasattr(self, "worker"):
             self.worker.join(timeout=4)
 
@@ -348,7 +371,7 @@ def _observation_identity(rows, eid):
     return eid, "registry:" + rid, digest(row)
 
 
-def selection_proof(link, targets):
+def selection_proof(link, targets, expected=None):
     """Bind the named HA targets to the current registry, not their visible titles."""
     proof = {}
     observation = None
@@ -366,6 +389,8 @@ def selection_proof(link, targets):
             raise Problem("inconsistent_data")
         if field == "entity_id":
             states = state_index(link)
+            if expected is not None and states.get(raw) != expected:
+                raise Problem("target_changed")
             if len(targets) == 1 and isinstance(raw, str) and raw != "all":
                 observation = _observation_identity(rows, raw)
             if ids == ["all"]:
@@ -380,7 +405,27 @@ def selection_proof(link, targets):
     return digest(proof), observation
 
 
-def validate_action(link, action):
+def _direct_intent(domain, state, attrs, name, params):
+    if domain in ("light", "switch", "fan", "input_boolean") and state in ("on", "off"):
+        if not params:
+            return name == domain + (".turn_off" if state == "on" else ".turn_on")
+        level = params.get("brightness_pct")
+        return (domain == "light" and state == "on" and name == "light.turn_on"
+                and set(params) == {"brightness_pct"} and type(level) is int and 1 <= level <= 100
+                and type(attrs.get("brightness")) is int and 0 <= attrs["brightness"] <= 255)
+    flags = attrs.get("supported_features")
+    if domain != "media_player" or type(flags) is not int or not 0 <= flags <= 0x7fffffff:
+        return False
+    if not params:
+        return ((name == "media_player.media_pause" and state == "playing" and bool(flags & 1))
+                or (name == "media_player.media_play" and state == "paused" and bool(flags & 16384)))
+    level = params.get("volume_level")
+    return (state in ("playing", "paused", "buffering") and flags & 4 and name == "media_player.volume_set"
+            and set(params) == {"volume_level"} and type(level) in (float, int) and 0 <= level <= 1
+            and type(attrs.get("volume_level")) in (float, int) and 0 <= attrs["volume_level"] <= 1)
+
+
+def validate_action(link, action, expected=None):
     if (not isinstance(action,dict) or set(action) != {"action","target","data"}
             or not isinstance(action["action"],str) or not isinstance(action["data"],dict)
             or not isinstance(action["target"],dict)):
@@ -398,8 +443,20 @@ def validate_action(link, action):
     if isinstance(info.get("response"),dict) and info["response"].get("optional") is False:
         args["return_response"] = True
     resolved = targets or {k:v for k,v in params.items() if k in TARGETS}
-    proof, observation = selection_proof(link, resolved)
+    proof, observation = selection_proof(link, resolved, expected)
     return args, (digest([action, info, proof]), observation if targets else None)
+
+
+def _blueprint_ids(inputs, field, domain):
+    values = inputs.get(field, [])
+    if isinstance(values, dict) and set(values) == {"entity_id"}:
+        values = values["entity_id"]
+    if isinstance(values, str):
+        values = [values]
+    if (not isinstance(values, list) or len(values) > 96
+            or not all(isinstance(v, str) and v.startswith(domain+".") for v in values)):
+        raise ValueError("unresolved selector")
+    return set(values)
 
 
 def configured_flow(config, local, *, managed=False):
@@ -505,8 +562,23 @@ def configured_flow(config, local, *, managed=False):
         exits += visit(trigger,"trigger",[])
     exits = chain(config.get("conditions",config.get("condition",[])),"condition",exits)
     chain(config.get("actions",config.get("action",[])),"action",exits)
-    return dict(revision=digest(config), steps=steps, edges=edges,
-                partial=partial or not steps or "use_blueprint" in config)
+    result = dict(revision=digest(config), steps=steps, edges=edges,
+                  partial=partial or not steps or "use_blueprint" in config)
+    # A configured blueprint selector is an association, not a resolved
+    # trigger or a trace. Expose only literal IDs in the admitted snapshot.
+    blueprint = config.get("use_blueprint")
+    inputs = blueprint.get("input") if isinstance(blueprint, dict) else None
+    if isinstance(inputs, dict):
+        refs = set()
+        for field, domain in (("bewegung", "binary_sensor"), ("lichter", "light"),
+                              ("gruppe", "light"), ("lux", "sensor")):
+            try:
+                refs.update(_blueprint_ids(inputs, field, domain) & local)
+            except ValueError:
+                continue
+        if refs:
+            result["blueprint_inputs"] = sorted(refs)
+    return result
 
 
 def _attach_search_names(link, registry, view, marker):
@@ -545,6 +617,85 @@ def _attach_search_names(link, registry, view, marker):
             eligible[eid]["aliases"] = names[:16]
 
 
+def _hint_scope(snapshot, view, marker):
+    """Only direct labels and exact registry links support a possible additional tag."""
+    registry = {r["entity_id"]: r for r in snapshot["entities"]}
+    states = {s["entity_id"]: s for s in snapshot["states"]}
+    tags = {item["label_id"] for item in view["labels"]}
+    members, motion, lights = {}, set(), set()
+    for (zone, tag, member, eid), identity in member_view.candidates(view, marker).items():
+        row = registry[eid]
+        attrs = states[eid].get("attributes")
+        if (tag not in row["labels"] or not isinstance(attrs, dict)
+                or any(attrs.get(k, False) is not False for k in ("restored", "assumed_state"))):
+            continue
+        if eid.startswith("binary_sensor."):
+            kind = attrs.get("device_class") or row.get("device_class") or row.get("original_device_class")
+            if kind not in ("motion", "occupancy", "presence"):
+                continue
+            motion.add(tag)
+        elif eid.startswith("light."):
+            lights.add(tag)
+        else:
+            continue
+        members[tag, eid] = zone, member, identity, row.get("unique_id")
+    if not motion.intersection(lights):
+        return {}, {}
+
+    # HA's configuration id must identify one automation, even if a duplicate is hidden.
+    uids, duplicates = {}, set()
+    for eid, state in states.items():
+        attrs = state.get("attributes")
+        uid = attrs.get("id") if isinstance(attrs, dict) else None
+        if eid.startswith("automation.") and isinstance(uid, str) and uid and uid == uid.strip():
+            if uid in uids:
+                duplicates.add(uid)
+            uids[uid] = eid
+    possible = {}
+    for uid, eid in uids.items():
+        if uid in duplicates or not re.fullmatch(r"automation\.[a-z0-9_]{1,192}", eid):
+            continue
+        row, state = registry.get(eid, {}), states[eid]
+        rid, labels = row.get("id"), row.get("labels")
+        if (not isinstance(rid, str) or not re.fullmatch(r"[a-f0-9]{32}", rid)
+                or row.get("hidden_by", True) is not None or row.get("disabled_by", True) is not None
+                or not isinstance(labels, list) or not all(isinstance(t, str) and t for t in labels)
+                or marker in labels or tags.intersection(labels)
+                or row.get("unique_id", uid) != uid
+                or state.get("state") not in ("on", "off")
+                or any(state["attributes"].get(k, False) is not False for k in ("restored", "assumed_state"))):
+            continue
+        possible[eid] = rid, uid, sorted(labels), row.get("unique_id"), row.get("modified_at"), state["state"]
+    return possible, members
+
+
+def _automation_hint(eid, cfg, rule, before, after):
+    """A literal blueprint reference is configuration evidence, never a run or membership."""
+    blueprint = cfg.get("use_blueprint")
+    inputs = blueprint.get("input") if isinstance(blueprint, dict) else None
+    tag = inputs.get("zonenaufruf") if isinstance(inputs, dict) else None
+    if not isinstance(tag, str) or not tag:
+        return None
+
+    def ids(field, domain):
+        return _blueprint_ids(inputs, field, domain)
+
+    motion = ids("bewegung", "binary_sensor")
+    lights = ids("lichter", "light") | ids("gruppe", "light")
+    if not motion or not lights:
+        return None
+    for target in motion | lights:
+        if (tag, target) not in before or before[tag, target] != after.get((tag, target)):
+            return None
+
+    def references(targets):
+        return [dict(entity_id=t, member_id=after[tag, t][1]) for t in sorted(targets)]
+
+    return dict(zone_id=after[tag, min(motion)][0], label_id=tag, entity_id=eid,
+                member_id="registry:"+rule[0], revision=digest(cfg), state=rule[-1],
+                motion=references(motion), lights=references(lights))
+
+
 def zone_programs(link, marker, managed=lambda _: False):
     """Bound the read to admitted registry entries. Recheck identity after reading configs."""
     fetch = lambda: ha.read_view(lambda _, kind, **kw: link.ask(kind, **kw), None)
@@ -557,9 +708,12 @@ def zone_programs(link, marker, managed=lambda _: False):
                 for r in projected["entities"] if r["entity_id"].startswith("automation.")}
 
     ids = bindings(raw,view)
-    configs = {}
+    possible, members = _hint_scope(raw, view, marker)
+    configs, review = {}, {}
+    # Existing zone programs get priority within the same count and deadline.
     deadline = now()+7
-    for eid, (_,uid,_) in sorted(ids.items())[:256]:
+    for eid in (sorted(ids) + sorted(possible.keys() - ids.keys()))[:256]:
+        uid = (ids[eid] if eid in ids else possible[eid])[1]
         if now() >= deadline:
             break
         if not isinstance(uid,str) or not uid:
@@ -572,11 +726,24 @@ def zone_programs(link, marker, managed=lambda _: False):
             continue
         cfg = result.get("config") if isinstance(result,dict) else None
         if isinstance(cfg,dict) and cfg.get("id")==uid:
-            configs[eid] = cfg
-    if configs:
+            (configs if eid in ids else review)[eid] = cfg
+    if configs or review:
         raw = fetch()
         view = ha.narrow(raw,marker)
     current = bindings(raw,view)
+    view["automation_hints"] = []
+    if review:
+        latest, confirmed = _hint_scope(raw, view, marker)
+        for eid, cfg in review.items():
+            rule = latest.get(eid)
+            if rule is None or rule[:-1] != possible[eid][:-1]:
+                continue
+            try:
+                hint = _automation_hint(eid, cfg, rule, members, confirmed)
+            except (TypeError, ValueError, RecursionError):
+                continue
+            if hint is not None:
+                view["automation_hints"].append(hint)
     local = {s["entity_id"] for s in view["states"]}
     programs = {}
     for eid,cfg in configs.items():
@@ -597,6 +764,15 @@ def zone_programs(link, marker, managed=lambda _: False):
             matched = sorted(local.intersection(members))
             programs[eid] = dict(members=matched,partial=len(matched)!=len(members))
     _attach_search_names(link, raw["entities"], view, marker)
+    # Keep the measurement-area contract unchanged. Only the installed
+    # discovery view needs these explicit HA area label relationships.
+    tags = {row["label_id"] for row in view["labels"]} - {marker}
+    view["discovery_areas"] = []
+    for area in raw["areas"]:
+        names = area.get("labels")
+        if isinstance(names, list) and all(isinstance(s, str) for s in names):
+            for tag in sorted(tags.intersection(names)):
+                view["discovery_areas"].append(dict(area_id=area["area_id"], label_id=tag))
     view["programs"] = programs
     view["_bindings"] = ha_insights.bindings(raw,view,marker)
     view["_program_keys"] = {eid:(ids[eid][1],programs[eid]["revision"]) for eid in configs
@@ -670,6 +846,7 @@ class InstalledApp(ha.HomeAssistant):
             if len(readers) >= 8:
                 del readers[next(iter(readers))]
             layout = self.layouts[user]
+            layout.direct_sent = set()
             layout.insights = result["rows"].pop("_bindings", {})
             result["eligible"] = [k for k,v in layout.insights.items() if v[2] in ("motion","light")]
             readers[slot] = (layout, structure)
@@ -680,6 +857,8 @@ class InstalledApp(ha.HomeAssistant):
             # the next poll sees in-flight changes. A late first ACK covers only
             # part of this snapshot, not an outage in the new stream itself.
             events.update(connected=connected, gap=gap or (connected and not events["connected"]))
+            if structure == self.events.stamp()[1]:
+                result.update(layout.autofill())
             return dict(result, events=events)
 
     def _reader(self, user, scope, ref):
@@ -730,6 +909,43 @@ class InstalledApp(ha.HomeAssistant):
             except ValueError:
                 raise Problem("layout_expired") from None
 
+    def _direct(self, link, user, scope, data):
+        """One explicit, single-device intent from the mounted zone or its Brain."""
+        if set(data) != {"direct", "action", "state"} or not isinstance(data["direct"], dict):
+            raise Problem("invalid_request")
+        selection = data["direct"]
+        layout = self._reader(user, scope, selection.get("ref"))
+        chosen = member_view.selection(selection, layout)
+        if not chosen or self.layouts.get(user) is not layout:
+            raise Problem("selection_expired")
+        key, identity = chosen
+        eid = selection["entity_id"]
+        action = data["action"]
+        if (not isinstance(action, dict) or set(action) != {"action", "target", "data"}
+                or action["target"] != {"entity_id": eid} or not isinstance(action["data"], dict)):
+            raise Problem("invalid_request")
+        link.human(user, owner=True)
+        raw = ha.read_view(lambda _, kind, **kw: link.ask(kind, **kw), None)
+        if member_view.candidates(ha.narrow(raw, self.marker), self.marker).get(key) != identity:
+            raise Problem("target_changed")
+        previous = _observation_identity(raw["entities"], eid)
+        row = next(s for s in raw["states"] if s["entity_id"] == eid)
+        state, attrs = row.get("state"), row.get("attributes") or {}
+        if (not previous or previous[1] != selection["member_id"] or data["state"] != state
+                or state in (None, "unknown", "unavailable") or not isinstance(attrs, dict)
+                or any(attrs.get(k, False) is not False for k in ("restored", "assumed_state"))):
+            raise Problem("target_changed")
+        if not _direct_intent(eid.partition(".")[0], state, attrs, action["action"], action["data"]):
+            raise Problem("invalid_request")
+        args, current = validate_action(link, action, expected=row)
+        link.human(user, owner=True)
+        if (current[1] != previous or self._reader(user, scope, selection["ref"]) is not layout
+                or eid in layout.direct_sent):
+            raise Problem("target_changed")
+        layout.direct_sent.add(eid)
+        self.plans.pop(user, None)
+        return self._dispatch(link, user, args, current)
+
     def _confirm(self, link, user, scope, data):
         saved = self.plans.pop(user, None)
         if not saved or data.keys() != {"ticket","action"}:
@@ -745,6 +961,10 @@ class InstalledApp(ha.HomeAssistant):
         link.human(user, owner=True)
         if current != proof or now() >= deadline:
             raise Problem("expired")
+        return self._dispatch(link, user, args, current)
+
+    @staticmethod
+    def _dispatch(link, user, args, current):
         # No retry or inference of a physical effect, including on a transport error.
         try:
             link.ask("call_service", **args)
@@ -827,10 +1047,21 @@ class InstalledApp(ha.HomeAssistant):
             raise Problem("invalid_request")
         if path == "/styx":
             return self._explain(user, scope, data)
+        waited = None
+        if path == "/events" and set(data) == {"ref", "after"}:
+            cursor = data["after"]
+            if not isinstance(cursor, str) or not re.fullmatch(r"[a-f0-9]{64}", cursor):
+                raise Problem("invalid_request")
+            with self._lock(user):
+                self._reader(user, scope, data["ref"])
+            waited = self.events.wait(cursor)
+            data = {"ref": data["ref"]}
         with self._lock(user), channel(self.key) as link:
             if path in ("/rule-preview","/rule-create"):
                 return self.rules.handle(self,user,scope,link,path,data)
             if path == "/execute":
+                if "direct" in data:
+                    return self._direct(link, user, scope, data)
                 return self._confirm(link, user, scope, data)
             is_owner = link.human(user, owner=path=="/preview")
             if path in ("/camera-still","/camera-live"):
@@ -854,6 +1085,16 @@ class InstalledApp(ha.HomeAssistant):
                     raise Problem("inconsistent_data")
                 states = {eid:dict(describe(row),member="registry:"+ids[eid] if ids.get(eid) else None)
                           for eid,row in state_index(link).items()}
+                for row in registry:
+                    entry = states.get(row["entity_id"])
+                    if (not entry or not entry["member"] or row.get("disabled_by", True) is not None
+                            or row.get("hidden_by", True) is not None or not isinstance(row.get("labels"), list)
+                            or self.marker in row["labels"]):
+                        continue
+                    for field in ("device_id", "area_id"):
+                        value = row.get(field)
+                        if isinstance(value, str) and value and value.strip() == value:
+                            entry[field] = value
                 out = dict(status="catalog", actions=catalog, entities=states,
                            events=self.events.summary(), can_execute=is_owner)
             elif path == "/records" and data.keys()=={"entity_id"}:
@@ -862,6 +1103,8 @@ class InstalledApp(ha.HomeAssistant):
                 layout = self._reader(user,scope,data["ref"])
                 out = dict(status="events",events=self.events.summary(),
                            starts=self.events.starts(layout.program_keys))
+                if waited is not None:
+                    out["waited_ms"] = waited
                 self._reader(user,scope,data["ref"])
             elif path == "/events" and not data:
                 out = dict(status="events", events=self.events.summary())

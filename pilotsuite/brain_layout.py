@@ -1,10 +1,11 @@
-"""Only explicitly confirmed visual preferences. No HA requests or house values."""
+"""User-local Brain region preferences. No HA requests or house values."""
 from hashlib import sha256
 import json
 import os
 from pathlib import Path
 import re
 import secrets
+import stat
 import tempfile
 import time
 
@@ -35,17 +36,32 @@ def valid_anchors(rows, marker):
 
 
 def read_choices(path):
+    """Missing means first use. Never replace an unreadable or ambiguous record."""
+    def unique(items):
+        obj = dict(items)
+        if len(obj) != len(items):
+            raise ValueError
+        return obj
+
     try:
-        if path.stat().st_size > 4096:
-            return {}
-        saved = json.loads(path.read_bytes())
-        if (isinstance(saved, dict) and saved.keys() <= SHAPES
-                and all(isinstance(v, str) and re.fullmatch(r"[a-f0-9]{64}", v) for v in saved.values())
-                and len(set(saved.values())) == len(saved)):
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_size > 4096:
+            return None
+        saved = json.loads(path.read_bytes(), object_pairs_hook=unique)
+        if not isinstance(saved, dict) or not saved.keys() <= SHAPES | {"without_shape"}:
+            return None
+        skipped = saved.get("without_shape", [])
+        if not isinstance(skipped, list):
+            return None
+        ids = [v for k, v in saved.items() if k in SHAPES] + skipped
+        if (all(isinstance(v, str) and re.fullmatch(r"[a-f0-9]{64}", v) for v in ids)
+                and len(set(ids)) == len(ids)):
             return saved
-    except (OSError, ValueError):
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError, RecursionError):
         pass
-    return {}
+    return None
 
 
 class Layout:
@@ -55,13 +71,43 @@ class Layout:
         self.ref = secrets.token_urlsafe(18)
         self.until = time.monotonic() + 900
         self.allowed = valid_anchors(rows, marker)
-        self.saved = read_choices(path)
+        self.record = read_choices(path)
+        self.saved = {s: k for s, k in (self.record or {}).items() if s in SHAPES}
+        self.skipped = set((self.record or {}).get("without_shape", ()))
+        self.automatic = False
 
     def options(self):
         names = {identity: shape for shape, identity in self.saved.items()}
-        return dict(layout_ref=self.ref,
-                    slots=[dict(zone_id=z, label_id=t, shape_id=names[identity])
-                           for (z, t), identity in self.allowed.items() if identity in names])
+        anchors = sorted(self.allowed.items()) if self.automatic else self.allowed.items()
+        result = dict(layout_ref=self.ref,
+                      slots=[dict(zone_id=z, label_id=t, shape_id=names[identity])
+                             for (z, t), identity in anchors if identity in names])
+        if self.automatic:
+            result["layout_overflow"] = [
+                dict(zone_id=z, label_id=t) for (z, t), identity in anchors
+                if self.record is not None and identity not in names and identity not in self.skipped]
+            if self.record is None:
+                result["layout_unavailable"] = True
+        return result
+
+    def _fill(self, chosen, skipped):
+        # Order by admitted HA identity, never display name, state or row order.
+        used = set(chosen.values()) | skipped
+        pending = (k for _, k in sorted(self.allowed.items()) if k not in used)
+        return chosen | dict(zip(sorted(SHAPES - chosen.keys()), pending))
+
+    def autofill(self):
+        """Installed App only, after the existing authorized snapshot."""
+        self.automatic = True
+        if self.record is not None:
+            filled = self._fill(self.saved, self.skipped)
+            if filled != self.saved:
+                try:
+                    self._commit(filled, self.skipped)
+                except (OSError, ValueError):
+                    # Only publish confirmed positions. A fresh snapshot can retry.
+                    self.record = None
+        return self.options()
 
     def save(self, data):
         if (time.monotonic() >= self.until or not isinstance(data, dict)
@@ -78,18 +124,47 @@ class Layout:
             if not identity or shape not in SHAPES or shape in chosen or identity in chosen.values():
                 raise ValueError
             chosen[shape] = identity
-        # Never erase another zone's hidden preference by simply opening the editor.
         active = set(self.allowed.values())
-        chosen = {s: k for s, k in self.saved.items() if k not in active} | chosen
+        reserved = {s: k for s, k in self.saved.items() if k not in active}
+        if reserved.keys() & chosen.keys():
+            raise ValueError
+        chosen.update(reserved)
+        skipped = self.skipped - set(chosen.values())
+        if self.automatic:
+            # Only removing a previously assigned zone means "Ohne Form".
+            # Unchanged overflow is still eligible when a region becomes free.
+            skipped.update(set(self.saved.values()) - set(chosen.values()))
+            chosen = self._fill(chosen, skipped)
+        self._commit(chosen, skipped)
+        self.ref = secrets.token_urlsafe(18)
+        return self.options()
+
+    def _commit(self, chosen, skipped):
+        if self.record is None or read_choices(self.path) != self.record:
+            raise ValueError
+        record = dict(chosen)
+        if skipped:
+            record["without_shape"] = sorted(skipped)
+        if record != self.record:
+            self._write(record)
+            self.record, self.saved, self.skipped = record, chosen, skipped
+
+    def _write(self, record):
+        payload = json.dumps(record, sort_keys=True, separators=(",", ":")).encode()
+        if len(payload) > 4096:
+            raise ValueError
+        # A writable parent alone permits replace() even on a read-only file.
+        try:
+            if not self.path.lstat().st_mode & stat.S_IWUSR:
+                raise ValueError
+        except FileNotFoundError:
+            self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=self.path.parent)
         try:
-            with os.fdopen(fd, "w") as f:
-                json.dump(chosen, f, sort_keys=True)
+            with os.fdopen(fd, "wb") as f:
+                f.write(payload)
                 f.flush()
                 os.fsync(f.fileno())
             os.replace(tmp, self.path)
         finally:
             Path(tmp).unlink(missing_ok=True)
-        self.saved = chosen
-        self.ref = secrets.token_urlsafe(18)
-        return self.options()

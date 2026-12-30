@@ -15,6 +15,7 @@ class EventRevision(unittest.TestCase):
         self.client = stock.Client()
         self.enterContext(patch.object(gateway, "connect", return_value=self.client))
         self.enterContext(patch("brain_layout.read_choices", return_value={}))
+        self.write_layout = self.enterContext(patch("brain_layout.Layout._write"))
         self.app = gateway.InstalledApp({}, Path("synthetic"), "synthetic")
         self.events = self.app.events
         self.subscribe()
@@ -87,6 +88,7 @@ class EventRevision(unittest.TestCase):
 
         with patch.object(self.app, "_snapshot_rows", side_effect=interrupted):
             self.assertEqual(before, self.request("/snapshot")["events"])
+        self.write_layout.assert_not_called()
         dirty = self.poll()["revision"]
         self.assertNotEqual(dirty, before["revision"])
         self.send("state_changed", entity_id="light.new", old_state={}, new_state={})

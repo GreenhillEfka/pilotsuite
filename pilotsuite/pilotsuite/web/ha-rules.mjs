@@ -57,8 +57,8 @@ export function simulateRule(zone,fields,sample){
 export function windowStarts(programs,rows,elapsed){
   const starts=new Map(),seen=new Set();
   if(!Array.isArray(rows)||!Number.isFinite(elapsed)||elapsed<0)return starts;
-  const local=new Map(programs.filter(p=>p.row.domain==='automation'&&p.hasGraph)
-    .map(p=>[p.row.entity_id,p.revision]));
+  const local=new Map(programs.filter(p=>p.row.domain==='automation'&&(p.hasGraph||p.startRevision))
+    .map(p=>[p.row.entity_id,p.revision??p.startRevision]));
   for(const item of rows){
     const id=item?.entity_id;
     if(seen.has(id)){starts.delete(id);continue;}
