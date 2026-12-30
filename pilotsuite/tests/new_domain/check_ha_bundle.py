@@ -119,7 +119,7 @@ def bundle(tmp):
     assert {p.name for p in (tmp/"web").iterdir()} == set(rt.ASSET_FILES)
     assert assets["/"] == assets["/index.html"]
     check_brain_assets(assets, copied)
-    assert rt.VERSION == config["version"] == "0.1.0-alpha.149"
+    assert rt.VERSION == config["version"] == "0.1.0-alpha.150"
     assert rt.VERSION in config["breaking_versions"]
     assert ('name="application-version" content="'+rt.VERSION+'"').encode() in assets["/"].body
     for status in (rt.HEALTH, rt.READINESS):
@@ -155,8 +155,11 @@ def household():
         tag = f"z{i:02}"
         labels.append({"label_id":tag,"name":f"Raum {i:02}"})
         area = {"area_id":tag,"temperature_entity_id":"sensor.t"+str(i),"humidity_entity_id":None}
+        area["labels"] = [tag]
         areas.append(area)
-        add("binary_sensor.p"+str(i),["habitus_zone",tag],tag,"on" if i%2 else "off",device_class="occupancy")
+        for j in range(1+i%8):
+            areas.append({"area_id":f"child_{i}_{j}","labels":[tag]})
+        add("binary_sensor.p"+str(i),["habitus_zone",tag,"extra","common"],tag,"on" if i%2 else "off",device_class="occupancy")
         add(area["temperature_entity_id"],[tag],tag,str(i),device_class="temperature",unit_of_measurement="°C")
         if i < 10:
             area["humidity_entity_id"] = "sensor.h"+str(i)
@@ -170,7 +173,10 @@ def household():
     add("automation.evening",["z00"],"z00","on",id="a1",friendly_name="Abendlicht")
     add("script.finish",["z00"],"z00","off",friendly_name="Abschluss")
     add("sensor.unrelated",[],None,"OMIT_ME")
-    return dict(labels=labels, areas=areas, entities=entities, states=states, devices=[])
+    player, = [e for e in entities if e["entity_id"]=="media_player.portable"]
+    player.update(device_id="portable",labels=["z00"])
+    return dict(labels=labels, areas=areas, entities=entities, states=states,
+                devices=[dict(id="portable",name="Portable",labels=["z00","z01"],area_id="z00")])
 
 
 def program_case(case):

@@ -37,10 +37,17 @@ const messages=new Map([
   ['ha_unavailable','Home Assistant ist gerade nicht erreichbar. Es werden keine alten Werte angezeigt.'],
   ['display','Die Daten konnten keiner sicheren gemeinsamen Ansicht zugeordnet werden.']
 ]);
+// Ephemeral tab-local selection. Never persisted, never an identity or credential.
+let windowKey;
 export async function post(path, signal){
   if(path!=='./snapshot'&&path!=='./disconnect')throw new Error('invalid_request');
+  const headers={'X-PilotSuite-View':'zones'};
+  if(path==='./snapshot'&&globalThis.crypto?.getRandomValues){
+    windowKey??=Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');
+    headers['X-PilotSuite-Window']=windowKey;
+  }
   const r=await fetch(path,{method:'POST',credentials:'same-origin',mode:'same-origin',
-    headers:{'X-PilotSuite-View':'zones'},redirect:'error',cache:'no-store',signal});
+    headers,redirect:'error',cache:'no-store',signal});
   const data=await r.json();
   if(!r.ok)throw new Error(messages.has(data?.status)?data.status:'ha_unavailable');
   return data;
@@ -444,7 +451,12 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
   const touch=()=>{interacted=true;};
   for(const name of ['pointerdown','click','keydown','input','change','scroll','focusin'])
     doc.addEventListener(name,touch,{...opt,capture:true,passive:true});
-  picker.addEventListener('change',()=>{touch();choice?.(picker.value);},opt);
+  picker.addEventListener('change',()=>{
+    touch();
+    // A native select can commit while focus still belongs to the old pane.
+    if(doc.activeElement!==picker)picker.focus?.({preventScroll:true});
+    choice?.(picker.value);
+  },opt);
   refresh.addEventListener('click',load,opt);
   disconnect?.addEventListener('click',forget,opt);
   const hide=()=>{clear();if(!paused)status.textContent='Anzeige pausiert.';};
