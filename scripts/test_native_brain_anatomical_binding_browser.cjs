@@ -164,6 +164,16 @@ function projectedPin(key,yaw,width,height){
     await waitLock(()=>page.evaluate(async k=>!(await navigator.locks.query()).held.some(row=>row.name===k),replacementKey),'test holder released');
     assert.equal(await page.evaluate(k=>localStorage.getItem(k),replacementKey),null,'no late assignment after '+cause);
    }
+   // The navigation case opens an unassigned Mini. Its neutral mesh can
+   // finish after the overview lock is released. Account for both files
+   // and the actual neutral draw before measuring the next Full view.
+   const priorMini=panel.locator('[data-ps-mini-brain]');
+   await priorMini.getByText(/Neutrale Gesamtkontur · Segmentzuordnung nicht bestätigt/).waitFor();
+   const priorCanvas=priorMini.locator('canvas.brain-anatomy-underlay');
+   assert(await priorCanvas.isVisible());
+   assert.deepEqual(await priorCanvas.evaluate(el=>window.framesByCanvas.get(el)),[154542,0,[.25,.34,.46]]);
+   assert.deepEqual([...meshes].sort(),['brain-anatomy-indices-v1.bin','brain-anatomy-vertices-v1.bin']);
+   assert.equal(await page.evaluate(k=>localStorage.getItem(k),replacementKey),null);
    // Capture the automatic check before the symbolic result clears the box.
    const bounded=async(promise,label)=>{
     let timer;

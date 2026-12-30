@@ -107,3 +107,74 @@ test('orbit zoom preserves the heading through the rear hemisphere and recenters
   assert.deepEqual(orbit.direction(0),front);
   assert.deepEqual(orbit.direction(1),back);
 });
+
+// Sensor identity and unit may be known even when there is no measurement.
+async function luxZone(state,attrs={}){
+  const {prepareHaZones}=await data();
+  const ids=[anchor,target,lux,'automation.hall'];
+  const supplied={labels:[{label_id:'habitus_zone'},{label_id:'a',name:'A'}],areas:[],devices:[],
+    entities:ids.map((entity_id,i)=>({entity_id,id:String(i+1).repeat(32),disabled_by:null,hidden_by:null,
+      labels:i===0?['a','habitus_zone']:['a']})),
+    states:ids.map((entity_id,i)=>({entity_id,state:i===2?state:'on',
+      attributes:i===0?{device_class:'occupancy'}:i===2?{device_class:'illuminance',unit_of_measurement:'lx',...attrs}:{}})),
+    programs:{'automation.hall':spec}};
+  const {zones:[current]}=prepareHaZones(supplied,'current');
+  return current;
+}
+test('retained lx metadata permits an explicit example without inventing a live value',async()=>{
+  const {ruleChoices,ruleWalk,ruleInput}=await rules();
+  for(const state of ['unavailable','unknown']){
+    const z=await luxZone(state);
+    const link=z.input.scopeAliasInput.preparation.registry_member_links.find(r=>r.entity_id===lux);
+    assert.deepEqual(link.stock_member,{id:lux,state});
+    const options=ruleChoices(z).sensors;
+    assert.equal(options.length,1);
+    assert.equal(options[0].eid,lux);
+    assert.match(options[0].name,/Messwert fehlt/);
+    const saved=z.programs[0].recipe;
+    const actual=ruleInput(z,'ref',saved);
+    assert.equal(actual.lux,lux);assert.equal(actual.below,30);
+    assert.equal(ruleWalk(z,actual,{...probe,light:NaN}).status,'unknown');
+    assert.equal(ruleWalk(z,actual,{...probe,light:30}).status,'blocked');
+    assert.equal(ruleWalk(z,actual,probe).status,'would_run');
+  }
+});
+test('a missing unit, wrong class or uncertain identity never drops the saved lux condition',async()=>{
+  const {ruleChoices,ruleInput}=await rules();
+  for(const attrs of [{unit_of_measurement:undefined},{unit_of_measurement:'W'},{device_class:'power'},
+    {restored:true},{assumed_state:true},{restored:null},{assumed_state:0}]){
+    const z=await luxZone('unavailable',attrs);
+    assert.equal(ruleChoices(z).sensors.length,0);
+    assert.throws(()=>ruleInput(z,'ref',fields),/invalid/);
+    assert.equal(z.programs[0].recipe.lux,lux);
+  }
+  const fresh=await luxZone('0');
+  assert.doesNotMatch(ruleChoices(fresh).sensors[0].name,/Messwert fehlt/);
+});
+
+test('only editable definitions offer the simulator, keeping the previous lux selection intact',async()=>{
+  const {bindRules}=await rules();
+  for(const [attrs,allowed] of [[{},true],[{unit_of_measurement:null},false],[{restored:true},false]]){
+    const z=await luxZone('unavailable',attrs);
+    const nodes=[];
+    function createElement(tag){
+      const o={tag,children:[],isConnected:true,append(c){this.children.push(c);c.parentElement=this;},
+        setAttribute(k,v){this[k]=v;},focus(){},scrollIntoView(){}};
+      nodes.push(o);return o;
+    }
+    const panel=createElement('details'),notice=createElement('p');
+    const doc={createElement,getElementById:id=>id==='ps-rules'?panel:notice};
+    const denied=()=>assert.fail('passive editor opening must not issue a request');
+    const editor=bindRules(doc,z,{layout_ref:'x'},()=>true,null,denied,denied,denied);
+    const [item]=z.programs;
+    assert.equal(editor.canEdit(item),allowed);
+    assert.equal(editor.canEdit({...item}),false);
+    assert.equal(nodes.some(n=>n.tag==='button'&&n.textContent.startsWith('Anpassen und simulieren')),allowed);
+    assert.equal(editor.open(item,null),allowed);
+    if(allowed){
+      assert.equal(nodes.filter(n=>n.tag==='select')[2].value,lux);
+      assert.equal(nodes.filter(n=>n.tag==='input')[1].value,30);
+    }else assert.ok(!panel.open);
+    assert.equal(item.recipe.lux,lux);
+  }
+});

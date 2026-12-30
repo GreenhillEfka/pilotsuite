@@ -1,8 +1,8 @@
 # PilotSuite für Home Assistant
 
-> Dokumentation für PilotSuite 0.1.0-alpha.151.
+> Dokumentation für PilotSuite 0.1.0-alpha.152.
 
-- Release: `0.1.0-alpha.151`
+- Release: `0.1.0-alpha.152`
 
 ## Öffnen
 
@@ -52,6 +52,7 @@ Am Gerät öffnet **Verlauf · 2 Stunden** die gespeicherten Werte eines Sensors
 
 - Bei einem Licht, Skript oder einer Szene führt **Regel für dieses Ziel entwerfen** zur gleichen Eingabe wie **Eigene Regeln**. Pro Zone, Präsenzwechsel und Ziel ist eine Regel vorgesehen. Das HA-Original und Sonderregeln bleiben erhalten.
 - Öffne eine eigene Regel über **Anpassen und simulieren**. Du kannst Wartezeit, Luxbedingung und bei Licht auch die Richtung der Aktion ändern. Zone, Präsenzwechsel und Ziel bleiben gebunden. Extern veränderte, unvollständige oder mehrdeutige Regeln bleiben zur Ansicht im HA-Bestand.
+- **Messwert fehlt** bedeutet, dass HA den zugeordneten Helligkeitssensor und die Einheit lx bestätigt, aber keinen aktuellen Wert meldet. Zum Simulieren kannst du selbst einen Beispielwert eingeben. Ein leeres Feld bleibt offen. Fehlt auch die eindeutige Zuordnung, zeigt der Regelpfad einen Hinweis. Prüfe den Sensor in HA und aktualisiere die Zone.
 - **Beispiel durchspielen** zeigt lokal, wie weit das Beispiel durch Präsenz, Wartezeit, Helligkeit und Ziel kommt. Bei „unter 30 lx“ blockieren 30 lx bereits. 0 lx ist ein gültiger Messwert. Violett kennzeichnet bei der geöffneten eigenen Regel das Beispiel im Brain. Das Beispiel prüft weder laufende Ausführungen noch die Aktivierung in HA und schaltet nichts.
 - Erst nach der Vorschau, dem Vergleich von bisheriger und neuer Definition und deiner Bestätigung versendet **Änderung in HA speichern** die Änderung. Bearbeite die Regel dabei nicht gleichzeitig in HA. Die App liest die bestätigte Fassung unmittelbar vor dem Speichern und prüft das Ergebnis erneut. HA bietet für diesen Vorgang keine atomare Versionssperre. Bei unklarer Rückmeldung zuerst die tatsächlich gespeicherte Regel in HA prüfen. Ein Neuladen kann laufende Wartezeiten beenden. Bei manueller YAML-Verwaltung kann die Funktion fehlen.
 

@@ -11,8 +11,12 @@ export function ruleChoices(zone){
     if(domain==='script')targets.push({name:'Skript starten · '+name,target:eid,action:'script.turn_on'});
     if(domain==='light')for(const [verb,id] of [['Licht an','turn_on'],['Licht aus','turn_off']])
       targets.push({name:verb+' · '+name,target:eid,action:'light.'+id});
-    if(domain==='sensor'&&row.device_class==='illuminance'&&
-       members.some(m=>m.entity_id===eid&&m.stock_member.unit==='lx'))sensors.push({name,eid});
+    if(domain==='sensor'&&row.device_class==='illuminance'){
+      const source=members.find(m=>m.entity_id===eid)?.stock_member;
+      if(source?.unit==='lx')sensors.push({name,eid});
+      else if(['unknown','unavailable'].includes(source?.state)&&zone.unreportedLux?.has(eid))
+        sensors.push({name:name+' · Messwert fehlt',eid});
+    }
   }
   return {targets,sensors};
 }
@@ -182,14 +186,18 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
   simulate.className='ps-simulate';
   sample.oninput=sample.onchange=clearWalk;
   if(panel.insertBefore)panel.insertBefore(session,note);
+  function canEdit(item){
+    const r=item?.recipe;
+    return !!r&&owned.includes(item)&&targets.some(t=>t.target===r.target&&t.action===r.action)&&
+      (!r.lux||sensors.some(s=>s.eid===r.lux));
+  }
   function open(item,origin,preset=null){
-    if(saving||!current()||item&&(!owned.includes(item)||!item.recipe))return false;
+    if(saving||!current()||item&&!canEdit(item))return false;
     if(item&&editing===item&&dirty){
       source=origin;panel.open=true;title.focus?.();title.scrollIntoView?.({block:'start'});return true;
     }
     const r=item?.recipe;
     const idx=targets.findIndex(t=>t.target===(r?.target??preset)&&(!r||t.action===r.action));
-    if(item&&(idx<0||r.lux&&!sensors.some(s=>s.eid===r.lux)))return false;
     if(dirty&&!(doc.defaultView?.confirm?.('Den ungespeicherten Entwurf verwerfen?')))return false;
     editing=item;source=origin;
     panel.open=true;dirty=false;
@@ -205,7 +213,7 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
     sim.open=true;invalidate();title.focus?.();title.scrollIntoView?.({block:'start'});
     return true;
   }
-  for(const item of owned)if(item.recipe)
+  for(const item of owned)if(canEdit(item))
     button(list,'Anpassen und simulieren · '+item.row.label,e=>open(item,e.currentTarget));
   function invalidate(){
     if(saving)return;
@@ -305,5 +313,5 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
     note.textContent=result?.status==='rule_saved_unverified'?
       'In HA gespeichert. Aktivierung oder Zonenlabel ausstehend. Bitte in HA prüfen · '+result.rule_id:uncertain;
   }
-  return {open,onSimulation:fn=>{projection=fn;}};
+  return {open,canEdit,onSimulation:fn=>{projection=fn;}};
 }

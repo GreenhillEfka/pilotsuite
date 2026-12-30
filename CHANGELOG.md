@@ -4,6 +4,11 @@
 
 Weitere Änderungen nach dieser Fassung folgen hier.
 
+## [0.1.0-alpha.152] - 2026-12-30
+
+- Eigene Regeln mit bestätigtem Helligkeitssensor bleiben im Brain bearbeitbar, wenn gerade der Messwert fehlt. Die Simulation startet mit leerem Beispielwert und behält die Luxgrenze bei.
+- Bei unklarer Zuordnung führt das Brain zur vorhandenen Regelansicht mit einem Hinweis. Die gespeicherte Bedingung bleibt erhalten.
+
 ## [0.1.0-alpha.151] - 2026-12-30
 
 - Das Brain führt von der Region zur Gerätekarte und zum Regelpfad. Große Zonen haben einen Filter für Regelbezüge, Gerätetyp und Suchtext. Ein gemeldeter Start hebt die betroffene Regel hervor.
