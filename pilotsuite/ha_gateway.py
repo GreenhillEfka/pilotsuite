@@ -18,7 +18,8 @@ import ha_user_data as ha
 import member_view
 import ha_insights
 import ha_camera
-from ha_rules import Rules
+from ha_rules import Rules, blueprint_source
+from http.client import HTTPException
 from ha_user_data import Problem
 
 SOCKET = "ws://supervisor/core/websocket"
@@ -696,7 +697,24 @@ def _automation_hint(eid, cfg, rule, before, after):
                 motion=references(motion), lights=references(lights))
 
 
-def zone_programs(link, marker, managed=lambda _: False):
+def _motion_refs(cfg, eligible):
+    """Candidate filter only. Expanded selectors never prove a label."""
+    pending = [cfg.get(k) for k in ("trigger", "triggers", "variables", "condition", "conditions", "action", "actions")]
+    refs = set()
+    for _ in range(4096):
+        if not pending:
+            return refs
+        item = pending.pop()
+        if isinstance(item, (dict, list)):
+            if len(item) + len(pending) > 4096:
+                break
+            pending.extend(item.values() if isinstance(item, dict) else item)
+        elif isinstance(item, str) and item in eligible:
+            refs.add(item)
+    return set()
+
+
+def zone_programs(link, marker, managed=lambda _: False, *, source=None):
     """Bound the read to admitted registry entries. Recheck identity after reading configs."""
     fetch = lambda: ha.read_view(lambda _, kind, **kw: link.ask(kind, **kw), None)
     raw = fetch()
@@ -710,6 +728,8 @@ def zone_programs(link, marker, managed=lambda _: False):
     ids = bindings(raw,view)
     possible, members = _hint_scope(raw, view, marker)
     configs, review = {}, {}
+    eligible = {eid for _, eid in members if eid.startswith("binary_sensor.")}
+    candidates, reads = {}, 0
     # Existing zone programs get priority within the same count and deadline.
     deadline = now()+7
     for eid in (sorted(ids) + sorted(possible.keys() - ids.keys()))[:256]:
@@ -719,6 +739,7 @@ def zone_programs(link, marker, managed=lambda _: False):
         if not isinstance(uid,str) or not uid:
             continue
         try:
+            reads += 1
             result = link.ask("automation/config",entity_id=eid)
         except Problem as exc:
             if str(exc) != "read_unavailable":
@@ -726,7 +747,31 @@ def zone_programs(link, marker, managed=lambda _: False):
             continue
         cfg = result.get("config") if isinstance(result,dict) else None
         if isinstance(cfg,dict) and cfg.get("id")==uid:
-            (configs if eid in ids else review)[eid] = cfg
+            if eid in ids:
+                configs[eid] = cfg
+            elif "use_blueprint" in cfg:
+                review[eid] = cfg
+            elif source and re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", uid):
+                matched = _motion_refs(cfg, eligible)
+                if matched:
+                    candidates[eid] = uid, matched
+    # Core's automation/config returns the expanded steps. Only ask for a
+    # matching stored definition, within the original time and read budgets.
+    for eid, (uid, matched) in candidates.items():
+        remaining = deadline - now()
+        if reads >= 256 or remaining <= .05:
+            break
+        reads += 1
+        try:
+            stored = source(uid, min(2, remaining))
+            if not isinstance(stored, dict) or stored.get("id") != uid:
+                continue
+            block = stored.get("use_blueprint")
+            inputs = block.get("input") if isinstance(block, dict) else None
+            if isinstance(inputs, dict) and _blueprint_ids(inputs, "bewegung", "binary_sensor") <= matched:
+                review[eid] = stored
+        except (Problem, HTTPException, OSError, TypeError, ValueError, RecursionError):
+            continue
     if configs or review:
         raw = fetch()
         view = ha.narrow(raw,marker)
@@ -885,7 +930,8 @@ class InstalledApp(ha.HomeAssistant):
     def _snapshot_rows(self, user):
         with channel(self.key) as link:
             link.human(user)
-            rows = zone_programs(link,self.marker,self.rules.managed)
+            rows = zone_programs(link, self.marker, self.rules.managed,
+                                 source=lambda uid, timeout: blueprint_source(self.key, uid, timeout))
             link.human(user)
             return rows
 

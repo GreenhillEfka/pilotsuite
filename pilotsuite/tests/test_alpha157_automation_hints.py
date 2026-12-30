@@ -100,6 +100,65 @@ class AutomationHints(unittest.TestCase):
         f.inputs["bewegung"] = {"area_id": "room"}
         self.assertEqual(f.read()["programs"][RULE]["blueprint_inputs"], [LIGHT])
 
+    def test_expanded_motion_gets_one_saved_blueprint_source_read(self):
+        f = Fixture()
+        stored = deepcopy(f.cfg)
+        f.cfg = dict(id="rule-1", triggers=[dict(trigger="state", entity_id=[MOTION])])
+        calls = []
+        def read(uid, timeout):
+            self.assertTrue(0 < timeout <= 2)
+            calls.append(uid)
+            return deepcopy(stored)
+        view = gateway.zone_programs(f, MARKER, source=read)
+        self.assertEqual(calls, ["rule-1"])
+        self.assertEqual([x["entity_id"] for x in view["automation_hints"]], [RULE])
+        self.assertNotIn("do not expose", str(view))
+        self.assertNotIn(RULE, view["programs"])
+        self.assertNotIn(RULE, view["_program_keys"])
+
+    def test_saved_source_never_substitutes_for_the_loaded_rule(self):
+        for changed in ("id", "motion", "light", "state", "unavailable", "tagged"):
+            with self.subTest(changed=changed):
+                f = Fixture()
+                stored = deepcopy(f.cfg)
+                f.cfg = dict(id="rule-1", triggers=[dict(trigger="state", entity_id=MOTION)])
+                if changed == "tagged":
+                    f.rows["entities"][-1]["labels"] = [TAG]
+                def read(uid, timeout):
+                    if changed == "id":
+                        stored["id"] = "rule-2"
+                    if changed == "motion":
+                        add(f.rows, "binary_sensor.second", 9, [TAG], device_class="motion")
+                        stored["use_blueprint"]["input"]["bewegung"] = "binary_sensor.second"
+                    if changed == "light":
+                        stored["use_blueprint"]["input"]["gruppe"] = "light.foreign"
+                    if changed == "state":
+                        f.rows["entities"][1]["id"] = "e"*32
+                    if changed == "unavailable":
+                        raise TimeoutError
+                    if changed == "tagged":
+                        self.fail("no source read for tagged rules")
+                    return stored
+                self.assertEqual(gateway.zone_programs(f, MARKER, source=read)["automation_hints"], [])
+
+    def test_no_saved_reads_for_nonliteral_motion_or_unsafe_key(self):
+        for reference, key in [(LIGHT, "rule-1"), ("{{ dynamic }}", "rule-1"), (MOTION, "rule/a")]:
+            f = Fixture()
+            f.rows["states"][-1]["attributes"]["id"] = key
+            f.cfg = dict(id=key, description=MOTION, triggers=[dict(entity_id=reference)])
+            def read(*args):
+                self.fail("unexpected read")
+            self.assertEqual(gateway.zone_programs(f, MARKER, source=read)["automation_hints"], [])
+
+    def test_expanded_source_read_cannot_use_managed_writes(self):
+        import ha_rules
+        with patch.object(ha_rules, "HTTPConnection") as constructor:
+            with self.assertRaises(gateway.Problem):
+                ha_rules.config_request("test", "rule-1", {"id": "rule-1"})
+            with self.assertRaises(gateway.Problem):
+                ha_rules.blueprint_source("test", "rule/a", 1)
+            constructor.assert_not_called()
+
     def test_no_eligible_target_or_ambiguous_rule_no_read(self):
         for change in (lambda r: r["entities"][1].update(labels=[]),
                        lambda r: r["entities"][2].update(disabled_by="user"),

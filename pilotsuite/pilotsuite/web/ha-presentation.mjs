@@ -3,7 +3,7 @@ import {cameraView} from './ha-camera.mjs';
 import {profileFor} from './ha-profile.mjs';
 import {bindInsights} from './ha-insights.mjs';
 import {bindRules,windowStarts} from './ha-rules.mjs';
-import {connectBrainRules} from './brain-scene-renderer.mjs';
+import {brainShapeKeys,brainVolumeSlot,connectBrainRules} from './brain-scene-renderer.mjs';
 import {exchange} from './ha-actions.mjs';
 import {cardLabels,memberTools,readMeasurement,selectedMeasurement} from './ha-member.mjs';
 import {collectHaZones} from './ha-zone-data.mjs';
@@ -64,12 +64,12 @@ export async function post(path, signal){
 
 // Identity is the HA anchor registry ID and the selected label together.
 // Only current, explicit, non-conflicting choices can claim a design shape.
-const shapes=BRAIN_DESIGN_MESH.slots;
 const slotName=id=>{
-  const [side,part,height]=id.split(':')[1].split('-');
-  if(side==='C')return 'Mitte oben';
-  return [side==='L'?'Links':'Rechts',({front:'vorne',mid:'mittig',rear:'hinten'})[part],
-    height==='upper'?'oben':'unten'].join(' · ');
+  const [basis,level]=id.split('~');
+  const [side,part,height]=basis.split(':')[1].split('-');
+  const title=side==='C'?'Mitte oben':[side==='L'?'Links':'Rechts',
+    ({front:'vorne',mid:'mittig',rear:'hinten'})[part],height==='upper'?'oben':'unten'].join(' · ');
+  return level?title+' · Teil '+(Number(level)+1):title;
 };
 // Symbolic positions only within an explicitly assigned design volume.
 // Convex combinations of the cell centre and verified mesh vertices stay
@@ -90,15 +90,22 @@ function visualMarkers(zone,slot){
 
 
 export function designFor({zones,slots},showMembers=false){
-  if(!Array.isArray(slots)||!slots.length||slots.length>shapes.length||!zones.length)return null;
-  const snapshot_id=zones[0].scope.snapshot_id;
-  const valid=slots.filter(c=>c&&typeof c==='object'&&shapes.some(s=>s.shape_id===c.shape_id));
+  if(!Array.isArray(slots)||!slots.length||slots.length>brainShapeKeys.length||!zones.length)return null;
+  const snapshot_id=zones[0].scope.snapshot_id,claims=new Map(),claimed=new Set(),duplicate=new Set();
+  for(const entry of slots){
+    if(!brainVolumeSlot(entry?.shape_id))continue;
+    const {shape_id,zone_id}=entry;
+    if(claimed.has(zone_id))duplicate.add(zone_id);
+    claimed.add(zone_id);
+    claims.set(shape_id,claims.has(shape_id)?null:entry);
+  }
   const result=[];
-  for(const slot of shapes){
-    const hits=valid.filter(c=>c.shape_id===slot.shape_id);
-    if(hits.length!==1)continue;
-    const {zone_id,label_id}=hits[0];
-    if(valid.filter(c=>c.zone_id===zone_id).length!==1)continue;
+  // Keep the original display order and use stable identifiers for subdivisions.
+  const order=[...BRAIN_DESIGN_MESH.slots.map(s=>s.shape_id),...brainShapeKeys.slice(BRAIN_DESIGN_MESH.slots.length)];
+  for(const key of order){
+    const row=claims.get(key);
+    if(!row||duplicate.has(row.zone_id))continue;
+    const {zone_id,label_id}=row,slot=brainVolumeSlot(key);
     const match=zones.filter(({scope})=>scope.zone_id===zone_id&&scope.tag===label_id&&
       scope.snapshot_id===snapshot_id&&scope.revision===snapshot_id);
     if(match.length!==1)continue;
@@ -107,51 +114,6 @@ export function designFor({zones,slots},showMembers=false){
   return result.length?{snapshot_id,zones:result}:null;
 }
 
-// The anatomical atlas has thirteen fixed, one-to-one regions. Show only
-// one group at a time. Additional groups are visual, never editor claims.
-function brainGroups(view,showMembers=false){
-  const first=designFor(view,showMembers),groups=first?[first]:[];
-  const {zones,slots,layout_overflow:extra}=view;
-  if(view.layout_unavailable||!Array.isArray(slots)||slots.length>shapes.length||
-     !Array.isArray(extra)||!extra.length)return groups;
-  const occupied=new Set(slots.map(r=>r?.zone_id)),unique=new Map();
-  for(const row of extra){
-    const id=row?.zone_id;
-    if(typeof id!=='string'||occupied.has(id))continue;
-    unique.set(id,!unique.has(id)&&Object.keys(row).length===2&&Object.hasOwn(row,'zone_id')&&
-      Object.hasOwn(row,'label_id')&&typeof row.label_id==='string'?row:null);
-  }
-  const tags=new Map(zones.map(({scope})=>[scope.zone_id,scope.tag]));
-  const pending=[...unique.values()].filter(r=>r&&tags.get(r.zone_id)===r.label_id)
-    .sort((a,b)=>a.zone_id<b.zone_id?-1:1);
-  for(let i=0;i<pending.length;i+=shapes.length){
-    const claims=pending.slice(i,i+shapes.length).map((r,k)=>({...r,shape_id:shapes[k].shape_id}));
-    const page=designFor({zones,slots:claims},showMembers);
-    if(page)groups.push(page);
-  }
-  return groups;
-}
-
-function groupPicker(root,groups,index,formatZone,pick){
-  if(groups.length<2)return;
-  const host=root.querySelector?.('.ps-brain-3d__controls');
-  if(!host)return;
-  const doc=root.ownerDocument,box=doc.createElement('details'),summary=doc.createElement('summary');
-  summary.textContent='Gruppe '+(index+1)+' von '+groups.length+' · Andere Zonen anzeigen';
-  summary.setAttribute('style','cursor:pointer;min-height:44px;padding-block:.65rem;');
-  box.append(summary);
-  groups.forEach((group,i)=>{
-    if(i===index)return;
-    const row=doc.createElement('div');
-    row.className='ps-z-actions';row.textContent='Gruppe '+(i+1);
-    for(const {scope:{zone_id}} of group.zones){
-      const link=button(row,formatZone(zone_id),b=>pick(zone_id,b));
-      link.setAttribute('data-brain-group-zone',zone_id);
-    }
-    box.append(row);
-  });
-  host.prepend(box);
-}
 
 export async function saveLayout(data,signal){
   const res=await fetch('./layout',{method:'POST',credentials:'same-origin',mode:'same-origin',
@@ -171,21 +133,34 @@ export function editLayout(doc,editor,view,current,save,apply){
     opt.textContent=text;opt.value=value;parent.append(opt);
   };
   fields.textContent='';note.textContent='';submit.disabled=false;suggest.disabled=false;
+  const choices=new Set(brainShapeKeys.slice(0,Math.max(BRAIN_DESIGN_MESH.slots.length,view.zones.length)));
+  for(const row of view.slots??[])if(brainVolumeSlot(row?.shape_id))choices.add(row.shape_id);
+  const assign=(select,key)=>{
+    if(key&&choices.size>64&&select.children.length<=2){
+      select.textContent='';option(select,'Ohne Form','');option(select,slotName(key),key);
+    }
+    select.value=key;
+  };
   for(const {title,scope} of view.zones){
     const label=doc.createElement('label'),select=doc.createElement('select');
     label.textContent=title;
     option(select,'Ohne Form','');
-    for(const shape of shapes)option(select,slotName(shape.shape_id),shape.shape_id);
+    // Large installations only need a full option list on the active row.
+    const fill=()=>{
+      if(select.children.length===choices.size+1)return;
+      const value=select.value;
+      select.textContent='';option(select,'Ohne Form','');
+      for(const key of choices)option(select,slotName(key),key);
+      select.value=value;
+    };
+    if(choices.size>64)select.onfocus=select.onpointerdown=fill;
+    else fill();
     label.append(select);fields.append(label);controls.push({select,scope});
   }
   const sync=()=>{
     const main=designFor(view);
     const selected=new Map(main?.zones.map(x=>[x.scope.zone_id,x.geometry.shape_id]));
-    const pages=new Map(brainGroups(view).flatMap((page,i)=>page.zones.map(z=>[z.scope.zone_id,i+1])));
-    for(const {select,scope:{zone_id:id}} of controls){
-      select.children[0].textContent=!selected.has(id)&&pages.has(id)?'Automatisch · Gruppe '+pages.get(id):'Ohne Form';
-      select.value=selected.get(id)??'';
-    }
+    for(const {select,scope:{zone_id:id}} of controls)assign(select,selected.get(id)??'');
     return main;
   };
   sync();box.hidden=false;
@@ -200,8 +175,8 @@ export function editLayout(doc,editor,view,current,save,apply){
   suggest.onclick=()=>{
     if(!current())return;
     const used=new Set(controls.map(c=>c.select.value));
-    const free=shapes.filter(s=>!used.has(s.shape_id));
-    for(const {select} of controls)if(!select.value&&free.length)select.value=free.shift().shape_id;
+    const free=[...choices].filter(key=>!used.has(key));
+    for(const {select} of controls)if(!select.value&&free.length)assign(select,free.shift());
     note.textContent='Vorschlag zur Prüfung. Erst beim Speichern wird er übernommen.';
   };
   const disable=value=>{
@@ -289,11 +264,11 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
     const {zones}=result;
     if(!zones.length){inform(result.reason);return;}
     const markers=doc.getElementById?.('brain-markers');
-    let groups=brainGroups(result,markers?.checked);
+    let brainLayout=designFor(result,markers?.checked);
     if(markers){
       markers.onchange=()=>{
         if(active!==generationId||stopped)return;
-        groups=brainGroups(result,markers.checked);
+        brainLayout=designFor(result,markers.checked);
         choice(selected);
       };
     }
@@ -321,8 +296,6 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
       dockZone?.(false);dockZone=null;
       const zone=zones.find(z=>z.scope.zone_id===id);
       if(!zone)throw new Error('display');
-      const group=Math.max(0,groups.findIndex(page=>page.zones.some(z=>z.scope.zone_id===id)));
-      const brainLayout=groups[group]??null;
       // A shared player's name may be unique in the next zone but collide here.
       // Capture precisely the labels shown on the selected zone's device cards.
       const rows=zone.input.deviceContent.entity_metadata,qualified=cardLabels(rows);
@@ -390,14 +363,6 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
           visit(opener);
         }
       }
-      groupPicker(root,groups,group,formatZone,(next,origin)=>{
-        if(!current()||!origin.isConnected)return;
-        picker.focus({preventScroll:true});
-        if(!current()||doc.activeElement!==picker)return;
-        preferences.section='brain';
-        choice(next);
-        if(selected===next&&doc.activeElement===picker)visit(root.querySelector('.ps-brain-3d__heading'));
-      });
       const inspector=root.querySelector?.('.ps-anatomical .ps-mini');
       if(inspector&&markers&&brainLayout?.zones.length){
         const toggle=button(inspector,markers.checked?'Gerätepunkte ausblenden':'Gerätepunkte einblenden',()=>{
@@ -637,7 +602,6 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
       status.textContent=zones.length+(zones.length===1?' Zone · ':' Zonen · ')+zone.title+' · Abgerufen um '+time+
         (result.incomplete?' · Weitere Zuordnungen unklar.':result.excluded?' · '+result.excluded+' nicht eindeutig zugeordnet.':'')+
         (result.layout_unavailable?' · Brain-Zuordnung momentan nicht verfügbar.':
-          groups.length>1?' · Brain · Gruppe '+(group+1)+' von '+groups.length+' · '+brainLayout.zones.length+(brainLayout.zones.length===1?' Zone':' Zonen')+' in dieser Gruppe.':
           brainLayout?' · Brain mit '+brainLayout.zones.length+' von '+zones.length+' Zonen.':
           editor?' · Unter „Brain anordnen“ kannst du die Regionen zuweisen.':'');
     }
@@ -686,7 +650,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
     if(editor&&result.layout_ref)editLayout(doc,editor,result,
       ()=>generationId===active&&!stopped&&!doc.hidden&&root.isConnected,
       body=>save(body,AbortSignal.any([generationId.signal,AbortSignal.timeout(15000)])),
-      ()=>{groups=brainGroups(result,markers?.checked);choice(selected);});
+      ()=>{brainLayout=designFor(result,markers?.checked);choice(selected);});
     choose(titles.has(selected)?selected:zones[0].scope.zone_id);
   }
 

@@ -3,7 +3,7 @@
  * Semantic design coordinates only. Nothing here acquires data, assigns HA
  * membership, changes the existing selection, runs rules or opens a route.
  */
-import {anatomicalRegions,corticalHit,regionMarkers} from './brain-atlas.mjs';
+import {anatomicalRegions,partitionAtlas,corticalHit,regionMarkers} from './brain-atlas.mjs';
 import {orbitTools} from './brain-orbit.mjs';
 import {BRAIN_DESIGN_MESH} from './brain-semantic-mesh.mjs';
 
@@ -27,6 +27,18 @@ const freeze=Object.freeze;
 const V=BRAIN_DESIGN_MESH.vertices;
 const faceById=new Map(BRAIN_DESIGN_MESH.faces.map(f=>[f.face_id,f]));
 const slotById=new Map(BRAIN_DESIGN_MESH.slots.map(s=>[s.shape_id,s]));
+// These keys mirror the persisted layout. Derived slots share only the
+// coordinate frame used for placement. The atlas supplies disjoint triangles.
+const baseKeys=[...slotById.keys()].sort();
+export const brainShapeKeys=freeze(Array.from({length:1024},(_,i)=>
+  baseKeys[i%baseKeys.length]+(i<baseKeys.length?'':'~'+Math.floor(i/baseKeys.length))));
+const knownKeys=new Set(brainShapeKeys);
+export function brainVolumeSlot(key){
+  if(!knownKeys.has(key))return null;
+  const slot=slotById.get(key.split('~')[0]);
+  return slot.shape_id===key?slot:freeze({...slot,shape_id:key,
+    geometry:freeze({...slot.geometry,shape_id:key})});
+}
 const add=(a,b)=>a.map((v,i)=>v+b[i]);
 const sub=(a,b)=>a.map((v,i)=>v-b[i]);
 const scale=(v,s)=>v.map(n=>n*s);
@@ -93,7 +105,7 @@ function inside(position,slot){
   if(!vec(position))return false;
   const {min,max}=slot.geometry.bounds;
   if(position.some((v,i)=>v<min[i]-1e-8||v>max[i]+1e-8))return false;
-  return byShape.get(slot.shape_id).all.every(tr=>{
+  return byShape.get(slot.shape_id.split('~')[0]).all.every(tr=>{
     const a=V[tr[0]],n=unit(cross(sub(V[tr[1]],a),sub(V[tr[2]],a)));
     return dot(n,sub(position,a))<=1e-8;
   });
@@ -195,19 +207,22 @@ function rulePaths(zone,positions,local){
 
 /** Closed shape assignment check and exact references, not a second domain
  * projection. Missing supplied scene geometry is not a design-slot mapping. */
-export function prepareBrainScene3D(scene,geometryAsset=BRAIN_DESIGN_MESH,selectedScope=null){
+export function prepareBrainScene3D(scene,geometryAsset=BRAIN_DESIGN_MESH,selectedScope=null,anatomical=false){
   if(geometryAsset!==BRAIN_DESIGN_MESH)fail('Kein freigegebener Designkatalog.');
   if(!plain(scene)||scene.schema!=='pilotsuite.passive-brain-scene/1'||!id(scene.snapshot_id))
     fail('Keine aktuelle Brain-Szenenprojektion.');
   const members=uniqueIndex(scene.members,'id','Mitglied');
   if(!arr(scene.zones))fail('Ungültige Zonenliste.');
   const zones=uniqueIndex(scene.zones.map(row=>({id:row?.scope?.zone_id,row})),'id','Zone');
-  const mapped=new Map(),claimedShapes=new Map();
+  const mapped=new Map(),claimedShapes=new Map(),available=new Map(slotById);
   // Count every retained known catalog identity before qualification. The
   // central Bridge can already mark raw conflicting declarations invalid/null.
   for(const {row:z} of zones.values()){
     const shape=plain(z?.geometry)?z.geometry.shape_id:null;
-    if(slotById.has(shape))claimedShapes.set(shape,(claimedShapes.get(shape)??0)+1);
+    const current=anatomical?brainVolumeSlot(shape):slotById.get(shape);
+    if(!current)continue;
+    available.set(shape,current);
+    claimedShapes.set(shape,(claimedShapes.get(shape)??0)+1);
   }
   let selected=null;
   for(const {row:z} of zones.values()){
@@ -218,7 +233,7 @@ export function prepareBrainScene3D(scene,geometryAsset=BRAIN_DESIGN_MESH,select
     // A missing, unsupported or conflicting geometry affects only that slot;
     // never select it, and never let it hide independently valid other slots.
     if(z.geometry_status!=='supplied'||!plain(z.geometry))continue;
-    const slot=slotById.get(z.geometry.shape_id);
+    const slot=available.get(z.geometry.shape_id);
     if(!slot||claimedShapes.get(slot.shape_id)!==1||!sameGeometry(z.geometry,slot.geometry))continue;
     const positions=[],used=new Set(),local=uniqueIndex(z.zone.memberships,'id','lokales Mitglied');
     if(local.size!==z.placements.length)fail('Fehlender lokaler Mitgliedsbezug.');
@@ -244,8 +259,8 @@ export function prepareBrainScene3D(scene,geometryAsset=BRAIN_DESIGN_MESH,select
       positions:freeze(positions),...rulePaths(z,positions,local)}));
   }
   if(selectedScope!==null&&!selected)fail('Auswahl gehört nicht zum aktuellen Szenenbezug.');
-  const slots=catalog.map(row=>freeze({shape_id:row.slot.shape_id,slot:row.slot,
-    binding:mapped.get(row.slot.shape_id)??null}));
+  const slots=[...available.values()].map(slot=>freeze({shape_id:slot.shape_id,slot,
+    binding:mapped.get(slot.shape_id)??null}));
   return freeze({scene,slots:freeze(slots),mappedCount:mapped.size,selectedScope:selected});
 }
 
@@ -599,13 +614,13 @@ export function renderBrainScene3D(document,scene,options={}){
     element.setAttribute('data-brain-held','true');
     stop();for(const b of allButtons)b.disabled=true;
   }
+  const anatomy=document.documentElement?.dataset?.brainAtlas==='anatomy-v1';
   let prepared;
   try{
     if(onIntent!==null&&typeof onIntent!=='function')fail('Ungültiger Auswahlhinweis.');
     if(typeof reducedMotion!=='boolean')fail('Ungültige Bewegungspräferenz.');
-    prepared=prepareBrainScene3D(scene,geometryAsset,selectedScope);
+    prepared=prepareBrainScene3D(scene,geometryAsset,selectedScope,anatomy);
   }catch{hold('Brain: bereitgestellte Designzuordnungen sind nicht eindeutig darstellbar.');return result;}
-  const anatomy=document.documentElement?.dataset?.brainAtlas==='anatomy-v1';
   if(prepared.mappedCount===0&&!anatomy){
     hold('Brain: keine aktuellen Designzuordnungen eindeutig darstellbar.');return result;
   }
@@ -802,7 +817,7 @@ export function renderBrainScene3D(document,scene,options={}){
     cleanups.push(()=>{activities.delete(element);recent.clear();openRule=null;});
     exampleNote=node(document,'p','ps-rule-example');
     exampleNote.hidden=true;surface.append(exampleNote);
-    legend.textContent='Regelpunkte zeigen den Status. Türkis bedeutet aktiviert, Grau deaktiviert, Weiß unklar. Gestrichelte Linien zeigen konfigurierte Bezüge. Helle Striche markieren historische Zuordnungen, türkise Punkte auf einer Linie eine aktuell belegte Beziehung. Gold markiert einen HA-Start für bis zu 20 Sekunden. Violett zeigt eine Simulation. Zweig und Wirkung bleiben ohne Nachweis offen.';
+
   }
   const byID=new Map(bound.map(s=>[s.shape_id,s.binding]));
   const zoneButtons=new Map(),memberButtons=new Map();
@@ -976,6 +991,10 @@ export function renderBrainScene3D(document,scene,options={}){
   }
   function paintMarks(){
     const labels=brainRegionNames(frame,atlas,regionNames,focused,orbit.zoom);
+    const labelHeight=Math.ceil(labels.length/2)*26;
+    const spread=labels.length?Math.max(1,labelHeight/Math.max(1,canvas.clientHeight)):1;
+    const overflow=spread>1?'auto':'hidden';
+    if(marks.style.overflowY!==overflow)marks.style.overflowY=overflow;
     const rect=focused&&canvas.getBoundingClientRect?.();
     const icons=rect?brainIconPositions(frame,shownPoints(),rect.width,rect.height):[];
     let used=0;
@@ -988,7 +1007,7 @@ export function renderBrainScene3D(document,scene,options={}){
       return mark;
     }
     for(const {name,shape,color,side,top} of labels){
-      const label=put('ps-brain-key',name,side==='left'?'0':'auto',top);
+      const label=put('ps-brain-key',name,side==='left'?'0':'auto',top*spread);
       label.style.right=side==='right'?'0':'auto';
       label.style.setProperty('--swatch',color);
       label.dataset.regionKey=shape;
@@ -1048,9 +1067,12 @@ export function renderBrainScene3D(document,scene,options={}){
       }
       openCard.textContent=focusedMember?'Gerätekarte · '+memberName(focusedMember.member_id):'';
       readout.textContent='Gehirn'+(focused?'  ›  '+label:!selection&&prepared.selectedScope?'  ›  '+miniTitle.textContent:'')+(focusedMember?'  ›  '+memberName(focusedMember.member_id):'');
-      status.textContent=atlas?prepared.mappedCount+' von 13 Regionen zugeordnet'+
+      status.textContent=atlas?prepared.mappedCount+' von '+prepared.scene.zones.length+' Zonen mit eigener Region'+
         (prepared.mappedCount?' · Zum Drehen ziehen. Mausrad im fokussierten Modell oder zwei Finger zum Zoomen.':' · Ordne zuerst deine Zonen unter „Brain anordnen“ zu.'):
         'Das Gehirnmodell wird geladen …';
+      legend.textContent=focused?
+        'Regelpunkte zeigen den Status. Türkis bedeutet aktiviert, Grau deaktiviert, Weiß unklar. Gestrichelte Linien zeigen konfigurierte Bezüge. Helle Striche markieren historische Zuordnungen, türkise Punkte auf einer Linie eine aktuell belegte Beziehung. Gold markiert einen HA-Start für bis zu 20 Sekunden. Violett zeigt eine Simulation. Zweig und Wirkung bleiben ohne Nachweis offen.':
+        'Die Linien verbinden Zonen mit ihren konfigurierten Regeln. Die Richtung der Schritte siehst du im Segment. Gold und ein kurzer Puls zeigen einen gemeldeten HA-Start. Die Wirkung bleibt offen.';
       legend.hidden=focused?!focused.captions.length&&!linksFor(focused).length:
         !bound.some(s=>linksFor(s.binding).length);
       back.hidden=!focused;
@@ -1406,8 +1428,9 @@ export function renderBrainScene3D(document,scene,options={}){
       b.disabled=true;
     }
     miniButton.disabled=true;
-    anatomicalRegions().then(rows=>{
+    anatomicalRegions().then(source=>{
       if(!usable())return;
+      const rows=partitionAtlas(source,bound.map(s=>s.shape_id));
       for(const row of rows){
         row.buffer=gpu.upload(row.data);
         const b=zoneButtons.get(row.shape);

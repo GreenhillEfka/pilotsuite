@@ -179,7 +179,8 @@ def create_handler(assets, app=None):
                         raise Problem("invalid_request")
                 if path in ("/layout", "/history", "/original", *workspace):
                     sizes = self.headers.get_all("Content-Length", [])
-                    if (len(sizes) != 1 or not sizes[0].isdecimal() or not 1 <= int(sizes[0]) <= 16384):
+                    limit = 512 * 1024 if path == "/layout" else 16384
+                    if (len(sizes) != 1 or not sizes[0].isdecimal() or not 1 <= int(sizes[0]) <= limit):
                         raise Problem("invalid_request")
                     raw = self.rfile.read(int(sizes[0]))
                     if len(raw) != int(sizes[0]):

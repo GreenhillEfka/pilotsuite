@@ -1,5 +1,6 @@
 """Synthetic layout preference tests. No HA connection or home data."""
 import json
+from pathlib import Path
 from unittest.mock import patch
 import unittest
 if __package__:
@@ -11,6 +12,7 @@ else:
     import test_app_access as stock
     from check_ha_bundle import program_case
 import ha_user_data as ha
+from brain_layout import Layout, SHAPES
 
 
 class LayoutTests(unittest.TestCase):
@@ -67,6 +69,7 @@ class LayoutTests(unittest.TestCase):
     def test_unknown_ambiguous_or_malformed_claims_are_never_saved(self):
         for rows in [[self.claim,self.claim], [dict(self.claim, label_id="other")],
                      [dict(self.claim, zone_id="ha-zone-"+"2"*32)], [dict(self.claim, shape_id="wrong")],
+                     [dict(self.claim, shape_id=self.claim["shape_id"] + "~1")],
                      [dict(self.claim, state="on")], [None], [self.claim]*14]:
             with self.subTest(rows=len(rows)), self.assertRaises(ha.Problem):
                 self.save(*rows)
@@ -87,8 +90,8 @@ class InstalledLayoutTests(unittest.TestCase):
     def save(self, view, *slots):
         return self.case.request("/layout", dict(ref=view["layout_ref"], slots=list(slots)))
 
-    def add_zones(self, count):
-        for i in range(count):
+    def add_zones(self, count, start=0):
+        for i in range(start, start + count):
             name, eid = f"z{i:02}", f"binary_sensor.zone_{i}"
             self.client.home["labels"].append(dict(label_id=name, name="Same display name"))
             self.client.home["entities"].append(dict(self.client.home["entities"][0],
@@ -118,29 +121,123 @@ class InstalledLayoutTests(unittest.TestCase):
             write.assert_not_called()
         self.assertFalse(self.client.writes)
 
-    def test_stable_overflow_excludes_manual_opt_out_and_fills_only_free_slots(self):
+    def test_all_zones_have_stable_regions_and_skips_stay_local(self):
         self.add_zones(14)
         view = self.snapshot()
-        slots, extra = view["slots"], view["layout_overflow"]
-        self.assertEqual(len(slots), 13)
-        self.assertEqual(len(extra), 2)
-        self.assertEqual(len({r["zone_id"] for r in slots + extra}), 15)
-        self.assertTrue(all(set(r) == {"zone_id", "label_id"} for r in extra))
+        slots = view["slots"]
+        self.assertEqual(view["layout_overflow"], [])
+        self.assertEqual(len(slots), 15)
+        self.assertEqual(len({r["zone_id"] for r in slots}), 15)
+        self.assertEqual(len({r["shape_id"] for r in slots}), 15)
         self.client.home["entities"].reverse()
         self.client.users.append(dict(self.client.users[0], id=f.SECOND))
         other = self.case.request("/snapshot", user=f.SECOND)
-        self.assertEqual((other["slots"], other["layout_overflow"]), (slots, extra))
+        self.assertEqual(other["slots"], slots)
         old, kept = slots[0], slots[1:]
         changed = self.save(view, *kept)
-        self.assertEqual(changed["layout_overflow"], extra[1:])
-        self.assertCountEqual(changed["slots"], kept + [dict(extra[0], shape_id=old["shape_id"])])
-        self.assertEqual(self.snapshot()["slots"], changed["slots"])
+        self.assertEqual(changed["layout_overflow"], [])
+        self.assertEqual(changed["slots"], kept)
+        self.assertEqual(self.snapshot()["slots"], kept)
         self.assertEqual(self.case.request("/snapshot", user=f.SECOND)["slots"], slots)
         self.assertEqual(self.save(view, *slots)["status"], "layout_expired")
         restored = self.save(self.snapshot(), *slots)
         self.assertIn(old, restored["slots"])
-        self.assertIn(old, self.snapshot()["slots"])
+        self.assertEqual(self.snapshot()["slots"], slots)
         self.assertFalse(self.client.writes)
+
+    def test_growth_from_legacy_13_to_14_15_and_27_preserves_every_previous_slot(self):
+        self.add_zones(12)
+        view = self.snapshot()
+        before = view["slots"]
+        self.assertEqual({row["shape_id"] for row in before}, SHAPES)
+        first, last = before[0]["shape_id"], before[-1]["shape_id"]
+        before[0]["shape_id"], before[-1]["shape_id"] = last, first
+        self.assertEqual(self.save(view, *before)["slots"], before)
+        self.assertEqual(set(json.loads(self.path.read_text())), SHAPES)
+        for total, count in ((14, 1), (15, 1), (27, 12)):
+            with self.subTest(total=total):
+                self.add_zones(count, start=total-count-1)
+                view = self.snapshot()
+                slots = view["slots"]
+                self.assertEqual(len(slots), total)
+                self.assertEqual(view["layout_overflow"], [])
+                self.assertTrue(all(r in slots for r in before))
+                shapes = {r["shape_id"] for r in slots}
+                expected = sorted(SHAPES) + [s + "~1" for s in sorted(SHAPES)]
+                self.assertEqual(shapes, set((expected + [min(SHAPES) + "~2"])[:total]))
+                self.client.home["entities"].reverse()
+                with patch("brain_layout.os.replace") as write:
+                    self.assertEqual(self.save(view, *reversed(slots))["slots"], slots)
+                    self.assertEqual(self.snapshot()["slots"], slots)
+                    write.assert_not_called()
+                before = slots
+        self.assertFalse(self.client.writes)
+
+    def test_dynamic_save_swap_skip_and_reserved_return(self):
+        self.add_zones(14)
+        view = self.snapshot()
+        self.assertEqual(len(view["slots"]), 15)
+        *fixed, a, b = view["slots"]
+        a, b = dict(a, shape_id=b["shape_id"]), dict(b, shape_id=a["shape_id"])
+        self.assertEqual(self.save(view, *fixed, a, b)["slots"], fixed + [a, b])
+        self.assertEqual(self.save(self.snapshot(), *fixed, a)["slots"], fixed + [a])
+        self.assertEqual(self.snapshot()["slots"], fixed + [a])
+        self.assertEqual(self.save(self.snapshot(), *fixed, a, b)["slots"], fixed + [a, b])
+        anchor = next(e for e in self.client.home["entities"] if "ha-zone-" + e["id"] == b["zone_id"])
+        original = anchor["id"]
+        anchor["id"] = "b" * 32
+        view = self.snapshot()
+        replacement = next(r for r in view["slots"] if r["label_id"] == b["label_id"])
+        self.assertNotEqual(replacement["shape_id"], b["shape_id"])
+        previous = self.path.read_bytes()
+        for shape in (a["shape_id"], b["shape_id"], min(SHAPES)+"~0", min(SHAPES)+"~01",
+                      min(SHAPES)+"~2", min(SHAPES)+"~999", a["shape_id"]+"~1", "unknown~1"):
+            with self.subTest(shape=shape):
+                denied = self.save(view, *fixed, a, dict(replacement, shape_id=shape))
+                self.assertEqual(denied["status"], "layout_expired")
+                self.assertEqual(self.path.read_bytes(), previous)
+        anchor["id"] = original
+        self.assertEqual(self.snapshot()["slots"], fixed + [a, b])
+
+    def test_layout_storage_1024_and_limit_without_partial_write(self):
+        self.add_zones(1023)
+        rows = self.client.home
+
+        def layout():
+            return Layout(self.path, rows, "habitus_zone")
+
+        current = layout()
+        view = current.autofill()
+        self.assertEqual(len(view["slots"]), 1024)
+        self.assertEqual(len({r["shape_id"] for r in view["slots"]}), 1024)
+        self.assertEqual(current.save(dict(ref=view["layout_ref"], slots=view["slots"]))["slots"], view["slots"])
+        self.assertEqual(layout().autofill()["slots"], view["slots"])
+        raw = self.path.read_bytes()
+        self.add_zones(1, start=1023)
+        oversized = layout()
+        result = oversized.autofill()
+        self.assertTrue(result["layout_unavailable"])
+        self.assertEqual(result["slots"], [])
+        with self.assertRaises(ValueError):
+            oversized.save(dict(ref=result["layout_ref"], slots=[]))
+        self.assertEqual(self.path.read_bytes(), raw)
+
+    def test_open_failure_after_stat_cannot_reset_or_recreate_old_positions(self):
+        self.add_zones(14)
+        view = self.snapshot()
+        original = self.path.read_bytes()
+        for failure in (PermissionError, FileNotFoundError):
+            with self.subTest(failure=failure), patch.object(Path, "open", side_effect=failure):
+                blocked = Layout(self.path, self.client.home, "habitus_zone")
+                result = blocked.autofill()
+                self.assertIs(result.get("layout_unavailable"), True)
+                self.assertEqual(result["slots"], [])
+                with self.assertRaises(ValueError):
+                    blocked.save(dict(ref=result["layout_ref"], slots=[]))
+        with patch("brain_layout.tempfile.mkstemp", side_effect=PermissionError):
+            self.assertEqual(self.save(view, *view["slots"][:-1])["status"], "layout_expired")
+        self.assertEqual(self.path.read_bytes(), original)
+        self.assertEqual(self.snapshot()["slots"], view["slots"])
 
     def test_legacy_choice_reserved_even_while_anchor_replaced(self):
         view = self.snapshot()

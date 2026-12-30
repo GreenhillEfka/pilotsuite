@@ -509,7 +509,7 @@ test('HA search aliases stay on the admitted member in both zone views, never re
   }
 });
 
-function groupedSnapshot(count=27){
+function volumeSnapshot(count=27){
   const rows=fixture();
   for(let i=2;i<count;i++){
     const label_id='z'+i,entity_id='binary_sensor.z'+i;
@@ -517,15 +517,20 @@ function groupedSnapshot(count=27){
     rows.entities.push({...rows.entities[1],id:(i+50).toString(16).padStart(32,'0'),
       labels:[marker,label_id],entity_id});
     rows.states.push({...rows.states[1],entity_id});
+    const light='light.z'+i;
+    rows.entities.push({...rows.entities[4],id:(i+200).toString(16).padStart(32,'0'),
+      labels:[label_id],entity_id:light});
+    rows.states.push({...rows.states[4],entity_id:light});
   }
   const ids=prepare(rows).zones.map(({scope})=>({zone_id:scope.zone_id,label_id:scope.tag}));
-  const slots=ids.slice(0,13).map((r,i)=>({...r,shape_id:BRAIN_DESIGN_MESH.slots[12-i].shape_id}));
-  return {status:'supplied',marker,rows,slots,layout_overflow:ids.slice(13),layout_ref:'ref-1'};
+  const bases=BRAIN_DESIGN_MESH.slots.map(s=>s.shape_id).sort();
+  const slots=ids.map((r,i)=>({...r,shape_id:i<13?BRAIN_DESIGN_MESH.slots[12-i].shape_id:
+    bases[i%13]+'~'+Math.floor(i/13)}));
+  return {status:'supplied',marker,rows,slots,layout_overflow:[],layout_ref:'ref-1'};
 }
 
-test('one mounted Brain shows 13 + 13 + 1 separately, switching to the exact selected group and back',async()=>{
-  const data=groupedSnapshot(),reads=[];
-  data.layout_overflow.reverse();
+test('one mounted Brain keeps the full 27-zone selection on a single snapshot',async()=>{
+  const data=volumeSnapshot(),reads=[];
   const t=ui(async path=>{reads.push(path);return data;},({root})=>{
     const doc=root.ownerDocument,make=doc.createElement.bind(doc),gl=makeBrainGLProtocolFixture(assert);
     doc.createElement=tag=>{
@@ -545,73 +550,71 @@ test('one mounted Brain shows 13 + 13 + 1 separately, switching to the exact sel
   });
   await t.app.ready;
   const doc=t.root.ownerDocument,visible=()=>doc.created.filter(e=>e.isConnected);
-  const shapes=()=>visible().filter(e=>e.getAttribute('data-shape-id')!==null).map(e=>[e.textContent,e.getAttribute('data-shape-id')]);
-  const jump=title=>visible().find(e=>e.getAttribute('data-brain-group-zone')!==null&&e.textContent===title);
-  const first=shapes();
-  assert.equal(first.length,13,t.status.textContent);
-  assert.deepEqual(first.find(([name])=>name==='Flur'),['Flur',data.slots[0].shape_id]);
-  assert.match(t.status.textContent,/Gruppe 1 von 3/);
-  const old=jump('Raum 26');
-  assert.match(old.parentNode.parentNode.children[0].textContent,/Gruppe 1 von 3/);
-  old.parentNode.parentNode.open=true;
-  old.focus();old.onclick();
-  assert.equal(t.picker.value,data.layout_overflow[0].zone_id);
-  assert.deepEqual(shapes().map(([name])=>name),['Raum 26']);
-  assert.match(t.status.textContent,/Gruppe 3 von 3 · 1 Zone in dieser Gruppe/);
-  assert.equal(doc.activeElement.className,'ps-brain-3d__heading');
+  const expected=await collectHaZones(async()=>data,()=>true,'snapshot');
+  const first=designFor(expected,true);
+  assert.equal(first.zones.length,27);
+  assert.equal(new Set(first.zones.map(r=>r.geometry.shape_id)).size,27);
+  assert.ok(first.zones.every(r=>r.placements.length));
+  assert.deepEqual(designFor({...expected,slots:[...expected.slots].reverse()},true),first);
+  assert.match(t.status.textContent,/27 von 27 Zonen/);
+  const change=i=>{
+    t.picker.value=t.picker.children[i].value;t.picker.dispatchEvent(new Event('change'));
+    assert.equal(t.picker.value,data.slots[i].zone_id);
+    assert.match(t.status.textContent,/27 von 27 Zonen/);
+    assert.ok(!visible().some(e=>e.getAttribute('data-brain-group-zone')!==null));
+  };
+  change(26);
   const toggle=doc.getElementById('brain-markers');
   toggle.focus();toggle.checked=false;toggle.onchange();
-  assert.deepEqual(shapes().map(([name])=>name),['Raum 26']);
-  t.picker.value=t.picker.children[14].value;t.picker.dispatchEvent(new Event('change'));
-  assert.match(t.status.textContent,/Gruppe 2 von 3/);
-  assert.deepEqual(shapes().map(([name])=>name),Array.from({length:13},(_,i)=>'Raum '+(13+i)));
-  old.onclick();assert.equal(t.picker.value,t.picker.children[14].value);
-  const back=jump('Flur');back.parentNode.parentNode.open=true;back.focus();back.onclick();
-  assert.deepEqual(shapes(),first);
+  change(14);change(0);
   assert.deepEqual(reads,['./snapshot']);
   t.app.stop();
 });
 
-test('only explicitly supplied overflow can occupy another group, never duplicate, foreign or opted-out rows',async()=>{
-  const data=groupedSnapshot(16),[a,b,c]=data.layout_overflow;
-  data.layout_overflow=[a,a,{...b,label_id:'foreign'},data.slots[0],null,{...c,shape_id:'invented'}];
-  const t=ui(async()=>data);
-  await t.app.ready;
-  t.picker.value=t.picker.children[13].value;t.picker.dispatchEvent(new Event('change'));
-  assert.match(t.status.textContent,/13 von 16 Zonen/);
-  assert.doesNotMatch(t.status.textContent,/Gruppe/);
-  t.app.stop();
-  const hidden=ui(async()=>({...data,slots:[],layout_overflow:[c]}));
-  await hidden.app.ready;
-  hidden.picker.value=c.zone_id;hidden.picker.dispatchEvent(new Event('change'));
-  assert.match(hidden.status.textContent,/Raum 15.*1 von 16 Zonen/);
-  hidden.app.stop();
+test('derived positions reject duplicate, foreign or opted-out rows and noncanonical suffixes',async()=>{
+  const data=volumeSnapshot(16),[a,b,c]=data.slots.slice(13);
+  data.slots=[...data.slots.slice(0,13),a,a,{...b,label_id:'foreign'}];
+  data.layout_overflow=[c];
+  const view=await collectHaZones(async()=>data,()=>true,'snapshot');
+  assert.equal(designFor(view).zones.length,13);
+  for(const key of ['invented',a.shape_id+'~1',a.shape_id+'0x',a.shape_id.replace('~1','~01'),
+    a.shape_id.replace('~1','~0'),a.shape_id.replace('~1','~100')]){
+    assert.equal(designFor({...view,slots:[{...a,shape_id:key}]}),null);
+  }
+  assert.equal(designFor({...view,slots:[]}),null);
+  const slot=designFor({...view,slots:[c]},true);
+  assert.equal(slot.zones[0].geometry.shape_id,c.shape_id);
+  const out=compose(view.zones[15]);
+  const scene=projectBrainScene(out.appView,slot);
+  const checked=prepareBrainScene3D(scene,BRAIN_DESIGN_MESH,null,true);
+  assert.equal(checked.mappedCount,1);
+  assert.equal(checked.slots.find(s=>s.binding)?.binding.scope.zone_id,c.zone_id);
+  assert.equal(prepareBrainScene3D(scene).mappedCount,0);
 });
 
-test('editor persists only primary claims, refreshes the promoted row, and keeps explicit Ohne Form separate',async()=>{
-  const doc=makeStockPresentationDocument(),data=groupedSnapshot(15);
+test('editor persists independent volumes, opt-out and a high retained ID without a group switch',async()=>{
+  const doc=makeStockPresentationDocument(),data=volumeSnapshot(15);
+  data.slots[14].shape_id=data.slots[14].shape_id.replace('~1','~7');
   const view=await collectHaZones(async()=>data,()=>true,'snapshot');
   const editor=Object.fromEntries(['box','fields','suggest','save','note'].map(k=>[k,doc.createElement('div')]));
-  const [promoted,other]=data.layout_overflow,removed=data.slots[0],sent=[];
-  const next=[...data.slots.slice(1),{...promoted,shape_id:removed.shape_id}];
+  const sent=[];
   editLayout(doc,editor,view,()=>true,async input=>{
-    sent.push(input);return {layout_ref:'ref-'+(sent.length+1),slots:next,layout_overflow:[other]};
+    sent.push(input);return {layout_ref:'ref-'+(sent.length+1),slots:input.slots,layout_overflow:[]};
   },()=>{});
   const select=i=>editor.fields.children[i].children[0];
-  assert.match(select(13).children[0].textContent,/Automatisch.*Gruppe 2/);
+  assert.ok([...select(14).children].some(o=>o.value===data.slots[14].shape_id&&/Teil 8/.test(o.textContent)));
   select(0).value='';
   await editor.save.onclick();
   assert.deepEqual(sent,[{ref:'ref-1',slots:data.slots.slice(1)}]);
   assert.equal(select(0).children[0].textContent,'Ohne Form');
-  assert.equal(select(13).value,removed.shape_id);
-  assert.equal(select(14).value,'');
-  assert.deepEqual(view.layout_overflow,[other]);
+  assert.equal(select(13).value,data.slots[13].shape_id);
+  assert.equal(select(14).value,data.slots[14].shape_id);
   await editor.save.onclick();
-  assert.deepEqual(sent[1],{ref:'ref-2',slots:next});
+  assert.deepEqual(sent[1],{ref:'ref-2',slots:data.slots.slice(1)});
 });
 
 test('unavailable preference store keeps confirmed regions readable and never claims a save',async()=>{
-  const doc=makeStockPresentationDocument(),data=groupedSnapshot(14);
+  const doc=makeStockPresentationDocument(),data=volumeSnapshot(14);
   const view=await collectHaZones(async()=>({...data,layout_unavailable:true}),()=>true,'snapshot');
   const editor=Object.fromEntries(['box','fields','suggest','save','note'].map(k=>[k,doc.createElement('div')]));
   let saves=0;
@@ -619,7 +622,7 @@ test('unavailable preference store keeps confirmed regions readable and never cl
   assert.equal(editor.save.disabled,true);
   assert.equal(editor.suggest.disabled,true);
   assert.match(editor.note.textContent,/nicht verfügbar/);
-  assert.equal(designFor(view).zones.length,13);
+  assert.equal(designFor(view).zones.length,14);
   assert.equal(saves,0);
   editor.fields.textContent='';
   editLayout(doc,editor,{...view,layout_unavailable:false},()=>true,()=>{saves++;},()=>{});

@@ -1,4 +1,5 @@
 """User-local Brain region preferences. No HA requests or house values."""
+from collections import Counter
 from hashlib import sha256
 import json
 import os
@@ -13,6 +14,12 @@ DESIGN = "ps-brain-13-v1:"
 SHAPES = {DESIGN + side + "-" + part + "-" + height
           for side in ("L", "R") for part in ("front", "mid", "rear")
           for height in ("upper", "lower")} | {DESIGN + "C-crown"}
+
+MAX_ZONES = 1024
+MAX_BYTES = 192 * 1024  # Bounded position hashes and retained opt-outs.
+SLOTS = tuple(base + (f"~{level}" if level else "")
+              for level in range(1 + (MAX_ZONES - 1) // len(SHAPES))
+              for base in sorted(SHAPES))[:MAX_ZONES]
 
 
 def valid_anchors(rows, marker):
@@ -45,20 +52,23 @@ def read_choices(path):
 
     try:
         info = path.lstat()
-        if not stat.S_ISREG(info.st_mode) or info.st_size > 4096:
+    except FileNotFoundError:
+        return {}
+    except OSError:
+        return None
+    try:
+        if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_BYTES:
             return None
         saved = json.loads(path.read_bytes(), object_pairs_hook=unique)
-        if not isinstance(saved, dict) or not saved.keys() <= SHAPES | {"without_shape"}:
+        if not isinstance(saved, dict) or not saved.keys() <= set(SLOTS) | {"without_shape"}:
             return None
         skipped = saved.get("without_shape", [])
-        if not isinstance(skipped, list):
+        if not isinstance(skipped, list) or len(skipped) > MAX_ZONES:
             return None
-        ids = [v for k, v in saved.items() if k in SHAPES] + skipped
+        ids = [v for k, v in saved.items() if k != "without_shape"] + skipped
         if (all(isinstance(v, str) and re.fullmatch(r"[a-f0-9]{64}", v) for v in ids)
                 and len(set(ids)) == len(ids)):
             return saved
-    except FileNotFoundError:
-        return {}
     except (OSError, ValueError, RecursionError):
         pass
     return None
@@ -72,47 +82,69 @@ class Layout:
         self.until = time.monotonic() + 900
         self.allowed = valid_anchors(rows, marker)
         self.record = read_choices(path)
-        self.saved = {s: k for s, k in (self.record or {}).items() if s in SHAPES}
+        self.saved = {s: k for s, k in (self.record or {}).items() if s != "without_shape"}
         self.skipped = set((self.record or {}).get("without_shape", ()))
         self.automatic = False
 
     def options(self):
-        names = {identity: shape for shape, identity in self.saved.items()}
+        names = {identity: shape for shape, identity in self.saved.items()
+                 if self.automatic or shape in SHAPES}
         anchors = sorted(self.allowed.items()) if self.automatic else self.allowed.items()
         result = dict(layout_ref=self.ref,
                       slots=[dict(zone_id=z, label_id=t, shape_id=names[identity])
                              for (z, t), identity in anchors if identity in names])
         if self.automatic:
-            result["layout_overflow"] = [
-                dict(zone_id=z, label_id=t) for (z, t), identity in anchors
-                if self.record is not None and identity not in names and identity not in self.skipped]
+            result["layout_overflow"] = []  # Older readers expect this field.
             if self.record is None:
                 result["layout_unavailable"] = True
         return result
 
-    def _fill(self, chosen, skipped):
-        # Order by admitted HA identity, never display name, state or row order.
-        used = set(chosen.values()) | skipped
-        pending = (k for _, k in sorted(self.allowed.items()) if k not in used)
-        return chosen | dict(zip(sorted(SHAPES - chosen.keys()), pending))
+    def _fill(self):
+        # Balance new claims by base. Existing positions, including temporarily
+        # absent anchors, are reserved. A hole never renumbers its neighbours.
+        chosen = dict(self.saved)
+        used = set(chosen.values()) | self.skipped
+        counts = Counter(shape.partition("~")[0] for shape in chosen)
+        for _, identity in sorted(self.allowed.items()):
+            if identity in used:
+                continue
+            if len(chosen) >= MAX_ZONES:
+                raise ValueError
+            base = min(SHAPES, key=lambda s: (counts[s], s))
+            shape, index = base, 0
+            while shape in chosen:
+                index += 1
+                shape = f"{base}~{index}"
+            chosen[shape] = identity
+            counts[base] += 1
+        return chosen
 
     def autofill(self):
         """Installed App only, after the existing authorized snapshot."""
         self.automatic = True
+        if len(self.allowed) > MAX_ZONES:
+            self.record, self.saved = None, {}
         if self.record is not None:
-            filled = self._fill(self.saved, self.skipped)
-            if filled != self.saved:
-                try:
+            try:
+                filled = self._fill()
+                if filled != self.saved:
                     self._commit(filled, self.skipped)
-                except (OSError, ValueError):
-                    # Only publish confirmed positions. A fresh snapshot can retry.
-                    self.record = None
+            except (OSError, ValueError):
+                # Only publish confirmed positions. A fresh snapshot can retry.
+                self.record = None
         return self.options()
 
     def save(self, data):
+        limit = MAX_ZONES if self.automatic else len(SHAPES)
         if (time.monotonic() >= self.until or not isinstance(data, dict)
                 or data.keys() != {"ref", "slots"} or data["ref"] != self.ref
-                or not isinstance(data["slots"], list) or len(data["slots"]) > len(SHAPES)):
+                or not isinstance(data["slots"], list) or len(data["slots"]) > limit):
+            raise ValueError
+        permitted = SHAPES
+        if self.automatic:
+            # Previously confirmed high-numbered positions survive shrinkage.
+            permitted = set(SLOTS[:max(len(SHAPES), len(self.allowed))]) | self.saved.keys()
+        elif self.saved.keys() - SHAPES:
             raise ValueError
         chosen = {}
         for row in data["slots"]:
@@ -121,7 +153,7 @@ class Layout:
                 raise ValueError
             identity = self.allowed.get((row["zone_id"], row["label_id"]))
             shape = row["shape_id"]
-            if not identity or shape not in SHAPES or shape in chosen or identity in chosen.values():
+            if not identity or shape not in permitted or shape in chosen or identity in chosen.values():
                 raise ValueError
             chosen[shape] = identity
         active = set(self.allowed.values())
@@ -131,16 +163,20 @@ class Layout:
         chosen.update(reserved)
         skipped = self.skipped - set(chosen.values())
         if self.automatic:
-            # Only removing a previously assigned zone means "Ohne Form".
-            # Unchanged overflow is still eligible when a region becomes free.
+            # All current positions were offered. Omitting one means "Ohne Form".
             skipped.update(set(self.saved.values()) - set(chosen.values()))
-            chosen = self._fill(chosen, skipped)
-        self._commit(chosen, skipped)
+        try:
+            self._commit(chosen, skipped)
+        except OSError as error:
+            if not self.automatic:
+                raise
+            raise ValueError from error  # Local layout failure, not HA unavailability.
         self.ref = secrets.token_urlsafe(18)
         return self.options()
 
     def _commit(self, chosen, skipped):
-        if self.record is None or read_choices(self.path) != self.record:
+        if (self.record is None or len(skipped) > MAX_ZONES or len(chosen) > MAX_ZONES
+                or read_choices(self.path) != self.record):
             raise ValueError
         record = dict(chosen)
         if skipped:
@@ -151,7 +187,7 @@ class Layout:
 
     def _write(self, record):
         payload = json.dumps(record, sort_keys=True, separators=(",", ":")).encode()
-        if len(payload) > 4096:
+        if len(payload) > MAX_BYTES:
             raise ValueError
         # A writable parent alone permits replace() even on a read-only file.
         try:
