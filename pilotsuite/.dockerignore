@@ -13,6 +13,8 @@ pilotsuite/web/app-panel/*
 !pilotsuite/web/app-panel/brain-anatomy-segments-v1.json
 !pilotsuite/web/app-panel/brain-anatomy-attribution-v1.txt
 !brain_layout.py
+!ha_insights.py
+!ha_camera.py
 !ha_gateway.py
 !ha_rules.py
 !ha_user_data.py
@@ -32,6 +34,9 @@ pilotsuite/web/app-panel/*
 !pilotsuite/web/connected.html
 !pilotsuite/web/connection-failed.html
 !pilotsuite/web/ha-index.html
+!pilotsuite/web/ha-insights.mjs
+!pilotsuite/web/ha-camera.mjs
+!pilotsuite/web/ha-profile.mjs
 !pilotsuite/web/ha-actions.mjs
 !pilotsuite/web/ha-rules.mjs
 !pilotsuite/web/ha-member.mjs

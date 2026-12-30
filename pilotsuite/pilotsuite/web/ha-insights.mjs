@@ -1,0 +1,227 @@
+// The current app view owns the selection. Only a deliberate click reads Recorder.
+import {exchange} from './ha-actions.mjs';
+import {cardLabels} from './ha-member.mjs';
+
+const clock=us=>new Date(us/1000).toLocaleTimeString('de-DE');
+const count=n=>Number.isSafeInteger(n)&&n>=0;
+const describe=name=>name==='motion'?'Bewegung':'Präsenz und Licht';
+const el=(parent,tag,text='',css='')=>{
+  const node=parent.ownerDocument.createElement(tag);
+  node.textContent=text;
+  if(css)node.className=css;
+  parent.append(node);return node;
+};
+const button=(parent,label,fn)=>{
+  const b=el(parent,'button',label);
+  b.type='button';b.onclick=fn;return b;
+};
+const meta=z=>z.input.deviceContent.entity_metadata;
+
+export function candidates(view,zone){
+  const admitted=new Set(view.eligible??[]),motion=[],lights=[],counts=new Map();
+  for(const z of view.zones)for(const m of meta(z))counts.set(m.member_id,(counts.get(m.member_id)??0)+1);
+  for(const z of view.zones){
+    const labels=cardLabels(meta(z));
+    for(const m of meta(z)){
+      if(!admitted.has(m.member_id)||counts.get(m.member_id)!==1)continue;
+      const item={id:m.member_id,zone:z.scope.zone_id,name:labels.get(m)??m.label,title:z.title};
+      if(m.domain==='binary_sensor'&&m.device_class==='motion')motion.push(item);
+      if(z===zone&&m.domain==='light')lights.push(item);
+    }
+  }
+  return {motion,lights};
+}
+
+export function validResult(r,mode,chosen){
+  if(!r||r.status!=='insights'||r.mode!==mode||r.complete!==false||
+     !['limited','gaps'].includes(r.coverage)||!count(r.start_us)||!count(r.end_us)||
+     r.end_us-r.start_us!==(mode==='motion'?21600:900)*1e6||
+     r.streams!==(mode==='motion'?chosen.length:2))return false;
+  const first=r.first_common_us;
+  if(first!==null&&(!count(first)||first<r.start_us||first>r.end_us))return false;
+  if(mode==='motion'){
+    const zones=new Set(chosen.map(x=>x.zone));
+    if(zones.size<2||!r.rises||!Array.isArray(r.pairs))return false;
+    if(Array.isArray(r.rises)||typeof r.rises!=='object'||
+       (first===null&&(r.pairs.length||Object.keys(r.rises).length)))return false;
+    const seen=new Set(),departures=new Map(),arrivals=new Map();
+    return Object.entries(r.rises).every(([id,n])=>zones.has(id)&&count(n))&&
+      r.pairs.every(p=>{
+        if(!Array.isArray(p)||p.length!==3)return false;
+        const [a,b,n]=p,k=JSON.stringify([a,b]);
+        if(!zones.has(a)||!zones.has(b)||a===b||!count(n)||!n||seen.has(k))return false;
+        departures.set(a,(departures.get(a)??0)+n);
+        arrivals.set(b,(arrivals.get(b)??0)+n);
+        seen.add(k);
+        return departures.get(a)<=r.rises[a]&&arrivals.get(b)<=r.rises[b];
+      });
+  }
+  return mode==='habitus'&&chosen.length===1&&r.eligible===0&&
+    [r.starts,r.with_light,r.reference,r.omitted].every(count)&&r.with_light<=r.starts&&r.reference<=r.starts&&
+    Array.isArray(r.return_seconds)&&r.return_seconds.every(s=>Number.isFinite(s)&&s>0&&s<=900)&&
+    Array.isArray(r.timeline)&&r.timeline.length<=60&&r.timeline.every((x,j)=>Array.isArray(x)&&(!j||x[0]>r.timeline[j-1][0])&&x.length===3&&
+      count(x[0])&&x[0]>=r.start_us&&x[0]<=r.end_us&&
+      (x[1]==='gap'&&x[2]===null||['presence','light'].includes(x[1])&&['on','off'].includes(x[2])));
+}
+
+function showMap(box,r,chosen,selectZone){
+  const names=new Map(chosen.map(x=>[x.zone,x.title]));
+  el(box,'h3','Sensorfolgen · 6 Stunden');
+  if(r.first_common_us!=null)el(box,'p','Gemeinsamer Ausgangsstand ab '+clock(r.first_common_us)+' Uhr. Lücken trennen die Folgen.');
+  el(box,'p','Bis zu 45 Sekunden zwischen zwei Impulsen. Gezeigt wird nur die zeitliche Reihenfolge der ausgewählten Melder. Personen und Laufwege bleiben unbekannt.');
+  const summary=el(box,'div','','insight-zones');
+  for(const [id,title] of names){
+    const link=button(summary,title+' · '+(r.first_common_us===null?'Keine gemeinsame Basis':(r.rises[id]??0)+' gezählte Impulse'),()=>selectZone(id));
+    link.title='Zur Zone '+title;
+  }
+  if(!r.pairs.length){
+    el(box,'p',r.first_common_us==null?'Es fehlt eine gemeinsame Ausgangsmeldung.':'Keine eindeutige Folge zwischen den ausgewählten Zonen belegt.');
+    return;
+  }
+  const max=Math.max(...r.pairs.map(row=>row[2]));
+  const done=new Set(),routes=el(box,'ol','','insight-pairs');
+  for(const [a,b,n] of r.pairs){
+    if(done.has(a+'|'+b))continue;
+    done.add(b+'|'+a);
+    const item=el(routes,'li');
+    const back=r.pairs.find(([from,to])=>from===b&&to===a)?.[2]??0;
+    for(const [from,to,value] of [[a,b,n],[b,a,back]]){
+      const lane=el(item,'div','','insight-lane');
+      const name=names.get(from)+' → '+names.get(to);
+      const label=el(lane,'span',name);
+      label.setAttribute('aria-label',names.get(from)+' nach '+names.get(to));
+      el(lane,'strong',String(value));
+      const bar=el(lane,'meter');bar.min=0;bar.max=max;bar.value=value;
+      bar.setAttribute('aria-label','Gezählte Folgen · '+name);
+    }
+  }
+}
+
+function showLearning(box,r,chosen,reveal){
+  const light=chosen[0];
+  el(box,'h3','Zonenpräsenz und Licht · 15 Minuten');
+  button(box,light.name+' · Zur Gerätekarte',event=>reveal(light.id,event.currentTarget));
+  el(box,'p',r.starts?'Licht an in der Minute nach einer Ein-Meldung der Zone in '+r.with_light+
+    ' von '+r.starts+' beobachteten Zeitfenstern. In der Minute davor in '+r.reference+'.':
+    'Keine vergleichbaren Präsenzwechsel mit je einer Minute davor und danach.');
+  el(box,'p','Aufzeichnungen können fehlen. Ein Einschalten belegt weder eine manuelle Aktion noch eine bestimmte Regel. Keine gesicherte Erfolgsquote.');
+  if(r.return_seconds.length){
+    const sim=el(box,'details');
+    el(sim,'summary','Nachlauf vergleichen · '+r.return_seconds.length+' beobachtete Aus–Ein-Abstände');
+    const label=el(sim,'label','Vergleichswert in Minuten');
+    const minutes=el(label,'input');
+    minutes.type='number';minutes.min='1';minutes.max='120';minutes.step='1';
+    const result=el(sim,'ul');result.setAttribute('aria-live','polite');
+    minutes.oninput=()=>{
+      result.replaceChildren();
+      if(!minutes.checkValidity()||!Number.isInteger(minutes.valueAsNumber))return;
+      for(const delta of [-2,-1,0,1,2]){
+        const n=minutes.valueAsNumber+delta;
+        if(n<1||n>120)continue;
+        el(result,'li',n+' Min. · '+r.return_seconds.filter(g=>g<=n*60).length+' von '+r.return_seconds.length+' Abständen'+(delta===0?' · Vergleichswert':''));
+      }
+    };
+    el(sim,'p','Reine Zeitrechnung. Ein fehlender Wechsel kann das Ergebnis ändern. Kein Timer und keine Regel werden geändert.');
+  }
+  const log=el(box,'details');el(log,'summary','Zeitfolge ansehen');
+  if(r.omitted)el(log,'p',r.omitted+' ältere Meldungen ausgeblendet.');
+  const list=el(log,'ol','','insight-log');
+  for(const [t,who,state] of [...r.timeline].reverse()){
+    const item=el(list,'li');el(item,'time',clock(t));
+    el(item,'span',who==='gap'?'Lücke oder unklare Meldung':
+      (who==='light'?light.name:'Zonenpräsenz')+(state==='on'?' · Ein':' · Aus'));
+  }
+  if(!r.timeline.length)el(log,'p','Keine verwertbaren Wechsel aufgezeichnet.');
+  if(r.with_light>=2&&r.coverage==='limited'){
+    const feedback=el(box,'fieldset');
+    el(feedback,'legend','Prüffrage · Folgt dieses Licht öfter der Zonenpräsenz?');
+    el(feedback,'p','In einem späteren Zeitraum erneut vergleichen. Die Bewertung gilt nur für diese Ansicht.');
+    const answer=el(feedback,'div','','ps-tools');
+    const note=el(feedback,'p');note.setAttribute('role','status');
+    for(const choice of ['Hilfreich','Unklar','Nicht hilfreich']){
+      button(answer,choice,e=>{
+        for(const b of answer.children)b.setAttribute('aria-pressed',String(b===e.currentTarget));
+        note.textContent='Deine Einschätzung · '+choice+'. Keine Regel übernommen.';
+      }).setAttribute('aria-pressed','false');
+    }
+  }
+}
+
+export function bindInsights(doc,view,zone,current,selectZone,reveal,evidence){
+  const panel=doc.getElementById?.('ps-insights');if(!panel)return;
+  panel.hidden=true;panel.open=false;panel.replaceChildren();
+  if(!view.layout_ref)return;
+  const {motion,lights}=candidates(view,zone);
+  const routes=new Set(motion.map(x=>x.zone)).size>=2;
+  if(!routes&&!lights.length)return;
+  panel.hidden=false;
+  el(panel,'summary',routes&&lights.length?'Wegkarte und Habitus':routes?'Wegkarte · 6 Stunden':'Habitus · 15 Minuten');
+  const sections=el(panel,'div','','insight-sections');
+  const cancel=[];
+  panel.ontoggle=()=>{if(!panel.open)for(const stop of cancel)stop();};
+  function block(mode,setup){
+    const card=el(sections,'section');el(card,'h2',mode==='motion'?'Wegkarte · 6 Stunden':'Habitus · '+zone.title);
+    let request=null;
+    const reset=()=>{
+      request?.abort();request=null;result.replaceChildren();note.textContent='';
+      evidence(mode,'');go.disabled=!ready();go.removeAttribute('aria-busy');
+    };
+    const selected=setup(card,reset);
+    const ready=()=>{
+      const rows=selected();
+      return mode==='motion'?rows.length<=32&&new Set(rows.map(r=>r.zone)).size>=2:rows.length===1;
+    };
+    const go=button(card,mode==='motion'?'Sensorfolgen ansehen':'Präsenz und Licht vergleichen',async()=>{
+      if(!current()||!panel.open||request||!ready()||!go.isConnected)return;
+      const rows=selected(),job=new AbortController();
+      request=job;
+      const valid=()=>request===job&&current()&&go.isConnected&&panel.open;
+      result.replaceChildren();evidence(mode,'');go.disabled=true;go.setAttribute('aria-busy','true');
+      note.textContent='Recorder wird gelesen …';
+      try{
+        const r=await exchange('insights',{ref:view.layout_ref,mode,members:rows.map(x=>x.id)},
+          AbortSignal.any([job.signal,AbortSignal.timeout(45000)]));
+        if(!valid())return;
+        if(!validResult(r,mode,rows))throw Error('history_unavailable');
+        const text=clock(r.start_us)+' – '+clock(r.end_us)+' · '+r.streams+' Quellen · '+
+          (r.coverage==='gaps'?'Lücken oder unklare Meldungen':'Abdeckung begrenzt');
+        note.textContent=text;
+        if(mode==='motion')showMap(result,r,rows,id=>{if(current())selectZone(id);});
+        else showLearning(result,r,rows,(id,opener)=>{if(current())reveal(id,opener);});
+        evidence(mode,describe(mode)+' · '+text+' · '+(mode==='motion'?
+          r.pairs.reduce((n,x)=>n+x[2],0)+' gerichtete Sensorfolgen in der Auswahl. Keine Personen- oder Wegerkennung.':
+          rows[0].name+' · '+r.with_light+' Fenster mit Licht danach, '+r.reference+' davor, '+r.starts+' betrachtet. Ursache unklar.'));
+      }catch(error){
+        if(valid()){
+          result.replaceChildren();note.textContent=error.message==='selection_expired'?'Auswahl abgelaufen. Bitte die Zonen aktualisieren.':'Verlauf nicht eindeutig verfügbar.';
+        }
+      }finally{if(valid()){request=null;go.disabled=!ready();go.removeAttribute('aria-busy');}}
+    });
+    go.disabled=!ready();
+    const note=el(card,'p');note.setAttribute('role','status');
+    const result=el(card,'div','','insight-report');
+    cancel.push(reset);
+  }
+  if(routes)block('motion',(box,reset)=>{
+    el(box,'p','Wähle für diese Auswertung bis zu 32 eindeutige Bewegungsmelder aus mindestens zwei Zonen. Geteilte Melder bleiben außen vor.');
+    const fields=el(box,'fieldset','','insight-sensors');el(fields,'legend','Relevante Melder');
+    const rows=motion.map(m=>{
+      const label=el(fields,'label'),input=el(label,'input');
+      input.type='checkbox';input.onchange=()=>{
+        for(const [,control] of rows)control.disabled=!control.checked&&selected().length>=32;
+        reset();
+      };
+      el(label,'span',m.title+' · '+m.name);return [m,input];
+    });
+    const selected=()=>rows.filter(([,input])=>input.checked).map(([m])=>m);
+    return selected;
+  });
+  if(lights.length)block('habitus',(box,reset)=>{
+    el(box,'p','Vergleiche die letzten 15 Minuten im Recorder. Es wird nur das ausgewählte Licht mit der Zonenpräsenz verglichen.');
+    const label=el(box,'label','Licht für die Auswertung');
+    const select=el(label,'select');el(select,'option','Licht wählen').value='';
+    for(const r of lights)el(select,'option',r.name).value=r.id;
+    select.onchange=reset;
+    return ()=>lights.filter(x=>x.id===select.value);
+  });
+}

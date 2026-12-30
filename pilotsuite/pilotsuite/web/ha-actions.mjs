@@ -1,5 +1,6 @@
 // HA resolves service names and effects. The browser never receives an API key.
-const paths=new Set(['catalog','events','records','preview','execute','styx','rule-preview','rule-create']);
+import {discovery} from './ha-profile.mjs';
+const paths=new Set(['camera-still','camera-live','insights','catalog','events','records','preview','execute','styx','rule-preview','rule-create']);
 export async function exchange(path,body,signal){
   if(!paths.has(path))throw Error('invalid_request');
   const r=await fetch('./'+path,{method:'POST',credentials:'same-origin',mode:'same-origin',
@@ -54,7 +55,8 @@ export function startActions(doc,request=exchange,refresh=null){
   const notice=el('notice'),confirm=el('confirm'),preview=el('preview'),check=el('check');
   const history=el('history'),reading=el('reading'),events=el('events');
   let scope=0,edit=0,selection=0,data=null,ticket=null,submitting=false,unclear=false;
-  let fromZone=null,picked='';
+  let fromZone=null,picked='',readIndex=()=>null;
+  const finder=el('discovery');
   // Readings belong to this catalog only. Keep the identity even when a value goes stale.
   const readings=new Map();
   const alive=n=>scope===n&&panel.open&&!doc.hidden&&panel.isConnected;
@@ -63,6 +65,7 @@ export function startActions(doc,request=exchange,refresh=null){
     if(!submitting&&!unclear)notice.textContent='';
   }
   function reset(){
+    if(finder){finder.ontoggle=null;finder.open=false;finder.replaceChildren();}
     ++scope;++selection;discard();data=null;readings.clear();
     for(const id of ['entities','actions','fields','reading','history','events','info'])el(id).textContent='';
     action.value=entity.value=picked='';target.value=params.value='{}';
@@ -111,6 +114,9 @@ export function startActions(doc,request=exchange,refresh=null){
       if(answer.status!=='catalog')throw Error('ha_unavailable');
       data=answer;
       for(const [id,row] of Object.entries(data.entities))readings.set(id,row);
+      discovery(finder,data.entities,()=>readIndex(),id=>{
+        entity.value=id;pick();entity.focus();
+      },()=>alive(n));
       choices('entities',data.entities);choices('actions',data.actions);
       events.textContent=eventReport(data.events);
       el('info').textContent=Object.keys(data.entities).length+' Entitäten · '+
@@ -263,5 +269,9 @@ export function startActions(doc,request=exchange,refresh=null){
   el('records').onclick=records;
   action.oninput=target.oninput=changed;params.oninput=discard;
   check.onclick=review;confirm.onclick=send;el('cancel').onclick=discard;
-  return {load,reset,openEntity,releaseZone};
+  function membership(reader){
+    readIndex=reader;
+    if(finder){finder.open=false;finder.querySelector('ul')?.replaceChildren();}
+  }
+  return {load,reset,openEntity,releaseZone,membership};
 }

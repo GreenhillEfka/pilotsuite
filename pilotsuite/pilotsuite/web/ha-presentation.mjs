@@ -1,4 +1,8 @@
-import {bindRules} from './ha-rules.mjs';
+import {cameraView} from './ha-camera.mjs';
+import {profileFor} from './ha-profile.mjs';
+import {bindInsights} from './ha-insights.mjs';
+import {bindRules,windowStarts} from './ha-rules.mjs';
+import {connectBrainRules} from './brain-scene-renderer.mjs';
 import {exchange} from './ha-actions.mjs';
 import {cardLabels,memberTools,readMeasurement,selectedMeasurement} from './ha-member.mjs';
 import {collectHaZones} from './ha-zone-data.mjs';
@@ -151,7 +155,14 @@ export function editLayout(doc,editor,view,current,save,apply){
       if(!current())return;
       view.slots=data.slots;view.layout_ref=data.layout_ref;
       note.textContent='Zuordnung gespeichert.';
-      apply(designFor(view));
+      const chosen=designFor(view);
+      apply(chosen);
+      if(chosen&&doc.querySelector?.('[data-brain-jump]')){
+        button(note,'Brain öffnen',()=>{
+          const jump=doc.querySelector('[data-brain-jump]');
+          if(current()&&jump?.isConnected){box.open=false;jump.click();}
+        });
+      }
     }catch{
       if(current())note.textContent='Speichern nicht bestätigt. Bitte aktualisiere die Hausansicht und prüfe die Zuordnung.';
     }finally{if(current())disable(false);}
@@ -161,7 +172,7 @@ export function editLayout(doc,editor,view,current,save,apply){
 export function startHaPresentation({root,status,picker,connect,disconnect,refresh,plan,request=post,editor=null,save=saveLayout,readSeries=readMeasurement,actions=null}){
   const doc=root.ownerDocument;
   let active=null,session=null,choice=null,selected=null,seq=0,stopped=false,disconnecting=false;
-  let interacted=false,paused=false;
+  let interacted=false,paused=false,closeCameras=()=>{},refreshStarts=null,endStarts=null;
   const live=doc.getElementById?.('ps-live');
   const notify=text=>{if(live&&live.textContent!==text){live.textContent=text;live.hidden=!text;}};
   const clear=()=>{
@@ -169,12 +180,19 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
     clearView();
   };
   function clearView(){
+    endStarts?.();endStarts=refreshStarts=null;
+    closeCameras();closeCameras=()=>{};
     notify('');
     actions?.releaseZone();
     const jump=doc.getElementById?.('ps-jumps');
     if(jump){jump.textContent='';jump.hidden=true;}
     const rules=doc.getElementById?.('ps-rules');
     if(rules){rules.textContent='';rules.hidden=true;rules.ontoggle=null;}
+    actions?.membership?.(()=>null);
+    const profile=doc.getElementById?.('ps-profile');
+    if(profile){profile.textContent='';profile.hidden=true;profile.open=false;}
+    const insights=doc.getElementById?.('ps-insights');
+    if(insights){insights.ontoggle=null;insights.textContent='';insights.hidden=true;insights.open=false;}
     const styx=doc.getElementById?.('ps-styx');
     if(styx){styx.textContent='';styx.hidden=true;}
     session?.release();
@@ -206,7 +224,12 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
       };
     }
     const titles=new Map(zones.map(z=>[z.scope.zone_id,z.title]));
-    const otherViews=new Map();
+    const otherViews=new Map(),profile=profileFor(result);
+    let observed=performance.now();
+    const programs=new Map();
+    for(const z of zones)for(const item of z.programs)
+      if(item.hasGraph&&item.row.domain==='automation')programs.set(item.row.entity_id,item);
+    result.hasRules=programs.size>0;
     const formatZone=id=>titles.get(id)??id;
     const labels=new Map();
     const generationId=active;
@@ -235,6 +258,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
         return otherViews.get(z);
       });
       const input={...(history?.input??zone.input),otherZoneViews};
+      closeCameras();closeCameras=()=>{};
       detailSeq++;
       generation++;
       if(session.select({generation,context}).status!=='selected')throw new Error('display');
@@ -298,12 +322,101 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
         });
         toggle.setAttribute('aria-pressed',String(markers.checked));
       }
-      bindZoneNavigation(doc,root,zone,current,actions,history);
-      bindStyx(doc,zone,out.result.appView,result.layout_ref,current);
-      bindRules(doc,zone,result,current,actions,row=>{
+      const cards=mountedCards(root);
+      bindZoneNavigation(doc,root,zone,current,actions,history,cards,
+        !!editor&&!!result.layout_ref&&!brainLayout?.zones.length);
+      actions?.membership?.(()=>current()?profile.index:null);
+      profile.bind(root,zone,current,(member,origin)=>revealMember(root,member,origin),actions,reportText);
+      closeCameras=cameraView(root,zone,result,current);
+      const note=bindStyx(doc,zone,out.result.appView,result.layout_ref,current);
+      bindInsights(doc,result,zone,current,next=>{
+        picker.focus({preventScroll:true});
+        if(current()&&doc.activeElement===picker)choice(next);
+      },(member,origin)=>revealMember(root,member,origin),note??(()=>{}));
+      const editorLink=bindRules(doc,zone,result,current,actions,row=>{
         const own=byKey(root,'[data-zone-id]','data-zone-id',zone.scope.zone_id);
         if(own)visit(byKey(own,'[data-native-id]','data-native-id',row.entity_id));
       },load);
+      endStarts?.();endStarts=refreshStarts=null;
+      if(root.querySelectorAll&&root.querySelector){
+        const own=byKey(root,'[data-zone-id]','data-zone-id',zone.scope.zone_id);
+        const rules=new Map(zone.programs.filter(x=>x.row.domain==='automation').map(x=>[x.row.entity_id,x]));
+        const presentations=new Map();
+        const open=(id,origin)=>{
+          const item=rules.get(id);
+          if(!item||!current())return;
+          if(item.managed&&item.recipe&&editorLink){
+            editorLink.open(item,origin);return;
+          }
+          const target=presentations.get(id)?.detail;
+          if(target){
+            const tools=controls(target);
+            const returnTo=button(tools,'Zurück zum Brain',()=>{if(current())visit(origin);tools.remove();});
+            tools.classList.add('ps-rule-return');
+            for(const old of target.querySelectorAll('.ps-rule-return'))if(old!==tools)old.remove();
+            visit(returnTo);
+          }
+        };
+        const legend=connectBrainRules(root.querySelector('.ps-anatomical'),open,
+          new Map([...rules].map(([id,item])=>[id,item.row.member_id])),
+          new Map(rows.map(row=>[row.member_id,row])),preview=>editorLink?.onSimulation(sample=>{
+            if(!current())return;
+            const item=sample?.item,recipe=item?.recipe;
+            const destination=recipe&&rows.find(r=>r.entity_id===recipe.target);
+            if(!destination||rules.get(item.row.entity_id)!==item||sample.data.target!==recipe.target){
+              preview(null);return;
+            }
+            preview({rule:item.row.entity_id,revision:item.revision,anchor:item.row.member_id,
+              target:destination.member_id,reached:sample.result==='would_run',
+              message:sample.message+' '+sample.data.action+' · '+destination.label+'.'});
+          }));
+        for(const [id,item] of rules){
+          const graph=byKey(root,'article[data-rule-id]','data-rule-id',id);
+          const native=own&&byKey(own,'[data-native-id]','data-native-id',id);
+          const card=cards.get(item.row.member_id);
+          const detail=graph??native;
+          if(!detail)continue;
+          const status=doc.createElement('span');status.className='ps-next-run';status.hidden=true;
+          detail.prepend(status);
+          presentations.set(id,{detail,status});
+          if(editorLink&&item.managed&&item.recipe)for(const host of [graph,native,card].filter(Boolean)){
+            button(controls(host),'Anpassen und simulieren',origin=>open(id,origin));
+          }else if(card){
+            button(controls(card),'Konfiguration ansehen',origin=>open(id,origin));
+          }
+        }
+        if(editorLink){
+          for(const row of zone.input.deviceContent.entity_metadata){
+            if(!['light','scene','script'].includes(row.domain))continue;
+            const host=cards.get(row.member_id);
+            const tools=host?.querySelector('.ps-tools');
+            if(!tools)continue;
+            button(tools,'Regel für dieses Ziel entwerfen',b=>editorLink.open(null,b,row.entity_id));
+            for(const item of rules.values()){
+              if(!item.references.some(r=>r.member_id===row.member_id))continue;
+              button(tools,'Regel · '+item.row.label,origin=>open(item.row.entity_id,origin));
+            }
+          }
+        }
+        let clearTimer;
+        endStarts=()=>{if(clearTimer!==undefined)doc.defaultView.clearTimeout(clearTimer);};
+        const refreshNow=()=>{
+          endStarts();
+          if(!current())return;
+          const valid=windowStarts([...programs.values()],result.starts,performance.now()-observed);
+          for(const [key,row] of valid)row.linear=!!rules.get(key)?.recipe;
+          for(const [id,{detail,status}] of presentations){
+            const start=valid.get(id);
+            status.hidden=!start;
+            status.textContent=start?'HA-Start um '+new Date(start.started).toLocaleTimeString('de-DE')+' · Gerätewirkung offen':'';
+            detail.dataset.started=String(!!start);
+          }
+          legend?.(valid);
+          if(valid.size)clearTimer=doc.defaultView.setTimeout(refreshNow,Math.ceil(Math.min(...[...valid.values()].map(x=>x.remaining))));
+        };
+        refreshStarts=(rows,elapsed)=>{observed=performance.now()-elapsed;result.starts=rows;refreshNow();};
+        refreshNow();
+      }
       const time=new Date(zone.scope.snapshot_id.split(' · ')[0]).toLocaleTimeString('de-DE');
       status.textContent=zones.length+(zones.length===1?' Zone · ':' Zonen · ')+zone.title+' · Abgerufen um '+time+
         (result.incomplete?' · Weitere Zuordnungen unklar.':result.excluded?' · '+result.excluded+' nicht eindeutig zugeordnet.':'')+
@@ -371,7 +484,8 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
   }
   const manual='Neue Daten verfügbar. Bitte „Zonen aktualisieren“ wählen.';
   const streamReady=e=>e?.connected===true&&typeof e.revision==='string'&&e.revision.trim()!=='';
-  function watch(events,local,current){
+  function watch(view,local,current){
+    const events=view.events;
     if(!events)return;
     if(!streamReady(events)){
       notify('Automatische Aktualisierung pausiert. Bitte „Zonen aktualisieren“ wählen.');
@@ -386,9 +500,13 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
     async function tick(){
       if(!current())return;
       try{
-        const reply=await exchange('events',{},AbortSignal.any([local.signal,AbortSignal.timeout(12000)]));
+        const t=performance.now();
+        const reply=await exchange('events',view.hasRules&&view.layout_ref?{ref:view.layout_ref}:{},
+          AbortSignal.any([local.signal,AbortSignal.timeout(12000)]));
         if(!current())return;
         if(reply?.status!=='events'||!streamReady(reply.events))throw Error('ha_unavailable');
+        if(reply.events.structure!==events.structure){clear();inform('selection_expired');notify(manual);return;}
+        refreshStarts?.(reply.starts,performance.now()-t);
         if(reply.events.revision!==events.revision){
           if(quiet())return read(true);
           interacted=true;
@@ -427,7 +545,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
         clearView();
       }
       display(data);
-      if(current()&&data.zones.length)watch(data.events,local,current);
+      if(current()&&data.zones.length)watch(data,local,current);
     }catch(error){
       if(current())failed(error.message);
     }finally{clearTimeout(timeout);}
@@ -454,6 +572,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
   picker.addEventListener('change',()=>{
     touch();
     // A native select can commit while focus still belongs to the old pane.
+    // Move it to the persistent chooser before retiring that pane.
     if(doc.activeElement!==picker)picker.focus?.({preventScroll:true});
     choice?.(picker.value);
   },opt);
@@ -523,12 +642,15 @@ function linkMember(root,card,origin,shape=null){
   }
 }
 // Match only the cards mounted by the current zone. Names never select a service target.
-function bindMemberSearch(doc,box,root,zone,current,history){
+function mountedCards(root){
   const cards=new Map();
-  for(const node of root.querySelectorAll('li.ps-device-inventory__member-row[data-member-id]')){
+  for(const node of root.querySelectorAll?.('li.ps-device-inventory__member-row[data-member-id]')??[]){
     const key=node.getAttribute('data-member-id');
     cards.set(key,cards.has(key)?null:node);
   }
+  return cards;
+}
+function bindMemberSearch(doc,box,root,zone,current,history,cards){
   const fold=value=>value.normalize('NFKC').toLocaleLowerCase('de-DE').trim();
   const rows=zone.input.deviceContent.entity_metadata.filter(m=>cards.get(m.member_id))
     .map(m=>({m,keys:[m.entity_id,m.label,m.device_label,...m.aliases].filter(Boolean).map(fold)}));
@@ -565,7 +687,7 @@ function bindMemberSearch(doc,box,root,zone,current,history){
     panel.open=true;field.value=history.search;draw(history.member);
   }
 }
-function bindZoneNavigation(doc,root,zone,current,actions,history){
+function bindZoneNavigation(doc,root,zone,current,actions,history,cards,setup){
   const jump=doc.getElementById?.('ps-jumps');
   if(!jump||!root.querySelectorAll)return;
   jump.textContent='';jump.hidden=false;
@@ -579,11 +701,22 @@ function bindZoneNavigation(doc,root,zone,current,actions,history){
   for(const [title,selector] of [['Geräte','li.ps-device-inventory__member-row'],['Regelpfade','.ps-rule-flow'],['Brain','.ps-brain-3d']]){
     const target=root.querySelector(selector);
     if(target){
+      if(title==='Brain'&&setup)continue;
       const jumpButton=button(jump,title,()=>{if(current())visit(target);});
       if(title==='Brain')jumpButton.setAttribute('data-brain-jump','');
     }
   }
-  bindMemberSearch(doc,jump,root,zone,current,history);
+  if(setup){
+    const setupButton=button(jump,'Brain einrichten',()=>{
+      if(!current())return;
+      const panel=doc.getElementById('brain-options');
+      const propose=doc.getElementById('brain-suggest');
+      if(!panel||panel.hidden||!propose)return;
+      panel.open=true;visit(propose);
+    });
+    setupButton.setAttribute('data-brain-setup','');
+  }
+  bindMemberSearch(doc,jump,root,zone,current,history,cards);
   const links=new Map(zone.input.scopeAliasInput.preparation.registry_member_links.map(x=>[x.entity_id,x]));
   for(const {row,references,partial,hasGraph,managed} of items){
     const target=own&&byKey(own,'[data-native-id]','data-native-id',row.entity_id);
@@ -610,7 +743,7 @@ function bindZoneNavigation(doc,root,zone,current,actions,history){
     if(actions)button(tools,'In Aktionen öffnen',b=>{if(current())actions.openEntity(row,current,b);});
   }
   if(actions)for(const row of zone.input.deviceContent.entity_metadata){
-    const card=byKey(root,'li.ps-device-inventory__member-row[data-member-id]','data-member-id',row.member_id);
+    const card=cards.get(row.member_id);
     const tools=card?.querySelector('.ps-tools');
     if(!tools)continue;
     const link=(name,action)=>button(tools,name,b=>{if(current())actions.openEntity(row,current,b,action);});
@@ -645,8 +778,9 @@ function bindStyx(doc,zone,view,ref,current){
     const node=doc.createElement(tag);node.textContent=text;area.append(node);return node;
   };
   add('summary','Styx · '+zone.title+' verstehen');
-  const facts=zoneEvidence(zone,view);
-  add('pre',facts);
+  const base=zoneEvidence(zone,view),selected=new Map();
+  let facts=base;
+  const preview=add('pre',facts);
   add('p','Nur diese Auswahl und deine Frage gehen an das lokale Modell. Die Antwort kann irren. Styx kann hier nichts ausführen.');
   const q=add('textarea','');q.rows=2;q.maxLength=600;q.placeholder='Was meldet diese Zone?';
   q.setAttribute('aria-label','Frage zu dieser Zone');
@@ -659,14 +793,23 @@ function bindStyx(doc,zone,view,ref,current){
     ask.disabled=q.disabled=true;
     notice.textContent='Das lokale Modell antwortet …';
     try{
+      const before=facts;
       const answer=await exchange('styx',{ref,zone_id:zone.scope.zone_id,label_id:zone.scope.tag,
         question,facts},AbortSignal.timeout(110000));
-      if(current()&&q.isConnected&&answer.status==='explained')notice.textContent=answer.answer;
+      if(current()&&q.isConnected&&before===facts&&answer.status==='explained')notice.textContent=answer.answer;
     }catch{
       if(current()&&q.isConnected)notice.textContent='Styx ist gerade nicht verfügbar. Aktualisiere die Zone oder versuche es später erneut.';
     }finally{
       if(q.isConnected)ask.disabled=q.disabled=false;
     }
+  };
+  return (key,text)=>{
+    if(!current()||!preview.isConnected)return;
+    if(text)selected.set(key,text);else if(!selected.delete(key))return;
+    facts=[base.split('\n')[0],...selected.values(),...base.split('\n').slice(1)].join('\n');
+    if(facts.length>3000)facts=facts.slice(0,2960)+'\nAuswahl gekürzt.';
+    preview.textContent=facts;
+    notice.textContent='';
   };
 }
 

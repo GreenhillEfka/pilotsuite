@@ -26,7 +26,7 @@ RUN python fetch.py
 
 FROM base
 
-ARG BUILD_VERSION="0.1.0-alpha.150"
+ARG BUILD_VERSION="0.1.0-alpha.151"
 ARG BUILD_ARCH="amd64"
 
 LABEL \
@@ -75,6 +75,8 @@ COPY pilotsuite/web/project-wiki.html /opt/pilotsuite/pilotsuite/web/project-wik
 COPY pilotsuite/web/ha-index.html /opt/pilotsuite/web/index.html
 COPY member_view.py /opt/pilotsuite/member_view.py
 COPY brain_layout.py /opt/pilotsuite/brain_layout.py
+COPY ha_insights.py /opt/pilotsuite/ha_insights.py
+COPY ha_camera.py /opt/pilotsuite/ha_camera.py
 COPY ha_gateway.py /opt/pilotsuite/ha_gateway.py
 COPY ha_rules.py /opt/pilotsuite/ha_rules.py
 COPY ha_user_data.py /opt/pilotsuite/ha_user_data.py
@@ -85,7 +87,7 @@ COPY \
     pilotsuite/core/w08_window_display_reference.py \
     pilotsuite/core/w08_window_reference.py \
     pilotsuite/core/w08_window_wilson_composition.py \
-    /opt/pilotsuite/core/
+    /opt/pilotsuite/pilotsuite/core/
 COPY \
     pilotsuite/web/app-panel/brain-anatomy-vertices-v1.bin \
     pilotsuite/web/app-panel/brain-anatomy-indices-v1.bin \
@@ -104,6 +106,9 @@ COPY \
     pilotsuite/web/connection-failed.html \
     pilotsuite/web/selection-expired.html \
     pilotsuite/web/ha-rules.mjs \
+    pilotsuite/web/ha-insights.mjs \
+    pilotsuite/web/ha-camera.mjs \
+    pilotsuite/web/ha-profile.mjs \
     pilotsuite/web/ha-actions.mjs \
     pilotsuite/web/ha-member.mjs \
     pilotsuite/web/ha-zone-data.mjs \

@@ -9,7 +9,14 @@ function fixture(override){
       focus(){},append(node){this.children.push(node);}}));
     return nodes.get(id);
   };
-  const doc=Object.assign(new EventTarget(),{getElementById:id=>el(id.slice(3)),hidden:false,createElement:()=>({})});
+  const child=()=>({ownerDocument:doc,children:[],
+    append(...items){this.children.push(...items);},
+    replaceChildren(...items){this.children=items;},
+    setAttribute(k,v){this[k]=v;},
+    querySelector(tag){return this.children.find(x=>x.tagName===tag);}});
+  const doc=Object.assign(new EventTarget(),{getElementById:id=>el(id.slice(3)),hidden:false,
+    createElement:tag=>Object.assign(child(),{tagName:tag})});
+  Object.assign(el('discovery'),child());
   const calls=[];
   const request=async(path,args)=>{
     calls.push([path,args]);

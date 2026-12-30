@@ -5,6 +5,7 @@ which is checked separately. Only the active HA owner can confirm actions.
 """
 from contextlib import contextmanager
 from hashlib import sha256
+from datetime import datetime
 import json
 import re
 import secrets
@@ -14,6 +15,8 @@ from websockets.sync.client import connect
 
 import ha_user_data as ha
 import member_view
+import ha_insights
+import ha_camera
 from ha_rules import Rules
 from ha_user_data import Problem
 
@@ -121,6 +124,7 @@ class Events:
         self._instance = secrets.token_hex(16)
         self._revision = self._structure = 0
         self._members = None
+        self._rules, self._starts = {}, {}
 
     def _invalidate(self):
         # The next successful narrowed snapshot supplies the new membership.
@@ -128,23 +132,81 @@ class Events:
         self._revision += 1
         self._structure += 1
         self._members = None
+        self._rules.clear()
+        self._starts.clear()
 
     def stamp(self):
         with self.lock:
             return dict(connected=self.connected, gap=self.gap, count=self.count,
                         since=self.since, last=self.last,
+                        structure=digest([self._instance,self._structure]),
                         revision=digest([self._instance, self._revision])), self._structure
 
     def summary(self):
         return self.stamp()[0]
 
-    def bind(self, structure, entities):
+    def _start(self, event):
+        # HA fires this when the action script starts. No context, trace,
+        # service input or action payload is retained. A rule can be started
+        # manually, so this never proves a trigger, branch or physical effect.
+        data = event.get("data")
+        if not self.connected or not isinstance(data, dict):
+            return
+        eid = data.get("entity_id")
+        key = self._rules.get(eid) if isinstance(eid, str) else None
+        run = data.get("run_id")
+        if not key or data.get("item_id") != key[0] or not isinstance(run, str) or not run.strip():
+            return
+        try:
+            dt = datetime.fromisoformat(event.get("time_fired"))
+            if dt.tzinfo is None:
+                return
+            stamp = dt.timestamp()
+        except (ValueError,TypeError,OverflowError,OSError):
+            return
+        age = time() - stamp
+        if not 0 <= age < 20 or stamp < key[2]:
+            return
+        old = self._starts.get(eid)
+        if old is None or old[0] < stamp:
+            self._starts[eid] = stamp, now() - age
+
+    def starts(self, admitted):
+        # Same already-read definition in this particular window. The
+        # independent monotonic limit also bounds wall-clock corrections.
+        with self.lock:
+            if not self.connected:
+                return []
+            result = []
+            for eid,(stamp,received) in list(self._starts.items()):
+                key = self._rules.get(eid)
+                age = max(now()-received, time()-stamp)
+                if not key or not 0 <= age < 20:
+                    self._starts.pop(eid,None)
+                elif admitted.get(eid) == key[:2]:
+                    result.append(dict(entity_id=eid,revision=key[1],
+                                       started_ms=int(stamp*1000),age_ms=int(age*1000)))
+            return result
+
+    def bind(self, structure, entities, rules=None):
         # InstalledApp has one marker and one Core view. Never collect IDs from
         # event payloads, and never let a stale read replace a newer filter.
         admitted = frozenset(row["entity_id"] for row in entities)
         with self.lock:
             if self._structure == structure:
                 self._members = admitted
+                bound = {}
+                for eid, key in (rules or {}).items():
+                    if eid not in admitted:
+                        continue
+                    previous = self._rules.get(eid)
+                    if previous and key == previous[:2]:
+                        bound[eid] = previous
+                    else:
+                        bound[eid] = (*key, time())
+                        self._starts.pop(eid, None)
+                self._rules = bound
+                self._starts = {k:v for k,v in self._starts.items() if k in bound}
             return self.connected, self.gap
 
     def subscribe(self, link):
@@ -166,6 +228,8 @@ class Events:
             self.last = kind[:120]
             if kind in self.STRUCTURE:
                 self._invalidate()
+            elif kind == "automation_triggered":
+                self._start(event)
             elif kind == "state_changed":
                 data = event.get("data")
                 eid = data.get("entity_id") if isinstance(data, dict) else None
@@ -460,6 +524,9 @@ def zone_programs(link, marker, managed=lambda _: False):
             matched = sorted(local.intersection(members))
             programs[eid] = dict(members=matched,partial=len(matched)!=len(members))
     view["programs"] = programs
+    view["_bindings"] = ha_insights.bindings(raw,view,marker)
+    view["_program_keys"] = {eid:(ids[eid][1],programs[eid]["revision"]) for eid in configs
+                              if eid in programs and ids[eid][0]}
     return view
 
 
@@ -528,8 +595,13 @@ class InstalledApp(ha.HomeAssistant):
             result = super().snapshot(user)
             if len(readers) >= 8:
                 del readers[next(iter(readers))]
-            readers[slot] = (self.layouts[user], structure)
-            connected, gap = self.events.bind(structure, result["rows"]["entities"])
+            layout = self.layouts[user]
+            layout.insights = result["rows"].pop("_bindings", {})
+            result["eligible"] = [k for k,v in layout.insights.items() if v[2] in ("motion","light")]
+            readers[slot] = (layout, structure)
+            layout.program_keys = result["rows"].pop("_program_keys", {})
+            connected, gap = self.events.bind(structure, result["rows"]["entities"],layout.program_keys)
+            result["starts"] = self.events.starts(layout.program_keys)
             # Report the stream at completion, but keep the pre-read revision so
             # the next poll sees in-flight changes. A late first ACK covers only
             # part of this snapshot, not an outage in the new stream itself.
@@ -626,6 +698,32 @@ class InstalledApp(ha.HomeAssistant):
                 pass
         return out
 
+    def _insights(self, link, user, scope, data):
+        if set(data)!={"ref","mode","members"}:
+            raise Problem("invalid_request")
+        layout = self._reader(user,scope,data["ref"])
+        try:
+            chosen = ha_insights.selection(layout.insights,data["mode"],data["members"])
+        except ValueError:
+            raise Problem("selection_expired") from None
+
+        def verify():
+            raw = ha.read_view(lambda _, kind, **kw: link.ask(kind, **kw),None)
+            current = ha_insights.bindings(raw,ha.narrow(raw,self.marker),self.marker)
+            if any(current.get(key)!=value for key,value in chosen.items()):
+                raise Problem("selection_expired")
+            self._reader(user,scope,data["ref"])
+
+        verify()
+        link.human(user)
+        try:
+            result = ha_insights.query(link,chosen,data["mode"])
+        except ValueError:
+            raise Problem("history_unavailable") from None
+        verify()
+        link.human(user)
+        return result
+
     def _explain(self,user,scope,data):
         if (set(data)!={"ref","zone_id","label_id","question","facts"}
                 or any(not isinstance(v,str) or not v.strip() for v in data.values())
@@ -661,6 +759,10 @@ class InstalledApp(ha.HomeAssistant):
             if path == "/execute":
                 return self._confirm(link, user, scope, data)
             is_owner = link.human(user, owner=path=="/preview")
+            if path in ("/camera-still","/camera-live"):
+                return ha_camera.read(self,link,user,scope,data,path=="/camera-live")
+            if path == "/insights":
+                return self._insights(link,user,scope,data)
             if path == "/preview":
                 self.plans.pop(user, None)
                 _, proof = validate_action(link, data)
@@ -682,6 +784,11 @@ class InstalledApp(ha.HomeAssistant):
                            events=self.events.summary(), can_execute=is_owner)
             elif path == "/records" and data.keys()=={"entity_id"}:
                 out = self._records(link, data["entity_id"])
+            elif path == "/events" and set(data)=={"ref"}:
+                layout = self._reader(user,scope,data["ref"])
+                out = dict(status="events",events=self.events.summary(),
+                           starts=self.events.starts(layout.program_keys))
+                self._reader(user,scope,data["ref"])
             elif path == "/events" and not data:
                 out = dict(status="events", events=self.events.summary())
             else:

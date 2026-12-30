@@ -27,6 +27,45 @@ export function ruleInput(zone,ref,selection){
     target:target.target,action:target.action,lux,below:lux===null?null:below};
 }
 
+// A local exercise of this editor's three stages, never an action preview ticket.
+export function ruleWalk(zone,fields,sample){
+  const stages=['pending','pending','pending','pending'];
+  const stop=(index,status,mode='unknown')=>{stages[index]=mode;return {status,stages};};
+  try{ruleInput(zone,null,fields);}catch{return stop(0,'unknown');}
+  if(!['entered','left','unchanged'].includes(sample?.transition))return stop(0,'unknown');
+  if(sample.transition!==fields.when)return stop(0,'different','stop');
+  stages[0]='ok';
+  if(!Number.isFinite(sample.elapsed)||sample.elapsed<0)return stop(1,'unknown');
+  if(sample.elapsed<fields.minutes)return stop(1,'waiting','wait');
+  stages[1]='ok';
+  if(fields.lux!==null){
+    if(!Number.isFinite(sample.light)||sample.light<0)return stop(2,'unknown');
+    if(sample.light>=fields.below)return stop(2,'blocked','stop');
+  }
+  stages[2]=fields.lux===null?'skipped':'ok';
+  return stop(3,'would_run','example');
+}
+
+export function simulateRule(zone,fields,sample){
+  return ruleWalk(zone,fields,sample).status;
+}
+
+export function windowStarts(programs,rows,elapsed){
+  const starts=new Map(),seen=new Set();
+  if(!Array.isArray(rows)||!Number.isFinite(elapsed)||elapsed<0)return starts;
+  const local=new Map(programs.filter(p=>p.row.domain==='automation'&&p.hasGraph)
+    .map(p=>[p.row.entity_id,p.revision]));
+  for(const item of rows){
+    const id=item?.entity_id;
+    if(seen.has(id)){starts.delete(id);continue;}
+    seen.add(id);
+    if(!local.has(id)||!/^([a-f0-9]{64})$/.test(item.revision)||local.get(id)!==item.revision||
+       !Number.isSafeInteger(item.started_ms)||item.started_ms<=0||!Number.isFinite(new Date(item.started_ms).getTime())||
+       !Number.isSafeInteger(item.age_ms)||item.age_ms<0||item.age_ms+elapsed>=20000)continue;
+    starts.set(id,{remaining:20000-item.age_ms-elapsed,started:item.started_ms,revision:item.revision});
+  }
+  return starts;
+}
 export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchange){
   const panel=doc.getElementById?.('ps-rules');
   if(!panel)return;
@@ -57,7 +96,7 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
     const links=el(old,'div');links.className='ps-tools';
     for(const {row} of prior)button(links,row.label+' · '+row.entity_id,()=>{if(current())visit(row);});
   }
-  el(panel,'h2','Neue HA-Automation');
+  const title=el(panel,'h2','Neue HA-Automation');title.tabIndex=-1;
   const {targets,sensors}=ruleChoices(zone);
   if(!targets.length){el(panel,'p','Diese Zone hat kein direkt zugeordnetes Licht, Skript oder Szenenziel.');return;}
   const fields=el(panel,'fieldset');
@@ -84,17 +123,106 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
   const bar=el(panel,'div');bar.className='ps-tools';
   let ticket=null,seq=0,saving=false;
   const check=button(bar,'Regel prüfen',review),save=button(bar,'In HA anlegen und aktivieren',create);
+  let editing=null,source=null,dirty=false;
+  const session=el(panel,'div');session.className='ps-rule-sim';
+  const head=el(session,'div');head.className='ps-tools';
+  const back=button(head,'Zurück zur Auswahl',()=>{
+    if(!current()||!source?.isConnected)return;
+    source.focus();source.scrollIntoView({block:'center'});
+  });
+  const reset=button(head,'Neuer Entwurf',()=>open(null,null));
+  back.hidden=reset.hidden=true;
+  const intro=el(session,'p');
+  const sim=el(session,'details');
+  el(sim,'summary','Simulation · ohne Schalten');
+  el(sim,'p','Wähle ein Beispiel für die ausgewählte Zone. Es wird keine Meldung erzeugt und nichts gespeichert.');
+  const sample=el(sim,'fieldset');
+  const transition=el(el(sample,'label','Beispiel für Präsenz'),'select');
+  for(const [key,text] of [['entered','Aus → Ein'],['left','Ein → Aus'],['unchanged','Unverändert'],['unknown','Unbekannt']]){
+    el(transition,'option',text).value=key;
+  }
+  const elapsed=number('Dauer des Zustands in Minuten',0,1440,0);
+  const reading=number('Helligkeit im Beispiel (lx)',0,10000000,'');reading.step='any';
+  sample.append(elapsed.parentElement);sample.append(reading.parentElement);
+  const trail=el(sim,'ol');trail.className='ps-rule-walk';trail.hidden=true;
+  let projection=null;
+  function clearWalk(){
+    trail.hidden=true;trail.textContent='';
+    verdict.textContent='';
+    projection?.(null);
+  }
+  const verdict=el(sim,'output');verdict.setAttribute('aria-live','polite');
+  const simulate=button(sim,'Beispiel durchspielen',()=>{
+    if(saving||!current())return;
+    invalidate();
+    let data;
+    try{data=input();}catch{verdict.textContent='Wähle zuerst ein gültiges Ziel und prüfe die Eingaben.';return;}
+    const {status:result,stages}=ruleWalk(zone,data,{transition:transition.value,elapsed:elapsed.valueAsNumber,light:reading.valueAsNumber});
+    const states={stop:'Stopp',ok:'Erfüllt',skipped:'Ohne Bedingung',wait:'Wartet',unknown:'Angabe fehlt',
+      example:'Würde anfordern',pending:'Nicht erreicht'};
+    const labels=[data.when==='entered'?'Präsenz beginnt':'Präsenz endet',
+      data.minutes?data.minutes+' Min. am Stück':'Sofort',data.lux?'Unter '+data.below+' lx':'Helligkeit',
+      targets[target.value].name];
+    for(const [index,stage] of stages.entries()){
+      const row=el(trail,'li');
+      row.dataset.step=stage;
+      el(row,'strong',labels[index]);el(row,'span',states[stage]);
+    }
+    trail.hidden=false;
+    const message={unknown:'Nicht beurteilbar. Eine Angabe fehlt oder ist unklar.',
+      different:'Kein passender Wechsel der Präsenz.',
+      waiting:'Noch '+(data.minutes-elapsed.valueAsNumber)+' Min. bis zur Prüfung der Bedingungen.',
+      blocked:'Die Helligkeit muss unter '+data.below+' lx liegen. Gleichheit reicht nicht.',
+      would_run:'Der Ablauf würde die Aktion anfordern. Die Gerätewirkung bleibt offen.'};
+    if(verdict.dataset)verdict.dataset.outcome=result;
+    if(editing)projection?.({item:editing,data,result,message:message[result]});
+    verdict.textContent='Simulation · '+zone.title+' · '+targets[target.value].name+' — '+message[result]+
+      ' Keine Aktion ausgeführt. Aktivierung und laufende Automationen sind im Beispiel nicht berücksichtigt.';
+  });
+  simulate.className='ps-simulate';
+  sample.oninput=sample.onchange=clearWalk;
+  if(panel.insertBefore)panel.insertBefore(session,note);
+  function open(item,origin,preset=null){
+    if(saving||!current()||item&&(!owned.includes(item)||!item.recipe))return false;
+    if(item&&editing===item&&dirty){
+      source=origin;panel.open=true;title.focus?.();title.scrollIntoView?.({block:'start'});return true;
+    }
+    const r=item?.recipe;
+    const idx=targets.findIndex(t=>t.target===(r?.target??preset)&&(!r||t.action===r.action));
+    if(item&&(idx<0||r.lux&&!sensors.some(s=>s.eid===r.lux)))return false;
+    if(dirty&&!(doc.defaultView?.confirm?.('Den ungespeicherten Entwurf verwerfen?')))return false;
+    editing=item;source=origin;
+    panel.open=true;dirty=false;
+    title.textContent=item?'Regel anpassen · '+item.row.label:'Neue HA-Automation';
+    intro.textContent=item?'Diese eigene Regel behält Zone, Wechsel und Ziel. Dauer, Helligkeit und Lichtaktion kannst du ändern.':
+      'Lege den Wechsel, die Wartezeit und das Ziel fest. Die Helligkeitsgrenze ist optional.';
+    back.hidden=!origin;reset.hidden=!item;
+    when.value=transition.value=r?.when??'entered';when.disabled=!!item;
+    minutes.value=elapsed.value=r?.minutes??0;
+    target.value=idx<0?'':String(idx);
+    for(const opt of target.children)opt.disabled=!!item&&targets[opt.value]?.target!==r.target;
+    lux.value=r?.lux??'';below.value=r?.below??30;reading.value='';
+    sim.open=true;invalidate();title.focus?.();title.scrollIntoView?.({block:'start'});
+    return true;
+  }
+  for(const item of owned)if(item.recipe)
+    button(list,'Anpassen und simulieren · '+item.row.label,e=>open(item,e.currentTarget));
   function invalidate(){
     if(saving)return;
     ++seq;ticket=null;accept.checked=false;confirmed.hidden=save.hidden=true;
+    clearWalk();reading.parentElement.hidden=!lux.value;
     pre.textContent=note.textContent='';below.parentElement.hidden=!lux.value;save.disabled=true;
   }
-  invalidate();fields.oninput=fields.onchange=invalidate;
+  invalidate();fields.oninput=fields.onchange=()=>{dirty=true;invalidate();};
   accept.onchange=()=>{save.disabled=!ticket||!accept.checked;};
   const valid=n=>n===seq&&current()&&panel.open&&save.isConnected;
   panel.ontoggle=()=>{if(!panel.open)invalidate();};
-  const input=()=>ruleInput(zone,view.layout_ref,{...targets[target.value],when:when.value,
-    minutes:minutes.valueAsNumber,lux:lux.value||null,below:below.valueAsNumber});
+  const input=()=>{
+    const fields=ruleInput(zone,view.layout_ref,{...targets[target.value],when:when.value,
+      minutes:minutes.valueAsNumber,lux:lux.value||null,below:below.valueAsNumber});
+    if(editing)fields.edit={entity_id:editing.row.entity_id,revision:editing.revision};
+    return fields;
+  };
   function failure(error){
     const cause=error.message;
     return cause==='owner_required'?'Nur das HA-Eigentümerkonto kann Regeln anlegen.':
@@ -116,6 +244,7 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
       const reply=await ask('rule-preview',data,AbortSignal.timeout(35000));
       if(!valid(n)||JSON.stringify(input())!==JSON.stringify(data))return;
       if(reply.status!=='rule_preview'||!reply.ticket)throw Error('invalid');
+      if(reply.editing!==data.edit?.entity_id)throw Error('expired');
       const recreate=reply.recreate===true;
       ticket={id:reply.ticket,data:JSON.stringify(data),recreate};
       consent.textContent=recreate?
@@ -129,6 +258,14 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
       pre.textContent=reply.definition.alias+'\n'+zone.scope.anchor+' · '+when.selectedOptions[0].textContent+
         (data.minutes?' für '+data.minutes+' min':'')+(data.lux?'\n'+data.lux+' < '+data.below+' lx':'')+
         '\n→ '+data.action+' · '+data.target+'\nZonenlabel · '+data.label_id;
+      if(editing){
+        const old=editing.recipe;
+        pre.textContent='Bisher · '+old.minutes+' Min. · '+(old.lux?old.lux+' < '+old.below+' lx':'ohne Luxgrenze')+
+          ' · '+old.action+'\nEntwurf · '+pre.textContent;
+        consent.textContent='Ich möchte nur diese eigene Regel in Home Assistant ändern.';
+        save.textContent='Änderung in HA speichern';
+        note.textContent='Änderung an '+editing.row.entity_id+'. Nicht gleichzeitig in HA bearbeiten. Beim Neuladen können Wartezeiten enden.';
+      }
       save.hidden=confirmed.hidden=false;
     }catch(error){if(valid(n))note.textContent=failure(error);}
   }
@@ -137,9 +274,10 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
     if(ticket.data!==JSON.stringify(input())){invalidate();return;}
     const request={ticket:ticket.id};
     if(ticket.recreate)request.recreate=true;
+    if(editing)request.edit=true;
     ticket=null;saving=save.disabled=fields.disabled=check.disabled=accept.disabled=true;
-    note.textContent='HA verarbeitet die neue Automation …';
-    const uncertain='Anlage oder Zuordnung unklar. Prüfe zuerst die Automationen in HA. Keine automatische Wiederholung.';
+    note.textContent=editing?'HA verarbeitet die Änderung …':'HA verarbeitet die neue Automation …';
+    const uncertain=editing?'Änderung nicht bestätigt. Bitte zuerst die gespeicherte Regel in HA prüfen.':'Anlage oder Zuordnung unklar. Prüfe zuerst die Automationen in HA. Keine automatische Wiederholung.';
     let result;
     try{
       result=await ask('rule-create',request,AbortSignal.timeout(65000));
@@ -155,7 +293,11 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
       return;
     }
     if(!current()||!save.isConnected)return;
-    if(result?.status==='rule_created'){
+    if(editing&&result?.status==='rule_updated'&&result.entity_id===editing.row.entity_id){
+      notice.textContent='HA hat die geänderte Definition bestätigt · '+result.entity_id+'. Prüfe den aktuellen Zustand.';
+      refresh();return;
+    }
+    if(!editing&&result?.status==='rule_created'){
       notice.textContent='In Home Assistant angelegt und der Zone zugeordnet · '+result.entity_id+
         '. Prüfe den gemeldeten Schalterstand in „Eigene Regeln“.';
       refresh();return;
@@ -163,4 +305,5 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
     note.textContent=result?.status==='rule_saved_unverified'?
       'In HA gespeichert. Aktivierung oder Zonenlabel ausstehend. Bitte in HA prüfen · '+result.rule_id:uncertain;
   }
+  return {open,onSimulation:fn=>{projection=fn;}};
 }

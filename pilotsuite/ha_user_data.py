@@ -228,6 +228,17 @@ def narrow(rows, marker):
                         value = attrs.get(key)
                         if isinstance(value, str) and 0 < len(value) <= 160 and value.isprintable():
                             out[key] = value
+                    features = attrs.get("supported_features")
+                    if type(features) is int and 0 <= features <= 2147483647:
+                        out["supported_features"] = features
+                        modes = attrs.get("sound_mode_list")
+                        if (features & 65536 and isinstance(modes,list) and 0 < len(modes) <= 40
+                                and all(isinstance(m,str) and m == m.strip() and m.isprintable()
+                                        and 0 < len(m) <= 80 for m in modes)
+                                and len(set(modes)) == len(modes)):
+                            out["sound_mode_list"] = modes
+                            if attrs.get("sound_mode") in modes:
+                                out["sound_mode"] = attrs["sound_mode"]
                     level = attrs.get("volume_level")
                     if type(level) in (int, float) and 0 <= level <= 1:
                         out["volume_level"] = level
@@ -380,7 +391,14 @@ class HomeAssistant:
             layout = Layout(self._file(user).with_suffix(".layout"), rows, self.marker)
             layout.members = member_view.candidates(rows, self.marker)
             for entity in rows["entities"]:
-                entity.pop("platform", None)
+                platform = entity.pop("platform", None)
+                # Publish only a recognized derivation type, never registry
+                # internals, related IDs, or assumptions about other sensors.
+                if (entity["entity_id"].startswith("sensor.")
+                        and platform in ("template", "integration", "utility_meter",
+                                         "derivative", "filter", "statistics",
+                                         "group", "min_max", "trend", "average")):
+                    entity["value_origin"] = platform
             self.layouts[user] = layout
             return {"status": "supplied", "marker": self.marker, "rows": rows, **layout.options()}
 

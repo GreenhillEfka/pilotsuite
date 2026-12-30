@@ -418,6 +418,28 @@ function qualifyZoneDisplayLabels(zoneIds,options){
   return labels;
 }
 
+// A presentation-only link to the mounted anatomy. The caller retains
+// snapshot ownership and provides only verified rule starts for this view.
+const activities=new WeakMap();
+export function connectBrainRules(element,show,members,metadata,subscribe){
+  return activities.get(element)?.(show,members,metadata,subscribe);
+}
+
+// Only the positions already present in this region can appear. Neither
+// a free-text label nor a reference in another region introduces a point.
+export function brainPointFilter(positions,metadata,linked,kind,query){
+  const fold=v=>String(v).normalize('NFKC').toLocaleLowerCase('de-DE').trim();
+  const q=fold(query),shown=new Set();
+  for(const {member_id:id} of positions){
+    const row=metadata.get(id);
+    if(kind==='links'?!linked.has(id):kind!=='all'&&kind!==row?.domain)continue;
+    if(q&&![row?.label,row?.entity_id,row?.device_label,...(row?.aliases??[])]
+        .some(value=>typeof value==='string'&&fold(value).includes(q)))continue;
+    shown.add(id);
+  }
+  return shown;
+}
+
 /** Detached single-slot renderer. Caller gates intent to the existing current
  * selection owner. Dispose releases resources only, never focus or DOM. */
 export function renderBrainScene3D(document,scene,options={}){
@@ -522,6 +544,54 @@ export function renderBrainScene3D(document,scene,options={}){
     legend.textContent='Gestrichelt zeigt eine konfigurierte Verbindung. Nur belegte Aktivitäten sind türkis markiert. Gerätewirkungen werden separat geprüft.';
   }
   const bound=prepared.slots.filter(s=>s.binding!==null);
+  const recent=new Map(),captions=new Map();
+  let rehearsal=null,exampleNote=null;
+  let openRule=null,ruleMembers=new Map(),detailsById=new Map(),visibleIds=null,filters=null;
+  const programMember=id=>ruleMembers.get(id);
+  function showStarts(){
+    for(const [id,p] of captions){
+      const signal=recent.get(id);
+      p.hidden=!signal;
+      p.textContent=signal?'HA-Start um '+new Date(signal.started).toLocaleTimeString('de-DE')+' · Wirkung offen':'';
+    }
+    for(const s of bound){
+      const lit=s.binding.captions.some(p=>recent.has(p.rule.rule_id));
+      const key=s.binding.slot.shape_id;
+      const b=zoneButtons.get(key);
+      if(b)b.dataset.started=String(lit);
+    }
+    draw();
+  }
+  if(anatomy){
+    activities.set(element,(show,members,metadata,subscribe)=>{
+      subscribe?.(next=>{
+        if(!usable())return;
+        rehearsal=null;
+        if(next&&focused&&focused===selection&&captions.has(next.rule)&&
+           next.anchor===programMember(next.rule)&&memberButtons.has(next.target)&&
+           focused.captions.some(p=>p.rule.rule_id===next.rule&&p.rule.rule_revision===next.revision)){
+          rehearsal=next;
+        }
+        draw();
+      });
+      detailsById=metadata??new Map();
+      openRule=show;
+      ruleMembers=members;
+      return rows=>{
+        if(!usable())return;
+        recent.clear();
+        for(const entry of bound)for(const p of entry.binding.captions){
+          const id=p.rule.rule_id,row=rows.get(id);
+          if(row?.revision===p.rule.rule_revision)recent.set(id,row);
+        }
+        showStarts();
+      };
+    });
+    cleanups.push(()=>{activities.delete(element);recent.clear();openRule=null;});
+    exampleNote=node(document,'p','ps-rule-example');
+    exampleNote.hidden=true;surface.append(exampleNote);
+    legend.textContent='Gestrichelt zeigt die Konfiguration. Gold markiert einen gerade von HA gemeldeten Regelstart. Welcher Zweig lief und wie das Gerät reagiert hat, bleibt offen.';
+  }
   const byID=new Map(bound.map(s=>[s.shape_id,s.binding]));
   const zoneButtons=new Map(),memberButtons=new Map();
   const selection=bound.find(s=>sameScope(s.binding.scope,prepared.selectedScope))?.binding??null;
@@ -533,6 +603,56 @@ export function renderBrainScene3D(document,scene,options={}){
     if(!atlas)return binding.positions;
     if(!local.has(binding))local.set(binding,regionMarkers(region(binding),binding.positions));
     return local.get(binding);
+  }
+  function shownPoints(){
+    const points=pointsFor(focused);
+    return visibleIds?points.filter(p=>visibleIds.has(p.member_id)):points;
+  }
+  function bindPointFilter(){
+    if(!anatomy||focused.positions.length<=24||!detailsById.size)return;
+    const linked=new Set();
+    for(const path of focused.captions){
+      for(const id of [programMember(path.rule.rule_id),path.from.member_id,path.to.member_id])
+        if(memberButtons.has(id))linked.add(id);
+    }
+    const box=node(document,'div','ps-point-filter');
+    const select=node(document,'select','ps-point-group');
+    const field=node(document,'input','ps-point-query');
+    const count=node(document,'output','ps-point-count');
+    const add=(mode,label,n)=>{
+      const option=node(document,'option','',''+label+' · '+n);
+      option.value=mode;select.append(option);
+    };
+    select.setAttribute('aria-label','Gerätepunkte in der Region');
+    field.type='search';field.autocomplete='off';field.maxLength=180;
+    field.setAttribute('aria-label','Punkte nach Name oder Entität filtern');
+    field.placeholder='Name oder Entität';
+    const types=new Map();
+    for(const p of focused.positions){
+      const k=detailsById.get(p.member_id)?.domain;
+      if(k)types.set(k,(types.get(k)??0)+1);
+    }
+    const labels=new Map(Object.entries({light:'Licht',switch:'Schalter',climate:'Klima',automation:'Automationen',
+      scene:'Szenen',script:'Skripte',media_player:'Medien',sensor:'Messwerte',binary_sensor:'Zustände',
+      cover:'Beschattung',camera:'Kameras',fan:'Lüfter',timer:'Timer',input_boolean:'Schalthelfer'}));
+    if(linked.size)add('links','Regelbezüge',linked.size);
+    add('all','Alle',focused.positions.length);
+    for(const k of [...types.keys()].sort())add(k,labels.get(k)??k,types.get(k));
+    box.append(select,field,count);
+    surface.append(box);filters=box;
+    const update=()=>{
+      if(!usable()||!focused||box!==filters)return;
+      visibleIds=brainPointFilter(focused.positions,detailsById,linked,select.value,field.value);
+      for(const [id,b] of memberButtons)b.hidden=!visibleIds.has(id);
+      hover.hidden=true;
+      count.textContent=visibleIds.size+' von '+focused.positions.length+' Punkten · Filter für Modell und Punktliste';
+      if(focusedMember&&!visibleIds.has(focusedMember.member_id)){
+        focusedMember=null;caption();animate(regionPose(focused));
+      }else draw();
+    };
+    listen(select,'change',update,memberCleanups);
+    listen(field,'input',update,memberCleanups);
+    update();
   }
   const wide={target:[0,0,0],radius:1.55};
   const regionPose=b=>{
@@ -612,11 +732,12 @@ export function renderBrainScene3D(document,scene,options={}){
     gpu.frame(frame);
     for(const row of atlas){
       const attached=byID.get(row.shape);
-      const rgb=!attached?NEUTRAL:row.shape===hovered?row.rgb.map(x=>Math.min(1,x*1.3+.06)):row.rgb;
+      const lit=attached?.captions.some(path=>recent.has(path.rule.rule_id));
+      const rgb=!attached?NEUTRAL:lit?[1,.7,.21]:row.shape===hovered?row.rgb.map(x=>Math.min(1,x*1.3+.06)):row.rgb;
       gpu.draw(row.buffer,gl.TRIANGLES,rgb,1,1);
     }
     if(focused){
-      const points=pointsFor(focused);
+      const points=shownPoints();
       const placed=new Map(points.map(p=>[p.descriptor.member_id,p.position]));
       const mapped=new Map(focused.positions.map(p=>[p.position,placed.get(p.member_id)]));
       // The exact same cortex stays in view, faded over the admitted network.
@@ -624,15 +745,46 @@ export function renderBrainScene3D(document,scene,options={}){
       gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);
       gpu.draw(shade,gl.TRIANGLES,[.025,.06,.12],Math.min(.86,.5+orbit.zoom*.11+(focusedMember ? .12 : 0)),-1);
       gl.disable(gl.BLEND);
+      // A start identifies the automation, not the branch taken. Only
+      // complete, editor-owned linear rules receive a highlighted route.
+      const color=path=>recent.get(path.rule.rule_id)?.linear?[1,.76,.20]:PATH_STYLE[path.status].rgb;
       for(const path of focused.edges){
         const a=mapped.get(path.a),b=mapped.get(path.b);
         if(a&&b&&length(sub(a,b))>1e-8)
-          gpu.dynamic(edgeLines({...path,a,b}),gl.LINES,PATH_STYLE[path.status].rgb);
+          gpu.dynamic(edgeLines({...path,a,b}),gl.LINES,color(path));
+      }
+      // The automation itself is the represented node, never a fabricated
+      // position for the report-only zone presence anchor.
+      for(const path of focused.captions){
+        if(!path.drawn&&path.from.member_id===focused.zone.presence_anchor_id&&path.from.member_id&&
+            path.to.member_id&&path.from.kind==='trigger'&&path.from.label){
+          const a=placed.get(programMember(path.rule.rule_id)),b=placed.get(path.to.member_id);
+          if(a&&b&&length(sub(a,b))>1e-8)gpu.dynamic(edgeLines({...path,a,b}),gl.LINES,color(path));
+        }
+      }
+      if(exampleNote){
+        const a=placed.get(rehearsal?.anchor),b=placed.get(rehearsal?.target);
+        const show=!!(rehearsal&&a&&b);
+        exampleNote.hidden=!show;
+        const line=show?'Simulation · '+rehearsal.message+' Keine Aktion ausgeführt.':'';
+        if(exampleNote.textContent!==line)exampleNote.textContent=line;
+        if(show){
+          const violet=[.79,.65,1];
+          gpu.dynamic([a],gl.POINTS,violet,32*Math.min(3,Number(win?.devicePixelRatio)||1));
+          if(rehearsal.reached&&length(sub(a,b))>1e-8){
+            gpu.dynamic(edgeLines({a,b,status:'configured'}),gl.LINES,violet);
+            gpu.dynamic([b],gl.POINTS,violet,24*Math.min(3,Number(win?.devicePixelRatio)||1));
+          }
+        }
+      }
+      for(const [eid] of recent){
+        const point=placed.get(programMember(eid));
+        if(point)gpu.dynamic([point],gl.POINTS,[1,.76,.2],26*Math.min(3,Number(win?.devicePixelRatio)||1));
       }
       gl.enable(gl.DEPTH_TEST);gl.clear(gl.DEPTH_BUFFER_BIT);
       const dpr=Math.max(1,Math.min(3,Number(win?.devicePixelRatio)||1));
       const ordinary=points.filter(p=>p.member_id!==focusedMember?.member_id).map(p=>p.position);
-      if(ordinary.length)gpu.dynamic(ordinary,gl.POINTS,[.34,.98,.89],15*dpr);
+      if(ordinary.length)gpu.dynamic(ordinary,gl.POINTS,[.34,.98,.89],(points.length>80?6:points.length>24?10:15)*dpr);
       if(focusedMember)gpu.dynamic([focusedMember.position],gl.POINTS,[1,.72,.24],22*dpr);
     }
     if(gl.getError()!==gl.NO_ERROR)throw Error('Anatomie');
@@ -691,7 +843,10 @@ export function renderBrainScene3D(document,scene,options={}){
   function refreshDetails(){
     for(const cleanup of memberCleanups.splice(0))cleanup();
     for(const b of memberButtons.values())allButtons.delete(b);
-    memberList.textContent='';paths.textContent='';memberButtons.clear();
+    rehearsal=null;
+    if(exampleNote){exampleNote.hidden=true;exampleNote.textContent='';}
+    filters?.remove();filters=null;visibleIds=null;
+    memberList.textContent='';paths.textContent='';memberButtons.clear();captions.clear();
     paths.setAttribute('aria-label',focused?.captions.some(path=>!path.drawn)?
       'Bestehende Regelbeziehungen der Zone':'Räumlich darstellbare bestehende Regelbeziehungen');
     if(!focused){caption();return;}
@@ -705,13 +860,26 @@ export function renderBrainScene3D(document,scene,options={}){
       memberList.append(b);listen(b,'click',()=>inspectMember(p),memberCleanups);
     }
     for(const path of focused.captions){
+      if(anatomy&&!captions.has(path.rule.rule_id)){
+        const id=path.rule.rule_id;
+        const b=button(document,'Regel öffnen · '+path.rule.label);
+        const info=node(document,'span','ps-next-run');
+        const row=recent.get(id);
+        info.hidden=!row;
+        if(row)info.textContent='HA-Start um '+new Date(row.started).toLocaleTimeString('de-DE')+' · Wirkung offen';
+        b.dataset.ruleJump=id;captions.set(id,info);paths.append(b,info);
+        listen(b,'click',()=>{if(usable()&&b.isConnected)openRule?.(id,b);},memberCleanups);
+      }
+      const symbolic=anatomy&&!path.drawn&&path.from.kind==='trigger'&&path.from.member_id&&
+        path.from.member_id===focused.zone.presence_anchor_id&&path.to.member_id&&
+        memberButtons.has(programMember(path.rule.rule_id))&&memberButtons.has(path.to.member_id);
       const text=path.rule.label+' · '+path.from.label+' → '+path.to.label+': '+PATH_STYLE[path.status].text+
-        (path.drawn?'':' · Ohne räumliche Zuordnung');
+        (symbolic?' · Ab Regelpunkt':path.drawn?'':' · Ohne räumliche Zuordnung');
       const item=node(document,'p',path.drawn?'ps-brain-3d__edge-caption':'ps-brain-3d__relation-caption',text);
       item.setAttribute('data-rule-id',path.rule.rule_id);item.setAttribute('data-edge-id',path.edge.edge_id);
       item.setAttribute('data-evidence-state',path.status);paths.append(item);
     }
-    caption();
+    bindPointFilter();caption();
   }
   function revealZoom(){
     if(anatomy&&element.isConnected)element.scrollIntoView({block:'start'});
@@ -728,6 +896,13 @@ export function renderBrainScene3D(document,scene,options={}){
     if(!usable()||!focused)return;
     if(anatomy){
       if(!atlas)return;
+      // An explicit return from the same device card can address a
+      // previously filtered point in a freshly mounted zone.
+      if(filters&&visibleIds&&!visibleIds.has(p.member_id)){
+        filters.querySelector('select').value='all';
+        const search=filters.querySelector('input');search.value='';
+        search.dispatchEvent(new win.Event('input'));
+      }
       p=pointsFor(focused).find(point=>point.member_id===p.member_id);
       if(!p)return;
       orbit.center();hover.hidden=true;
@@ -762,7 +937,7 @@ export function renderBrainScene3D(document,scene,options={}){
     const x=(event.clientX-rect.left)*2/rect.width-1,y=1-(event.clientY-rect.top)*2/rect.height;
     if(Math.abs(x)>1||Math.abs(y)>1)return;
     if(focused){
-      const pick=pickBrainMember(frame,pointsFor(focused),x,y,rect.width,rect.height);
+      const pick=pickBrainMember(frame,shownPoints(),x,y,rect.width,rect.height);
       if(pick)inspectMember(pick);
     }else{
       const shape=atlas?corticalHit(atlas,frame,x,y):pickBrainShape(frame,x,y),binding=byID.get(shape);
@@ -804,7 +979,7 @@ export function renderBrainScene3D(document,scene,options={}){
         if(!(r.width>0&&r.height>0))return;
         const x=2*(e.clientX-r.left)/r.width-1,y=1-2*(e.clientY-r.top)/r.height;
         if(focused){
-          const p=pickBrainMember(frame,pointsFor(focused),x,y,r.width,r.height);
+          const p=pickBrainMember(frame,shownPoints(),x,y,r.width,r.height);
           highlight(null,p?memberName(p.member_id):null);
         }else{
           const shape=corticalHit(atlas,frame,x,y),b=byID.get(shape);

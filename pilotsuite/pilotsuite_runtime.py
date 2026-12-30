@@ -13,7 +13,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import NamedTuple
 
-VERSION = "0.1.0-alpha.150"
+VERSION = "0.1.0-alpha.151"
 PORT = 8099
 SUPERVISOR_PEER = "172.30.32.2"
 ASSET_ROOT = Path(__file__).parent / "web"
@@ -37,6 +37,9 @@ ASSET_FILES = (
     "connected.html",
     "connection-failed.html",
     "selection-expired.html",
+    "ha-insights.mjs",
+    "ha-camera.mjs",
+    "ha-profile.mjs",
     "ha-actions.mjs",
     "ha-rules.mjs",
     "ha-member.mjs",
@@ -125,7 +128,7 @@ def load_assets():
 
 def create_handler(assets, app=None):
     """Build the same ordinary static handler used by the package process."""
-    workspace = ("/catalog","/events","/records","/preview","/execute","/styx","/rule-preview","/rule-create")
+    workspace = ("/camera-still","/camera-live","/insights","/catalog","/events","/records","/preview","/execute","/styx","/rule-preview","/rule-create")
     installed = isinstance(app, ha_gateway.InstalledApp)
 
     class PilotSuiteHandler(BaseHTTPRequestHandler):
@@ -144,7 +147,7 @@ def create_handler(assets, app=None):
             self.send_header("Cache-Control", "no-store")
             self.send_header("Referrer-Policy", "strict-origin")
             self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("Content-Security-Policy", "default-src 'self'; base-uri 'none'; "
+            self.send_header("Content-Security-Policy", "default-src 'self'; img-src 'self' blob:; media-src 'self'; base-uri 'none'; "
                              "frame-ancestors 'self'; object-src 'none'; form-action 'self'; "
                              "style-src 'self' 'unsafe-inline'")
             if destination:
