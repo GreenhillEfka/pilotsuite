@@ -1,5 +1,9 @@
 # Architecture Decision Log
 
+## 2026-12-29 · Ein App-Einstieg für Alpha 146
+
+Der bestehende App-Eintrag bleibt erhalten. Der neue Container liefert genau eine Ansicht über Ingress. Die persönliche HA-Freigabe gilt für das aktuelle Konto. Labels und Geräte verbleiben bei HA. Die lokale Speicherung beschränkt sich auf die Verbindung und die symbolische Anordnung. Gerätesteuerung bleibt in der Originalansicht von HA. Der ältere Quellstand bleibt für Vergleich und Rückkehr erhalten. Die bisherigen Versions-, Produkt- und CI-Nachweise sind weiter erforderlich.
+
 This is a historical decision log, not a live release or permission ledger.
 Current source handoff: [CURRENT_STATE](CURRENT_STATE.md); direction:
 [Vision](docs/VISION.md) and [Roadmap](docs/ROADMAP.md); acceptance:

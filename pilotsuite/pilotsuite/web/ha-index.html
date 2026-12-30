@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="application-version" content="0.1.0-alpha.146">
+  <title>PilotSuite</title>
+  <link rel="stylesheet" href="./pilotsuite.css">
+</head>
+<body>
+  <header class="ps-connect">
+    <strong>PilotSuite · Alpha 146</strong>
+    <p id="pilotsuite-start-status" role="status">Die Oberfläche startet. Noch keine Daten.</p>
+    <div class="ps-tools">
+      <form hidden id="connect" method="post" target="_blank" rel="noopener" action="./connect">
+        <button type="submit">Mit Home Assistant verbinden</button>
+      </form>
+      <label>Habituszone <select id="picker" disabled></select></label>
+      <button id="refresh" type="button">Aktualisieren</button>
+      <button hidden id="disconnect" type="button">Verbindung trennen</button>
+    </div>
+    <details id="brain-options" hidden>
+      <summary>Brain anordnen</summary>
+      <p>Wähle für jede gewünschte Zone eine der 13 Formen. Die Anordnung ist symbolisch.
+      Sie gilt nur für dein Konto und verändert keine Geräte oder HA-Labels.</p>
+      <div id="brain-fields"></div>
+      <div class="ps-tools">
+        <button type="button" id="brain-suggest">Freie Formen vorschlagen</button>
+        <button type="button" id="brain-save">Zuordnung speichern</button>
+      </div>
+      <p id="brain-note" role="status"></p>
+    </details>
+  </header>
+  <main id="pilotsuite-root" hidden></main>
+  <script src="./native-habitus-layout.js"></script>
+  <script type="module" src="./bootstrap.mjs"></script>
+</body>
+</html>

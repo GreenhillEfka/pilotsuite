@@ -1,5 +1,11 @@
 # Current state — public baseline and a separate candidate
 
+## 2026-12-29 · Alpha 146 in Prüfung
+
+Die veröffentlichte Basis ist Alpha 144 (Commit 3a072b114738e74d46cd29054014f649753a8b06). Alpha 145 wurde verworfen. Dieser Kandidat führt die persönliche Home-Assistant-Anbindung und die Anzeigenkorrekturen zusammen. Die frühere native Integration wird für diesen Einstieg nicht benötigt. Ihr separater Versionsentwurf 0.1.17 hält die aktualisierte Wiki- und API-Referenz und die zugehörigen Build-Kennungen zusammen. Eine Auslieferung der Altintegration wurde nicht beauftragt. Der neue Container startet ausschließlich die direkte Ansicht. Die reguläre Installation, ein Upgrade mit Rückkehr, die reale Datenübergabe und die sechs vorgeschriebenen CI-Prüfungen sind offen. Keine Freigabe für eine laufende Installation.
+
+## Archiv der vorigen Planungsstände
+
 **2026-12-26.** The current public source baseline is **Alpha 143**:
 [merged PR #206](https://github.com/GreenhillEfka/pilotsuite/pull/206),
 [published main commit](https://github.com/GreenhillEfka/pilotsuite/commit/22b3ae8b1fcd6093b3708f36371c073f1d2d5af8),

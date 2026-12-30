@@ -4,6 +4,15 @@
 
 Weitere Änderungen nach dieser Fassung folgen hier.
 
+## [0.1.0-alpha.146] - 2026-12-29
+
+Prüfkandidat für den bestehenden App-Eintrag. Die Veröffentlichung steht aus.
+
+- Eine Oberfläche für die persönliche Freigabe in Home Assistant und die Auswahl der eigenen Habituszonen.
+- Eindeutige Zonenbeschriftung in Haus und Brain. Jede Zuordnung zu den 13 Formen wird erst nach Bestätigung für das jeweilige Konto gespeichert.
+- Auswahl einer HA-Originalansicht und eines zweistündigen Verlaufs am bestätigten Messwert. Unklare Zeitpunkte und Einheiten bleiben offen.
+- Das neue Paket startet die lesende Ansicht. Die vollständige bisherige Regel-, Szenen- und Styx-Bedienung sowie das Upgrade einer bestehenden Installation sind noch offen.
+
 ## [0.1.0-alpha.144] - 2026-12-26
 
 Gemeinsamer PilotSuite-Quellstand mit nativer Home-Assistant-Integration 0.1.16 (Kontrollprotokoll 3). App und Integration verwenden getrennte Liefer- und Installationspfade. Home Assistant bleibt die Quelle für Geräte, Zustände, Labels und Regeln; die zugehörigen Bedienwege werden in PilotSuite zusammengeführt.

@@ -23,6 +23,24 @@ def fail(message: str) -> None:
     raise SystemExit(1)
 
 
+def direct_runtime_issues(config: str, dockerfile: str) -> list[str]:
+    """Pre-install source checks. The host guard also validates parsed YAML types."""
+    issues = []
+    for key in ("homeassistant_api", "hassio_api", "auth_api"):
+        entries = re.findall(
+            rf"""^(?:{key}|'{key}'|"{key}")[ \t]*:[ \t]*([^#\r\n]*)""", config, re.MULTILINE)
+        if [v.strip() for v in entries] != ["false"]:
+            issues.append(f"{key} must be declared once as false")
+    lines = [line.strip() for line in dockerfile.splitlines()]
+    for filename in ("ha_user_data.py", "pilotsuite_runtime.py"):
+        if lines.count(f"COPY {filename} /opt/pilotsuite/{filename}") != 1:
+            issues.append(f"missing or duplicate direct App copy of {filename}")
+    commands = [s for s in lines if re.match(r"^CMD\s", s, re.IGNORECASE)]
+    if commands != ['CMD ["/opt/pilotsuite/venv/bin/python", "/opt/pilotsuite/pilotsuite_runtime.py"]']:
+        issues.append("expected the direct PilotSuite runtime as the image command")
+    return issues
+
+
 def main() -> None:
     version = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
     if not re.fullmatch(r"0\.1\.0-alpha\.[1-9][0-9]*", version):
@@ -36,10 +54,9 @@ def main() -> None:
         fail("VERSION and config.yaml differ")
     if scalar(config, "slug") != "pilotsuite":
         fail("app slug must be pilotsuite")
-    if scalar(config, "hassio_api") != "false":
-        fail("alpha must not request Supervisor mutation API access")
-    if scalar(config, "homeassistant_api") != "true":
-        fail("Home Assistant API proxy permission is required")
+    issues = direct_runtime_issues(config, (APP / "Dockerfile").read_text(encoding="utf-8"))
+    if issues:
+        fail("; ".join(issues))
     if scalar(config, "ingress") != "true":
         fail("Ingress must be enabled")
     forbidden = ["build.yaml", "build.json"]

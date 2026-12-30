@@ -20,12 +20,13 @@ RUN set -eu; \
 FROM ghcr.io/home-assistant/base-python:3.14-alpine3.24-2026.06.1@sha256:f5a3334bf992c36fbf2d1a0fbd7138cc5689967c1f98e3982111195be273eb76 AS base
 FROM base AS styx_weights
 WORKDIR /model-bundle
-COPY model-bundle/ ./
+COPY model-bundle/fetch.py /model-bundle/fetch.py
+COPY model-bundle/manifests/qwen3/4b-instruct-2507-q4_K_M /model-bundle/manifests/qwen3/4b-instruct-2507-q4_K_M
 RUN python fetch.py
 
 FROM base
 
-ARG BUILD_VERSION="0.1.0-alpha.144"
+ARG BUILD_VERSION="0.1.0-alpha.146"
 ARG BUILD_ARCH="amd64"
 
 LABEL \
@@ -33,7 +34,7 @@ LABEL \
     io.hass.type="app" \
     io.hass.arch="${BUILD_ARCH}" \
     io.hass.name="PilotSuite" \
-    io.hass.description="Explainable, policy-governed Habitus intelligence for Home Assistant" \
+    io.hass.description="Habitus zones and device readings in Home Assistant" \
     io.hass.url="https://github.com/GreenhillEfka/pilotsuite" \
     org.opencontainers.image.title="PilotSuite" \
     org.opencontainers.image.description="PilotSuite · Beyond Smart Home for Home Assistant" \
@@ -41,14 +42,13 @@ LABEL \
     org.opencontainers.image.version="${BUILD_VERSION}"
 
 WORKDIR /opt/pilotsuite
-
-# The private presentation identity provisioner invokes the stock musl-compatible
-# CLI. Install the signed Alpine 3.24/main package in the final HA App image.
 RUN apk add --no-cache openssl=3.5.10-r0 && openssl version
-
-COPY requirements-amd64.lock ./requirements-amd64.lock
-RUN test "${BUILD_ARCH}" = amd64 && pip --isolated install --no-index --no-cache-dir --only-binary=:all: --require-hashes --requirement requirements-amd64.lock
-RUN python -c "from zoneinfo import ZoneInfo; ZoneInfo('Europe/Berlin')"
+COPY requirements-amd64.lock /opt/pilotsuite/requirements-amd64.lock
+COPY requirements-app.lock /opt/pilotsuite/requirements-app.lock
+RUN test "$BUILD_ARCH" = amd64 && python3 -m venv /opt/pilotsuite/venv && \
+    /opt/pilotsuite/venv/bin/python -m pip --isolated install --no-index --no-cache-dir --only-binary=:all: --require-hashes -r requirements-amd64.lock && \
+    /opt/pilotsuite/venv/bin/python -m pip install --no-cache-dir --no-deps --only-binary=:all: --require-hashes -r requirements-app.lock
+RUN /opt/pilotsuite/venv/bin/python -c "from zoneinfo import ZoneInfo; ZoneInfo('Europe/Berlin')"
 
 COPY --from=ollama_cpu /usr/bin/ollama /usr/bin/ollama
 COPY --from=ollama_cpu /styx/glibc/ /opt/styx/glibc/
@@ -58,17 +58,81 @@ COPY --from=ollama_cpu /styx/notice/ /opt/styx/notice/
 RUN LD_LIBRARY_PATH=/opt/styx/glibc:/usr/lib/ollama /usr/bin/ollama --version
 COPY --from=styx_weights /opt/ollama-models/ /opt/ollama-models/
 
-COPY pilotsuite ./pilotsuite
-COPY CHANGELOG.md ./pilotsuite/CHANGELOG.md
-COPY run.sh /run.sh
-RUN chmod 0755 /run.sh
+# Ship the offline model runtime and the existing disabled presentation publisher.
+# Only /opt/pilotsuite/web is served by the Ingress handler.
+COPY pilotsuite/__init__.py /opt/pilotsuite/pilotsuite/__init__.py
+COPY pilotsuite/bundled_ollama.py /opt/pilotsuite/pilotsuite/bundled_ollama.py
+COPY pilotsuite/stable_presentation_publisher.py /opt/pilotsuite/pilotsuite/stable_presentation_publisher.py
+COPY pilotsuite/core/__init__.py /opt/pilotsuite/pilotsuite/core/__init__.py
+COPY pilotsuite/core/evidence_bundle.py /opt/pilotsuite/pilotsuite/core/evidence_bundle.py
+COPY pilotsuite/core/evidence_store.py /opt/pilotsuite/pilotsuite/core/evidence_store.py
+COPY pilotsuite/core/knowledge_query.py /opt/pilotsuite/pilotsuite/core/knowledge_query.py
+COPY pilotsuite/core/settings.py /opt/pilotsuite/pilotsuite/core/settings.py
+COPY pilotsuite/core/hermes_models_contract.py /opt/pilotsuite/pilotsuite/core/hermes_models_contract.py
+COPY pilotsuite/web/native-presentation-layout.json /opt/pilotsuite/pilotsuite/web/native-presentation-layout.json
+COPY pilotsuite/web/project-wiki.html /opt/pilotsuite/pilotsuite/web/project-wiki.html
 
-ENV PYTHONUNBUFFERED=1 \
-    PYTHONDONTWRITEBYTECODE=1 \
+COPY pilotsuite/web/ha-index.html /opt/pilotsuite/web/index.html
+COPY member_view.py /opt/pilotsuite/member_view.py
+COPY brain_layout.py /opt/pilotsuite/brain_layout.py
+COPY ha_user_data.py /opt/pilotsuite/ha_user_data.py
+COPY pilotsuite_runtime.py /opt/pilotsuite/pilotsuite_runtime.py
+COPY \
+    pilotsuite/core/w08_learning_context.py \
+    pilotsuite/core/w08_wilson_interval.py \
+    pilotsuite/core/w08_window_display_reference.py \
+    pilotsuite/core/w08_window_reference.py \
+    pilotsuite/core/w08_window_wilson_composition.py \
+    /opt/pilotsuite/core/
+COPY \
+    pilotsuite/web/app-read-view.mjs \
+    pilotsuite/web/bootstrap.mjs \
+    pilotsuite/web/brain-scene-bridge.mjs \
+    pilotsuite/web/brain-scene-renderer.mjs \
+    pilotsuite/web/brain-semantic-mesh.mjs \
+    pilotsuite/web/house-overview-renderer.mjs \
+    pilotsuite/web/house-state-overview.mjs \
+    pilotsuite/web/connected.html \
+    pilotsuite/web/connection-failed.html \
+    pilotsuite/web/selection-expired.html \
+    pilotsuite/web/ha-member.mjs \
+    pilotsuite/web/ha-zone-data.mjs \
+    pilotsuite/web/ha-presentation.mjs \
+    pilotsuite/web/measurement-history-projection.mjs \
+    pilotsuite/web/module-detail-renderer.mjs \
+    pilotsuite/web/module-parameter-draft.mjs \
+    pilotsuite/web/module-template-offer-card.mjs \
+    pilotsuite/web/module_parameter_display.mjs \
+    pilotsuite/web/native-habitus-layout.js \
+    pilotsuite/web/native-helper-metadata-visual.mjs \
+    pilotsuite/web/native-helper-metadata.mjs \
+    pilotsuite/web/native-helper-module-card.mjs \
+    pilotsuite/web/native-zone-snapshot.mjs \
+    pilotsuite/web/passive-presentation-entry.mjs \
+    pilotsuite/web/passive_rule_flow.mjs \
+    pilotsuite/web/pilotsuite.css \
+    pilotsuite/web/rule-flow-visual.mjs \
+    pilotsuite/web/selected-zone-device-content.mjs \
+    pilotsuite/web/selected-zone-layout-preview.mjs \
+    pilotsuite/web/selected-zone-pane-assembly.mjs \
+    pilotsuite/web/stock-report-value-correspondence.mjs \
+    pilotsuite/web/stock-scope-aliases.mjs \
+    pilotsuite/web/stock-selected-zone-pane.mjs \
+    pilotsuite/web/stock-zone-host-input.mjs \
+    pilotsuite/web/styx-module-context.mjs \
+    pilotsuite/web/template_offer.mjs \
+    pilotsuite/web/w08-learning-attachment.mjs \
+    pilotsuite/web/zone-device-inventory-visual.mjs \
+    pilotsuite/web/zone-device-inventory.mjs \
+    pilotsuite/web/zone-module-composition.mjs \
+    pilotsuite/web/zone-module-pane-mount.mjs \
+    pilotsuite/web/zone-module-view-lifecycle.mjs \
+    pilotsuite/web/zone-native-inventory.mjs \
+    pilotsuite/web/zone-role-reference.mjs \
+    /opt/pilotsuite/web/
+
+ENV PATH="/opt/pilotsuite/venv/bin:$PATH" \
+    PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 \
     PILOTSUITE_CANONICAL_BUILD=1 \
-    PILOTSUITE_DATA_DIR=/data \
-    PILOTSUITE_OPTIONS=/data/options.json
-
-EXPOSE 8099
-
-CMD ["/run.sh"]
+    PILOTSUITE_DATA_DIR=/data PILOTSUITE_OPTIONS=/data/options.json
+CMD ["/opt/pilotsuite/venv/bin/python", "/opt/pilotsuite/pilotsuite_runtime.py"]

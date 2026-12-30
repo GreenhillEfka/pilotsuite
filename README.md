@@ -1,5 +1,7 @@
 # PilotSuite
 
+> **29.12.2026 · Alpha 146 ist ein Prüfkandidat.** Aktueller veröffentlichter Stand ist Alpha 144. Die [Anleitung zur neuen Ansicht](pilotsuite/DOCS.md) beschreibt den direkten Weg über dein HA-Konto. Die folgenden Beschreibungen der früheren Auslieferung gelten für Alpha 146 nur, soweit die Anleitung dies ausdrücklich bestätigt.
+
 **Beyond Smart Home**
 
 PilotSuite ergänzt Home Assistant um verständliche Habitus-Zonen: relevante

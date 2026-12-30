@@ -1,64 +1,57 @@
-name: PilotSuite
-version: 0.1.0-alpha.144
+name: "PilotSuite"
+version: 0.1.0-alpha.146
 slug: pilotsuite
-description: "Beyond Smart Home: Habitus-Zonen, 3D-Brain und nachvollziehbare Regeln."
-url: https://github.com/GreenhillEfka/pilotsuite
+description: "Habituszonen, Geräte und Brain mit den aktuellen Daten deines HA-Kontos."
+url: "https://github.com/GreenhillEfka/pilotsuite"
 arch:
   - amd64
+stage: experimental
+breaking_versions:
+  - 0.1.0-alpha.146
 startup: application
 boot: manual
 init: false
-stage: experimental
-homeassistant: 2026.4.0
-homeassistant_api: true
+panel_admin: true
+homeassistant_api: false
 hassio_api: false
 auth_api: false
+apparmor: true
+tmpfs: true
+ingress_stream: false
+watchdog: "http://[HOST]:[PORT:8099]/healthz"
+backup: cold
 ingress: true
 ingress_port: 8099
-ingress_stream: false
+
+homeassistant: "2026.12.0"
+panel_title: "PilotSuite"
 panel_icon: mdi:brain
-panel_title: PilotSuite
-panel_admin: true
-watchdog: http://[HOST]:[PORT:8099]/health
-backup: cold
-backup_exclude:
-  - styx-provider-secrets
-  - styx-provider-secrets/*
-tmpfs: true
-apparmor: true
 options:
-  log_level: info
-  golden_zone_area_ids: []
-  refresh_interval_seconds: 30
-  audit_retention: 5000
-  product_atlas_manifest_sha256: ""
-  product_atlas_current_scope: ""
-  native_capture_sha256: ""
-  routine_capture_sha256: ""
-  routine_review_sha256: ""
-  follow_on_review_sha256: ""
-  product_run_catalog_sha256: ""
-  product_run_instance_id: ""
+  ha_url: ""
+  zone_marker: "habitus_zone"
+  # Retain inert defaults on upgrade. The direct reader ignores these options.
   styx_hermes_catalog_url: "https://homeassistant.local:8443"
   styx_hermes_catalog_key: ""
   styx_hermes_catalog_ca: ""
   styx_hermes_manual_enabled: false
   styx_hermes_manual_profile: ""
-
 schema:
-  log_level: list(trace|debug|info|warning|error)
+  ha_url: str?
+  zone_marker: str
+# Historical fields are accepted for upgrade only.
+  log_level: list(trace|debug|info|warning|error)?
   golden_zone_area_ids:
-    - str
-  refresh_interval_seconds: int(10,3600)
-  audit_retention: int(100,50000)
-  product_atlas_manifest_sha256: "match(^$|^[0-9a-f]{64}$)"
-  product_atlas_current_scope: "match(^$|^hz_[0-9a-f]{32}:[1-9][0-9]{0,15}$)"
-  native_capture_sha256: "match(^$|^[0-9a-f]{64}$)"
-  routine_capture_sha256: "match(^$|^[0-9a-f]{64}$)"
-  routine_review_sha256: "match(^$|^[0-9a-f]{64}$)"
-  follow_on_review_sha256: "match(^$|^[0-9a-f]{64}$)"
-  product_run_catalog_sha256: "match(^$|^[0-9a-f]{64}$)"
-  product_run_instance_id: "match(^$|^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$)"
+    - str?
+  refresh_interval_seconds: int(10,3600)?
+  audit_retention: int(100,50000)?
+  product_atlas_manifest_sha256: "match(^$|^[0-9a-f]{64}$)?"
+  product_atlas_current_scope: "match(^$|^hz_[0-9a-f]{32}:[1-9][0-9]{0,15}$)?"
+  native_capture_sha256: "match(^$|^[0-9a-f]{64}$)?"
+  routine_capture_sha256: "match(^$|^[0-9a-f]{64}$)?"
+  routine_review_sha256: "match(^$|^[0-9a-f]{64}$)?"
+  follow_on_review_sha256: "match(^$|^[0-9a-f]{64}$)?"
+  product_run_catalog_sha256: "match(^$|^[0-9a-f]{64}$)?"
+  product_run_instance_id: "match(^$|^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$)?"
   styx_assist_key: password?
   styx_assist_peer: str?
   styx_assist_zone_id: str?
@@ -68,7 +61,7 @@ schema:
   styx_assist_provider: list(ollama_local|hermes_inference)?
   styx_assist_hermes_url: str?
   styx_assist_hermes_key: password?
-  styx_hermes_catalog_url: "match(^https://homeassistant[.]local:8443/?$)"
+  styx_hermes_catalog_url: "match(^https://homeassistant[.]local:8443/?$)?"
   styx_hermes_catalog_key: password?
   styx_hermes_catalog_ca: str?
   styx_hermes_manual_enabled: bool?
@@ -76,3 +69,8 @@ schema:
   styx_litellm_key: password?
   styx_litellm_shared_peer: str?
   styx_litellm_mode: list(zone_focus|text)?
+backup_exclude:
+  - "styx-provider-secrets"
+  - "styx-provider-secrets/*"
+  - "pilotsuite-connections"
+  - "pilotsuite-connections/*"

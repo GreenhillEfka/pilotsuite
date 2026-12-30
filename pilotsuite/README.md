@@ -1,5 +1,7 @@
 # PilotSuite
 
+> **29.12.2026 · Alpha 146 ist ein Prüfkandidat.** Aktueller veröffentlichter Stand ist Alpha 144. Die [Anleitung zur neuen Ansicht](DOCS.md) beschreibt den direkten Weg über dein HA-Konto. Die folgenden Beschreibungen der früheren Auslieferung gelten für Alpha 146 nur, soweit die Anleitung dies ausdrücklich bestätigt.
+
 **Beyond Smart Home**
 
 PilotSuite hilft dir, Zusammenhänge in deinem Smart Home sichtbar zu machen. Habituszonen verbinden Räume, Sensoren, Geräte und Automationen; das 3D-Brain macht diese Struktur nachvollziehbar. Ausgewählte Geräte lassen sich gezielt bedienen, während Verläufe und Regelbelege erklären, was Home Assistant tatsächlich gemeldet hat.

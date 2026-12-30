@@ -1,0 +1,598 @@
+{
+  "schema": "pilotsuite.fictive-w04-shared-caller-fixture/1",
+  "statement_limit": "Abstract, explicitly declared fictional configured descriptors, not captured templates, actual native configurations, real rule topology, execution or historical/current activity. The timer's raw duration attribute is separate from the configured duration reference.",
+  "scope": {
+    "zone_id": "example-main-zone",
+    "revision": "example-zone-definition-r2",
+    "snapshot_id": "example-config-report-snapshot"
+  },
+  "zone_definition": {
+    "zone_id": "example-main-zone",
+    "revision": "example-zone-definition-r2",
+    "memberships": [
+      {
+        "member_id": "member-config-helper",
+        "entity_id": "input_number.example_presence_timeout",
+        "basis": [
+          "direct"
+        ]
+      },
+      {
+        "member_id": "member-timer-helper",
+        "entity_id": "timer.example_afterrun_timer",
+        "basis": [
+          "direct"
+        ]
+      },
+      {
+        "member_id": "member-motion",
+        "entity_id": "binary_sensor.example_nested_motion",
+        "basis": [
+          "direct"
+        ]
+      },
+      {
+        "member_id": "member-door-signal",
+        "entity_id": "binary_sensor.example_exit_door",
+        "basis": [
+          "direct"
+        ]
+      },
+      {
+        "member_id": "member-entrance-signal",
+        "entity_id": "binary_sensor.example_entrance_signal",
+        "basis": [
+          "direct"
+        ]
+      },
+      {
+        "member_id": "member-light-group",
+        "entity_id": "light.example_group",
+        "basis": [
+          "direct"
+        ]
+      },
+      {
+        "member_id": "member-entry-light",
+        "entity_id": "light.example_entry",
+        "basis": [
+          "direct"
+        ]
+      },
+      {
+        "member_id": "member-light-helper-a",
+        "entity_id": "input_boolean.example_light_helper_a",
+        "basis": [
+          "direct"
+        ]
+      },
+      {
+        "member_id": "member-light-helper-b",
+        "entity_id": "input_boolean.example_light_helper_b",
+        "basis": [
+          "direct"
+        ]
+      },
+      {
+        "member_id": "member-manual-helper-a",
+        "entity_id": "input_boolean.example_manual_helper_a",
+        "basis": [
+          "direct"
+        ]
+      },
+      {
+        "member_id": "member-manual-helper-b",
+        "entity_id": "input_boolean.example_manual_helper_b",
+        "basis": [
+          "direct"
+        ]
+      }
+    ],
+    "module_ids": [
+      "example-presence-timing-module",
+      "example-light-module"
+    ],
+    "assignments": [
+      {
+        "module_id": null,
+        "role": "presence",
+        "reference_id": "example-explicit-presence-reference",
+        "member_ids": [
+          "member-motion"
+        ],
+        "report_member_id": "member-motion"
+      },
+      {
+        "module_id": "example-light-module",
+        "role": "light",
+        "reference_id": "example-explicit-light-group-reference",
+        "member_ids": [
+          "member-light-group"
+        ],
+        "report_member_id": "member-light-group"
+      }
+    ]
+  },
+  "native_snapshot": {
+    "snapshot_id": "example-config-report-snapshot",
+    "records": [
+      {
+        "snapshot_id": "example-config-report-snapshot",
+        "entity": {
+          "entity_id": "input_number.example_presence_timeout",
+          "state": "5",
+          "attributes": {
+            "unit_of_measurement": "min"
+          }
+        },
+        "numeric": 5
+      },
+      {
+        "snapshot_id": "example-config-report-snapshot",
+        "entity": {
+          "entity_id": "timer.example_afterrun_timer",
+          "state": "idle",
+          "attributes": {
+            "duration": "00:03:00"
+          }
+        }
+      }
+    ]
+  },
+  "ruleInputs": [
+    {
+      "scope": {
+        "zone_id": "example-main-zone",
+        "revision": "example-zone-definition-r2",
+        "snapshot_id": "example-config-report-snapshot",
+        "module_id": "example-presence-timing-module"
+      },
+      "rules": [
+        {
+          "scope": {
+            "zone_id": "example-main-zone",
+            "revision": "example-zone-definition-r2",
+            "snapshot_id": "example-config-report-snapshot",
+            "module_id": "example-presence-timing-module"
+          },
+          "rule_id": "automation.example_presence_configuration",
+          "rule_revision": "fictional-opaque-presence-config-hash-v1",
+          "label": "Fiktive vorhandene Anwesenheitsregel",
+          "nodes": [
+            {
+              "node_id": "configured-afterrun-trigger",
+              "kind": "trigger",
+              "label": "Deklarierter Nachlaufanlass",
+              "member_id": "member-motion"
+            },
+            {
+              "node_id": "configured-timer-start",
+              "kind": "action",
+              "label": "Deklarierter Timerstart mit ausdrücklich bereitgestelltem Dauerbezug",
+              "member_id": "member-timer-helper"
+            },
+            {
+              "node_id": "configured-exit-door",
+              "kind": "trigger",
+              "label": "Deklarierter Tür-/Austrittsanlass",
+              "member_id": "member-door-signal"
+            },
+            {
+              "node_id": "configured-entrance-context",
+              "kind": "condition",
+              "label": "Deklarierter Eingangskontext",
+              "member_id": "member-entrance-signal"
+            },
+            {
+              "node_id": "configured-immediate-end",
+              "kind": "action",
+              "label": "Deklariertes unmittelbares Ende im Sonderfall",
+              "member_id": null
+            },
+            {
+              "node_id": "configured-adaptive-context",
+              "kind": "trigger",
+              "label": "Separater deklarierter adaptiver Anlass",
+              "member_id": null
+            },
+            {
+              "node_id": "configured-adaptive-path",
+              "kind": "action",
+              "label": "Deklarierter adaptiver Pfad",
+              "member_id": null
+            }
+          ],
+          "edges": [
+            {
+              "edge_id": "configured-afterrun-edge",
+              "from_node_id": "configured-afterrun-trigger",
+              "to_node_id": "configured-timer-start",
+              "label": null
+            },
+            {
+              "edge_id": "configured-exit-context-edge",
+              "from_node_id": "configured-exit-door",
+              "to_node_id": "configured-entrance-context",
+              "label": null
+            },
+            {
+              "edge_id": "configured-immediate-edge",
+              "from_node_id": "configured-entrance-context",
+              "to_node_id": "configured-immediate-end",
+              "label": null
+            },
+            {
+              "edge_id": "configured-adaptive-edge",
+              "from_node_id": "configured-adaptive-context",
+              "to_node_id": "configured-adaptive-path",
+              "label": null
+            }
+          ]
+        }
+      ],
+      "evidence": [],
+      "coverage": null,
+      "proposals": []
+    },
+    {
+      "scope": {
+        "zone_id": "example-main-zone",
+        "revision": "example-zone-definition-r2",
+        "snapshot_id": "example-config-report-snapshot",
+        "module_id": "example-light-module"
+      },
+      "rules": [
+        {
+          "scope": {
+            "zone_id": "example-main-zone",
+            "revision": "example-zone-definition-r2",
+            "snapshot_id": "example-config-report-snapshot",
+            "module_id": "example-light-module"
+          },
+          "rule_id": "automation.example_light_a",
+          "rule_revision": "fictional-opaque-light-a-config-rev",
+          "label": "Fiktive vorhandene Lichtregel A",
+          "nodes": [
+            {
+              "node_id": "configured-light-input",
+              "kind": "trigger",
+              "label": "Deklarierter Licht-Helfer",
+              "member_id": "member-light-helper-a"
+            },
+            {
+              "node_id": "configured-manual-context",
+              "kind": "condition",
+              "label": "Deklarierter manuell bezogener Helfer",
+              "member_id": "member-manual-helper-a"
+            },
+            {
+              "node_id": "configured-light-output",
+              "kind": "action",
+              "label": "Deklariertes Lichtziel",
+              "member_id": "member-light-group"
+            }
+          ],
+          "edges": [
+            {
+              "edge_id": "configured-light-input-edge",
+              "from_node_id": "configured-light-input",
+              "to_node_id": "configured-manual-context",
+              "label": null
+            },
+            {
+              "edge_id": "configured-light-output-edge",
+              "from_node_id": "configured-manual-context",
+              "to_node_id": "configured-light-output",
+              "label": null
+            }
+          ]
+        },
+        {
+          "scope": {
+            "zone_id": "example-main-zone",
+            "revision": "example-zone-definition-r2",
+            "snapshot_id": "example-config-report-snapshot",
+            "module_id": "example-light-module"
+          },
+          "rule_id": "automation.example_light_b",
+          "rule_revision": "fictional-opaque-light-b-config-rev",
+          "label": "Fiktive vorhandene Lichtregel B",
+          "nodes": [
+            {
+              "node_id": "configured-light-input",
+              "kind": "trigger",
+              "label": "Deklarierter Licht-Helfer",
+              "member_id": "member-light-helper-b"
+            },
+            {
+              "node_id": "configured-manual-context",
+              "kind": "condition",
+              "label": "Deklarierter manuell bezogener Helfer",
+              "member_id": "member-manual-helper-b"
+            },
+            {
+              "node_id": "configured-light-output",
+              "kind": "action",
+              "label": "Deklariertes Lichtziel",
+              "member_id": "member-entry-light"
+            }
+          ],
+          "edges": [
+            {
+              "edge_id": "configured-light-input-edge",
+              "from_node_id": "configured-light-input",
+              "to_node_id": "configured-manual-context",
+              "label": null
+            },
+            {
+              "edge_id": "configured-light-output-edge",
+              "from_node_id": "configured-manual-context",
+              "to_node_id": "configured-light-output",
+              "label": null
+            }
+          ]
+        }
+      ],
+      "evidence": [],
+      "coverage": null,
+      "proposals": []
+    }
+  ],
+  "parameterInputs": [
+    {
+      "scope": {
+        "zone_id": "example-main-zone",
+        "revision": "example-zone-definition-r2",
+        "snapshot_id": "example-config-report-snapshot",
+        "module_id": "example-presence-timing-module"
+      },
+      "module_role": "presence",
+      "bindings": [
+        {
+          "scope": {
+            "zone_id": "example-main-zone",
+            "revision": "example-zone-definition-r2",
+            "snapshot_id": "example-config-report-snapshot",
+            "module_id": "example-presence-timing-module"
+          },
+          "binding_kind": "rule",
+          "rule_id": "automation.example_presence_configuration",
+          "rule_revision": "fictional-opaque-presence-config-hash-v1",
+          "label": "Deklarierte Parameter der vorhandenen Anwesenheitsregel",
+          "parameters": [
+            {
+              "parameter_id": "timer-start-duration-source",
+              "label": "Explizite konfigurierte Dauerquelle des Timerstarts",
+              "kind": "reference",
+              "required": true,
+              "value": "input_number.example_presence_timeout"
+            },
+            {
+              "parameter_id": "timer-start-target",
+              "label": "Explizit referenzierter Timer-Helfer",
+              "kind": "reference",
+              "required": true,
+              "value": "timer.example_afterrun_timer"
+            }
+          ]
+        },
+        {
+          "scope": {
+            "zone_id": "example-main-zone",
+            "revision": "example-zone-definition-r2",
+            "snapshot_id": "example-config-report-snapshot",
+            "module_id": "example-presence-timing-module"
+          },
+          "binding_kind": "helper",
+          "helper_id": "input_number.example_presence_timeout",
+          "label": "Vorhandener Timeout-Konfigurationshelfer",
+          "parameters": [
+            {
+              "parameter_id": "configured-timeout",
+              "label": "Konfigurierte Timeout-Dauer",
+              "kind": "duration",
+              "required": true,
+              "unit": "min",
+              "value": 5
+            }
+          ]
+        },
+        {
+          "scope": {
+            "zone_id": "example-main-zone",
+            "revision": "example-zone-definition-r2",
+            "snapshot_id": "example-config-report-snapshot",
+            "module_id": "example-presence-timing-module"
+          },
+          "binding_kind": "helper",
+          "helper_id": "timer.example_afterrun_timer",
+          "label": "Vorhandener Timer-Statushelfer",
+          "parameters": []
+        }
+      ]
+    },
+    {
+      "scope": {
+        "zone_id": "example-main-zone",
+        "revision": "example-zone-definition-r2",
+        "snapshot_id": "example-config-report-snapshot",
+        "module_id": "example-light-module"
+      },
+      "module_role": "light",
+      "bindings": [
+        {
+          "scope": {
+            "zone_id": "example-main-zone",
+            "revision": "example-zone-definition-r2",
+            "snapshot_id": "example-config-report-snapshot",
+            "module_id": "example-light-module"
+          },
+          "binding_kind": "rule",
+          "rule_id": "automation.example_light_a",
+          "rule_revision": "fictional-opaque-light-a-config-rev",
+          "label": "Deklarierte Parameter der vorhandenen Lichtregel A",
+          "parameters": [
+            {
+              "parameter_id": "light-helper",
+              "label": "Eigener Licht-Helfer A",
+              "kind": "reference",
+              "required": true,
+              "value": "input_boolean.example_light_helper_a"
+            },
+            {
+              "parameter_id": "manual-helper",
+              "label": "Eigener manuell bezogener Helfer A",
+              "kind": "reference",
+              "required": true,
+              "value": "input_boolean.example_manual_helper_a"
+            },
+            {
+              "parameter_id": "light-target",
+              "label": "Eigener Lichtbezug A",
+              "kind": "reference",
+              "required": true,
+              "value": "light.example_group"
+            }
+          ]
+        },
+        {
+          "scope": {
+            "zone_id": "example-main-zone",
+            "revision": "example-zone-definition-r2",
+            "snapshot_id": "example-config-report-snapshot",
+            "module_id": "example-light-module"
+          },
+          "binding_kind": "rule",
+          "rule_id": "automation.example_light_b",
+          "rule_revision": "fictional-opaque-light-b-config-rev",
+          "label": "Deklarierte Parameter der vorhandenen Lichtregel B",
+          "parameters": [
+            {
+              "parameter_id": "light-helper",
+              "label": "Eigener Licht-Helfer B",
+              "kind": "reference",
+              "required": true,
+              "value": "input_boolean.example_light_helper_b"
+            },
+            {
+              "parameter_id": "manual-helper",
+              "label": "Eigener manuell bezogener Helfer B",
+              "kind": "reference",
+              "required": true,
+              "value": "input_boolean.example_manual_helper_b"
+            },
+            {
+              "parameter_id": "light-target",
+              "label": "Eigener Lichtbezug B",
+              "kind": "reference",
+              "required": true,
+              "value": "light.example_entry"
+            }
+          ]
+        },
+        {
+          "scope": {
+            "zone_id": "example-main-zone",
+            "revision": "example-zone-definition-r2",
+            "snapshot_id": "example-config-report-snapshot",
+            "module_id": "example-light-module"
+          },
+          "binding_kind": "helper",
+          "helper_id": "input_boolean.example_light_helper_a",
+          "label": "Vorhandener Licht-Helfer A",
+          "parameters": []
+        },
+        {
+          "scope": {
+            "zone_id": "example-main-zone",
+            "revision": "example-zone-definition-r2",
+            "snapshot_id": "example-config-report-snapshot",
+            "module_id": "example-light-module"
+          },
+          "binding_kind": "helper",
+          "helper_id": "input_boolean.example_manual_helper_a",
+          "label": "Vorhandener manuell bezogener Helfer A",
+          "parameters": []
+        },
+        {
+          "scope": {
+            "zone_id": "example-main-zone",
+            "revision": "example-zone-definition-r2",
+            "snapshot_id": "example-config-report-snapshot",
+            "module_id": "example-light-module"
+          },
+          "binding_kind": "helper",
+          "helper_id": "input_boolean.example_light_helper_b",
+          "label": "Vorhandener Licht-Helfer B",
+          "parameters": []
+        },
+        {
+          "scope": {
+            "zone_id": "example-main-zone",
+            "revision": "example-zone-definition-r2",
+            "snapshot_id": "example-config-report-snapshot",
+            "module_id": "example-light-module"
+          },
+          "binding_kind": "helper",
+          "helper_id": "input_boolean.example_manual_helper_b",
+          "label": "Vorhandener manuell bezogener Helfer B",
+          "parameters": []
+        }
+      ]
+    }
+  ],
+  "fixture_asserted_links": {
+    "statement_limit": "Only test assertions joining already explicit fixture values by exact IDs. These assertions are not a new product graph or additional runtime mapping.",
+    "timer_start": {
+      "scope": {
+        "zone_id": "example-main-zone",
+        "revision": "example-zone-definition-r2",
+        "snapshot_id": "example-config-report-snapshot",
+        "module_id": "example-presence-timing-module"
+      },
+      "rule_id": "automation.example_presence_configuration",
+      "rule_revision": "fictional-opaque-presence-config-hash-v1",
+      "node_id": "configured-timer-start",
+      "timer_member_id": "member-timer-helper",
+      "timer_entity_id": "timer.example_afterrun_timer",
+      "duration_reference_parameter_id": "timer-start-duration-source",
+      "target_reference_parameter_id": "timer-start-target",
+      "duration_helper_entity_id": "input_number.example_presence_timeout",
+      "duration_helper_parameter_id": "configured-timeout"
+    },
+    "lights": [
+      {
+        "scope": {
+          "zone_id": "example-main-zone",
+          "revision": "example-zone-definition-r2",
+          "snapshot_id": "example-config-report-snapshot",
+          "module_id": "example-light-module"
+        },
+        "rule_id": "automation.example_light_a",
+        "rule_revision": "fictional-opaque-light-a-config-rev",
+        "light_member_id": "member-light-group",
+        "light_entity_id": "light.example_group",
+        "light_helper_member_id": "member-light-helper-a",
+        "light_helper_entity_id": "input_boolean.example_light_helper_a",
+        "manual_member_id": "member-manual-helper-a",
+        "manual_entity_id": "input_boolean.example_manual_helper_a"
+      },
+      {
+        "scope": {
+          "zone_id": "example-main-zone",
+          "revision": "example-zone-definition-r2",
+          "snapshot_id": "example-config-report-snapshot",
+          "module_id": "example-light-module"
+        },
+        "rule_id": "automation.example_light_b",
+        "rule_revision": "fictional-opaque-light-b-config-rev",
+        "light_member_id": "member-entry-light",
+        "light_entity_id": "light.example_entry",
+        "light_helper_member_id": "member-light-helper-b",
+        "light_helper_entity_id": "input_boolean.example_light_helper_b",
+        "manual_member_id": "member-manual-helper-b",
+        "manual_entity_id": "input_boolean.example_manual_helper_b"
+      }
+    ]
+  }
+}

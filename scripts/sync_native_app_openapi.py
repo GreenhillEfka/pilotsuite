@@ -1,4 +1,4 @@
-"""Generate an inert reference from the canonical App router without starting it."""
+"""Generate an inert reference from the historical App router without starting it."""
 import argparse
 import json
 from pathlib import Path
@@ -18,7 +18,7 @@ def request_schema(properties, required):
 
 
 def export():
-    # Build exactly the production router (no lab fixtures, environment or credentials).
+    # Build the historical router (no lab fixtures, environment or credentials).
     # Starting the aiohttp application or contacting a provider is unnecessary.
     with tempfile.TemporaryDirectory(prefix="ps-app-schema-") as directory:
         root = Path(directory)
@@ -59,8 +59,8 @@ def export():
 
     spec["info"]["title"] = "PilotSuite-App REST · Referenz"
     spec["info"]["description"] = (
-        "Statischer Stand des kanonischen App-Routers. Verfügbarkeit zur Laufzeit hängt von "
-        "Konfiguration, Anbieter, Quellen, Zuordnung und Rechten ab. Lab-Routen sind nicht enthalten. "
+        "Historische Referenz des früheren App-Routers. Die direkte PilotSuite-App stellt "
+        "diese /api/v1-Routen nicht bereit. Lab-Routen sind nicht enthalten. "
         "Keine Operation ist in dieser Hausansicht ausführbar.")
     spec.pop("servers", None)
     spec.pop("components", None)
@@ -72,7 +72,7 @@ def export():
                     "Expliziter REST-Lesetest verfügbar.", "Im App-Build geprüft; hier nur Referenz.")
             operation["x-pilotsuite-try"] = False
     spec["x-pilotsuite-coverage"].update(reviewed_read_tests=0, mode="reference-only",
-                                          scope="canonical-app-build")
+                                          scope="legacy-app-router")
     return json.dumps(spec, ensure_ascii=False, sort_keys=True, indent=2) + "\n"
 
 
