@@ -1,8 +1,8 @@
 # PilotSuite für Home Assistant
 
-> Dokumentation für PilotSuite 0.1.0-alpha.147.
+> Dokumentation für PilotSuite 0.1.0-alpha.148.
 
-- Release: `0.1.0-alpha.147`
+- Release: `0.1.0-alpha.148`
 
 ## Öffnen
 

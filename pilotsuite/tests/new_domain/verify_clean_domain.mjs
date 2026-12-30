@@ -279,12 +279,12 @@ const pins = [
   [
     "../../pilotsuite/web/ha-index.html",
     4289,
-    "8070b08364b41aefe154cf520da395dff3533ae61e1c5f35775c8b2fe94d7110"
+    "9908aeef026cb8dee427c73a6f58eb11d5352a3eec6b4d078d315580ee2ab459"
   ],
   [
     "../../pilotsuite/web/pilotsuite.css",
-    22342,
-    "2ad83efaccd271ff31a9bfef7d770dcc1b79de9d0bd547b0d3d50e9d8a16478f"
+    22479,
+    "eded1dd7a22c8fa5d5f05056c5319e1917efed05e688bf9211e480b3f212d8e0"
   ],
   [
     "./passive-presentation-entry.test.mjs",
@@ -1473,13 +1473,13 @@ const pins = [
   ],
   [
     "./check_ha_bundle.py",
-    13879,
-    "0b64ba7e21cfb2f51f3cdb5c9508f7f1e14b37e2f804bbfe8404cdf2d3041a1e"
+    14081,
+    "aa29de99f4e6326e78dd9bf1583ddd331f151dfd5e3fba33bd4da39ced291c7d"
   ],
   [
     "../../DOCS.md",
     6073,
-    "8f22d05cc1b3a0bc0381b498ae7800e220e3eeaa21f7d04ba305ea10d37bcb74"
+    "93d3a8b73bea77cd4db82945240e9d84658fdb887d1fb369de94601d1dd4454e"
   ],
   [
     "./ha-zone-data.test.mjs",
@@ -1504,27 +1504,27 @@ const pins = [
   [
     "../../pilotsuite_runtime.py",
     13586,
-    "0cf8c220a775dfb8bcef6d5d580f35726630cf609f0b9d46f204cb6ab7aeb80b"
+    "1f4d1fd1aa724fb8ccd486a5aa639a209ef585b289c374f54d9721f6981e78e5"
   ],
   [
     "../../Dockerfile",
     7504,
-    "1ea305cd8d5df3b3e8d1d3db1d3648ff0e6246dcd56666b876dd61f54b00ebc0"
+    "7cda11a49b7fdb20aebcc821901b85b07830fd9ad58e33ebd7a1576566de3df6"
   ],
   [
     "../../config.yaml",
-    2463,
-    "ba7d79f92cc854f077fe82901a3be3044e48ea4a91086da8c1a7e85b98502267"
+    2483,
+    "1ccb74365ef1cabc69269089485b1ffb1991a136a407ee31e3eb5e781cf67e5c"
   ],
   [
     "../../../CHANGELOG.md",
-    136676,
-    "e0e294d7a92570c94f1024132ab6b0b9474e4c546621b4246cfc38823bce651e"
+    137113,
+    "8715b36440a6e202467ea9cde71f1bf1a3275426e10d63d2e9ae86e3af166acc"
   ],
   [
     "../../../CURRENT_STATE.md",
-    56308,
-    "7003a365ab267c035508d6e4e324cb3f30028cc12886022a028990dfb8682e23"
+    57167,
+    "571674a33bd1c1dfeeaf74f99a263192335b3d8d59bc815f62b79ee0264b237f"
   ],
   [
     "../../../DECISIONS.md",
@@ -1534,12 +1534,12 @@ const pins = [
   [
     "../../../README.md",
     4218,
-    "1cbf6a33f27bfd742ed07cea2c59413540e58fcf1b42e043e20c8e79127f7e29"
+    "b6c9ff74834e82df1bef7eb20effdf00f99d342f31669b6192604c5f54bce58c"
   ],
   [
     "../../../VERSION",
     16,
-    "564c4a82ddf2821ff7d69f5aa6d23b64f1ccad23ddf26f8c0d96975e5ca0acbd"
+    "170bc8a9a072abaf36156bd39fe104dec24058b4678d85ede882617182c0c37e"
   ],
   [
     "../../.dockerignore",
@@ -1548,13 +1548,13 @@ const pins = [
   ],
   [
     "../../CHANGELOG.md",
-    135180,
-    "f9319d7177a9878b05205ee95d3aebfabe6c65d6965b7f979206c1b494db05c0"
+    135617,
+    "c0fb28b71a3d136f7b72a5c6c1b0f1edb8cffef7e2c4cfffbe9288d325fa0c82"
   ],
   [
     "../../README.md",
     1917,
-    "30a9f6586f00e1bdd91d833eac77320cb54b62f2dde0f7aa697daf8e86e831c1"
+    "3594522ea3cb8ab222050f80df0108f89ed73527513d3f91bba7882d9eca7fa1"
   ],
   [
     "../../brain_layout.py",
@@ -1569,7 +1569,7 @@ const pins = [
   [
     "../../pilotsuite/__init__.py",
     113,
-    "73cd132f733ac11986ad664c47f9fc4b564d4aeae4c2590b19333428b85a55f9"
+    "69c4a991a0ab2f0ccb5a7dc9baef3dd728379bce0a63b2af952af67c347db730"
   ],
   [
     "../../pilotsuite/core/w08_learning_context.py",
@@ -1604,7 +1604,7 @@ const pins = [
   [
     "../../pilotsuite/web/project-wiki.html",
     28103,
-    "542d72dd5a1c5cde083a20a5350bf5202ed9a225fcea6b6174c8e3db0f382918"
+    "8f2b16e954f35fb404abda078e843681f63a81467f2c0ad4d011139c89b0c3b8"
   ],
   [
     "../../pilotsuite/web/selection-expired.html",
@@ -1614,7 +1614,7 @@ const pins = [
   [
     "../../pilotsuite/workspace_api.py",
     9206,
-    "ee472ea980aca5fa4c7821facdeb6526562a277c8a681db4b44535db11fb64d3"
+    "35e34580a6e85cd47025668bb011c4a2f09c9baad1b04f60a6f5c9d70cf2b191"
   ],
   [
     "../../requirements.txt",
@@ -1823,8 +1823,8 @@ const pins = [
   ],
   [
     "../../../scripts/direct_app_journey.cjs",
-    4424,
-    "b0e8c97e5f7926c0693aeac41bcf317510f38c92179a78b01be7c3416a4485b6"
+    5461,
+    "b25838f57f52a48f4428bf792658173b6025b8aa810569f30d64b365faab2821"
   ],
   [
     "../../../scripts/direct_installed_core.py",

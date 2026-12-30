@@ -88,7 +88,7 @@ def bundle(tmp):
     assert len(assets) == len(rt.ASSET_FILES) + 1
     assert {p.name for p in (tmp/"web").iterdir()} == set(rt.ASSET_FILES)
     assert assets["/"] == assets["/index.html"]
-    assert rt.VERSION == config["version"] == "0.1.0-alpha.147"
+    assert rt.VERSION == config["version"] == "0.1.0-alpha.148"
     assert rt.VERSION in config["breaking_versions"]
     assert ('name="application-version" content="'+rt.VERSION+'"').encode() in assets["/"].body
     for status in (rt.HEALTH, rt.READINESS):
@@ -129,7 +129,9 @@ def household():
             area["humidity_entity_id"] = "sensor.h"+str(i)
             add(area["humidity_entity_id"],[tag],tag,str(40+i),device_class="humidity",unit_of_measurement="%")
     add("media_player.portable",["z00","z01"],"z00","playing",friendly_name="Tragbarer Testlautsprecher")
-    add("scene.evening",["z00"],"z00","2026-03-01T10:00:00Z",friendly_name="Abend",
+    add("sensor.lux",["z00"],"z00","42",device_class="illuminance",unit_of_measurement="lx",
+        friendly_name="Helligkeit am Fenster zur Terrasse im Wohnzimmer")
+    add("scene.evening",["z00"],"z00","2026-03-01T10:00:00Z",friendly_name="Abendbeleuchtung im Wohn- und Essbereich",
         entity_id=["light.wall","sensor.t0"])
     add("light.wall",["z00"],"z00","on",brightness=1,friendly_name="Wand")
     add("automation.evening",["z00"],"z00","on",id="a1",friendly_name="Abendlicht")
