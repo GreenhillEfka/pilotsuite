@@ -56,11 +56,19 @@ export function startActions(doc,request=exchange,refresh=null){
   const history=el('history'),reading=el('reading'),events=el('events');
   let scope=0,edit=0,selection=0,data=null,ticket=null,submitting=false,unclear=false;
   let fromZone=null,picked='',readIndex=()=>null;
-  const finder=el('discovery');
+  const finder=el('discovery'),back=el('return');
+  let locate=null,after=null;
+  function retire(){
+    if(!after)return;
+    after=null;
+    back.hidden=!fromZone;
+    back.textContent='Zurück zur Zone';
+  }
   // Readings belong to this catalog only. Keep the identity even when a value goes stale.
   const readings=new Map();
   const alive=n=>scope===n&&panel.open&&!doc.hidden&&panel.isConnected;
   function discard(){
+    retire();
     ++edit;ticket=null;confirm.hidden=true;preview.textContent='';
     if(!submitting&&!unclear)notice.textContent='';
   }
@@ -212,9 +220,27 @@ export function startActions(doc,request=exchange,refresh=null){
       if(observed)readings.set(id,observed);
       showReading();
       notice.textContent=(observed?id+' · ':'')+outcome({status:'completed',observed});
+      // A completed action redraws the zone. Do not retain or refocus its old
+      // DOM. Rebind the explicit return only for this one fresh rendering.
+      const row=fromZone?.row;
+      const source=back&&id&&selected===id&&id===row?.entity_id&&
+        data.entities[id]?.member===row.member_id&&locate?.(row);
+      const prior=source&&{key:source.key,shape:source.shape};
       fromZone=null;
-      const returned=el('return');if(returned)returned.hidden=true;
-      refresh?.();
+      if(back)back.hidden=true;
+      const fresh=refresh?.();
+      if(prior&&fresh)Promise.resolve(fresh).then(mounted=>{
+        const same=()=>alive(n)&&edit===v&&selected===entity.value&&!fromZone&&
+          locate?.(row)?.key===prior.key;
+        if(!mounted||!same())return;
+        after=()=>{
+          if(!same())return;
+          const destination=locate(row);
+          reset();panel.open=false;
+          destination.visit(prior.shape);
+        };
+        back.textContent='Zurück zur aktuellen Karte';back.hidden=false;
+      }).catch(()=>{if(alive(n)&&edit===v)retire();});
     }catch(e){
       if(alive(n)){unclear=!messages.has(e.message);notice.textContent=unclear?outcome(null):failure(e);}
     }finally{
@@ -224,8 +250,8 @@ export function startActions(doc,request=exchange,refresh=null){
       }
     }
   }
-  const back=el('return');
   function releaseZone(){
+    retire();
     if(!fromZone)return;
     fromZone=null;
     if(back)back.hidden=true;
@@ -241,6 +267,7 @@ export function startActions(doc,request=exchange,refresh=null){
     panel.open=true;
   }
   if(back)back.onclick=()=>{
+    if(after){const go=after;retire();go();return;}
     const source=fromZone;
     releaseZone();
     if(source?.current()&&source.origin?.isConnected)source.origin.focus();
@@ -269,8 +296,8 @@ export function startActions(doc,request=exchange,refresh=null){
   el('records').onclick=records;
   action.oninput=target.oninput=changed;params.oninput=discard;
   check.onclick=review;confirm.onclick=send;el('cancel').onclick=discard;
-  function membership(reader){
-    readIndex=reader;
+  function membership(reader,resolve=null){
+    retire();locate=resolve;readIndex=reader;
     if(finder){finder.open=false;finder.querySelector('ul')?.replaceChildren();}
   }
   return {load,reset,openEntity,releaseZone,membership};

@@ -1458,8 +1458,8 @@ const pins = [
   ],
   [
     "../../pilotsuite/web/ha-presentation.mjs",
-    44989,
-    "72f2f4d5302f3bc1d4f00693b8e6b8a729861002cd88ceb95470d681637347ee"
+    46134,
+    "80792636f539d61fc981065e8e8738e103b6c151f14ffeb4f90e602f03f718a1"
   ],
   [
     "../../pilotsuite/web/connected.html",
@@ -1803,8 +1803,8 @@ const pins = [
   ],
   [
     "../../pilotsuite/web/ha-actions.mjs",
-    14321,
-    "b1fb142ab71e1f5cdfd38e7f3e4a96bfe2717da14b5284b8bfa9d517bdbddbef"
+    15475,
+    "e8b5edaea9d268c96225c2b2ab2d365dcf955aa3cfa065dba9394775812114de"
   ],
   [
     "../../pilotsuite/web/ha-rules.mjs",
@@ -1818,8 +1818,8 @@ const pins = [
   ],
   [
     "./ha-actions.test.mjs",
-    10944,
-    "fb8aa544621cae1569b3a4214381ed392c76131b32ac20b8d05830109c29c441"
+    12859,
+    "d086d8482e5da5c94b6d9a9ae5b07ad88521c9648a0c4a6fe481fa4af760cd2e"
   ],
   [
     "../../../scripts/direct_app_journey.cjs",

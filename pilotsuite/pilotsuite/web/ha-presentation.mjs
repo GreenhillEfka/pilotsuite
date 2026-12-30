@@ -325,7 +325,26 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
       const cards=mountedCards(root);
       bindZoneNavigation(doc,root,zone,current,actions,history,cards,
         !!editor&&!!result.layout_ref&&!brainLayout?.zones.length);
-      actions?.membership?.(()=>current()?profile.index:null);
+      actions?.membership?.(()=>current()?profile.index:null,row=>{
+        if(!current()||!/^registry:[a-f0-9]{32}$/.test(row.member_id)||
+           rows.filter(m=>m.entity_id===row.entity_id&&m.member_id===row.member_id).length!==1)return null;
+        const {zone_id,tag,anchor}=zone.scope;
+        const card=cards.get(row.member_id);
+        const own=byKey(root,'[data-zone-id]','data-zone-id',zone_id);
+        const target=card||(own&&byKey(own,'[data-native-id]','data-native-id',row.entity_id));
+        if(!target?.isConnected)return null;
+        return {key:JSON.stringify([zone_id,tag,anchor,row.entity_id,row.member_id]),
+          shape:card?.querySelector('.ps-return-link [data-return-shape]')?.dataset.returnShape,
+          visit:shape=>{
+            if(!current()||!target.isConnected)return;
+            if(card&&shape&&brainLayout?.zones.some(z=>z.scope.zone_id===zone_id&&
+              z.geometry.shape_id===shape&&z.placements?.some(p=>p.member_id===row.member_id))){
+              root.querySelector('.ps-return-link')?.remove();
+              restoreBrainLink(root,card,row.member_id,shape,current);
+            }
+            visit(target);
+          }};
+      });
       profile.bind(root,zone,current,(member,origin)=>revealMember(root,member,origin),actions,reportText);
       closeCameras=cameraView(root,zone,result,current);
       const note=bindStyx(doc,zone,out.result.appView,result.layout_ref,current);
@@ -545,7 +564,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
         clearView();
       }
       display(data);
-      if(current()&&data.zones.length)watch(data,local,current);
+      if(current()&&data.zones.length){watch(data,local,current);return true;}
     }catch(error){
       if(current())failed(error.message);
     }finally{clearTimeout(timeout);}
