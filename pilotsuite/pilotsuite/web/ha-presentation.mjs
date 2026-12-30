@@ -177,7 +177,7 @@ export function editLayout(doc,editor,view,current,save,apply){
 export function startHaPresentation({root,status,picker,connect,disconnect,refresh,plan,request=post,editor=null,save=saveLayout,readSeries=readMeasurement,actions=null}){
   const doc=root.ownerDocument;
   let active=null,session=null,choice=null,selected=null,seq=0,stopped=false,disconnecting=false;
-  const preferences={home:true,module:null,defaults:new Map()};
+  const preferences={section:'house',module:null,defaults:new Map()};
   let interacted=false,paused=false,closeCameras=()=>{},refreshStarts=null,endStarts=null;
   const live=doc.getElementById?.('ps-live');
   const notify=text=>{if(live&&live.textContent!==text){live.textContent=text;live.hidden=!text;}};
@@ -280,7 +280,10 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
       // Never carry a measurement request or its transient module to another zone.
       if(!history)otherViews.set(zone,out.result.appView.zoneViews[0]);
       actions?.releaseZone();
-      if(selected!==id)preferences.module=null;
+      if(selected!==id){
+        preferences.module=null;
+        if(!['house','zones','brain'].includes(preferences.section))preferences.section='detail';
+      }
       selected=picker.value=id;
       const ticket=generation;
       const current=()=>generationId===active&&ticket===generation&&!stopped&&!doc.hidden&&
@@ -394,20 +397,20 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
           if(!current())return;
           if(!chosen){
             const box=doc.getElementById('brain-options');
-            if(box&&!box.hidden){box.open=true;visit(doc.getElementById('brain-suggest'));}
+            if(box&&!box.hidden){box.open=true;return visit(doc.getElementById('brain-suggest'));}
             return;
           }
           const fallback=root.querySelector('.ps-brain-3d[data-brain-held] .ps-brain-fallback button');
-          if(fallback){visit(fallback);return;}
+          if(fallback)return visit(fallback);
           const target=byKey(root,'[data-shape-id]','data-shape-id',chosen.geometry.shape_id);
           const brain=target?.closest('.ps-brain-3d');
-          if(!brain)return;
-          visit(brain);
+          if(!brain||!visit(brain))return;
           const zoom=()=>{
             if(!current()||!target.isConnected||doc.activeElement!==brain||target.disabled)return;
             target.click();brain.scrollIntoView({block:'start'});brain.querySelector('canvas')?.focus({preventScroll:true});
           };
           if(target.disabled)brain.addEventListener('ps-atlas-ready',zoom,{once:true});else zoom();
+          return true;
         };
         const activity=showZoneControls({house:out.result.appView.houseState,host:doc.getElementById?.('ps-zones'),zones,zone,facts,
           selected:!!chosen,current,labels,index:profile.index,preferences,goBrain,goRule:open,edit:editorLink,actions,format:reportText,visit,
@@ -530,6 +533,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
         if(intent.kind!=='zone'||intent.scope.zone_id===selected)return;
         picker.focus({preventScroll:true});
         if(doc.activeElement===picker){
+          preferences.section='brain';
           choice(intent.scope.zone_id);
           const fresh=byKey(root,'[data-shape-id]','data-shape-id',intent.shape_id);
           if(fresh){
@@ -662,11 +666,14 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
     // A native select can commit while focus still belongs to the old pane.
     // Move it to the persistent chooser before retiring that pane.
     if(doc.activeElement!==picker)picker.focus?.({preventScroll:true});
-    preferences.home=false;choice?.(picker.value);
+    preferences.section='detail';choice?.(picker.value);
   },opt);
   refresh.addEventListener('click',load,opt);
   disconnect?.addEventListener('click',forget,opt);
-  const hide=()=>{preferences.defaults.clear();preferences.module=null;clear();if(!paused)status.textContent='Anzeige pausiert.';};
+  const hide=()=>{
+    preferences.defaults.clear();preferences.module=null;
+    if(preferences.section!=='house'&&preferences.section!=='zones')preferences.section='detail';
+    clear();if(!paused)status.textContent='Anzeige pausiert.';};
   const resume=()=>{if(!paused&&!active)void load();};
   doc.addEventListener('visibilitychange',()=>doc.hidden?hide():resume(),opt);
   doc.defaultView?.addEventListener('pagehide',hide,opt);

@@ -271,3 +271,89 @@ test('Nur eine passende erneute lückenhafte Meldung bekommt den Hinweis zur feh
   assert.equal(feedbackUnavailable(saved,{...scope,revision:8},light,b),'');
   assert.equal(feedbackUnavailable(saved,scope,light,a),'');
 });
+
+test('Styx trennt ausgeblendete ältere Meldungen von tatsächlichen Zeitlücken',async()=>{
+  const {insightWindow}=await import(web+'ha-insights.mjs');
+  const r={start_us:0,end_us:900e6,mode:'habitus',streams:2,coverage:'gaps',first_common_us:0,timeline:[[300e6,'gap',null]]};
+  const full=insightWindow({...r,omitted:0});
+  assert.equal(full,insightWindow(r));
+  assert.equal(insightWindow({...r,omitted:7}),full+' · 7 ältere Meldungen ausgeblendet');
+  assert.match(insightWindow({...r,timeline:[],omitted:1}),/1 ältere Meldung ausgeblendet$/);
+  assert.doesNotMatch(insightWindow({...r,mode:'motion',omitted:7}),/ausgeblendet/);
+});
+
+test('Überlagerte Brain-Vorschau behält gerichtete Pfade und ihren eigenen Text',async()=>{
+  const {drawBrainRulePaths}=await import(web+'brain-scene-renderer.mjs');
+  const a=[0,0,0],b=[1,0,0],c=[0,1,0];
+  const positions=['R','L','X'].map((member_id,i)=>({member_id,position:[i,0,1]}));
+  const example={anchor:'R',target:'L',message:'Regel R → Lampe L.',reached:true};
+  const run=({edges=[],captions=[],target='L',shown=true,reached=true})=>{
+    const placed=new Map([['R',a],['L',b],['X',c]]);
+    if(!shown)placed.delete(target);
+    const calls=[];
+    const line=drawBrainRulePaths({
+      focused:{positions,edges,captions,zone:{presence_anchor_id:'P'}},placed,
+      programMember:id=>id,color:path=>path.status,gl:{LINES:'lines',POINTS:'points'},
+      gpu:{dynamic:(_,kind,color)=>calls.push([kind,color])},dpr:1,
+      rehearsal:{...example,target,reached}
+    });
+    return {line,calls};
+  };
+  const path={a:positions[0].position,b:positions[1].position,status:'active_evidenced'};
+  const same=run({edges:[path]});
+  assert.deepEqual(same.calls,[['lines','active_evidenced']]);
+  assert.match(same.line,/Regel R → Lampe L.*Vorschau nur als Text.*Keine Aktion ausgeführt/);
+  assert.deepEqual(run({edges:[{...path,a:path.b,b:path.a}]}),same);
+  const from={kind:'trigger',member_id:'P',label:'Präsenz'},to={member_id:'L'};
+  const via=run({captions:[{rule:{rule_id:'R'},from,to,status:'historical_observed'}]});
+  assert.deepEqual(via.calls,[['lines','historical_observed']]);
+  assert.match(via.line,/Vorschau nur als Text/);
+  const distinct=run({edges:[{...path,b:positions[2].position}]});
+  assert.deepEqual(distinct.calls.map(x=>x[0]),['lines','points','lines','points']);
+  assert.doesNotMatch(distinct.line,/nur als Text/);
+  const hidden=run({edges:[path],shown:false});
+  assert.deepEqual(hidden.calls,[]);
+  assert.match(hidden.line,/Modellpunkte ausgeblendet/);
+  assert.deepEqual(run({edges:[path],reached:false}).calls.map(x=>x[0]),['lines','points']);
+});
+
+test('Genau ein aktueller Menüpunkt für Haus, Zonenwahl, Modul und Brain',async()=>{
+  const {showZoneControls,zoneFacts,zones}=await fixture();
+  const zone=zones[0],navItems=[],nodes=[];
+  const doc={getElementById:id=>id==='ps-navigation'?nav:null,createElement:tag=>{
+    const attrs=new Map();
+    const row={ownerDocument:doc,isConnected:true,dataset:{},tag,children:[],
+      setAttribute:(key,value)=>attrs.set(key,value),getAttribute:key=>attrs.get(key),
+      removeAttribute:key=>attrs.delete(key),replaceChildren(){this.children=[];},
+      append(child){this.children.push(child);if(this.className==='ps-main-links')navItems.push(child);},
+      querySelector(selector){return this.children.find(x=>x.tag===selector);}};
+    nodes.push(row);return row;
+  }};
+  const nav=doc.createElement('nav'),host=doc.createElement('section');
+  const current=()=>navItems.filter(b=>b.getAttribute('aria-current')==='page').map(b=>b.textContent);
+  const click=name=>navItems.find(b=>b.textContent===name).onclick();
+  const preferences={section:'house',module:'presence',defaults:new Map()};
+  let focused;
+  showZoneControls({host,zones,zone,preferences,selected:true,current:()=>true,labels:new Map(),
+    facts:new Map(zones.map(z=>[z,{...zoneFacts(z),groups:{...zoneFacts(z).groups,presence:[],mood:[]},rules:[]}])),
+    visit:node=>{focused=node;return true;},goBrain:()=>true});
+  assert.equal(navItems.length,6);
+  assert.deepEqual(current(),['Haus']);
+  const skip=nodes.find(x=>x.className==='ps-skip-content');
+  const summary=nodes.find(x=>x.className==='ps-z-house');
+  const grid=nodes.find(x=>x.className==='ps-z-grid');
+  for(const name of ['Habituszonen','Haus','Habituszonen']){
+    click(name);
+    assert.deepEqual(current(),[name]);
+    assert.equal(focused.textContent,name);
+    assert.equal(summary.hidden,name!=='Haus');
+    assert.equal(grid.hidden,false);
+    focused=null;skip.onclick();assert.equal(focused.textContent,name);
+  }
+  for(const name of ['Szenen','Automationen','Lernen & Styx','Brain']){
+    click(name);assert.deepEqual(current(),[name]);assert.ok(grid.hidden);
+  }
+  nodes.find(x=>x.className==='ps-z-back').onclick();
+  assert.deepEqual(current(),['Habituszonen']);
+  assert.equal(focused.dataset.zone,zone.scope.zone_id);
+});

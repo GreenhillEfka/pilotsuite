@@ -1,8 +1,8 @@
 # PilotSuite für Home Assistant
 
-> Dokumentation für PilotSuite 0.1.0-alpha.155.
+> Dokumentation für PilotSuite 0.1.0-alpha.156.
 
-- Release: `0.1.0-alpha.155`
+- Release: `0.1.0-alpha.156`
 
 ## Öffnen
 
@@ -14,7 +14,7 @@ Der vorherige Eintrag für die Adresse bleibt beim Update zulässig und wird ign
 
 ### Vom Haus zum Gerät
 
-Öffne **Habituszonen**, tippe auf eine Zone und wähle ein Modul. Unter **Verwalten** bestimmst du das Startmodul für die aktuelle Sitzung. HA bleibt für die Zonenlabels zuständig. Ein mehrfach zugeordnetes Gerät ist in jeder seiner Zonen sichtbar.
+Über **Haus** siehst du die Hausübersicht. Öffne **Habituszonen**, tippe auf eine Zone und wähle ein Modul. Im Menü markiert ein seitlicher Strich den aktuellen Bereich. Über **Zum Inhalt** erreichst du mit der Tastatur die zugehörige Überschrift. Unter **Verwalten** bestimmst du das Startmodul für die aktuelle Sitzung. HA bleibt für die Zonenlabels zuständig. Ein mehrfach zugeordnetes Gerät ist in jeder seiner Zonen sichtbar.
 
 Wähle unter **Licht & Schalter** ein Gerät oder unter **Stimmung** eine Szene. Prüfe Ziel und Wunsch vor dem Bestätigen. Eine HA-Rückmeldung kann der tatsächlichen Gerätewirkung vorausgehen. Die persönliche Stimmungsauswahl startet keine Szene und keine Musik.
 
@@ -22,15 +22,19 @@ Wähle unter **Licht & Schalter** ein Gerät oder unter **Stimmung** eine Szene.
 
 ### Geräte unter weiteren Namen finden
 
-Öffne **Gerät finden** in der ausgewählten Zone. Suche mit Name, HA-Alias oder Entitäts-ID. Bei gleichen Namen steht die ID neben dem Treffer. Wenn dein bisheriger Treffer nach einer Eingabe wegfällt, führt **Zurück zur Auswahl** ins Suchfeld.
+Öffne **Gerät finden** in der ausgewählten Zone. Suche mit Name, HA-Alias oder Entitäts-ID. Gleichnamige Treffer unterscheiden sich an ihrer ID. **Mehrere Zonen** kennzeichnet gemeinsam genutzte Geräte. **Zurück zur Auswahl** führt von der Karte und nach dem Laden eines Messverlaufs wieder zum Treffer. Wenn dein bisheriger Treffer nach einer Eingabe wegfällt, führt **Zurück zur Auswahl** ins Suchfeld. Beim Zonenwechsel wird das Suchfeld geleert.
 
 Die App liest zusätzliche Namen für bereits zugeordnete Entitäten in einer gemeinsamen Anfrage beim Laden der Zonen. Sie zeigt bis zu 16 Aliasse mit jeweils bis zu 180 Zeichen pro Entität. Fehlen die Angaben oder umfasst die Auswahl mehr als 1.024 geeignete Einträge, bleibt die Suche nach Name und ID verfügbar.
 
 ### Regelpfade und Meldungen lesen
 
-Unter **Verbindungen** siehst du die Werte der in der Zone verknüpften Zahlenhelfer und den separat gemeldeten Timerzustand. Beim Filtern im **Brain** bleibt eine Simulation als Beispiel erkennbar. Zeitbedingungen und Wartezeiten ohne eigenen Ort stehen im Text des Regelpfads.
+Unter **Verbindungen** siehst du die Werte der in der Zone verknüpften Zahlenhelfer und den separat gemeldeten Timerzustand. Auch 0 Minuten sind ein gültiger Helferwert. Die konfigurierte Regeldauer kann davon abweichen. Steht beim Timer „nicht verfügbar“, bleibt sein Ende offen.
 
-Unter **Lernen & Styx** zeigt der Vergleich von Licht und Präsenz, ab wann beide Meldereihen gemeinsam vorlagen. Die Rückkehrabstände beziehen sich auf die Zonenpräsenz. Nach einer freiwilligen Einschätzung kannst du denselben Vergleich erneut aufrufen. Bei überlappenden Zeitfenstern wird eine neue Meldung separat ausgewiesen, sofern sie belegt ist. Die Einschätzung gilt nur in der offenen Ansicht und entfällt beim Schließen, Wechsel der Auswahl oder Aktualisieren der Zonen.
+Im **Brain** zeigen türkise Regelpunkte eine aktivierte Regel. Helle gestrichelte Linien zeigen historische Bezüge. Türkis gepunktete Linien kennzeichnen eine aktuell belegte Beziehung. Gold am Regelpfad markiert einen gemeldeten HA-Start. Die tatsächliche Gerätewirkung bleibt offen, bis eine entsprechende Meldung vorliegt.
+
+Violett kennzeichnet die Simulation. Bei deckungsgleichen Pfeilen bleibt der Regelpfad sichtbar und du liest die Vorschau als Text. Der Text bleibt auch beim Filtern der Modellpunkte erhalten. Zeitbedingungen und Wartezeiten ohne eigenen Ort stehen im Text des Regelpfads.
+
+Unter **Lernen & Styx** zeigt der Vergleich von Licht und Präsenz, ab wann beide Meldereihen gemeinsam vorlagen. Die Rückkehrabstände beziehen sich auf die Zonenpräsenz. Nach einer freiwilligen Einschätzung kannst du denselben Vergleich erneut aufrufen. Überlappende Zeitfenster zählen nicht als unabhängige Beobachtungen. Bei fehlender gemeinsamer Ausgangsmeldung oder unklaren Verlaufsdaten kann „Spätere Beobachtung nicht bewertbar“ erscheinen. Die Einschätzung gilt nur in der offenen Ansicht und entfällt beim Schließen, Wechsel der Auswahl oder Aktualisieren der Zonen.
 
 Auf dem iPhone kannst du PilotSuite auch über die lokale HA-Adresse im vertrauten WLAN öffnen. Wähle im HA-Menü **PilotSuite** und tippe auf **Zonen aktualisieren**. Kontrolliere, ob die Zonenauswahl und aktuelle Werte erscheinen. Du musst keine Adresse in PilotSuite eintragen. Verwende außerhalb deines Heimnetzes die sichere HA-Verbindung. HTTPS bleibt auch zuhause empfehlenswert, da lokales HTTP den Datenverkehr nicht verschlüsselt.
 
@@ -43,10 +47,6 @@ Wähle die **Habituszone**. Das gemeinsame Kennzeichen ist standardmäßig `habi
 **Automationen**, **Szenen** und **Skripte** zeigen direkte Zuordnungen. Öffne den Regelpfad oder folge einem verknüpften Gerät. Der Graph zeigt auslesbare Konfiguration. Dynamische Ziele und fehlende Definitionen bleiben offen. Aktiviert bedeutet, dass HA die Automation eingeschaltet meldet. Ob sie lief und ob eine Wirkung eintrat, sind getrennte Fragen.
 
 Die Hausübersicht zählt Zonen mit bestätigter Meldung und macht fehlende Abdeckung sichtbar. Temperatur, Sollwerte, Medienquelle, Lautstärke und Stummschaltung stammen vom jeweiligen Gerät. Ein aktiver HA-Timer nennt seine geplante Endzeit, ein pausierter seine gemeldete Restdauer, soweit verfügbar. Die Regelwartezeit und der Timerstatus sind getrennte Angaben. Für ein eingeschaltetes Licht mit gemeldeter Helligkeit öffnet **Helligkeit prüfen** die Vorschau.
-
-### Ein Gerät in der Zone finden
-
-Öffne **Gerät finden** und gib einen Teil des Namens oder der Entitäts-ID ein. Wähle bei gleichen Namen die passende ID. **Zurück zur Auswahl** führt von der Karte und nach dem Laden eines Messverlaufs wieder zum Treffer. Beim Zonenwechsel wird das Suchfeld geleert.
 
 Am Diagramm steht bei Platz für eine kurze Beschriftung der letzte belegte Messwert mit Einheit und Messzeit. Die Uhrzeit ist in UTC angegeben. Eine spätere Messlücke lässt die Zusatzbeschriftung entfallen. Der letzte Messpunkt kann älter als der angezeigte aktuelle Zustand sein.
 
@@ -100,4 +100,4 @@ Nur das aktive HA-Eigentümerkonto kann Aktionen bestätigen. Prüfe die konkret
 
 ## Styx
 
-Öffne **Styx** in der ausgewählten Zone. Prüfe den sichtbaren Kontext. Ein ausdrücklich geöffneter Messverlauf ergänzt den aktuellen Wert um den letzten aufgezeichneten Punkt und die Lücken. Erst **Styx fragen** sendet diese Auswahl und deine Frage an das im Paket enthaltene lokale Modell. Es erhält keinen HA-Zugang und führt keine Aktion aus. Antworten sind Einschätzungen. Ein Wechsel der Zone verwirft den bisherigen Kontext.
+Öffne **Styx** in der ausgewählten Zone. Prüfe den sichtbaren Kontext. Ein ausdrücklich geöffneter Messverlauf ergänzt den aktuellen Wert um den letzten aufgezeichneten Messpunkt. Die beiden Zeitangaben beziehen sich jeweils auf die zugehörige Meldung. Bei einem Habitus-Vergleich siehst du die gemeinsame Ausgangsbasis, soweit bekannt, und bis zu drei gemeldete Lücken mit Uhrzeit. Der Hinweis auf ausgeblendete ältere Meldungen bezieht sich auf den Umfang des Ausschnitts. Bei „Auswahl gekürzt“ wurden ganze Belegzeilen ausgelassen. Erst **Styx fragen** sendet diese Auswahl und deine Frage an das im Paket enthaltene lokale Modell. Es erhält keinen HA-Zugang und führt keine Aktion aus. Antworten sind Einschätzungen. Ein Wechsel der Zone verwirft den bisherigen Kontext.

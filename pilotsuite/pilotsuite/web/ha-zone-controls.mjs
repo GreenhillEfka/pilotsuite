@@ -167,9 +167,9 @@ export function showZoneControls({house,host,zones,zone,facts,selected,labels,in
     [stats.unknown?'Präsenz offen in '+stats.unknown+' Zonen':'',stats.missing?'Lichtzustand offen bei '+stats.missing:''].filter(Boolean).join(' · '));
   if(stats.conflicts)append(home,'small','','Widersprüchliche Lichtmeldungen bei '+stats.conflicts+
     (stats.conflicts===1?' Licht':' Lichtern'));
-  home.hidden=!preferences.home;
   const top=append(host,'div','ps-zone-heading');
-  const back=make(top,'Habituszonen · '+zones.length,()=>toggle(!preferences.home),'ps-z-back');
+  const zonesTitle=append(top,'h2','','Habituszonen');
+  const back=make(top,'',()=>toggle(grid.hidden),'ps-z-back');
   back.setAttribute('aria-controls','ps-zone-grid');
   const live=make(top,'',()=>{if(view.rules.some(r=>ruleSignal(r,recent)))draw('rules',true);else toggle(true);},'ps-z-live');
   live.hidden=true;
@@ -177,7 +177,7 @@ export function showZoneControls({house,host,zones,zone,facts,selected,labels,in
   for(const z of zones){
     const item=facts.get(z),{presence,lights,lux,rules}=item;
     const tile=make(grid,'',()=>{
-      preferences.home=false;preferences.module=null;
+      preferences.section='detail';preferences.module=null;
       goZone(z.scope.zone_id);
     },'ps-z-tile');
     tile.dataset.presence=presence??'unknown';tile.dataset.zone=z.scope.zone_id;
@@ -191,18 +191,24 @@ export function showZoneControls({house,host,zones,zone,facts,selected,labels,in
     const badge=append(tile,'span','ps-z-live');badge.hidden=true;
     allCards.set(z,{tile,badge});
   }
-  let brainActive=false;
-  function displayOverview(home){
-    brainActive=false;
-    preferences.home=home;houseTitle.parentElement.hidden=!home;grid.hidden=!home;back.setAttribute('aria-expanded',String(home));
-    back.textContent=home?'Habituszonen · '+zones.length+'  ▴':'‹ Alle Habituszonen · '+zones.length;
+  const links=new Map();
+  function section(id){
+    preferences.section=id;
+    home.hidden=id!=='house';
+    zonesTitle.hidden=id!=='zones';
+    grid.hidden=home.hidden&&zonesTitle.hidden;
+    back.setAttribute('aria-expanded',String(!grid.hidden));
+    back.textContent=grid.hidden?'‹ Alle Habituszonen · '+zones.length:
+      id==='house'?'Habituszonen · '+zones.length+'  ▴':'Zur Zone · '+zone.title;
+    for(const [key,link] of links){
+      if(key===id||(key==='zones'&&id==='detail'))link.setAttribute('aria-current','page');
+      else link.removeAttribute('aria-current');
+    }
   }
-  function toggle(home){
-    displayOverview(home);
-    visit(home?allCards.get(zone).tile:title);
+  function toggle(expanded){
+    section(expanded?'zones':'detail');
+    visit(expanded?allCards.get(zone).tile:title);
   }
-  grid.hidden=!preferences.home;back.setAttribute('aria-expanded',String(preferences.home));
-  if(!preferences.home)back.textContent='‹ Alle Habituszonen · '+zones.length;
   const detail=append(host,'section','ps-zone-detail');
   const caption=append(detail,'div','ps-zone-heading');
   const title=append(caption,'h2','',zone.title);title.id='ps-zone-title';
@@ -310,37 +316,36 @@ export function showZoneControls({house,host,zones,zone,facts,selected,labels,in
     if(view.rules.length)make(routes,'Zu den Verbindungen',()=>draw('rules',true));
   }
   function enterBrain(b){
-    brainActive=selected&&!!brain;
-    goBrain(b);
+    if(goBrain(b))section('brain');
   }
   const nav=doc.getElementById('ps-navigation');
   if(nav){
     nav.hidden=false;nav.replaceChildren();
     make(nav,'Zum Inhalt',()=>{
       setMenu(false);
-      if(brainActive&&visit(brain.querySelector('.ps-brain-3d__heading')))return;
-      visit(preferences.home?houseTitle:panel.querySelector('h3')??title);
+      const id=preferences.section;
+      if(id==='brain'&&visit(selected?brain?.querySelector('.ps-brain-3d__heading'):doc.getElementById('brain-suggest')))return;
+      visit(id==='house'?houseTitle:id==='zones'?zonesTitle:id==='detail'?title:panel.querySelector('h3')??title);
     },'ps-skip-content');
     const menu=make(nav,'Menü · '+zone.title,()=>setMenu(menu.getAttribute('aria-expanded')!=='true'),'ps-menu-toggle');
     const pages=append(nav,'div','ps-main-links');
     pages.id='ps-main-links';menu.setAttribute('aria-controls',pages.id);
     function setMenu(expand){menu.setAttribute('aria-expanded',String(expand));nav.dataset.expanded=String(expand);}
     setMenu(false);
-    const jump=(title,fn)=>make(pages,title,b=>{setMenu(false);fn(b);});
-    jump('Haus',()=>{toggle(true);visit(houseTitle);});
-    jump('Habituszonen',()=>toggle(true));
-    jump('Brain',enterBrain);
-    jump('Automationen',()=>draw('rules',true));
-    jump('Szenen',()=>draw('mood',true));
-    jump('Lernen & Styx',()=>draw('learn',true));
+    const jump=(id,label,fn)=>links.set(id,make(pages,label,b=>{setMenu(false);fn(b);}));
+    jump('house','Haus',()=>{section('house');visit(houseTitle);});
+    jump('zones','Habituszonen',()=>{section('zones');visit(zonesTitle);});
+    jump('brain','Brain',enterBrain);
+    jump('rules','Automationen',()=>draw('rules',true));
+    jump('mood','Szenen',()=>draw('mood',true));
+    jump('learn','Lernen & Styx',()=>draw('learn',true));
     nav.onkeydown=e=>{
       if(e.key==='Escape'&&nav.dataset.expanded==='true'){setMenu(false);menu.focus();e.preventDefault();}
     };
   }
   function draw(id,move=false,filter=null){
     if(!buttons.has(id)&&id!=='learn')id=defaultTab();
-    brainActive=false;
-    if(move&&preferences.home)displayOverview(false);
+    if(move)section(links.has(id)?id:'detail');
     preferences.module=id;
     for(const [k,b] of buttons)b.setAttribute('aria-pressed',String(k===id));
     badges.clear();panel.replaceChildren();
@@ -366,6 +371,7 @@ export function showZoneControls({house,host,zones,zone,facts,selected,labels,in
     }
     paint();if(move)visit(h);
   }
+  section(preferences.section??'house');
   draw(preferences.module);
   return starts=>{recent.clear();for(const [id,v] of starts)recent.set(id,v);paint();};
 }

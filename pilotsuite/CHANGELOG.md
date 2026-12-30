@@ -4,6 +4,12 @@
 
 Weitere Änderungen nach dieser Fassung folgen hier.
 
+## [0.1.0-alpha.156] - 2026-12-30
+
+- Das Menü markiert den aktuellen Bereich. Haus und Habituszonen öffnen die jeweilige Übersicht mit eigener Überschrift und Tastaturziel.
+- Bei deckungsgleichen Pfeilen im Brain bleibt der Regelpfad sichtbar. Die Simulation wird als Text erklärt.
+- Habitus und Styx weisen ausgeblendete ältere Meldungen getrennt von Messlücken aus.
+
 ## [0.1.0-alpha.155] - 2026-12-30
 
 - Die Gerätesuche berücksichtigt gemeldete HA-Aliasse. Bei gleichen Namen bleiben die Entitäten unterscheidbar. Die Simulation nennt Regel und Ziel, Styx zeigt gemeldete Lückenzeiten.

@@ -12,7 +12,8 @@ export function insightWindow(r){
   const times=gaps.length?' · Lückenzeiten (Abdeckung ungewiss) · '+
     gaps.slice(-3).map(([time])=>at(time)).join(', ')+(gaps.length>3?' · weitere Lücken ausgeblendet':''):'';
   return interval+(r.first_common_us==null?' · Keine gemeinsame Ausgangsmeldung':
-    ' · Gemeinsamer Ausgangsstand ab '+at(r.first_common_us))+times;
+    ' · Gemeinsamer Ausgangsstand ab '+at(r.first_common_us))+times+
+    (r.omitted?' · '+r.omitted+' ältere '+(r.omitted===1?'Meldung':'Meldungen')+' ausgeblendet':'');
 }
 const count=n=>Number.isSafeInteger(n)&&n>=0;
 const describe=name=>name==='motion'?'Bewegung':'Präsenz und Licht';
