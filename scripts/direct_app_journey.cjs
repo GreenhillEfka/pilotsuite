@@ -16,6 +16,15 @@ case=AppAccess()
 case.setUp()
 try:
     snapshot=program_case(case)
+    # Two distinct players, each shared once outside the selected zone.
+    import copy
+    rows=snapshot['rows']
+    for group in ('entities','states'):
+        twin=copy.deepcopy(next(r for r in rows[group] if r['entity_id']=='media_player.portable'))
+        twin['entity_id']='media_player.other'
+        if group=='entities':
+            twin.update(id='b'*32,labels=['z00','z02'])
+        rows[group].append(twin)
     catalog=case.request('/catalog',{})
     assert catalog['can_execute'] and not case.client.writes
     print(json.dumps(dict(snapshot=snapshot,catalog=catalog,assets=rt.ASSET_FILES,
@@ -36,6 +45,16 @@ module.exports=async function directJourney(browser){
         if(req.method()==='POST'&&['snapshot','catalog'].includes(name)){
           trips.push(name);
           return route.fulfill({json:samples[name]});
+        }
+        if(req.method()==='POST'&&name==='history'){
+          trips.push(name);
+          const {entity_id}=req.postDataJSON();
+          if(entity_id!=='sensor.t0'){faults.push('wrong history');return route.abort();}
+          return route.fulfill({json:{status:'history',entity_id,unit:'°C',
+            window:{start_us:1000000,end_us:7201000000},samples:[
+              {timestamp_us:1000000,value:0,unit:'°C',status:'recorded'},
+              {timestamp_us:2000000,value:null,unit:null,status:'unavailable'},
+              {timestamp_us:3000000,value:2,unit:'°C',status:'recorded'}]}});
         }
         const file=name===''?'index.html':name;
         if(req.method()==='GET'&&samples.assets.includes(file)){
@@ -123,13 +142,21 @@ module.exports=async function directJourney(browser){
         const active=await picker.locator('option:checked').textContent();
         await shapes.filter({hasText:active}).first().click();
         await page.locator('.ps-brain-3d[data-level="zone"]').waitFor();
-        const marker=brain.locator('[data-brain-member]').first();
+        const players=await brain.locator('[data-brain-member]').filter({hasText:'Tragbarer Testlautsprecher'}).allTextContents();
+        assert.deepEqual(players.sort(),['Tragbarer Testlautsprecher (media_player.other)','Tragbarer Testlautsprecher (media_player.portable)']);
+        const marker=brain.locator('[data-brain-member]').filter({hasText:'sensor.t0'}).first();
         const id=await marker.getAttribute('data-brain-member');
         await marker.press('Enter');
         assert.equal(await brain.getAttribute('data-level'),'member');
         await brain.getByRole('button',{name:/^Gerätekarte ·/}).press('Enter');
         assert.equal(await page.evaluate(()=>document.activeElement?.dataset?.memberId),id);
+        const card=page.locator('li.ps-device-inventory__member-row').filter({has:page.locator('.ps-return-link')});
+        await card.getByRole('button',{name:/Messverlauf/}).press('Enter');
+        await page.locator('.ps-device-inventory__history').first().waitFor();
+        assert.ok(await page.evaluate(()=>document.activeElement?.textContent?.includes('Verlauf · 2 Stunden')));
+        assert.equal(await page.locator('.ps-return-link button').count(),1);
         await page.locator('.ps-return-link button').press('Enter');
+        await page.locator('.ps-brain-3d[data-level="member"]').waitFor();
         assert.ok(await marker.evaluate(node=>node===document.activeElement));
         const back=brain.locator('.ps-brain-3d__controls > button').first();
         await back.press('Enter');
@@ -151,7 +178,7 @@ module.exports=async function directJourney(browser){
         assert.ok(await picker.isEnabled());
       }
       console.log(width,spatial?'Full, Mini, zoom, zone/member/card, return, A/B/A':'no WebGL, list fallback');
-      assert.deepEqual(trips,['snapshot','catalog']);
+      assert.deepEqual(trips,spatial?['snapshot','catalog','history']:['snapshot','catalog']);
       assert.deepEqual(faults,[]);
       console.log('PilotSuite installed page',width,'13 zones A/B/A, 3 edges, Brain, scene target, focus, no service call');
     }catch(error){

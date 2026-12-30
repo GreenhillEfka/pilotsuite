@@ -33,7 +33,7 @@ export async function readMeasurement(body, signal){
 }
 
 // Reserve real names first, including names that already look like a suffix.
-function cardLabels(metadata){
+export function cardLabels(metadata){
   const fold=s=>s.normalize('NFKC').replace(/\s+/g,' ').trim().toLowerCase();
   const reserved=new Set(),duplicates=new Set();
   for(const {label} of metadata){

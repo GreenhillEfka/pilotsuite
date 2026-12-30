@@ -243,8 +243,8 @@ const pins = [
   ],
   [
     "../../pilotsuite/web/brain-scene-renderer.mjs",
-    44157,
-    "af998bd9958f72e1be7aad79b501b1a9173d9c2eae3cf71743a8f8853966cafc"
+    44794,
+    "23db441943cb041da50cf341cda81b6d1f50f3cfb0dd4d2798ebc762ae0ce602"
   ],
   [
     "./semantic-brain-mesh.test.mjs",
@@ -1458,8 +1458,8 @@ const pins = [
   ],
   [
     "../../pilotsuite/web/ha-presentation.mjs",
-    32334,
-    "7f2820b43eebc33503fe7973e51f8c8422a11c8cd094b1b0edab12469701c4df"
+    34226,
+    "eb94cecddebe0157a30ea07617ba25d5953e04bd6511139436adb7623f380980"
   ],
   [
     "../../pilotsuite/web/connected.html",
@@ -1598,8 +1598,8 @@ const pins = [
   ],
   [
     "../../pilotsuite/web/ha-member.mjs",
-    5987,
-    "eb73ddb6032c22cb01335398c0769cde5d4dcba78fcada205c2003e4139eb7a3"
+    5994,
+    "20ef279253c5673799c9b53519850b43b37721386b383983969eee1548e4843c"
   ],
   [
     "../../pilotsuite/web/project-wiki.html",
@@ -1793,8 +1793,8 @@ const pins = [
   ],
   [
     "../../ha_gateway.py",
-    29953,
-    "9e780266b6c682789c068b548be14c62516e3e5f2c1716a457bdafeaad3a1ef4"
+    30352,
+    "5b1d6d659ea9fa95d22d49ff5c00262928b4f530c8880894372a9f37c07419a2"
   ],
   [
     "../../ha_rules.py",
@@ -1823,8 +1823,8 @@ const pins = [
   ],
   [
     "../../../scripts/direct_app_journey.cjs",
-    8934,
-    "a74d8260bf4ee85f7ebada7251f8876701a54f7e51c3d9486016771322d8b5c4"
+    10849,
+    "a429bc290f80403384742ee1f09de6184da9b486beb84aab9e865e17a212fa60"
   ],
   [
     "../../../scripts/direct_installed_core.py",
@@ -1873,8 +1873,8 @@ const pins = [
   ],
   [
     "../test_alpha149_events.py",
-    5289,
-    "1354329bde10f5de4d6ed1d168060c6cb948e359b0e62a111607305d54962341"
+    7376,
+    "e8623131753e907f0737738d615f7621792327d9e05df74ee9605d7e6d309fbc"
   ],
   [
     "../test_alpha149_flow.py",
@@ -1890,6 +1890,11 @@ const pins = [
     "../../../scripts/direct_app_mobile.cjs",
     4420,
     "b738d726e714ea6bbc1c358822baaa0696765db6a557762443bf7cdc83e79cd8"
+  ],
+  [
+    "../alpha149_brain_delay.test.cjs",
+    5326,
+    "f890d67e68c8a1f29b98893b31ee734017859d429d4343cc562aa1734fac7963"
   ]
 ];
 const texts = new Map();
@@ -1899,7 +1904,7 @@ for (const [file, bytes, sha] of pins) {
   assert.equal(createHash('sha256').update(b).digest('hex'), sha, file);
   texts.set(file, b.toString('utf8'));
 }
-assert.equal(pins.length, 331);
+assert.equal(pins.length, 332);
 
 // Existing same-app web ES import strings stay relative. This checks only
 // the declared URL arithmetic at an invented non-root path, not HA ingress,

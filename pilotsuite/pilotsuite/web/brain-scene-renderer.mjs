@@ -125,6 +125,13 @@ function edgeStatus(edge,rule,evidence){
 function rulePaths(zone,positions,local){
   const edges=[],captions=[];
   const placed=new Map(positions.map(p=>[p.member_id,p.position]));
+  // Only literal, targetless HA waits can stand in for an unplaced endpoint.
+  // Never reuse a foreign or unresolved device label for that purpose.
+  function waitCaption(node){
+    if(node.kind!=='action'||node.member_id!==null||Object.hasOwn(node,'member_ids'))return null;
+    const label=node.label==='delay'?'Wartezeit':node.label==='wait_template'?'Warten auf Bedingung':null;
+    return label?freeze({...node,label}):null;
+  }
   function endpoints(node){
     const group=Object.hasOwn(node,'member_ids');
     const ids=group?node.member_ids:[node.member_id];
@@ -152,8 +159,12 @@ function rulePaths(zone,positions,local){
           const status=edgeStatus(edge,rule,evidence);
           if(status===null)fail('Unbestimmte Regelbelege.');
           const sources=endpoints(from),targets=endpoints(to);
-          if(!sources||!targets)continue;
           const path={scope:module.scope,graph,rule,edge,from,to,status};
+          if(!sources||!targets){
+            const start=sources?from:waitCaption(from),end=targets?to:waitCaption(to);
+            if(start&&end)labels.push(freeze({...path,from:start,to:end,drawn:false}));
+            continue;
+          }
           // One caption per configured edge. Never invent a position for
           // zone presence or pair two independent groups of references.
           const count=Math.max(sources.length,targets.length);

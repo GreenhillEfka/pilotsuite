@@ -92,6 +92,52 @@ class EventRevision(unittest.TestCase):
         self.send("state_changed", entity_id="light.new", old_state={}, new_state={})
         self.assertNotEqual(dirty, self.poll()["revision"])
 
+    def test_first_subscription_during_snapshot_keeps_pre_read_revision_for_next_poll(self):
+        self.app.events = self.events = gateway.Events()
+        before = self.events.summary()
+        read = self.app._snapshot_rows
+        self.client.commands.clear()
+
+        def late_ack(user):
+            rows = read(user)
+            self.subscribe()
+            return rows
+
+        with patch.object(self.app, "_snapshot_rows", side_effect=late_ack) as get_rows:
+            snapshot = self.request("/snapshot")["events"]
+            get_rows.assert_called_once()
+        self.assertTrue(snapshot["connected"])
+        self.assertTrue(snapshot["gap"])
+        self.assertEqual(snapshot["revision"], before["revision"])
+        self.assertNotEqual(snapshot["revision"], self.poll()["revision"])
+        self.assertEqual([x["type"] for x in self.client.commands].count("get_states"), 1)
+        self.assertEqual(self.client.writes, [])
+        fresh = self.request("/snapshot")["events"]
+        self.assertEqual(fresh, self.poll())
+        self.assertFalse(fresh["gap"])
+
+    def test_stream_lost_during_snapshot_never_claims_an_uninterrupted_read(self):
+        read = self.app._snapshot_rows
+        for reconnect in (False, True):
+            with self.subTest(reconnect=reconnect):
+                if not self.events.summary()["connected"]:
+                    self.subscribe()
+                before = self.events.summary()
+
+                def interrupted(user):
+                    rows = read(user)
+                    self.events.lost()
+                    if reconnect:
+                        self.subscribe()
+                    return rows
+
+                with patch.object(self.app, "_snapshot_rows", side_effect=interrupted):
+                    snapshot = self.request("/snapshot")["events"]
+                self.assertEqual(snapshot["connected"], reconnect)
+                self.assertTrue(snapshot["gap"])
+                self.assertEqual(snapshot["revision"], before["revision"])
+                self.assertNotEqual(snapshot["revision"], self.poll()["revision"])
+
     def test_lost_and_reconnected_each_invalidate_once_and_keep_gap(self):
         previous = self.request("/snapshot")["events"]["revision"]
         self.events.lost()

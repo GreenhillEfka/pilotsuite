@@ -1,6 +1,6 @@
 import {bindRules} from './ha-rules.mjs';
 import {exchange} from './ha-actions.mjs';
-import {memberTools,readMeasurement,selectedMeasurement} from './ha-member.mjs';
+import {cardLabels,memberTools,readMeasurement,selectedMeasurement} from './ha-member.mjs';
 import {collectHaZones} from './ha-zone-data.mjs';
 import {composeSelectedStockZonePane} from './stock-selected-zone-pane.mjs';
 import {mountPilotSuitePresentation} from './passive-presentation-entry.mjs';
@@ -202,11 +202,6 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
     const otherViews=new Map();
     const formatZone=id=>titles.get(id)??id;
     const labels=new Map();
-    for(const z of zones){
-      const rows=z.input.deviceContent.entity_metadata;
-      for(const row of rows)labels.set(row.member_id,rows.some(v=>v!==row&&v.label===row.label)?
-        row.label+' · '+row.entity_id:row.label);
-    }
     const generationId=active;
     let generation=0;
     for(const z of zones){
@@ -218,6 +213,11 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
       if(generationId!==active||stopped||!root.isConnected)return;
       const zone=zones.find(z=>z.scope.zone_id===id);
       if(!zone)throw new Error('display');
+      // A shared player's name may be unique in the next zone but collide here.
+      // Capture precisely the labels shown on the selected zone's device cards.
+      const rows=zone.input.deviceContent.entity_metadata,qualified=cardLabels(rows);
+      labels.clear();
+      for(const row of rows)labels.set(row.member_id,qualified.get(row)??row.label);
       const context={view_id,...zone.scope,...zone.input.layout};
       const otherZoneViews=zones.filter(z=>z!==zone).map(z=>{
         if(!otherViews.has(z)){
@@ -257,10 +257,21 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
         if(doc.activeElement!==opener)throw new Error('selection_expired');
         picker.focus({preventScroll:true});
         if(doc.activeElement!==picker||!current())throw new Error('selection_expired');
-        try{choose(id,{input:requested,member:fields.member_id});}
+        const origin=opener.closest?.('.ps-device-inventory__member-row')
+          ?.querySelector('.ps-return-link [data-return-shape]')?.dataset.returnShape;
+        try{choose(id,{input:requested,member:fields.member_id,origin});}
         catch{choose(id);throw new Error('history_unavailable');}
       });
-      if(history)buttons?.get(history.member)?.focus({preventScroll:true});
+      if(history){
+        const opener=buttons?.get(history.member);
+        if(opener){
+          const {member,origin}=history;
+          const placed=brainLayout?.zones.find(z=>z.scope.zone_id===id&&z.geometry.shape_id===origin)
+            ?.placements?.some(p=>p.member_id===member);
+          if(placed)restoreBrainLink(root,opener,member,origin,current);
+          visit(opener);
+        }
+      }
       const inspector=root.querySelector?.('.ps-anatomical .ps-mini');
       if(inspector&&markers&&brainLayout?.zones.length){
         const toggle=button(inspector,markers.checked?'Gerätepunkte ausblenden':'Gerätepunkte einblenden',()=>{
@@ -302,7 +313,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
         if(generationId!==active||stopped||doc.hidden||!root.isConnected||!titles.has(intent.scope.zone_id))return;
         if(intent.kind==='member'&&intent.scope.zone_id===selected){
           const marker=byKey(root,'.ps-brain-3d__button[data-brain-member]','data-brain-member',intent.member_id);
-          revealMember(root,intent.member_id,marker);
+          revealMember(root,intent.member_id,marker,intent.shape_id);
           return;
         }
         if(intent.kind!=='zone'||intent.scope.zone_id===selected)return;
@@ -458,12 +469,36 @@ function button(box,text,action){
   const b=box.ownerDocument.createElement('button');b.type='button';
   b.textContent=text;b.onclick=()=>action(b);box.append(b);return b;
 }
-function revealMember(root,id,origin){
+// The chart replaces the detached pane. Resolve the user's return against the
+// new DOM only on request, within the same snapshot, selected zone and member.
+function restoreBrainLink(root,opener,id,shape,current){
+  const card=opener.closest('.ps-device-inventory__member-row');
+  const panel=root.querySelector('.ps-anatomical');
+  const region=panel&&byKey(panel,'[data-shape-id]','data-shape-id',shape);
+  if(!card||card.dataset.memberId!==id||!region)return;
+  const link=button(controls(card),'Zurück zur Auswahl',b=>{
+    if(!current()||!b.isConnected||!region.isConnected)return;
+    const show=()=>{
+      if(!current()||!b.isConnected||!region.isConnected||region.disabled||b.ownerDocument.activeElement!==b)return;
+      region.click();
+      const marker=byKey(panel,'[data-brain-member]','data-brain-member',id);
+      if(!current()||!marker?.isConnected||marker.disabled)return;
+      marker.click();visit(marker);b.parentElement.remove();
+    };
+    b.focus({preventScroll:true});
+    if(region.disabled)panel.addEventListener('ps-atlas-ready',show,{once:true});
+    else show();
+  });
+  link.dataset.returnShape=shape;
+  link.parentElement.classList.add('ps-return-link');
+}
+function revealMember(root,id,origin,shape=null){
   const card=byKey(root,'li.ps-device-inventory__member-row[data-member-id]','data-member-id',id);
   if(!card)return;
   root.querySelector('.ps-return-link')?.remove();
   if(origin){
     const link=button(controls(card),'Zurück zur Auswahl',b=>{visit(origin);b.parentElement.remove();});
+    if(shape)link.dataset.returnShape=shape;
     link.parentElement.classList.add('ps-return-link');
   }
   visit(card);

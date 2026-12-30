@@ -145,6 +145,7 @@ class Events:
         with self.lock:
             if self._structure == structure:
                 self._members = admitted
+            return self.connected, self.gap
 
     def subscribe(self, link):
         link.ask("subscribe_events")
@@ -512,7 +513,11 @@ class InstalledApp(ha.HomeAssistant):
         with self._lock(user):
             events, structure = self.events.stamp()
             result = super().snapshot(user)
-            self.events.bind(structure, result["rows"]["entities"])
+            connected, gap = self.events.bind(structure, result["rows"]["entities"])
+            # Report the stream at completion, but keep the pre-read revision so
+            # the next poll sees in-flight changes. A late first ACK covers only
+            # part of this snapshot, not an outage in the new stream itself.
+            events.update(connected=connected, gap=gap or (connected and not events["connected"]))
             return dict(result, events=events)
 
     def _snapshot_rows(self, user):
