@@ -863,3 +863,8 @@ html[data-brain-atlas] .ps-presentation-root__brain{grid-row:1;grid-template-col
 .ps-entity-information[open]{background:var(--ps-panel);padding:.4rem .6rem;border:1px solid var(--ps-line);border-radius:.7rem .7rem .7rem .12rem}
 .ps-entity-information small{display:block}
 .ps-zone-mood{margin:.7rem 0;border:1px solid var(--ps-line);border-radius:.85rem;padding:.75rem}
+
+.ps-helper-set{min-width:0;overflow-wrap:anywhere;border-bottom:1px solid var(--ps-line)}
+.ps-helper-set>summary{cursor:pointer;line-height:1.55;padding:.55rem .1rem;font-weight:600}
+.ps-helper-set>ul{margin:.25rem 0 .75rem;padding-inline-start:1.3rem}
+.ps-helper-set li+li{margin-top:.45rem}

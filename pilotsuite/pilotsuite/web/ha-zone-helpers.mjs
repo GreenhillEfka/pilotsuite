@@ -45,6 +45,26 @@ function members(zone,view){
   return local;
 }
 const grouped=(zone,row)=>['group','min_max'].includes(zone.platforms?.get(row.member_id));
+const helperTypes=new Map([['timer','Timer'],['input_number','Zahlenhelfer'],['input_boolean','Schalthelfer'],['input_select','Auswahlhelfer']]);
+const entityTypes=new Map([['sensor','Sensoren'],['binary_sensor','Binärsensoren'],['scene','Szenen'],['script','Skripte'],
+  ['light','Licht'],['media_player','Mediengeräte'],['switch','Schalter'],['climate','Klima'],['camera','Kameras'],
+  ['cover','Beschattung'],['fan','Lüfter'],['number','Zahlenwerte'],['select','Auswahl'],['humidifier','Luftfeuchte'],['vacuum','Saugroboter']]);
+
+// Only group already admitted rows for display. Keep the original entry and its device binding intact.
+export function zoneSections(zone,entries,helpersOnly=false){
+  const sections=new Map();
+  for(const entry of entries){
+    const {row,value}=entry,d=row.domain;
+    const aggregate=(d==='sensor'||d==='binary_sensor')&&grouped(zone,row);
+    let label=aggregate?'Sammelsensoren':helperTypes.get(d);
+    if(!label&&helpersOnly)continue;
+    label??=entityTypes.get(d)??d;
+    if(d==='input_number'||d==='sensor'||d==='number')label+=' · '+(text(value.unit)?value.unit:'ohne Einheit');
+    if(!sections.has(label))sections.set(label,[]);
+    sections.get(label).push(entry);
+  }
+  return sections;
+}
 function matches(spec,row){
   return row.domain===spec.domain&&(row.domain==='binary_sensor'?
     ['motion','occupancy','presence'].includes(row.device_class):row.device_class===spec.device);
@@ -131,13 +151,16 @@ export function bindZoneHelpers({panel,zone,view,ref,current,refresh,visit,initi
   const active=()=>same()&&box.isConnected&&!box.closest?.('[hidden]');
   add(box,'h3','Sammelsensoren & Helfer · '+zone.title);
   add(box,'strong','Vorhandene Helfer · gemeldeter Stand');
-  const existing=add(box,'ul');
-  for(const [row,value] of local){
-    if(grouped(zone,row))add(existing,'li','Sammelsensor · '+report(zone,row,value));
-    else if(['timer','input_number','input_boolean','input_select'].includes(row.domain))
-      add(existing,'li',report(zone,row,value));
+  const sections=zoneSections(zone,Array.from(local,([row,value])=>({row,value})),true);
+  const compact=Array.from(sections.values()).reduce((count,entries)=>count+entries.length,0)>6;
+  for(const [label,entries] of sections){
+    const group=add(box,'details','','ps-helper-set');
+    group.open=!compact;
+    add(group,'summary',label+' ('+entries.length+')');
+    const list=add(group,'ul');
+    for(const {row,value} of entries)add(list,'li',(grouped(zone,row)?'Sammelsensor · ':'')+report(zone,row,value));
   }
-  if(!existing.children.length)add(box,'p','Keine weiteren Helfer unter den Zonenmitgliedern gemeldet.','ps-z-meta');
+  if(!sections.size)add(box,'p','Keine weiteren Helfer unter den Zonenmitgliedern gemeldet.','ps-z-meta');
   const aggregate=['presence','lux','temperature','humidity'];
   for(const key of aggregate){
     const {caption}=reference(zone,local,key);

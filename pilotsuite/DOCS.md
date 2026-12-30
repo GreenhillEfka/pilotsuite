@@ -22,7 +22,7 @@ Der vorherige Eintrag für die Adresse bleibt beim Update zulässig und wird ign
 
 ### Geräte, Sammelsensoren und Helfer in einer Zone
 
-Öffne **Geräte** oder wähle im Brain erst die Zone, dann ein Gerät und anschließend eine Entität. Klappe **Entitätsdetails** für weitere Angaben auf. Das gemeinsame HA-Gerät bestimmt die Gruppe. Einzelne Helfer und Sensoren ohne Gerät bleiben separat erreichbar. Beim Wechsel in eine andere Zone siehst du nur die dort zugeordneten Entitäten.
+Öffne **Geräte** oder wähle im Brain erst die Zone, dann ein Gerät und anschließend eine Entität. Klappe **Entitätsdetails** für weitere Angaben auf. Das gemeinsame HA-Gerät bestimmt die Gruppe. Einzelne Helfer und Sensoren ohne Gerät bleiben separat erreichbar. Klappe bei längeren Listen die passende Gruppe auf, etwa **Timer** oder **Zahlenhelfer · lx**. In der Automation findest du die zugehörigen Helfer direkt am Regelpfad. Beim Wechsel in eine andere Zone siehst du nur die dort zugeordneten Entitäten.
 
 Öffne **Verwalten** und dort **Sammelsensoren & Helfer**. Wenn passende Einzelquellen vorliegen, kannst du einen Vorschlag prüfen und die Quellen aus den Teilbereichen anpassen. Für Präsenz genügt ein aktiver Melder. Für Helligkeit, Temperatur und Luftfeuchte wählst du bei gleicher Einheit Minimum, Maximum, Mittelwert oder Median. Prüfe die Auswahl mit **Vorschau prüfen** und bestätige erst dann **In HA anlegen**. Unter **HA-Sammelwerte** zeigt beispielsweise *2/3 Quellen*, dass bei einer Quelle die verwertbare Meldung fehlt. Ein Sammelwert ersetzt weder den Zonenanker noch eine vorhandene Raumreferenz.
 

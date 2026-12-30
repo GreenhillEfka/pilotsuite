@@ -132,3 +132,15 @@ test('Sammelmeldung im lokalen Modul behält 0 lx, Abdeckung und eigenen Präsen
   assert.equal((await pathView({grouped:true,sensor_groups:[entry,entry]})).zone.aggregates.size,0);
   assert.equal((await pathView({sensor_groups:[entry]})).zone.aggregates.size,0);
 });
+
+test('Regelkarte erklärt HA-Bezeichnungen unter Beibehaltung der konkreten Werte',async()=>{
+  const {stepCaption}=await import('../pilotsuite/web/ha-zone-controls.mjs');
+  assert.equal(stepCaption('state · Dauer 5 min · Test'),'Zustand · Dauer 5 min · Test');
+  assert.equal(stepCaption('numeric_state · Luxgrenze über input_number.low · gemeldet 0 lx'),
+    'Zahlenwert · Luxgrenze über input_number.low · gemeldet 0 lx');
+  assert.equal(stepCaption('delay'),'Wartezeit');
+  assert.equal(stepCaption('light.turn_on · Hue'),'Licht einschalten · Hue');
+  assert.equal(stepCaption('light.turn_on_extra · Hue'),'light.turn_on_extra · Hue');
+  assert.equal(stepCaption('Sonst · state · Lampe'),'Sonst · state · Lampe');
+  assert.equal(stepCaption('Tür · Raum · delay'),'Tür · Raum · delay');
+});

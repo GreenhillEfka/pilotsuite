@@ -1,7 +1,7 @@
 // A view over the same admitted rows used by the device cards and Brain.
 // No registry requests, inferred membership or independent state cache.
 import {catalogMatch} from './ha-profile.mjs';
-import {bindZoneHelpers} from './ha-zone-helpers.mjs';
+import {bindZoneHelpers,zoneSections} from './ha-zone-helpers.mjs';
 import {ruleHelperChoices,helperAvailability} from './ha-rules.mjs';
 
 export function sharedZoneText(row,index){
@@ -117,6 +117,15 @@ export function roomSummary(zone,house){
     else values.push(type==='temperature'?'Temperatur offen':'Feuchte offen');
   }
   return values;
+}
+const stepTitles=new Map([['state','Zustand'],['numeric_state','Zahlenwert'],['time','Uhrzeit'],
+  ['delay','Wartezeit'],['wait_template','Auf Bedingung warten'],['wait_for_trigger','Auf Auslöser warten'],
+  ['light.turn_on','Licht einschalten'],['light.turn_off','Licht ausschalten'],['timer.start','Timer starten'],
+  ['scene.turn_on','Szene aktivieren'],['script.turn_on','Skript starten'],
+  ['media_player.select_source','Medienquelle wählen'],['media_player.play_media','Medium wiedergeben']]);
+export function stepCaption(label){
+  const name=label.split(' · ',1)[0],title=stepTitles.get(name);
+  return title?title+label.slice(name.length):label;
 }
 export function zoneDeviceSections(entries,devices){
   const source=new Map(entries.map(entry=>[entry.row,entry])),sections=[];
@@ -389,7 +398,9 @@ export function showZoneControls({house,host,zones,zone,facts,selected,labels,in
       const item=append(flow,'li','ps-flow-step');
       item.dataset.nodeId=node.node_id;
       append(item,'strong','',order.get(node.node_id)+' · '+kinds[node.kind]);
-      append(item,'span','',node.label);
+      const caption=stepCaption(node.label);
+      const content=append(item,'span','',caption);
+      if(caption!==node.label)content.title=node.label;
       for(const edge of graph.edges)if(edge.from_node_id===node.node_id&&order.has(edge.to_node_id)){
         const arrow=append(item,'small','ps-flow-link',(edge.label?edge.label+' ':'')+'→ Schritt '+order.get(edge.to_node_id));
         arrow.dataset.edgeId=edge.edge_id;
@@ -536,7 +547,14 @@ export function showZoneControls({house,host,zones,zone,facts,selected,labels,in
       for(const {group:device,entries} of zoneDeviceSections(group,devices)){
         if(!device){
           if(id==='more')append(list,'h4','ps-z-unbound','Einzelne Entitäten ohne Gerätezuordnung');
-          for(const row of entries)control(list,row);
+          if(id==='more'&&entries.length>6){
+            for(const [label,rows] of zoneSections(zone,entries)){
+              const section=append(list,'details','ps-zone-device ps-loose-set');
+              const title=append(section,'summary');
+              append(title,'strong','',label+' ('+rows.length+')');
+              for(const row of rows)control(section,row);
+            }
+          }else for(const row of entries)control(list,row);
           continue;
         }
         const wrapper=append(list,'details','ps-zone-device');

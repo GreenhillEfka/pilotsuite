@@ -290,3 +290,46 @@ test('Offene Ankermeldung und physikalisch unpassende Einzelmeldungen erzeugen k
   }});
   assert.equal(offers(f).length,0);assert.equal(f.calls.length,0);
 });
+
+test('Lange Helferlisten nach Typ und Einheit einklappen, einzelne IDs und 0 unverändert lassen',async()=>{
+  const f=await fixture({more:add=>{
+    for(let i=0;i<8;i++)add('input_number.lux_'+i,String(i),null,'lx');
+    add('input_number.without','unknown');
+    add('input_boolean.override','off');
+    add('input_select.profile','Ruhe');
+    add('input_number.spare','14',null,'min',['b']);
+  }});
+  const groups=nodes(f.panel).filter(e=>e.tag==='details'&&e.className==='ps-helper-set');
+  assert.equal(groups.length,6);
+  assert.ok(groups.every(e=>!e.open));
+  const names=groups.map(g=>g.children[0].textContent);
+  assert.ok(names.includes('Zahlenhelfer · lx (8)'));
+  assert.ok(names.includes('Zahlenhelfer · min (1)'));
+  assert.ok(names.includes('Zahlenhelfer · ohne Einheit (1)'));
+  assert.ok(names.includes('Timer (1)'));
+  const lx=groups.find(e=>e.textContent.includes('Zahlenhelfer · lx'));
+  assert.equal(nodes(lx).filter(e=>e.tag==='li').length,8);
+  assert.match(lx.textContent,/input_number\.lux_0 · 0 lx/);
+  assert.doesNotMatch(lx.textContent,/minutes|spare|foreign|timer\./);
+  assert.doesNotMatch(f.panel.textContent,/input_number\.spare/);
+  assert.deepEqual(f.calls,[]);
+  const small=await fixture();
+  assert.ok(nodes(small.panel).filter(e=>e.className==='ps-helper-set').every(e=>e.open));
+});
+
+test('Einzelne Entitäten bleiben in ihrer eigenen Klasse ohne fingierte Geräte-ID',async()=>{
+  const {zoneSections}=await import(web+'ha-zone-helpers.mjs');
+  const z={platforms:new Map([['S','group']])};
+  const data=[['input_number','min'],['input_number','min'],['input_number','lx'],
+    ['sensor','lx','S'],['sensor','lx'],['binary_sensor'],['light'],['scene'],['script']];
+  const items=data.map(([domain,unit,member_id])=>({row:{domain,member_id},value:{unit}}));
+  const sets=zoneSections(z,items);
+  assert.equal(sets.size,8);
+  assert.deepEqual(sets.get('Zahlenhelfer · min'),items.slice(0,2));
+  assert.equal(sets.get('Sammelsensoren · lx')[0],items[3]);
+  assert.equal(sets.get('Sensoren · lx')[0],items[4]);
+  assert.equal([...sets.values()].flat().length,items.length);
+  assert.equal(new Set([...sets.values()].flat()).size,items.length);
+  assert.equal(zoneSections(z,items,true).size,3);
+  assert.equal(zoneSections(z,[{row:{domain:'light',member_id:'S'},value:{}}],true).size,0);
+});

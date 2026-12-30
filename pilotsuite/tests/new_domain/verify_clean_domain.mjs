@@ -283,8 +283,8 @@ const pins = [
   ],
   [
     "../../pilotsuite/web/pilotsuite.css",
-    50871,
-    "0d57b87fbbfeb25f299d8c80b397c18ee92fd168d4510db76247e110ed5e88ae"
+    51165,
+    "dd35b0b1bd55a1338c80f991f2009f73ee8899ecaf82e13d6a025aebb58b741d"
   ],
   [
     "./passive-presentation-entry.test.mjs",
@@ -1478,8 +1478,8 @@ const pins = [
   ],
   [
     "../../DOCS.md",
-    20720,
-    "257dbc9408093e218a346092df8369e8486573e454a9bf424ef4eee8fddca0f3"
+    20891,
+    "268bee33618339bcbeece32fee800decec0998c019b0df48a32046c1665033cb"
   ],
   [
     "./ha-zone-data.test.mjs",
@@ -1968,8 +1968,8 @@ const pins = [
   ],
   [
     "../../pilotsuite/web/ha-zone-controls.mjs",
-    32293,
-    "c0d3f8f98b482931226be923951d20f4ed4743cf6f655c7711bfee8555074c55"
+    33471,
+    "8ddcbcffdb14eafd47fc4fcfef4cb564f5dafec0df0dc9aa9c89c468b91cda96"
   ],
   [
     "../../ha_zone_helpers.py",
@@ -1978,8 +1978,8 @@ const pins = [
   ],
   [
     "../../pilotsuite/web/ha-zone-helpers.mjs",
-    16849,
-    "80ba83eebc498d312ebdfb9f59339a9d508c145aecc82c948fd75c2cb418ce45"
+    18299,
+    "d673a88c906b7524b23273487e4dec81fc98779a7f5b306d7399b9364dc49932"
   ]
 ];
 const texts = new Map();
