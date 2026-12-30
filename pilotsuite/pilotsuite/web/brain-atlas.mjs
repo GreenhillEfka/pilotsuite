@@ -13,13 +13,24 @@ const regions={'L-front-upper':1,'L-mid-upper':3,'L-rear-upper':4,
   'R-front-lower':10,'R-mid-lower':11,'R-rear-lower':7,'C-crown':6};
 let cache;
 async function asset([name,size,hash]){
-  const res=await fetch(new URL('./'+name,import.meta.url),{credentials:'same-origin',mode:'same-origin',
-    signal:AbortSignal.timeout(18000),redirect:'error'});
+  // Local HTTP WebKit supports native Fetch integrity but lacks SubtleCrypto.
+  // Keep the same SHA-256 pin and fail closed if neither verifier is available.
+  const url=new URL('./'+name,import.meta.url);
+  const options={credentials:'same-origin',mode:'same-origin',
+    signal:AbortSignal.timeout(18000),redirect:'error'};
+  const subtle=globalThis.crypto?.subtle;
+  if(!subtle){
+    options.integrity='sha256-'+btoa(String.fromCharCode(...hash.match(/../g).map(x=>parseInt(x,16))));
+    if(new Request(url,options).integrity!==options.integrity)throw Error('geometry verifier');
+  }
+  const res=await fetch(url,options);
   if(!res.ok)throw Error('geometry');
   const bytes=await res.arrayBuffer();
   if(bytes.byteLength!==size)throw Error('geometry size');
-  const digest=new Uint8Array(await crypto.subtle.digest('SHA-256',bytes));
-  if(Array.from(digest,x=>x.toString(16).padStart(2,'0')).join('')!==hash)throw Error('geometry identity');
+  if(subtle){
+    const digest=new Uint8Array(await subtle.digest('SHA-256',bytes));
+    if(Array.from(digest,x=>x.toString(16).padStart(2,'0')).join('')!==hash)throw Error('geometry identity');
+  }
   return bytes;
 }
 export async function anatomicalRegions(){

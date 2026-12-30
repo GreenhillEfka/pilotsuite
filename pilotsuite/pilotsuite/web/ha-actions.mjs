@@ -38,7 +38,7 @@ export function outcome(data){
 const messages=new Map([
   ['owner_required','Nur das aktive HA-Eigentümerkonto kann Aktionen bestätigen.'],
   ['admin_required','Bitte mit einem aktiven Administratorkonto in Home Assistant öffnen.'],
-  ['open_in_ha','Bitte direkt im Home-Assistant-Menü über eine sichere Verbindung öffnen.'],
+  ['open_in_ha','Die Herkunft des Aufrufs ist unklar. Öffne PilotSuite erneut im Home-Assistant-Menü. Falls das im WLAN weiter auftritt, verwende die sichere HA-Adresse.'],
   ['invalid_request','Ziel und Daten müssen gültige JSON-Objekte sein. Prüfe die Zielauswahl.'],
   ['unlisted','Wähle eine aktuell von Home Assistant angebotene Aktion.'],
   ['expired','Die Vorschau ist abgelaufen oder hat sich geändert. Bitte neu prüfen.'],
