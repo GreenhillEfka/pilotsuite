@@ -333,7 +333,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
       }
       const cards=mountedCards(root);
       bindZoneNavigation(doc,root,zone,current,actions,history,cards,
-        !!editor&&!!result.layout_ref&&!brainLayout?.zones.length);
+        !!editor&&!!result.layout_ref&&!brainLayout?.zones.length,labels);
       actions?.membership?.(()=>current()?profile.index:null,row=>{
         if(!current()||!/^registry:[a-f0-9]{32}$/.test(row.member_id)||
            rows.filter(m=>m.entity_id===row.entity_id&&m.member_id===row.member_id).length!==1)return null;
@@ -406,7 +406,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
           if(target.disabled)brain.addEventListener('ps-atlas-ready',zoom,{once:true});else zoom();
         };
         const activity=showZoneControls({house:out.result.appView.houseState,host:doc.getElementById?.('ps-zones'),zones,zone,facts,
-          selected:!!chosen,current,labels,preferences,goBrain,goRule:open,edit:editorLink,actions,format:reportText,visit,
+          selected:!!chosen,current,labels,index:profile.index,preferences,goBrain,goRule:open,edit:editorLink,actions,format:reportText,visit,
           brain:root.querySelector('.ps-brain-3d'),firstMember:[...cards].find(([,card])=>card)?.[0],
           showMember:(member,b)=>revealMember(root,member,b),
           goZone:next=>{
@@ -787,7 +787,7 @@ function bindMemberSearch(doc,box,root,zone,current,history,cards){
     panel.open=true;field.value=history.search;draw(history.member);
   }
 }
-function bindZoneNavigation(doc,root,zone,current,actions,history,cards,setup){
+function bindZoneNavigation(doc,root,zone,current,actions,history,cards,setup,labels){
   const jump=doc.getElementById?.('ps-jumps');
   if(!jump||!root.querySelectorAll)return;
   jump.textContent='';jump.hidden=false;
@@ -836,7 +836,7 @@ function bindZoneNavigation(doc,root,zone,current,actions,history,cards,setup){
     if(graph)button(tools,'Zum Regelpfad',()=>{if(current())visit(graph);});
     for(const ref of references){
       const member=links.get(ref.entity_id).stock_member;
-      const title=ref.label+' · '+reportText(member);
+      const title=(labels.get(ref.member_id)??ref.label)+' · '+reportText(member);
       const b=button(tools,title,origin=>{if(current())revealMember(root,ref.member_id,origin);});
       b.title=ref.entity_id;
     }

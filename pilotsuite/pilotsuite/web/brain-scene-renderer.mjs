@@ -122,14 +122,18 @@ function edgeStatus(edge,rule,evidence){
     return edge.current.evidence_ids.length?'active_evidenced':null;
   return edge.historical_evidence.length?'historical_observed':'configured';
 }
+// Keep only known targetless HA steps in the caption. They have no geometry.
+function textStep(node){
+  if(node.member_id!==null||Object.hasOwn(node,'member_ids'))return null;
+  if(node.kind==='condition'&&node.label==='time')return 'Zeitfenster';
+  if(node.kind!=='action')return null;
+  return node.label==='delay'?'Wartezeit':node.label==='wait_template'?'Warten auf Bedingung':null;
+}
 function rulePaths(zone,positions,local){
   const edges=[],captions=[];
   const placed=new Map(positions.map(p=>[p.member_id,p.position]));
-  // Only literal, targetless HA waits can stand in for an unplaced endpoint.
-  // Never reuse a foreign or unresolved device label for that purpose.
-  function waitCaption(node){
-    if(node.kind!=='action'||node.member_id!==null||Object.hasOwn(node,'member_ids'))return null;
-    const label=node.label==='delay'?'Wartezeit':node.label==='wait_template'?'Warten auf Bedingung':null;
+  function unplacedCaption(node){
+    const label=textStep(node);
     return label?freeze({...node,label}):null;
   }
   function endpoints(node){
@@ -161,7 +165,7 @@ function rulePaths(zone,positions,local){
           const sources=endpoints(from),targets=endpoints(to);
           const path={scope:module.scope,graph,rule,edge,from,to,status};
           if(!sources||!targets){
-            const start=sources?from:waitCaption(from),end=targets?to:waitCaption(to);
+            const start=sources?from:unplacedCaption(from),end=targets?to:unplacedCaption(to);
             if(start&&end)labels.push(freeze({...path,from:start,to:end,drawn:false}));
             continue;
           }
@@ -340,8 +344,17 @@ export function brainRuleNetwork(links,points,recent){
   }
   return result;
 }
+export function simulationCaption(example,visible){
+  if(!example)return '';
+  return 'Simulation · '+example.message+(visible?'':' · Modellpunkte ausgeblendet.')+' Keine Aktion ausgeführt.';
+}
+export function brainRegionTitle(selected,scope,format){
+  if(selected)return 'Mini-Brain · '+format(selected.scope.zone_id);
+  return scope?format(scope.zone_id)+' · nicht zugeordnet':'Region zuordnen';
+}
 export function brainPathTitle({rule,from,to,edge}){
-  const name=point=>rule.nodes.some(n=>n.node_id!==point.node_id&&n.label===point.label)?
+  const fold=s=>s.normalize('NFKC').replace(/\s+/g,' ').trim().toLowerCase();
+  const name=point=>rule.nodes.some(n=>n.node_id!==point.node_id&&fold(textStep(n)??n.label)===fold(point.label))?
     point.label+' ('+point.node_id+')':point.label;
   return rule.label+' · '+name(from)+' → '+name(to)+(displayText(edge.label)?' · '+edge.label:'');
 }
@@ -642,7 +655,7 @@ export function renderBrainScene3D(document,scene,options={}){
     cleanups.push(()=>{activities.delete(element);recent.clear();openRule=null;});
     exampleNote=node(document,'p','ps-rule-example');
     exampleNote.hidden=true;surface.append(exampleNote);
-    legend.textContent='Türkis steht für aktivierte Regeln, Grau für deaktivierte, Weiß für unklare. Gestrichelte Linien zeigen konfigurierte Bezüge. Gold markiert einen HA-Start für bis zu 20 Sekunden. Welcher Zweig lief und wie das Gerät reagiert hat, bleibt offen.';
+    legend.textContent='Regelpunkte zeigen den Status. Türkis bedeutet aktiviert, Grau deaktiviert, Weiß unklar. Gestrichelte Linien zeigen konfigurierte Bezüge. Helle Striche markieren historische Zuordnungen, türkise Punkte auf einer Linie eine aktuell belegte Beziehung. Gold markiert einen HA-Start für bis zu 20 Sekunden. Violett zeigt eine Simulation. Zweig und Wirkung bleiben ohne Nachweis offen.';
   }
   const byID=new Map(bound.map(s=>[s.shape_id,s.binding]));
   const zoneButtons=new Map(),memberButtons=new Map();
@@ -730,7 +743,7 @@ export function renderBrainScene3D(document,scene,options={}){
     if(anatomy){
       const selected=focused??selection;
       const label=selected?formatZone(selected.scope.zone_id):null;
-      miniTitle.textContent=label?'Mini-Brain · '+label:'Region zuordnen';
+      miniTitle.textContent=brainRegionTitle(selected,prepared.selectedScope,formatZone);
       mini.hidden=!selected||!miniContext;
       miniButton.textContent=selected?(focused?'Gesamtes Gehirn':'Region erkunden'):'Brain anordnen';
       openCard.hidden=!focusedMember;
@@ -740,7 +753,7 @@ export function renderBrainScene3D(document,scene,options={}){
         primary.textContent=action?action.title+' · '+memberName(focusedMember.member_id):'';
       }
       openCard.textContent=focusedMember?'Gerätekarte · '+memberName(focusedMember.member_id):'';
-      readout.textContent='Gehirn'+(focused?'  ›  '+label:'')+(focusedMember?'  ›  '+memberName(focusedMember.member_id):'');
+      readout.textContent='Gehirn'+(focused?'  ›  '+label:!selection&&prepared.selectedScope?'  ›  '+miniTitle.textContent:'')+(focusedMember?'  ›  '+memberName(focusedMember.member_id):'');
       status.textContent=atlas?prepared.mappedCount+' von 13 Regionen zugeordnet'+
         (prepared.mappedCount?' · Zum Drehen ziehen, zum Erkunden antippen.':' · Ordne zuerst deine Zonen unter „Brain anordnen“ zu.'):
         'Das Gehirnmodell wird geladen …';
@@ -847,8 +860,8 @@ export function renderBrainScene3D(document,scene,options={}){
       if(exampleNote){
         const a=placed.get(rehearsal?.anchor),b=placed.get(rehearsal?.target);
         const show=!!(rehearsal&&a&&b);
-        exampleNote.hidden=!show;
-        const line=show?'Simulation · '+rehearsal.message+' Keine Aktion ausgeführt.':'';
+        exampleNote.hidden=!rehearsal;
+        const line=simulationCaption(rehearsal,show);
         if(exampleNote.textContent!==line)exampleNote.textContent=line;
         if(show){
           const violet=[.79,.65,1];

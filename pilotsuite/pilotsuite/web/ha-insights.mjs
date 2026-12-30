@@ -5,8 +5,11 @@ import {cardLabels} from './ha-member.mjs';
 const clock=us=>new Date(us/1000).toLocaleTimeString('de-DE');
 export function insightWindow(r){
   const at=t=>new Date(t/1000).toLocaleString('de-DE');
-  return at(r.start_us)+' – '+at(r.end_us)+' · '+r.streams+' Quellen · '+
+  const interval=at(r.start_us)+' – '+at(r.end_us)+' · '+r.streams+' Quellen · '+
     (r.coverage==='gaps'?'Lücken oder unklare Meldungen':'Abdeckung begrenzt');
+  if(r.mode!=='habitus')return interval;
+  return interval+(r.first_common_us==null?' · Keine gemeinsame Ausgangsmeldung':
+    ' · Gemeinsamer Ausgangsstand ab '+at(r.first_common_us));
 }
 const count=n=>Number.isSafeInteger(n)&&n>=0;
 const describe=name=>name==='motion'?'Bewegung':'Präsenz und Licht';
@@ -63,7 +66,7 @@ export function validResult(r,mode,chosen){
   }
   return mode==='habitus'&&chosen.length===1&&r.eligible===0&&
     [r.starts,r.with_light,r.reference,r.omitted].every(count)&&r.with_light<=r.starts&&r.reference<=r.starts&&
-    Array.isArray(r.return_seconds)&&r.return_seconds.every(s=>Number.isFinite(s)&&s>0&&s<=900)&&
+    Array.isArray(r.return_seconds)&&(first!==null||(!r.starts&&!r.return_seconds.length))&&r.return_seconds.every(s=>Number.isFinite(s)&&s>0&&s<=900)&&
     Array.isArray(r.timeline)&&r.timeline.length<=60&&r.timeline.every((x,j)=>Array.isArray(x)&&(!j||x[0]>r.timeline[j-1][0])&&x.length===3&&
       count(x[0])&&x[0]>=r.start_us&&x[0]<=r.end_us&&
       (x[1]==='gap'&&x[2]===null||['presence','light'].includes(x[1])&&['on','off'].includes(x[2])));
@@ -102,7 +105,39 @@ function showMap(box,r,chosen,selectZone){
   }
 }
 
-function showLearning(box,r,chosen,reveal){
+const choices=['Hilfreich','Unklar','Nicht hilfreich'];
+// Keep one explicit response only in the open comparison. Never retain a
+// series, persist a judgement or treat an answer as an observed outcome.
+function questionKey(scope,light){
+  return JSON.stringify([scope.zone_id,scope.revision,scope.snapshot_id,scope.anchor,scope.tag,light.id]);
+}
+function eligibleQuestion(r){
+  return r.coverage==='limited'&&r.first_common_us!=null&&r.with_light>=2;
+}
+export function feedbackFor(scope,light,r,answer){
+  if(scope.zone_id!==light.zone||!choices.includes(answer)||!eligibleQuestion(r)||
+     !validResult(r,'habitus',[light]))return null;
+  return {key:questionKey(scope,light),end:r.end_us,window:insightWindow(r),
+    starts:r.starts,lit:r.with_light,answer};
+}
+export function feedbackCaption(previous,scope,light,r){
+  if(!previous||scope.zone_id!==light.zone||previous.key!==questionKey(scope,light)||
+     !validResult(r,'habitus',[light])||r.end_us<=previous.end||r.coverage!=='limited'||
+     r.first_common_us==null||r.timeline.some(([,kind])=>kind==='gap'))return '';
+  const summary='Frühere Prüffrage · '+light.name+' nach Zonenpräsenz · '+previous.window+
+    ' · Licht in '+previous.lit+' von '+previous.starts+' Fenstern. Deine Einschätzung · '+previous.answer+'. ';
+  if(r.start_us<=previous.end){
+    // Within a single selection the rolling windows normally overlap. Only
+    // show an actual new change. The two totals cannot be compared directly.
+    const last=r.timeline.at(-1);
+    if(!last||last[0]<=previous.end||last[0]<r.first_common_us)return '';
+    return summary+'Die Zeitfenster überlappen. Letzte neue Meldung um '+clock(last[0])+' · '+
+      (last[1]==='presence'?'Zonenpräsenz':light.name)+(last[2]==='on'?' · Ein':' · Aus')+'. Ursache offen.';
+  }
+  return r.starts?summary+'Spätere Beobachtung · Licht in '+r.with_light+' von '+r.starts+
+    ' Fenstern. Die Zahlen allein belegen keine Wirkung.':'';
+}
+function showLearning(box,r,chosen,reveal,previous,answerQuestion){
   const light=chosen[0];
   el(box,'h3','Zonenpräsenz und Licht · 15 Minuten');
   button(box,light.name+' · Zur Gerätekarte',event=>reveal(light.id,event.currentTarget));
@@ -112,7 +147,7 @@ function showLearning(box,r,chosen,reveal){
   el(box,'p','Aufzeichnungen können fehlen. Ein Einschalten belegt weder eine manuelle Aktion noch eine bestimmte Regel. Keine gesicherte Erfolgsquote.');
   if(r.return_seconds.length){
     const sim=el(box,'details');
-    el(sim,'summary','Nachlauf vergleichen · '+r.return_seconds.length+' beobachtete Aus–Ein-Abstände');
+    el(sim,'summary','Nachlauf vergleichen · '+r.return_seconds.length+' beobachtete Aus–Ein-Abstände der Zonenpräsenz');
     const label=el(sim,'label','Vergleichswert in Minuten');
     const minutes=el(label,'input');
     minutes.type='number';minutes.min='1';minutes.max='120';minutes.step='1';
@@ -137,16 +172,18 @@ function showLearning(box,r,chosen,reveal){
       (who==='light'?light.name:'Zonenpräsenz')+(state==='on'?' · Ein':' · Aus'));
   }
   if(!r.timeline.length)el(log,'p','Keine verwertbaren Wechsel aufgezeichnet.');
-  if(r.with_light>=2&&r.coverage==='limited'){
+  if(previous)el(box,'p',previous);
+  if(eligibleQuestion(r)){
     const feedback=el(box,'fieldset');
     el(feedback,'legend','Prüffrage · Folgt dieses Licht öfter der Zonenpräsenz?');
     el(feedback,'p',light.name+' · '+insightWindow(r)+'. Die Bewertung gilt nur für dieses Zeitfenster in dieser Ansicht.');
     const answer=el(feedback,'div','','ps-tools');
     const note=el(feedback,'p');note.setAttribute('role','status');
-    for(const choice of ['Hilfreich','Unklar','Nicht hilfreich']){
+    for(const choice of choices){
       button(answer,choice,e=>{
+        if(!answerQuestion(choice,e.currentTarget))return;
         for(const b of answer.children)b.setAttribute('aria-pressed',String(b===e.currentTarget));
-        note.textContent='Deine Einschätzung · '+choice+'. Keine Regel übernommen.';
+        note.textContent='Deine Einschätzung · '+choice+'. Keine Regel übernommen. Bei erneutem Vergleich werden spätere Meldungen getrennt angezeigt. Beim Schließen oder Wechsel der Auswahl endet dieser Vergleich.';
       }).setAttribute('aria-pressed','false');
     }
   }
@@ -166,8 +203,9 @@ export function bindInsights(doc,view,zone,current,selectZone,reveal,evidence){
   panel.ontoggle=()=>{if(!panel.open)for(const stop of cancel)stop();};
   function block(mode,setup){
     const card=el(sections,'section');el(card,'h2',mode==='motion'?'Wegkarte · 6 Stunden':'Habitus · '+zone.title);
-    let request=null;
+    let request=null,feedback=null;
     const reset=()=>{
+      feedback=null;
       request?.abort();request=null;result.replaceChildren();note.textContent='';
       evidence(mode,'');go.disabled=!ready();go.removeAttribute('aria-busy');
     };
@@ -191,7 +229,12 @@ export function bindInsights(doc,view,zone,current,selectZone,reveal,evidence){
         const text=insightWindow(r);
         note.textContent=text;
         if(mode==='motion')showMap(result,r,rows,id=>{if(current())selectZone(id);});
-        else showLearning(result,r,rows,(id,opener)=>{if(current())reveal(id,opener);});
+        else showLearning(result,r,rows,(id,opener)=>{if(current())reveal(id,opener);},
+          feedbackCaption(feedback,zone.scope,rows[0],r),(choice,button)=>{
+            if(!current()||!panel.open||!button.isConnected||selected()[0]!==rows[0])return false;
+            feedback=feedbackFor(zone.scope,rows[0],r,choice);
+            return !!feedback;
+          });
         evidence(mode,describe(mode)+' · '+text+' · '+(mode==='motion'?
           r.pairs.reduce((n,x)=>n+x[2],0)+' gerichtete Sensorfolgen in der Auswahl. Keine Personen- oder Wegerkennung.':
           rows[0].name+' · '+r.with_light+' Fenster mit Licht danach, '+r.reference+' davor, '+r.starts+' betrachtet. Ursache unklar.'));

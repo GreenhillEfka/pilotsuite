@@ -1,7 +1,7 @@
 const assert=require('node:assert/strict');
 const {test}=require('node:test');
 const web='../pilotsuite/web/';
-async function fixture(){
+async function fixture(withHelpers=false){
   const controls=await import(web+'ha-zone-controls.mjs');
   const {prepareHaZones}=await import(web+'ha-zone-data.mjs');
   const labels=['habitus_zone','a','b'].map(label_id=>({label_id,name:label_id}));
@@ -26,6 +26,14 @@ async function fixture(){
     {kind:'trigger',label:'state',references:['binary_sensor.a']},
     {kind:'action',label:'light.turn_on',references:['light.shared','light.remote']}],edges:[[0,1]]};
   const programs={'automation.ready':flow,'automation.disabled':flow};
+  if(withHelpers){
+    for(const [i,state,key] of [[0,'idle','ready'],[19,'unavailable','disabled']]){
+      const id='input_number.minutes_'+i,timer='timer.after_'+i;
+      add(id,['a'],String(i),{unit_of_measurement:'min'});
+      add(timer,['a'],state,{});
+      programs['automation.'+key]={...flow,steps:[...flow.steps,{kind:'action',label:'timer.start',references:[id,timer,id]}]};
+    }
+  }
   const {zones}=prepareHaZones({labels,entities,areas:[],devices:[],states,programs},'r1');
   return {...controls,zones};
 }
@@ -116,4 +124,113 @@ test('Brain trennt Dann und Sonst sowie gleichnamige Ziele und bewahrt die Warte
   assert.equal(shown(a,'Dann'),'Abendlicht · Helligkeit → Licht (a1) · Dann');
   assert.equal(shown(b,'Sonst'),'Abendlicht · Helligkeit → Licht (b2) · Sonst');
   assert.equal(shown({node_id:'n4',label:'Wartezeit'},null),'Abendlicht · Helligkeit → Wartezeit');
+});
+
+test('Lernen und Styx unterscheiden den ersten gemeinsamen Stand vom angefragten Zeitraum, auch bei 0',async()=>{
+  const {insightWindow}=await import(web+'ha-insights.mjs');
+  const r={mode:'habitus',start_us:0,end_us:900e6,coverage:'gaps',streams:2};
+  const reported=first_common_us=>insightWindow({...r,first_common_us});
+  for(const at of [0,600e6]){
+    assert.ok(reported(at).includes('Gemeinsamer Ausgangsstand ab '+new Date(at/1000).toLocaleString('de-DE')));
+    assert.match(reported(at),/Lücken/);
+  }
+  assert.notEqual(reported(0),reported(600e6));
+  assert.match(reported(null),/Keine gemeinsame Ausgangsmeldung/);
+  assert.doesNotMatch(insightWindow({...r,mode:'motion',first_common_us:0}),/Ausgangsstand/);
+});
+test('Ein geteiltes Mitglied übernimmt ausschließlich bestätigte Zonentitel desselben Registryschlüssels',async()=>{
+  const {zones,zoneFacts,sharedZoneText}=await fixture();
+  const {memberIndex}=await import(web+'ha-profile.mjs');
+  const index=memberIndex(zones),member=zoneFacts(zones[0]).groups.light[0].row;
+  const titles='Mehrere Zonen · '+zones.map(z=>z.title).join(' · ');
+  for(const z of zones)assert.equal(sharedZoneText(zoneFacts(z).groups.light[0].row,index),titles);
+  assert.equal(sharedZoneText({...member,member_id:'registry:'+'f'.repeat(32)},index),'');
+  assert.equal(sharedZoneText(member,memberIndex(zones.slice(0,1))),'');
+  assert.equal(sharedZoneText(member,memberIndex([zones[0],zones[0]])),'');
+  assert.equal(sharedZoneText(member,null),'');
+});
+
+test('Brain trennt optisch gleich benannte Knoten, auch bei geschütztem oder mehrfachem Leerzeichen',async()=>{
+  const {brainPathTitle}=await import(web+'brain-scene-renderer.mjs');
+  const from={node_id:'c1',label:'Lux'},x={node_id:'d1',label:'Licht  vorn'},y={node_id:'d2',label:'Licht\u00a0vorn'};
+  const rule={label:'Abend',nodes:[from,x,y]};
+  for(const to of [x,y])assert.ok(brainPathTitle({from,to,rule,edge:{}}).includes('('+to.node_id+')'));
+});
+test('Text einer Simulation bleibt im selben Kontext trotz Punktfilter erhalten und endet beim Verlassen',async()=>{
+  const {simulationCaption}=await import(web+'brain-scene-renderer.mjs');
+  const example={message:'Licht würde angefordert.'};
+  assert.match(simulationCaption(example,false),/Modellpunkte ausgeblendet.*Keine Aktion ausgeführt/);
+  assert.equal(simulationCaption(example,true),'Simulation · Licht würde angefordert. Keine Aktion ausgeführt.');
+  assert.equal(simulationCaption(null,false),'');
+});
+test('Nicht zugeordnete ausgewählte Region wird beim Namen genannt, ohne fremde Geometrie',async()=>{
+  const {brainRegionTitle}=await import(web+'brain-scene-renderer.mjs');
+  const zone={zone_id:'z1'},format=id=>id==='z1'?'Bad':'Gang';
+  assert.equal(brainRegionTitle(null,zone,format),'Bad · nicht zugeordnet');
+  assert.equal(brainRegionTitle({scope:zone},zone,format),'Mini-Brain · Bad');
+  assert.equal(brainRegionTitle(null,null,format),'Region zuordnen');
+});
+test('Gegensätzliche Lichtmeldungen sind von fehlenden unterscheidbar, unabhängig von der Zonenreihenfolge',async()=>{
+  const {houseSummary}=await fixture();
+  for(const states of [['off','on'],['on','unknown'],['unknown','on','off'],['on','on']]){
+    const facts=new Map(states.map((state,i)=>[i,{presence:'off',groups:{light:[{row:{domain:'light',member_id:'l'},value:{state}}]}}]));
+    const all=[...facts.keys()];
+    for(const order of [all.slice(),all.reverse()]){
+      const summary=houseSummary(order,facts);
+      assert.equal(summary.lights,Number(states.every(x=>x==='on')));
+      assert.equal(summary.missing,1-summary.lights);
+      assert.equal(summary.conflicts??0,Number(states.includes('off')));
+    }
+  }
+});
+test('Lokale Hilfswerte der Regel zeigen den gemeldeten Stand mit Einheit und getrenntem Timer',async()=>{
+  const {zoneFacts,helperCaption,zones}=await fixture(true);
+  const a=zoneFacts(zones[0]),b=zoneFacts(zones[1]);
+  const {reportText}=await import(web+'ha-presentation.mjs');
+  const show=(facts,rule)=>rule.refs.map(row=>helperCaption(facts,row,reportText)).filter(Boolean);
+  assert.deepEqual(show(a,a.rules[0]),['Gemeldet · 0 min','Timer · Inaktiv']);
+  assert.deepEqual(show(a,a.rules[1]),['Gemeldet · 19 min','Timer · Nicht verfügbar']);
+  assert.deepEqual(show(b,a.rules[0]),[]);
+  assert.deepEqual(show(a,a.rules[0]),['Gemeldet · 0 min','Timer · Inaktiv']);
+  assert.equal(a.rules[1].state,'off');
+  assert.equal(a.rules[0].refs.filter(x=>x.domain==='input_number').length,1);
+});
+
+test('Frühere Einschätzung und neuer Lichtbefund bleiben getrennt, ohne Übertragung durch Wechsel oder Lücke',async()=>{
+  const {feedbackFor,feedbackCaption,validResult}=await import(web+'ha-insights.mjs');
+  const scope={zone_id:'A',revision:7,snapshot_id:'s1',anchor:'binary_sensor.a',tag:'a'};
+  const r={status:'insights',mode:'habitus',complete:false,coverage:'limited',start_us:0,end_us:900e6,
+    first_common_us:0,streams:2,starts:3,with_light:2,reference:0,eligible:0,timeline:[],omitted:0,return_seconds:[50,107]};
+  const light={zone:'A',id:'r-a',name:'Flurlicht'};
+  const saved=feedbackFor(scope,light,r,'Hilfreich');
+  const later={...r,start_us:901e6,end_us:1801e6,first_common_us:901e6,with_light:0};
+  assert.ok(validResult(later,'habitus',[light]));
+  const note=feedbackCaption(saved,scope,light,later);
+  assert.match(note,/Frühere Prüffrage.*2 von 3.*Hilfreich/);
+  assert.match(note,/Spätere Beobachtung.*0 von 3/);
+  assert.doesNotMatch(note,/verbessert|verschlechtert|bewährt/i);
+  assert.equal(feedbackFor(scope,light,later,'Hilfreich'),null);
+  for(const delta of [{revision:8},{zone_id:'B'},{anchor:'binary_sensor.b'},{snapshot_id:'s2'},{tag:'b'}])
+    assert.equal(feedbackCaption(saved,{...scope,...delta},light,later),'');
+  assert.equal(feedbackCaption(saved,scope,{...light,id:'r-b'},later),'');
+  for(const change of [{coverage:'gaps'},{first_common_us:null},{start_us:800e6,end_us:1700e6},{starts:0}])
+    assert.equal(feedbackCaption(saved,scope,light,{...later,...change}),'');
+  assert.equal(validResult({...r,first_common_us:null},'habitus',[light]),false);
+  assert.equal(validResult({...r,first_common_us:null,starts:0,with_light:0,return_seconds:[]},'habitus',[light]),true);
+});
+
+test('Innerhalb derselben 15-Minuten-Ansicht gilt nur eine später datierte neue Meldung als Folgebeobachtung',async()=>{
+  const {feedbackFor,feedbackCaption}=await import(web+'ha-insights.mjs');
+  const scope={zone_id:'A',revision:7,snapshot_id:'s1',anchor:'binary_sensor.a',tag:'a'};
+  const a={status:'insights',mode:'habitus',complete:false,coverage:'limited',start_us:0,end_us:900e6,
+    first_common_us:0,streams:2,starts:3,with_light:2,reference:0,eligible:0,timeline:[],omitted:0,return_seconds:[]};
+  const light={zone:'A',id:'r-a',name:'Flurlicht'};
+  const saved=feedbackFor(scope,light,a,'Hilfreich');
+  const b={...a,start_us:120e6,end_us:1020e6,first_common_us:120e6,starts:1,with_light:0,
+    timeline:[[900e6,'light','on'],[960e6,'presence','on'],[965e6,'light','off']]};
+  const label=feedbackCaption(saved,scope,light,b);
+  assert.match(label,/Hilfreich.*überlappen.*Flurlicht · Aus/);
+  assert.doesNotMatch(label,/Flurlicht · Ein|Erfolg|verbessert/);
+  for(const delta of [{coverage:'gaps'},{timeline:b.timeline.slice(0,1)},{timeline:[]},{timeline:[[950e6,'gap',null]]}])
+    assert.equal(feedbackCaption(saved,scope,light,{...b,...delta}),'');
 });

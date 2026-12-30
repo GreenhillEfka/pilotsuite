@@ -4,6 +4,13 @@
 
 Weitere Änderungen nach dieser Fassung folgen hier.
 
+## [0.1.0-alpha.155] - 2026-12-30
+
+- Brain zeigt Zeitbedingungen und unterscheidet gleich benannte Schritte. Der Simulationstext bleibt beim Filtern sichtbar. Zonen ohne zugeordnete Form behalten ihren Namen.
+- Verbindungen zeigen gemeldete Helferwerte und den jeweiligen Timer. Geteilte Geräte tragen ihre Zonennamen, widersprüchliche Lichtmeldungen bleiben in der Hausübersicht offen.
+- Ein Tastatursprung führt vom Menü zum Inhalt. Der Fokus bleibt auch bei markierten HA-Starts erkennbar.
+- Habitus und Styx zeigen den gemeinsamen Beginn der Messreihen. Beim erneuten Vergleich bleiben Einschätzung und spätere Meldungen getrennt. Es werden keine Regeln geändert.
+
 ## [0.1.0-alpha.154] - 2026-12-30
 
 - Habituszonen zeigen Präsenz, Licht und Helligkeit. Öffne eine Zone und wähle Licht, Anwesenheit, Helligkeit, Stimmung, Raumklima, Verbindungen, Geräte oder Verwaltung.

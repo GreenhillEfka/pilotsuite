@@ -164,7 +164,7 @@ function nativePrograms(scope,input,programs){
          detail.steps.every(s=>['trigger','condition','action'].includes(s?.kind)&&text(s.label)&&Array.isArray(s.references))&&
          detail.edges.every(pair=>Array.isArray(pair)&&pair.length===2&&pair.every(i=>Number.isSafeInteger(i)&&i>=0&&i<detail.steps.length))){
         partial=detail.partial!==false;
-        const waitBranches=new Map();
+        const stepBranches=new Map();
         const nodes=detail.steps.map((step,i)=>{
           // Use only literal references for this step. The zone anchor is a
           // report-only alias, never a device, marker or module assignment.
@@ -181,7 +181,10 @@ function nativePrograms(scope,input,programs){
           const names=members.map(m=>m.label.normalize('NFC').trim().toLowerCase());
           const distinguish=new Set(names).size!==names.length;
           const ids=[];
+          const timed=step.kind==='condition'&&step.label==='time';
+          const wait=step.kind==='action'&&(step.label==='delay'||step.label==='wait_template');
           let label=step.label;
+          if((timed||wait)&&step.references.length&&!members.length)label+=' · Bezug unklar';
           if(detail.managed===true&&step.references.length===1&&step.references[0]===step.entity){
             const member=local.get(step.entity);
             if(step.kind==='trigger'&&step.label==='state'&&step.entity===scope.anchor&&
@@ -197,9 +200,9 @@ function nativePrograms(scope,input,programs){
           if(Array.isArray(step.branch)&&step.branch.length>0&&step.branch.length<=7&&
              Array.from(step.branch).every(s=>text(s)&&/^(Wenn|Dann|Sonst|Variante ([1-9]|[12][0-9]|3[0-2]))$/.test(s))){
             const path=step.branch.join(' › ');
-            // Brain needs the exact targetless wait label. Caption its incoming edge instead.
-            if(step.kind==='action'&&(label==='delay'||label==='wait_template')&&!step.references.length)
-              waitBranches.set(i,path);
+            // A text-only step keeps its literal kind, with the branch on its incoming edge.
+            if((timed||wait)&&!step.references.length&&detail.edges.some(pair=>pair[1]===i))
+              stepBranches.set(i,path);
             else label=path+' · '+label;
           }
           for(const member of members){
@@ -214,7 +217,7 @@ function nativePrograms(scope,input,programs){
           return {node_id:'n'+i,kind:step.kind,label,member_id:ids.length===1?ids[0]:null,
             ...(ids.length>1?{member_ids:ids}:{})};
         });
-        const edges=detail.edges.map(([a,b],i)=>({edge_id:'e'+i,from_node_id:'n'+a,to_node_id:'n'+b,label:waitBranches.get(b)??null}));
+        const edges=detail.edges.map(([a,b],i)=>({edge_id:'e'+i,from_node_id:'n'+a,to_node_id:'n'+b,label:stepBranches.get(b)??null}));
         native.native_revision=detail.revision;
         graph={scope:moduleScope,rule_id:native_id,rule_revision:detail.revision,
           label:label+(partial?' · Ausschnitt':'')+(native.enabled===false?' · Deaktiviert':''),nodes,edges};
