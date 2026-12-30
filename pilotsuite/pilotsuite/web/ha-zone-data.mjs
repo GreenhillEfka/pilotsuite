@@ -33,6 +33,69 @@ function reading(s){
     out.brightnessPct=a.brightness===0?0:Math.max(1,Math.round(a.brightness*100/255));
   return out;
 }
+// Card-only text from this member's own validated state. Keep the strict
+// snapshot, analysis and history contracts free of playback and climate data.
+const modes={heat:'Heizen',cool:'Kühlen',heat_cool:'Heizen/Kühlen',auto:'Automatik',dry:'Entfeuchten',fan_only:'Lüften'};
+const activities={heating:'Heizt',cooling:'Kühlt',drying:'Entfeuchtet',fan:'Lüftet',
+  defrosting:'Taut ab',preheating:'Heizt vor',idle:'Wartet',off:'Aus'};
+const playback={playing:'Wiedergabe',paused:'Pausiert',buffering:'Lädt'};
+const decimal=new Intl.NumberFormat('de-DE',{maximumSignificantDigits:15});
+// HA publishes idle after both expiry and cancellation. The last transition
+// is a timer fact only. Keep an active deadline in HA's supplied offset.
+function timerReading(state,{remaining,finishes_at:end,last_transition:transition}){
+  if(state==='active'){
+    const status='Aktiv gemeldet';
+    const match=typeof end==='string'&&/^(\d{4})-(\d\d)-(\d\d)T((?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,6})?)(Z|[+-](?:(?:0\d|1[0-3]):[0-5]\d|14:00))$/.exec(end);
+    if(!match)return status;
+    const [,year,month,day,time,offset]=match;
+    const date=new Date(end.slice(0,10)+'T00:00:00Z');
+    if(year==='0000'||!Number.isFinite(date.getTime())||date.getUTCDate()!==Number(day))return status;
+    const zone=offset==='Z'||offset==='+00:00'?'UTC':'UTC'+offset;
+    return status+' · Geplantes Ende '+day+'.'+month+'.'+year+' '+time+' '+zone;
+  }
+  if(state==='paused')return end==null&&typeof remaining==='string'&&/^\d{1,11}:[0-5]\d:[0-5]\d$/.test(remaining)?
+    'Pausiert · Restzeit '+remaining:'Pausiert';
+  if(state==='idle'){
+    if(end==null&&remaining==null){
+      if(transition==='finished')return 'Inaktiv · Zuletzt beendet';
+      if(transition==='cancelled')return 'Inaktiv · Zuletzt abgebrochen';
+    }
+    return 'Inaktiv';
+  }
+  return 'Timerstatus unklar';
+}
+
+function cardReading(kind,state,a){
+  if(kind==='timer'&&state)return timerReading(state,a);
+  if(kind==='media_player'&&Object.hasOwn(playback,state)){
+    const parts=[playback[state]];
+    for(const [key,title] of [['media_title','Titel'],['source','Quelle']]){
+      const value=a[key];
+      if(typeof value==='string'&&value.trim()&&value.length<=160&&!/[\x00-\x1f\x7f]/.test(value))
+        parts.push(title+' '+value.trim());
+    }
+    const level=a.volume_level;
+    if(Number.isFinite(level)&&level>=0&&level<=1)
+      parts.push('Lautstärke '+decimal.format(level*100)+' %');
+    if(typeof a.is_volume_muted==='boolean')parts.push(a.is_volume_muted?'Stummgeschaltet':'Stummschaltung aus');
+    return parts.join(' · ');
+  }
+  if(kind==='climate'&&Object.hasOwn(modes,state)){
+    const parts=['Modus '+modes[state]],unit=a.temperature_unit;
+    if(typeof a.hvac_action==='string'&&Object.hasOwn(activities,a.hvac_action))
+      parts.push('Aktivität '+activities[a.hvac_action]);
+    if((unit==='°C'||unit==='°F')&&(!Object.hasOwn(a,'unit_of_measurement')||a.unit_of_measurement===unit)){
+      const valid=t=>Number.isFinite(t)&&t>=(unit==='°C'?-273.15:-459.67);
+      const {current_temperature:actual,temperature:target,target_temp_low:low,target_temp_high:high}=a;
+      if(valid(actual))parts.push('Ist '+decimal.format(actual)+' '+unit);
+      if(low!=null||high!=null){
+        if(valid(low)&&valid(high)&&low<=high)parts.push('Soll '+decimal.format(low)+'–'+decimal.format(high)+' '+unit);
+      }else if(valid(target))parts.push('Soll '+decimal.format(target)+' '+unit);
+    }
+    return parts.join(' · ');
+  }
+}
+
 function observation(snapshot_id,row,s,values){
   const {state,unit,numeric,brightnessPct}=values;
   if(state===undefined)return null;
@@ -80,13 +143,42 @@ function nativePrograms(scope,input,programs){
          detail.edges.every(pair=>Array.isArray(pair)&&pair.length===2&&pair.every(i=>Number.isSafeInteger(i)&&i>=0&&i<detail.steps.length))){
         partial=detail.partial!==false;
         const nodes=detail.steps.map((step,i)=>{
-          const member=local.get(step.entity);
-          for(const eid of step.references){
-            if(local.has(eid))refs.add(eid);else if(eid!==scope.anchor)partial=true;
+          // Use only literal references for this step. The zone anchor is a
+          // report-only alias, never a device, marker or module assignment.
+          const members=[];
+          for(const eid of new Set(step.references)){
+            const member=local.get(eid);
+            if(member){refs.add(eid);members.push(member);}
+            else if(eid===scope.anchor)members.push({...input.scopeAliasInput.presenceAnchor.alias,label:'Zonenpräsenz'});
+            else partial=true;
           }
-          const name=member?.label??(step.entity===scope.anchor?'Zonenpräsenz':null);
-          return {node_id:'n'+i,kind:step.kind,label:step.label+(name?' · '+name:''),
-            member_id:member?.member_id??null};
+          const names=members.map(m=>m.label.normalize('NFC').trim().toLowerCase());
+          const distinguish=new Set(names).size!==names.length;
+          const ids=[];
+          let label=step.label;
+          if(detail.managed===true&&step.references.length===1&&step.references[0]===step.entity){
+            const member=local.get(step.entity);
+            if(step.kind==='trigger'&&step.label==='state'&&step.entity===scope.anchor&&
+               Number.isSafeInteger(step.minutes)&&step.minutes>=0&&step.minutes<=1440&&
+               ((step.from==='on'&&step.to==='off')||(step.from==='off'&&step.to==='on')))
+              label=(step.to==='on'?'Aus → Ein':'Ein → Aus')+' · '+
+                (step.minutes===0?'ohne Wartezeit':step.minutes+' Min. anhaltend');
+            if(step.kind==='condition'&&step.label==='numeric_state'&&member?.domain==='sensor'&&
+               member.device_class==='illuminance'&&links.get(step.entity)?.stock_member.unit==='lx'&&
+               Number.isSafeInteger(step.below)&&step.below>=1&&step.below<=200000)
+              label='Helligkeit unter '+step.below+' lx';
+          }
+          for(const member of members){
+            const name=distinguish?member.label+' ('+member.entity_id+')':member.label;
+            const next=label+(ids.length?', ':' · ')+name;
+            // Keep the existing RuleFlow text/array bounds without dropping
+            // the entire zone if a single configured group is very large.
+            if(next.length>4096||ids.length>=1024){partial=true;break;}
+            label=next;
+            ids.push(member.member_id);
+          }
+          return {node_id:'n'+i,kind:step.kind,label,member_id:ids.length===1?ids[0]:null,
+            ...(ids.length>1?{member_ids:ids}:{})};
         });
         const edges=detail.edges.map(([a,b],i)=>({edge_id:'e'+i,from_node_id:'n'+a,to_node_id:'n'+b,label:null}));
         native.native_revision=detail.revision;
@@ -159,7 +251,7 @@ export function prepareHaZones({labels,entities,areas,devices,states,programs,in
       alias:{member_id:'registry:'+a.id,entity_id:anchor}};
     const state=stateIndex.get(anchor),report=observation(snapshot_id,a,state,reading(state));
     if(report)presenceAnchor.record=report;
-    const records=[],entity_metadata=[],reporter_metadata=[];
+    const records=[],entity_metadata=[],reporter_metadata=[],cardReadings=new Map();
     const area=areaIndex.get(areaOf(a));
     for(const {entity_id,member_id,stock_member} of preparation.registry_member_links){
       const e=registry.get(entity_id),s=stateIndex.get(entity_id),device=deviceIndex.get(e.device_id);
@@ -170,6 +262,8 @@ export function prepareHaZones({labels,entities,areas,devices,states,programs,in
       entity_metadata.push({snapshot_id,member_id,entity_id,domain:domain(entity_id),device_class,
         device_id:device?.id??null,device_label:[device?.name_by_user,device?.name].find(text)??null,
         label,aliases:[],original_target:null});
+      const card=cardReading(domain(entity_id),stock_member.state,s.attributes);
+      if(card)cardReadings.set(entity_metadata.at(-1),card);
       if(area&&areaOf(e)===area.area_id&&domain(entity_id)==='sensor')
         reporter_metadata.push({snapshot_id,member_id,entity_id,registry_id:e.id,
           area_id:area.area_id,domain:'sensor',device_class});
@@ -184,7 +278,7 @@ export function prepareHaZones({labels,entities,areas,devices,states,programs,in
       scopeAliasInput.areaMeasurements={declaration,reporter_metadata};
     }
     const input={layout:{surface:'settings',slot_id:'hero'},scopeAliasInput,companions:{},deviceContent:{entity_metadata}};
-    zones.push({name,scope,input,programs:nativePrograms(scope,input,programs)});
+    zones.push({name,scope,input,cardReadings,programs:nativePrograms(scope,input,programs)});
   }
   for(const z of zones)z.title=zones.some(other=>other!==z&&other.name===z.name)?z.name+' · '+z.scope.tag:z.name;
   return {zones,reason:zones.length?null:'no_matching_zones',incomplete,excluded:anchors.length-zones.length};
@@ -197,5 +291,5 @@ export async function collectHaZones(request,current,snapshot_id){
   if(current()!==true)throw new Error('HA_CONTEXT_EXPIRED');
   if(result?.status!=='supplied'||!text(result.marker))throw new Error('HA_CONTEXT_MISSING');
   const view=prepareHaZones(result.rows,snapshot_id,result.marker);
-  return {...view,slots:result.slots,layout_ref:result.layout_ref};
+  return {...view,slots:result.slots,layout_ref:result.layout_ref,events:result.events};
 }

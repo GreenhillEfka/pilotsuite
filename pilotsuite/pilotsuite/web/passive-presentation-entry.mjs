@@ -161,7 +161,7 @@ export function mountPilotSuitePresentation(existingRoot){
         b=notice(document,'Brain: bereitgestellte Szenenbezüge konnten nicht zugeordnet werden; keine 3D-Darstellung angeschlossen.');
         brain_status='held';scene=null;
       }
-      if(scene!==null&&scene.zones.some(zone=>zone.geometry_status!=='not_supplied')){
+      if(scene!==null&&(document.documentElement?.dataset?.brainAtlas==='anatomy-v1'||scene.zones.some(zone=>zone.geometry_status!=='not_supplied'))){
         brainRenderAttempted=true;
         try{
           const candidate={appView,renderer:null,eligible:false};
@@ -218,7 +218,9 @@ export function mountPilotSuitePresentation(existingRoot){
       oldBrain?.renderer.dispose();
       const visual=currentBrain===null?(data.brainRenderAttempted?'held':null):currentBrain.renderer.status;
       const full=data.house_status==='presented'&&data.brain_status==='projected'&&visual!=='held';
-      overviewStatus(appView===null?'Keine aktuellen Daten bereitgestellt.':
+      overviewStatus(full&&document.documentElement?.dataset?.brainAtlas==='anatomy-v1'?
+        'Wähle eine Region im Brain oder öffne unten die Geräte und Regeln der Zone.':
+        appView===null?'Keine aktuellen Daten bereitgestellt.':
         full?(visual===null?'Bereitgestellte Ansicht dargestellt; keine tatsächliche 3D-Darstellung.':
           'Bereitgestellte Ansicht dargestellt; Status der räumlichen Designansicht siehe Brain.'):
           'Bereitgestellte Ansicht nur teilweise darstellbar. Fehlende Angaben bleiben erkennbar.');

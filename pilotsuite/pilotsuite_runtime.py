@@ -13,7 +13,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import NamedTuple
 
-VERSION = "0.1.0-alpha.148"
+VERSION = "0.1.0-alpha.149"
 PORT = 8099
 SUPERVISOR_PEER = "172.30.32.2"
 ASSET_ROOT = Path(__file__).parent / "web"
@@ -22,6 +22,12 @@ ASSET_ROOT = Path(__file__).parent / "web"
 ASSET_FILES = (
     "app-read-view.mjs",
     "bootstrap.mjs",
+    "brain-anatomy-vertices-v1.bin",
+    "brain-anatomy-indices-v1.bin",
+    "brain-anatomy-segments-v1.json",
+    "brain-anatomy-attribution-v1.txt",
+    "brain-atlas.mjs",
+    "brain-orbit.mjs",
     "brain-scene-bridge.mjs",
     "brain-scene-renderer.mjs",
     "brain-semantic-mesh.mjs",
@@ -53,6 +59,7 @@ ASSET_FILES = (
     "selected-zone-device-content.mjs",
     "selected-zone-layout-preview.mjs",
     "selected-zone-pane-assembly.mjs",
+    "start.js",
     "stock-report-value-correspondence.mjs",
     "stock-scope-aliases.mjs",
     "stock-selected-zone-pane.mjs",
@@ -70,6 +77,9 @@ ASSET_FILES = (
 )
 
 CONTENT_TYPES = {
+    ".bin": "application/octet-stream",
+    ".txt": "text/plain; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
     ".html": "text/html; charset=utf-8",
     ".css": "text/css; charset=utf-8",
     ".js": "text/javascript; charset=utf-8",
@@ -300,6 +310,9 @@ async def serve(server, app=None):
 def main():
     # Do not let the private model subprocess inherit the Core App credential.
     key = os.environ.pop("SUPERVISOR_TOKEN", None)
+    os.environ.pop("HASSIO_TOKEN", None)
+    # This proves environment hand-off only. Do not log request data or credentials.
+    print("PilotSuite: HA app environment " + ("present" if key else "missing"), flush=True)
     assets = load_assets()
     try:
         options = json.loads(Path("/data/options.json").read_text())

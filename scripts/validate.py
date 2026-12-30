@@ -36,7 +36,7 @@ def direct_runtime_issues(config: str, dockerfile: str) -> list[str]:
         if lines.count(f"COPY {filename} /opt/pilotsuite/{filename}") != 1:
             issues.append(f"missing or duplicate direct App copy of {filename}")
     commands = [s for s in lines if re.match(r"^CMD\s", s, re.IGNORECASE)]
-    if commands != ['CMD ["/opt/pilotsuite/venv/bin/python", "/opt/pilotsuite/pilotsuite_runtime.py"]']:
+    if commands != ['CMD ["/command/with-contenv", "/opt/pilotsuite/venv/bin/python", "/opt/pilotsuite/pilotsuite_runtime.py"]']:
         issues.append("expected the direct PilotSuite runtime as the image command")
     return issues
 

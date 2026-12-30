@@ -16,6 +16,36 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 
+# Byte pins of the four reviewed HuBMAP files in web/app-panel. Only these
+# data files are copied to the flat App asset root, without a second renderer.
+ANATOMY = {
+    "brain-anatomy-vertices-v1.bin": (
+        621456, "749f588dab9b974fb14cdf76f29dd07b684c7f23d1096719194ef1866aed0d4b",
+        "application/octet-stream"),
+    "brain-anatomy-indices-v1.bin": (
+        618168, "b7ae8e0c05e43c7ce2118315cbc445e38ec66bd1a7b7e28d0469ce58fe4d850d",
+        "application/octet-stream"),
+    "brain-anatomy-segments-v1.json": (
+        2692, "ceedc98fc666f9a9ea5bb1aa06cb33e4d25ab83fdf8e68f3e071806c0a07cd96",
+        "application/json; charset=utf-8"),
+    "brain-anatomy-attribution-v1.txt": (
+        1580, "23234ed93c5a7cb69a5fbceb537137831dec55f8a97bf16b58c623885ae07a4d",
+        "text/plain; charset=utf-8"),
+}
+
+
+def check_brain_assets(assets, copied):
+    web = ROOT / "pilotsuite/web"
+    assert {p for p in copied if web/"app-panel" in p.parents} == {
+        web/"app-panel"/name for name in ANATOMY}
+    for name, (size, digest, mime) in ANATOMY.items():
+        response = assets["/" + name]
+        assert response.content_type == mime, name
+        assert len(response.body) == size and sha256(response.body).hexdigest() == digest, name
+        assert response.body == (web/"app-panel"/name).read_bytes(), name
+    for name in ("brain-atlas.mjs", "brain-orbit.mjs", "start.js"):
+        assert web/name in copied and assets["/" + name].content_type == "text/javascript; charset=utf-8", name
+
 
 def bundle(tmp):
     import yaml
@@ -88,7 +118,8 @@ def bundle(tmp):
     assert len(assets) == len(rt.ASSET_FILES) + 1
     assert {p.name for p in (tmp/"web").iterdir()} == set(rt.ASSET_FILES)
     assert assets["/"] == assets["/index.html"]
-    assert rt.VERSION == config["version"] == "0.1.0-alpha.148"
+    check_brain_assets(assets, copied)
+    assert rt.VERSION == config["version"] == "0.1.0-alpha.149"
     assert rt.VERSION in config["breaking_versions"]
     assert ('name="application-version" content="'+rt.VERSION+'"').encode() in assets["/"].body
     for status in (rt.HEALTH, rt.READINESS):
@@ -106,7 +137,9 @@ def bundle(tmp):
     print("Release identity",rt.VERSION,"direct reader, explicit upgrade, translations and build context OK")
     for path, response in assets.items():
         assert response.status == 200 and response.body
-        for match in re.findall(r'(?:from |src=|href=)["\x27]\./([^"\x27]+)["\x27]', response.body.decode()):
+        if path[1:] in ANATOMY:
+            continue  # These four files are checked byte-for-byte above.
+        for match in re.findall(r'(?:from |src=|href=|import\(\s*|new URL\(\s*)["\x27]\./([^"\x27]+)["\x27]', response.body.decode()):
             assert "/" + match in assets, (path, match)
     print("Dockerfile COPY files",len(copied),"web assets",len(rt.ASSET_FILES),"no fixture in package",flush=True)
 

@@ -4,6 +4,15 @@
 
 Weitere Änderungen nach dieser Fassung folgen hier.
 
+## [0.1.0-alpha.149] - 2026-12-30
+
+- Die bestehende PilotSuite-App übernimmt beim Start die offizielle Home-Assistant-App-Verbindung über die Startumgebung. Fehlende Übergabe, abgelehnte Verbindung und unvollständiger Verbindungsaufbau haben eigene Hinweise.
+- Das eingebettete Fenster kann schon vor dem Laden des Zonenmoduls sichtbar werden. Ein leeres Auswahlfeld bleibt ausgeblendet. Bei einem Ladefehler ist erneutes Laden möglich.
+- Das anatomische Gehirnmodell und das Mini-Brain verwenden die vorhandenen 13 Zuweisungen. Eine Region führt über den Gerätepunkt zur Karte und mit derselben Auswahl zurück. Drehen und Zoomen funktionieren auch per Tastatur.
+- Die Hausübersicht unterscheidet gemeldete Zonenpräsenz, Abwesenheit und fehlende Meldungen. Medien, Klima und HA-Timer zeigen zusätzliche gemeldete Werte. Bei eingeschaltetem Licht kann man eine Helligkeitsänderung zur Prüfung vorbereiten.
+- Eigene Regeln zeigen Präsenzwechsel, Wartezeit und bestätigte Luxgrenzen. Mehrere Ziele und Teilpfade bleiben im Brain unterscheidbar. Styx erhält denselben Zonenkontext.
+- Bei einer Änderung in Home Assistant aktualisiert sich die unberührte Übersicht. Während der Bedienung bleibt der aktuelle Ausschnitt erhalten. Eine abgelaufene Vorschau kann erneut geprüft werden. Unklare Schalt- oder Speicherergebnisse werden nicht automatisch wiederholt.
+
 ## [0.1.0-alpha.148] - 2026-12-30
 
 - In „Eigene Regeln“ bleiben die Auswahlfelder für Ziel und Helligkeit auch bei langen Szenen- und Sensornamen innerhalb der Telefonbreite. Die Bestätigung zeigt weiterhin die vollständige Entitäts-ID.

@@ -1,19 +1,22 @@
 <!doctype html>
-<html lang="de">
+<html lang="de" data-brain-atlas="anatomy-v1">
 <head>
   <meta charset="utf-8">
+  <meta name="color-scheme" content="light dark">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="application-version" content="0.1.0-alpha.148">
+  <meta name="application-version" content="0.1.0-alpha.149">
   <title>PilotSuite</title>
   <link rel="stylesheet" href="./pilotsuite.css">
 </head>
 <body>
   <header class="ps-connect">
-    <strong>PilotSuite · Alpha 148</strong>
+    <strong class="ps-brand">PilotSuite <span>Alpha 149</span></strong>
     <p id="pilotsuite-start-status" role="status">Die Übersicht wird geladen …</p>
+    <p id="ps-live" role="status"></p>
+    <noscript>Für die Zonenansicht benötigt PilotSuite JavaScript im Home-Assistant-Fenster.</noscript>
     <div class="ps-tools">
-      <label>Habituszone <select id="picker" disabled></select></label>
-      <button id="refresh" type="button">Zonen aktualisieren</button>
+      <label class="ps-picker" hidden>Habituszone <select id="picker" disabled></select></label>
+      <button id="refresh" type="button" disabled>Zonen aktualisieren</button>
     </div>
     <nav id="ps-jumps" class="ps-tools" aria-label="In dieser Zone" hidden></nav>
     <p id="ps-rule-receipt" role="status"></p>
@@ -61,13 +64,13 @@
     </details>
     <details id="brain-options" hidden>
       <summary>Brain anordnen</summary>
-      <p>Wähle für jede gewünschte Zone eine der 13 Formen. Die Anordnung ist symbolisch.
-      Sie gilt nur für dein Konto und verändert keine Geräte oder HA-Labels.</p>
+      <p>Ordne deine Habituszonen den 13 Regionen des Gehirnmodells zu. Die Farben dienen der Orientierung.
+      Die Zuordnung gilt nur für dein Konto und verändert keine Geräte oder HA-Labels.</p>
       <label><input id="brain-markers" type="checkbox"> Mitglieder und Regelbezüge als symbolische Punkte anzeigen</label>
       <p>Die Positionen dienen der Navigation und zeigen keine tatsächlichen Standorte.</p>
       <div id="brain-fields"></div>
       <div class="ps-tools">
-        <button type="button" id="brain-suggest">Freie Formen vorschlagen</button>
+        <button type="button" id="brain-suggest">Freie Regionen vorschlagen</button>
         <button type="button" id="brain-save">Zuordnung speichern</button>
       </div>
       <p id="brain-note" role="status"></p>
@@ -75,6 +78,6 @@
   </header>
   <main id="pilotsuite-root" hidden></main>
   <script src="./native-habitus-layout.js"></script>
-  <script type="module" src="./bootstrap.mjs"></script>
+  <script defer src="./start.js"></script>
 </body>
 </html>

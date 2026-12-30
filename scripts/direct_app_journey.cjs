@@ -10,7 +10,7 @@ const fixture=()=>JSON.parse(execFileSync(process.env.PYTHON||'python3',['-B','-
 import sys,json
 sys.path[:0]=['pilotsuite','pilotsuite/tests/new_domain']
 import pilotsuite_runtime as rt
-from check_ha_bundle import program_case
+from check_ha_bundle import ANATOMY, program_case
 from test_app_access import AppAccess
 case=AppAccess()
 case.setUp()
@@ -18,7 +18,8 @@ try:
     snapshot=program_case(case)
     catalog=case.request('/catalog',{})
     assert catalog['can_execute'] and not case.client.writes
-    print(json.dumps(dict(snapshot=snapshot,catalog=catalog,assets=rt.ASSET_FILES)))
+    print(json.dumps(dict(snapshot=snapshot,catalog=catalog,assets=rt.ASSET_FILES,
+                          anatomy=list(ANATOMY),contentTypes=rt.CONTENT_TYPES)))
 finally:
     case.doCleanups()
 `],{cwd:root,encoding:'utf8'}));
@@ -38,9 +39,11 @@ module.exports=async function directJourney(browser){
         }
         const file=name===''?'index.html':name;
         if(req.method()==='GET'&&samples.assets.includes(file)){
-          const body=await fs.readFile(path.join(web,file==='index.html'?'ha-index.html':file));
-          const contentType=file.endsWith('.html')?'text/html; charset=utf-8':
-            file.endsWith('.css')?'text/css':'text/javascript; charset=utf-8';
+          const source=file==='index.html'?'ha-index.html':
+            samples.anatomy.includes(file)?path.join('app-panel',file):file;
+          const body=await fs.readFile(path.join(web,source));
+          const contentType=samples.contentTypes[path.extname(file)];
+          assert.ok(contentType,file);
           return route.fulfill({contentType,body});
         }
         faults.push('unexpected request');return route.abort();
@@ -92,6 +95,62 @@ module.exports=async function directJourney(browser){
       await checkSize();
       await page.locator('#ha-return').press('Enter');
       assert.ok(await origin.evaluate(b=>b===document.activeElement));
+      // Probe the packaged anatomy independently of the older native panel.
+      const spatial=await page.evaluate(()=>{
+        const gl=document.createElement('canvas').getContext('webgl',{depth:true});
+        return Boolean(gl?.getContextAttributes()?.depth);
+      });
+      const brain=page.locator('.ps-brain-3d');
+      if(spatial){
+        await page.locator('.ps-brain-3d[data-geometry="anatomy-v1"]').waitFor();
+        const dots=brain.locator('.ps-mini button[aria-pressed]');
+        await dots.press('Enter');
+        assert.equal(await dots.getAttribute('aria-pressed'),'false');
+        assert.ok(await dots.evaluate(node=>document.activeElement===node));
+        await dots.press('Enter');
+        assert.equal(await dots.getAttribute('aria-pressed'),'true');
+        await page.locator('.ps-brain-3d[data-geometry="anatomy-v1"]').waitFor();
+        const shapes=brain.locator('[data-shape-id]');
+        assert.equal(await shapes.count(),13);
+        assert.equal(await brain.locator('.ps-mini canvas:visible').count(),1);
+        const camera=brain.locator('.ps-brain-3d__canvas');
+        await camera.press('ArrowLeft');
+        await camera.press('=');
+        assert.match(await brain.locator('.ps-orbit output').textContent(),/120 %/);
+        await camera.press('Home');
+        assert.equal(await brain.locator('.ps-orbit output').textContent(),'100 %');
+        const before=await picker.inputValue();
+        const active=await picker.locator('option:checked').textContent();
+        await shapes.filter({hasText:active}).first().click();
+        await page.locator('.ps-brain-3d[data-level="zone"]').waitFor();
+        const marker=brain.locator('[data-brain-member]').first();
+        const id=await marker.getAttribute('data-brain-member');
+        await marker.press('Enter');
+        assert.equal(await brain.getAttribute('data-level'),'member');
+        await brain.getByRole('button',{name:/^Gerätekarte ·/}).press('Enter');
+        assert.equal(await page.evaluate(()=>document.activeElement?.dataset?.memberId),id);
+        await page.locator('.ps-return-link button').press('Enter');
+        assert.ok(await marker.evaluate(node=>node===document.activeElement));
+        const back=brain.locator('.ps-brain-3d__controls > button').first();
+        await back.press('Enter');
+        assert.equal(await brain.getAttribute('data-level'),'zone');
+        await back.press('Enter');
+        assert.equal(await brain.getAttribute('data-level'),'full');
+        const other=shapes.filter({hasNotText:active}).first();
+        const otherName=await other.textContent();
+        await other.click();
+        await page.locator('.ps-brain-3d[data-level="zone"]').waitFor();
+        assert.equal(await picker.locator('option:checked').textContent(),otherName);
+        assert.notEqual(await picker.inputValue(),before);
+        await shapes.filter({hasText:active}).first().click();
+        await page.locator('.ps-brain-3d[data-level="zone"]').waitFor();
+        assert.equal(await picker.inputValue(),before);
+        await checkSize();
+      }else{
+        assert.match(await brain.innerText(),/3D-Darstellung nicht verfügbar/);
+        assert.ok(await picker.isEnabled());
+      }
+      console.log(width,spatial?'Full, Mini, zoom, zone/member/card, return, A/B/A':'no WebGL, list fallback');
       assert.deepEqual(trips,['snapshot','catalog']);
       assert.deepEqual(faults,[]);
       console.log('PilotSuite installed page',width,'13 zones A/B/A, 3 edges, Brain, scene target, focus, no service call');

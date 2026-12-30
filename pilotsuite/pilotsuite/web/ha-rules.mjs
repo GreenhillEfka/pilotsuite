@@ -77,7 +77,8 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
   const below=number('Nur unter diesem Luxwert',1,200000,30);below.parentElement.hidden=true;
   const note=el(panel,'p');note.setAttribute('role','status');
   const pre=el(panel,'pre');
-  const confirmed=el(panel,'label','Ich habe das Ziel und mögliche Überschneidungen mit bestehenden Regeln geprüft.');
+  const confirmed=el(panel,'label');
+  const consent=el(confirmed,'span');
   const accept=el(confirmed,'input');accept.type='checkbox';
   const notice=doc.getElementById('ps-rule-receipt');
   const bar=el(panel,'div');bar.className='ps-tools';
@@ -97,6 +98,10 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
   function failure(error){
     const cause=error.message;
     return cause==='owner_required'?'Nur das HA-Eigentümerkonto kann Regeln anlegen.':
+      cause==='unlisted'?'HA meldet die gewählte Aktion nicht mehr. Prüfe das Ziel und die Aktion.':
+      ['rule_unavailable','read_unavailable'].includes(cause)?'HA konnte den aktuellen Stand nicht liefern. Prüfe die Regel erneut.':
+      cause==='expired'?'Die Vorschau ist abgelaufen oder nicht mehr aktuell. Prüfe die Regel erneut.':
+      cause==='rule_receipt_mismatch'?'Der frühere lokale Beleg passt nicht zu diesem Entwurf. Prüfe die Automationen in HA. Es wird nichts überschrieben.':
       cause==='rule_exists'?'Diese Kombination aus Zone, Auslöser und Ziel ist bereits vergeben. Prüfe die vorhandene Automation in HA.':
       cause==='invalid'?'Wähle ein Ziel und prüfe Minuten und Luxwert.':
       'Die Regel konnte nicht bestätigt werden. Aktualisiere die Zone und prüfe das Ziel.';
@@ -111,8 +116,14 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
       const reply=await ask('rule-preview',data,AbortSignal.timeout(35000));
       if(!valid(n)||JSON.stringify(input())!==JSON.stringify(data))return;
       if(reply.status!=='rule_preview'||!reply.ticket)throw Error('invalid');
-      ticket={id:reply.ticket,data:JSON.stringify(data)};
-      note.textContent='Vorschau · '+reply.legacy_count+' bestehende Zonenregeln. Andere Automationen können dasselbe Ziel steuern. '+
+      const recreate=reply.recreate===true;
+      ticket={id:reply.ticket,data:JSON.stringify(data),recreate};
+      consent.textContent=recreate?
+        'Ich habe HA geprüft und möchte diese frühere Regel erneut anlegen und aktivieren.':
+        'Ich habe das Ziel und mögliche Überschneidungen mit bestehenden Regeln geprüft.';
+      save.textContent=recreate?'In HA erneut anlegen und aktivieren':'In HA anlegen und aktivieren';
+      note.textContent=(recreate?'Diese Regel wurde bereits gespeichert. HA meldet sie nicht mehr. Prüfe vor der Neuanlage, ob sie unter anderem Namen vorhanden ist. ':'')+
+        'Vorschau · '+reply.legacy_count+' bestehende Zonenregeln. Andere Automationen können dasselbe Ziel steuern. '+
         'HA legt diese Regel aktiv an und vergibt das Zonenlabel. Der Auslöser gilt erst beim nächsten Wechsel. '+
         'Laufende Wartezeiten können bei Neustart oder Neuladen verloren gehen.';
       pre.textContent=reply.definition.alias+'\n'+zone.scope.anchor+' · '+when.selectedOptions[0].textContent+
@@ -124,22 +135,32 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
   async function create(){
     if(saving||!valid(seq)||!accept.checked||!ticket)return;
     if(ticket.data!==JSON.stringify(input())){invalidate();return;}
-    const id=ticket.id;
+    const request={ticket:ticket.id};
+    if(ticket.recreate)request.recreate=true;
     ticket=null;saving=save.disabled=fields.disabled=check.disabled=accept.disabled=true;
     note.textContent='HA verarbeitet die neue Automation …';
     const uncertain='Anlage oder Zuordnung unklar. Prüfe zuerst die Automationen in HA. Keine automatische Wiederholung.';
+    let result;
     try{
-      const result=await ask('rule-create',{ticket:id},AbortSignal.timeout(65000));
-      if(!current()||!save.isConnected)return;
-      if(result.status==='rule_created'){
-        notice.textContent='In Home Assistant angelegt und der Zone zugeordnet · '+result.entity_id+
-          '. Prüfe den gemeldeten Schalterstand in „Eigene Regeln“.';
-        refresh();return;
-      }
-      note.textContent=result.status==='rule_saved_unverified'?
-        'In HA gespeichert. Aktivierung oder Zonenlabel ausstehend. Bitte in HA prüfen · '+result.rule_id:uncertain;
+      result=await ask('rule-create',request,AbortSignal.timeout(65000));
     }catch(error){
-      if(current()&&save.isConnected)note.textContent=['rule_exists','selection_expired','owner_required','expired'].includes(error.message)?failure(error):uncertain;
+      if(!current()||!save.isConnected)return;
+      // Only explicit refusals before the HA write allow another manual preview.
+      if(['rule_exists','rule_receipt_mismatch','selection_expired','owner_required','expired',
+          'unlisted','rule_unavailable','read_unavailable','invalid_request','admin_required'].includes(error.message)){
+        saving=fields.disabled=check.disabled=accept.disabled=false;
+        invalidate();
+        note.textContent=failure(error);
+      }else note.textContent=uncertain;
+      return;
     }
+    if(!current()||!save.isConnected)return;
+    if(result?.status==='rule_created'){
+      notice.textContent='In Home Assistant angelegt und der Zone zugeordnet · '+result.entity_id+
+        '. Prüfe den gemeldeten Schalterstand in „Eigene Regeln“.';
+      refresh();return;
+    }
+    note.textContent=result?.status==='rule_saved_unverified'?
+      'In HA gespeichert. Aktivierung oder Zonenlabel ausstehend. Bitte in HA prüfen · '+result.rule_id:uncertain;
   }
 }

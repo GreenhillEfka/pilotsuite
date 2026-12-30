@@ -4,7 +4,7 @@ set -euo pipefail
 image=${1:?usage: bash scripts/check_styx_app_start.sh IMAGE}
 repo=$(cd -- "$(dirname -- "$0")/.." && pwd)
 manifests="$repo/pilotsuite/model-bundle/manifests"
-container=$(docker run --detach --pull never --platform linux/amd64 --network none "$image")
+container=$(docker run --detach --pull never --platform linux/amd64 --network none --env SUPERVISOR_TOKEN=synthetic-ci-only "$image")
 cleanup() {
   status=$?
   if (( status != 0 )); then docker logs --tail 40 "$container" >&2 || true; fi
@@ -63,3 +63,10 @@ assert [p.relative_to(root).as_posix() for p in (root / "manifests").rglob("*") 
 ]
 print(f"App healthy. Only Qwen3 4B Instruct and {len(verified)} verified offline blobs are present.")
 ' "$(sha256sum "$manifests/qwen3/4b-instruct-2507-q4_K_M" | cut -d ' ' -f1)"
+
+# Exercise the packaged s6 entrypoint, not a docker exec environment. The
+# isolated synthetic value must reach only the app and must never be logged.
+log=$(docker logs "$container" 2>&1)
+grep -Fxq 'PilotSuite: HA app environment present' <<< "$log"
+if grep -Fq 'synthetic-ci-only' <<< "$log"; then exit 1; fi
+echo 'App received the synthetic Supervisor environment through s6.'

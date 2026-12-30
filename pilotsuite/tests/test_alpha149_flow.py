@@ -1,0 +1,69 @@
+"""Fictional saved HA zone rules, without credentials, sockets or writes."""
+import unittest
+from unittest.mock import patch
+
+import ha_gateway as gateway
+from tests.new_domain import test_app_access as stock
+
+
+class ConfiguredFlow(unittest.TestCase):
+    def setUp(self):
+        self.trigger = {"trigger":"state","entity_id":"binary_sensor.anchor",
+                        "from":"on","to":"off","for":{"minutes":7}}
+        self.condition = {"condition":"numeric_state","entity_id":"sensor.temp","below":30}
+        self.cfg = {"id":"a1","triggers":[self.trigger],"conditions":[self.condition],
+                    "actions":[{"action":"scene.turn_on","target":{"entity_id":"scene.evening"}}]}
+        self.local = {"binary_sensor.anchor","sensor.temp","scene.evening"}
+
+    def test_only_confirmed_managed_config_roundtrips_delay_and_threshold(self):
+        client = stock.Client()
+        client.home["states"][1]["attributes"].update(device_class="illuminance",unit_of_measurement="lx")
+        client.home["states"].append(dict(entity_id="automation.entry",state="off",attributes={"id":"a1"}))
+        client.home["entities"].append(dict(entity_id="automation.entry",labels=["Flur"],id="b"*32,
+                                             disabled_by=None,hidden_by=None))
+        client.rules["automation.entry"] = self.cfg
+        with patch.object(gateway,"connect",return_value=client), gateway.channel("synthetic") as link:
+            for managed in (True,False):
+                programs = gateway.zone_programs(link,"habitus_zone",lambda cfg: managed)["programs"]
+                rule = programs["automation.entry"]
+                self.assertIs(rule["managed"], managed)
+                self.assertFalse(rule["partial"])
+                self.assertEqual(rule["edges"], [[0,1],[1,2]])
+                trigger, condition, action = rule["steps"]
+                self.assertEqual([trigger.get(k) for k in ("from","to","minutes")],
+                                 ["on","off",7] if managed else [None,None,None])
+                self.assertEqual(condition.get("below"),30 if managed else None)
+                self.assertEqual(set(action),{"kind","label","entity","references"})
+        self.assertEqual(client.writes,[])
+        self.assertEqual(sum(m["type"]=="automation/config" for m in client.commands),2)
+
+    def test_immediate_and_boundary_values_are_distinct(self):
+        del self.trigger["for"]
+        self.trigger.update({"from":"off","to":"on"})
+        for minutes, below in [(0,1),(1440,200000)]:
+            if minutes:
+                self.trigger["for"] = {"minutes":minutes}
+            self.condition["below"] = below
+            trigger, condition, _ = gateway.configured_flow(self.cfg,self.local,managed=True)["steps"]
+            self.assertEqual((trigger["from"],trigger["to"],trigger["minutes"]),("off","on",minutes))
+            self.assertEqual(condition["below"],below)
+
+    def test_foreign_malformed_or_extended_fields_have_no_display_values(self):
+        for delay, below in [(None,None),({"minutes":True},True),({"minutes":1441},200001),
+                             ({"minutes":5,"seconds":12},"{{ other }}"),({"minutes":0},0)]:
+            self.trigger["for"] = delay
+            self.condition["below"] = below
+            rule = gateway.configured_flow(self.cfg,self.local,managed=True)
+            self.assertTrue(rule["partial"])
+            self.assertNotIn("minutes",rule["steps"][0])
+            self.assertNotIn("below",rule["steps"][1])
+        self.trigger["for"] = {"minutes":7}
+        self.condition["below"] = 30
+        for local in ({"scene.evening"},self.local):
+            if local==self.local:
+                self.trigger["from"]="off"
+                self.condition["attribute"]="other"
+            rule = gateway.configured_flow(self.cfg,local,managed=True)
+            self.assertTrue(rule["partial"])
+            self.assertNotIn("from",rule["steps"][0])
+            self.assertNotIn("below",rule["steps"][1])

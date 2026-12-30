@@ -6,6 +6,12 @@ pilotsuite/*
 pilotsuite/core/*
 !pilotsuite/web/
 pilotsuite/web/*
+!pilotsuite/web/app-panel/
+pilotsuite/web/app-panel/*
+!pilotsuite/web/app-panel/brain-anatomy-vertices-v1.bin
+!pilotsuite/web/app-panel/brain-anatomy-indices-v1.bin
+!pilotsuite/web/app-panel/brain-anatomy-segments-v1.json
+!pilotsuite/web/app-panel/brain-anatomy-attribution-v1.txt
 !brain_layout.py
 !ha_gateway.py
 !ha_rules.py
@@ -18,6 +24,8 @@ pilotsuite/web/*
 !pilotsuite/core/w08_window_wilson_composition.py
 !pilotsuite/web/app-read-view.mjs
 !pilotsuite/web/bootstrap.mjs
+!pilotsuite/web/brain-atlas.mjs
+!pilotsuite/web/brain-orbit.mjs
 !pilotsuite/web/brain-scene-bridge.mjs
 !pilotsuite/web/brain-scene-renderer.mjs
 !pilotsuite/web/brain-semantic-mesh.mjs
@@ -49,6 +57,7 @@ pilotsuite/web/*
 !pilotsuite/web/selected-zone-layout-preview.mjs
 !pilotsuite/web/selected-zone-pane-assembly.mjs
 !pilotsuite/web/selection-expired.html
+!pilotsuite/web/start.js
 !pilotsuite/web/stock-report-value-correspondence.mjs
 !pilotsuite/web/stock-scope-aliases.mjs
 !pilotsuite/web/stock-selected-zone-pane.mjs

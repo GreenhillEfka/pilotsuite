@@ -1,5 +1,9 @@
 # Current state — public baseline and a separate candidate
 
+## 2026-12-30 · Alpha 149
+
+Ausgangspunkt ist [Alpha 148](https://github.com/GreenhillEfka/pilotsuite/pull/211) auf `8f5097e7738315bf10bdb41c319b82d8c605958f`. Die Änderung betrifft die bestehende HA-App. Die [Bedienung](pilotsuite/DOCS.md) und der [Komponentenabgleich](docs/APP_149_COVERAGE.md) beschreiben den ausgelieferten Pfad und seine Grenzen. Die Prüfung im echten HA-Ingress auf dem Zielgerät bleibt von den isolierten App- und Browsertests getrennt. Es wird kein zusätzlicher Installationsweg eröffnet.
+
 ## 2026-12-30 · Alpha 148
 
 Alpha 147 aus [PR #210](https://github.com/GreenhillEfka/pilotsuite/pull/210) ist die veröffentlichte Quellbasis auf main (db9f46f01d44c2ab4cae7e97a898096e1ad86d69). In WebKit erreichte das geöffnete Regelformular mit langen Namen bei 320 Pixeln eine Seitenbreite von 403 Pixeln. Alpha 148 lässt die Optionen umbrechen und prüft beide Auswahlen mit langen Namen bei 320, 393 und 1280 Pixeln im vorhandenen Browserlauf. Die HA-Anbindung, die Regelbestätigung und der Altbestand bleiben unverändert. Die aktualisierten Dokumentationskopien erfordern die Quellversion 0.1.19 für den früheren Companion. Es ist keine separate Companion-Veröffentlichung vorgesehen. Die endgültigen Prüfnachweise stehen nach Abschluss im jeweiligen PR. Die tatsächliche Anzeige auf einer konkreten HA-Installation ist gesondert zu prüfen.
