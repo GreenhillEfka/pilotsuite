@@ -497,7 +497,8 @@
 .ps-presentation-root [tabindex="-1"]:focus{outline:3px solid var(--ps-accent);outline-offset:2px}
 .ps-presentation-root [tabindex="-1"]{scroll-margin-block:1rem}
 
-#ps-rules select{max-width:100%;width:100%;padding:.55rem;border:1px solid var(--ps-line);font:inherit;color:inherit;background:var(--ps-panel);border-radius:.5rem}
+/* WebKit otherwise adds the full option text to the grid label's scroll width. */
+#ps-rules select{min-width:0;white-space:normal;overflow-wrap:anywhere;max-width:100%;width:100%;padding:.55rem;border:1px solid var(--ps-line);font:inherit;color:inherit;background:var(--ps-panel);border-radius:.5rem}
 #ps-rules input[type=checkbox]{width:1.35rem;height:1.35rem;accent-color:var(--ps-accent)}
 #ps-rules fieldset{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,16rem),1fr));gap:.6rem;align-items:end}
 .ha-tools>button,.ha-tools fieldset button{min-height:44px;font:inherit;border:1px solid var(--ps-accent);background:var(--ps-panel);color:var(--ps-accent);padding:.55rem .8rem;border-radius:.65rem}

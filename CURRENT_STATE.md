@@ -1,5 +1,9 @@
 # Current state — public baseline and a separate candidate
 
+## 2026-12-30 · Alpha 148
+
+Alpha 147 aus [PR #210](https://github.com/GreenhillEfka/pilotsuite/pull/210) ist die veröffentlichte Quellbasis auf main (db9f46f01d44c2ab4cae7e97a898096e1ad86d69). In WebKit erreichte das geöffnete Regelformular mit langen Namen bei 320 Pixeln eine Seitenbreite von 403 Pixeln. Alpha 148 lässt die Optionen umbrechen und prüft beide Auswahlen mit langen Namen bei 320, 393 und 1280 Pixeln im vorhandenen Browserlauf. Die HA-Anbindung, die Regelbestätigung und der Altbestand bleiben unverändert. Die aktualisierten Dokumentationskopien erfordern die Quellversion 0.1.19 für den früheren Companion. Es ist keine separate Companion-Veröffentlichung vorgesehen. Die endgültigen Prüfnachweise stehen nach Abschluss im jeweiligen PR. Die tatsächliche Anzeige auf einer konkreten HA-Installation ist gesondert zu prüfen.
+
 ## 2026-12-30 · Alpha 147
 
 Basis ist Alpha 146 aus PR #209. Der manuelle Adressabgleich war beim echten Einstieg hinderlich. Die neue Fassung verwendet die offizielle HA-App-Berechtigung für Core. Zonen, Automationen, Szenen, Brain und Styx verwenden gemeinsame Zuordnungen. Neue Regeln entstehen nur nach Bestätigung und werden von HA ausgeführt. Die direkte App benötigt keine Zusatzintegration. Der Versionsentwurf 0.1.18 hält die historischen Wiki- und API-Referenzen konsistent. Die reguläre Prüfserie und die tatsächliche installierte Oberfläche sind separat zu belegen.

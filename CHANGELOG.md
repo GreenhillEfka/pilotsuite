@@ -4,6 +4,11 @@
 
 Weitere Änderungen nach dieser Fassung folgen hier.
 
+## [0.1.0-alpha.148] - 2026-12-30
+
+- In „Eigene Regeln“ bleiben die Auswahlfelder für Ziel und Helligkeit auch bei langen Szenen- und Sensornamen innerhalb der Telefonbreite. Die Bestätigung zeigt weiterhin die vollständige Entitäts-ID.
+- Für das Update von Alpha 146 gilt die neue offizielle HA-App-Berechtigung aus Alpha 147. Die bestehende PilotSuite-App genügt. Die Eingabe einer Adresse oder eines Schlüssels entfällt.
+
 ## [0.1.0-alpha.147] - 2026-12-30
 
 - Bestehende App mit offizieller HA-Core-Berechtigung. Kein Eintragen einer Adresse oder eines Schlüssels. Sichtbar für Administratoren, Schreiben nach ausdrücklicher Bestätigung durch den Eigentümer.

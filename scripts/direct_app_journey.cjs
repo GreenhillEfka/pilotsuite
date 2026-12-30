@@ -61,6 +61,24 @@ module.exports=async function directJourney(browser){
       assert.equal(await graph.count(),0);
       await picker.selectOption({index:0});
       assert.equal(await graph.locator('.ps-rule-flow__edge').count(),3);
+      const rules=page.locator('#ps-rules');
+      const toggle=rules.locator(':scope > summary');
+      await toggle.press('Enter');
+      const fields=rules.locator('fieldset select');
+      await fields.nth(1).waitFor();
+      const names=await fields.nth(1).locator('option').allTextContents();
+      const target=names.findIndex(name=>name.includes('Abendbeleuchtung')&&name.includes('scene.evening'));
+      assert.ok(target>0);
+      await fields.nth(1).selectOption({index:target});
+      await fields.nth(2).selectOption('sensor.lux');
+      assert.match(await fields.nth(2).locator('option:checked').textContent(),/Helligkeit am Fenster/);
+      await checkSize();
+      assert.ok(await fields.evaluateAll(rows=>rows.every(s=>{
+        const rect=s.getBoundingClientRect();
+        return rect.left>=0 && rect.right<=document.documentElement.clientWidth+1 &&
+          s.parentElement.scrollWidth<=s.parentElement.clientWidth+1;
+      })),'rule selectors fit the available space at '+width);
+      await toggle.press('Enter');
       await page.locator('#brain-options summary').click();
       await page.locator('#brain-markers').check();
       assert.equal(await page.locator('.ps-brain-3d').count(),1);
