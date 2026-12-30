@@ -77,7 +77,7 @@ export function mountPilotSuitePresentation(existingRoot){
   // Only the exact latest presented App object reference (not a cache or
   // separately calculated domain state). It prevents a House-only update
   // from introducing a different App context while a zone owns the view.
-  let currentApp=null,formatZone=id=>id;
+  let currentApp=null,formatZone=id=>id,formatMember=null;
   // Only mounted presentation resources and the exact existing selected
   // scope. No additional App projection, selection owner or device state.
   let currentBrain=null,mountedScope=null,requestBrainSelection=null,reducedMotion=false,notifying=false;
@@ -116,9 +116,10 @@ export function mountPilotSuitePresentation(existingRoot){
   function bindPresentationInputs(options){
     live();busy();
     if(lifecycle!==null)fail('Der vorhandene Auswahl-Lebenszyklus ist bereits gebunden.');
-    if(!record(options,['view_id','plan','stockSnapshotText'],['requestBrainSelection','reducedMotion','formatZone'])||
+    if(!record(options,['view_id','plan','stockSnapshotText'],['requestBrainSelection','reducedMotion','formatZone','formatMember'])||
        typeof options.plan!=='function'||typeof options.stockSnapshotText!=='function'||
        (own(options,'requestBrainSelection')&&typeof options.requestBrainSelection!=='function')||
+       (own(options,'formatMember')&&typeof options.formatMember!=='function')||
        (own(options,'formatZone')&&typeof options.formatZone!=='function')||
        (own(options,'reducedMotion')&&typeof options.reducedMotion!=='boolean'))
       fail('Vorhandener Ansichtsbezug, Layoutplan und Meldewert-Formatter sind erforderlich.');
@@ -127,6 +128,7 @@ export function mountPilotSuitePresentation(existingRoot){
       view_id:options.view_id,plan:options.plan,stockSnapshotText:options.stockSnapshotText});
     writer=options.stockSnapshotText;
     if(own(options,"formatZone"))formatZone=options.formatZone;
+    if(own(options,'formatMember'))formatMember=options.formatMember;
     requestBrainSelection=own(options,'requestBrainSelection')?options.requestBrainSelection:null;
     reducedMotion=own(options,'reducedMotion')?options.reducedMotion:false;
     status.textContent='Anzeige vorbereitet; aktuelle Daten noch nicht bereitgestellt.';
@@ -166,7 +168,7 @@ export function mountPilotSuitePresentation(existingRoot){
           const renderer=renderBrainScene3D(document,scene,{
             selectedScope:mountedScope,
             onIntent:requestBrainSelection===null?null:intent=>notifyBrainIntent(candidate,intent),
-            reducedMotion,formatZone});
+            reducedMotion,formatZone,formatMember});
           candidate.renderer=renderer;brainCandidate=candidate;
           b=renderer.element;
         }catch{

@@ -43,7 +43,85 @@ function observation(snapshot_id,row,s,values){
     ...(text(reported)&&Number.isFinite(Date.parse(reported))?{reported_at:reported}:{})};
 }
 
-export function prepareHaZones({labels,entities,areas,devices,states,incomplete=false},snapshot_id,marker='habitus_zone'){
+// An explicit, direct HA label is the sole inventory association. A configured
+// reference never admits an extra member. All three views reuse the same graph.
+function nativePrograms(scope,input,programs){
+  const {zone_id,revision,snapshot_id}=scope;
+  const zone={zone_id,revision,snapshot_id},module_id='Automationen';
+  const moduleScope={...zone,module_id};
+  const rows=input.deviceContent.entity_metadata;
+  const local=new Map(rows.map(x=>[x.entity_id,x]));
+  const links=new Map(input.scopeAliasInput.preparation.registry_member_links.map(x=>[x.entity_id,x]));
+  const records=[],associations=[],rule_links=[],rules=[],items=[];
+  for(const row of rows){
+    const {entity_id:native_id,domain:kind,label}=row;
+    if(!['scene','automation','script'].includes(kind))continue;
+    const {stock_member}=links.get(native_id);
+    const state=stock_member.state??null;
+    const detail=programs?.[native_id],refs=new Set();
+    let partial=false,graph=null;
+    const native={snapshot_id,kind,native_id,native_revision:null,label,aliases:[],
+      reported_state:state,original_target:null};
+    if(kind==='scene'){
+      native.last_activation_at=typeof state==='string'&&/^\d{4}-\d\d-\d\dT/.test(state)&&
+        Number.isFinite(Date.parse(state))?state:null;
+      const listed=detail?.members;
+      partial=!Array.isArray(listed)||detail.partial!==false;
+      for(const eid of Array.isArray(listed)?listed:[]){
+        if(local.has(eid))refs.add(eid);else partial=true;
+      }
+    }
+    if(kind==='automation'){
+      native.enabled=state==='on'?true:state==='off'?false:null;
+      partial=true;
+      if(/^[a-f0-9]{64}$/.test(detail?.revision)&&Array.isArray(detail.steps)&&
+         detail.steps.length>0&&detail.steps.length<=96&&Array.isArray(detail.edges)&&
+         detail.steps.every(s=>['trigger','condition','action'].includes(s?.kind)&&text(s.label)&&Array.isArray(s.references))&&
+         detail.edges.every(pair=>Array.isArray(pair)&&pair.length===2&&pair.every(i=>Number.isSafeInteger(i)&&i>=0&&i<detail.steps.length))){
+        partial=detail.partial!==false;
+        const nodes=detail.steps.map((step,i)=>{
+          const member=local.get(step.entity);
+          for(const eid of step.references){
+            if(local.has(eid))refs.add(eid);else if(eid!==scope.anchor)partial=true;
+          }
+          const name=member?.label??(step.entity===scope.anchor?'Zonenpräsenz':null);
+          return {node_id:'n'+i,kind:step.kind,label:step.label+(name?' · '+name:''),
+            member_id:member?.member_id??null};
+        });
+        const edges=detail.edges.map(([a,b],i)=>({edge_id:'e'+i,from_node_id:'n'+a,to_node_id:'n'+b,label:null}));
+        native.native_revision=detail.revision;
+        graph={scope:moduleScope,rule_id:native_id,rule_revision:detail.revision,
+          label:label+(partial?' · Ausschnitt':'')+(native.enabled===false?' · Deaktiviert':''),nodes,edges};
+        rules.push(graph);
+        rule_links.push({scope:moduleScope,native_id,native_revision:detail.revision});
+      }
+    }
+    records.push(native);
+    associations.push({scope:zone,kind,native_id});
+    items.push({row,partial,managed:kind==='automation'&&!!graph&&detail.managed===true,hasGraph:!!graph,references:[...refs].map(eid=>local.get(eid))});
+  }
+  if(records.length)input.appRequests={nativeInventoryRequests:[
+    {request_id:'inventory:'+zone_id,scope:zone,records,associations,rule_links}]};
+  if(rules.length){
+    input.appRequests.styxSelection={scope:moduleScope};
+    input.scopeAliasInput.module_ids.push(module_id);
+    input.companions.ruleInputs=[{scope:moduleScope,rules,evidence:[],coverage:null,proposals:[]}];
+    // Lights and illuminance sensors are declared individually by HA; no
+    // "master" is guessed when the configuration names multiple candidates.
+    const referenced=new Set(items.filter(x=>x.hasGraph).flatMap(x=>x.references));
+    for(const member of referenced){
+      const role=member.domain==='light'?'light':member.domain==='sensor'&&
+        member.device_class==='illuminance'&&links.get(member.entity_id).stock_member.unit==='lx'?'lux':null;
+      if(!role)continue;
+      input.scopeAliasInput.assignments.push({module_id,role,reference_id:member.member_id,
+        member_ids:[member.member_id],report_member_id:member.member_id});
+    }
+  }
+  return items;
+}
+
+
+export function prepareHaZones({labels,entities,areas,devices,states,programs,incomplete=false},snapshot_id,marker='habitus_zone'){
   if(!text(snapshot_id)||!text(marker))throw new Error('HA_CONTEXT_MISSING');
   const labelIndex=index(labels,'label_id'),stateIndex=index(states,'entity_id');
   const areaIndex=index(areas,'area_id'),deviceIndex=index(devices,'id');
@@ -105,8 +183,8 @@ export function prepareHaZones({labels,entities,areas,devices,states,incomplete=
       }
       scopeAliasInput.areaMeasurements={declaration,reporter_metadata};
     }
-    zones.push({name,scope,input:{layout:{surface:'settings',slot_id:'hero'},scopeAliasInput,
-      companions:{},deviceContent:{entity_metadata}}});
+    const input={layout:{surface:'settings',slot_id:'hero'},scopeAliasInput,companions:{},deviceContent:{entity_metadata}};
+    zones.push({name,scope,input,programs:nativePrograms(scope,input,programs)});
   }
   for(const z of zones)z.title=zones.some(other=>other!==z&&other.name===z.name)?z.name+' · '+z.scope.tag:z.name;
   return {zones,reason:zones.length?null:'no_matching_zones',incomplete,excluded:anchors.length-zones.length};

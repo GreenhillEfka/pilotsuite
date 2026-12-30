@@ -1,17 +1,19 @@
-"""One Ingress entry and a fixed per-user Home Assistant read path."""
+"""One Supervisor Ingress entry for the installed Home Assistant App."""
 import asyncio
 from contextlib import asynccontextmanager
 import json
 import signal
+import os
+import ha_gateway
 from urllib.parse import parse_qs, urlencode
-from ha_user_data import HomeAssistant, Problem, owner, prefix
+from ha_user_data import Problem, owner, prefix
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import MappingProxyType
 from typing import NamedTuple
 
-VERSION = "0.1.0-alpha.146"
+VERSION = "0.1.0-alpha.147"
 PORT = 8099
 SUPERVISOR_PEER = "172.30.32.2"
 ASSET_ROOT = Path(__file__).parent / "web"
@@ -29,6 +31,8 @@ ASSET_FILES = (
     "connected.html",
     "connection-failed.html",
     "selection-expired.html",
+    "ha-actions.mjs",
+    "ha-rules.mjs",
     "ha-member.mjs",
     "native-habitus-layout.js",
     "ha-zone-data.mjs",
@@ -111,6 +115,9 @@ def load_assets():
 
 def create_handler(assets, app=None):
     """Build the same ordinary static handler used by the package process."""
+    workspace = ("/catalog","/events","/records","/preview","/execute","/styx","/rule-preview","/rule-create")
+    installed = isinstance(app, ha_gateway.InstalledApp)
+
     class PilotSuiteHandler(BaseHTTPRequestHandler):
         server_version = "PilotSuite"
         sys_version = ""
@@ -140,14 +147,23 @@ def create_handler(assets, app=None):
             try:
                 if app is None:
                     raise Problem("configuration")
-                user = owner(self.headers)
-                if path == "/callback":
-                    app.finish(user, prefix(self.headers), query)
-                    return self._reply(303, b"", destination="./connected.html")
-                if (self.headers.get_all("Origin", []) != [app.origin]
-                        or self.headers.get("Transfer-Encoding")):
-                    raise Problem("origin_mismatch")
-                if path in ("/layout", "/history", "/original"):
+                if self.headers.get_all("Transfer-Encoding", []):
+                    raise Problem("unsupported_transport")
+                if installed:
+                    if path in ("/callback", "/connect", "/disconnect"):
+                        raise Problem("invalid_request")
+                    user, scope = ha_gateway.actor(self.headers, form=path == "/original")
+                else:
+                    # Historical isolated OAuth fixtures only. main() never selects this path.
+                    user = owner(self.headers)
+                    if path == "/callback":
+                        app.finish(user, prefix(self.headers), query)
+                        return self._reply(303, b"", destination="./connected.html")
+                    if self.headers.get_all("Origin", []) != [app.origin]:
+                        raise Problem("origin_mismatch")
+                    if path in workspace:
+                        raise Problem("invalid_request")
+                if path in ("/layout", "/history", "/original", *workspace):
                     sizes = self.headers.get_all("Content-Length", [])
                     if (len(sizes) != 1 or not sizes[0].isdecimal() or not 1 <= int(sizes[0]) <= 16384):
                         raise Problem("invalid_request")
@@ -166,11 +182,14 @@ def create_handler(assets, app=None):
                     if (self.headers.get_content_type() != "application/json"
                             or self.headers.get("X-PilotSuite-View") != "zones"):
                         raise Problem("invalid_request")
-                    data = json.loads(raw)
+                    data = json.loads(raw, object_pairs_hook=ha_gateway.unique_object)
+                    if path in workspace:
+                        result = app.workspace(user, scope, path, data)
+                        return self._reply(200, json.dumps(result, allow_nan=False).encode())
                     result = (app.save_layout(user, data) if path == "/layout"
                               else app.detail(user, data, path[1:]))
                     return self._reply(200, json.dumps(result, allow_nan=False).encode())
-                if self.headers.get("Content-Length", "0") != "0":
+                if self.headers.get_all("Content-Length", []) not in ([], ["0"]):
                     raise Problem("invalid_request")
                 if path == "/connect":
                     return self._reply(303, b"", destination=app.start(user, prefix(self.headers)))
@@ -188,7 +207,7 @@ def create_handler(assets, app=None):
             return self._reply(200, data)
 
         def do_POST(self):
-            if self.path in ("/connect", "/snapshot", "/disconnect", "/layout", "/history", "/original"):
+            if self.path in ("/connect", "/snapshot", "/disconnect", "/layout", "/history", "/original", *workspace):
                 self._handle_data(self.path)
             else:
                 self._reply(NOT_FOUND.status, NOT_FOUND.body, NOT_FOUND.content_type)
@@ -247,8 +266,8 @@ class IngressHTTPServer(ThreadingHTTPServer):
             ProcessProbe(request, client_address, self)
 
 
-async def serve(server):
-    from pilotsuite.bundled_ollama import bundled_ollama
+async def serve(server, app=None):
+    from pilotsuite.bundled_ollama import bundled_ollama, bundled_running
 
     loop = asyncio.get_running_loop()
     stop = asyncio.Event()
@@ -258,7 +277,10 @@ async def serve(server):
     try:
         # Keep the existing private CPU process in the App lifetime. There is
         # no HTTP forwarding from this UI to its model or presentation ports.
-        async with asynccontextmanager(bundled_ollama)({}):
+        local = {}
+        async with asynccontextmanager(bundled_ollama)(local):
+            if app is not None:
+                app.local_ready = lambda: bundled_running(local)
             if stop.is_set():
                 return
             http = loop.run_in_executor(None, server.serve_forever)
@@ -276,21 +298,29 @@ async def serve(server):
 
 
 def main():
+    # Do not let the private model subprocess inherit the Core App credential.
+    key = os.environ.pop("SUPERVISOR_TOKEN", None)
     assets = load_assets()
     try:
         options = json.loads(Path("/data/options.json").read_text())
-        app = HomeAssistant(options, Path("/data/pilotsuite-connections"))
+        app = ha_gateway.InstalledApp(options, Path("/data/pilotsuite-panel"), key)
     except (OSError, ValueError, Problem):
         app = None
     # This is the ordinary internal container listener declared by the add-on
     # Ingress configuration, not a separately published host port.
     with IngressHTTPServer(("0.0.0.0", PORT), create_handler(assets, app)) as server:
         print(
-            "PilotSuite passive presentation: static assets ready; "
+            "PilotSuite: static assets ready; "
             "data readiness unknown.",
             flush=True,
         )
-        asyncio.run(serve(server))
+        if app and key:
+            app.events.start(key)
+        try:
+            asyncio.run(serve(server, app))
+        finally:
+            if app and key:
+                app.events.close()
 
 
 if __name__ == "__main__":

@@ -1,18 +1,19 @@
 name: "PilotSuite"
-version: 0.1.0-alpha.146
+version: 0.1.0-alpha.147
 slug: pilotsuite
-description: "Habituszonen, Geräte und Brain mit den aktuellen Daten deines HA-Kontos."
+description: "Habituszonen, Ereignisse, Verlauf und bestätigte Aktionen über die Home Assistant App-API."
 url: "https://github.com/GreenhillEfka/pilotsuite"
 arch:
   - amd64
 stage: experimental
 breaking_versions:
   - 0.1.0-alpha.146
+  - 0.1.0-alpha.147
 startup: application
 boot: manual
 init: false
 panel_admin: true
-homeassistant_api: false
+homeassistant_api: true
 hassio_api: false
 auth_api: false
 apparmor: true
@@ -27,7 +28,6 @@ homeassistant: "2026.12.0"
 panel_title: "PilotSuite"
 panel_icon: mdi:brain
 options:
-  ha_url: ""
   zone_marker: "habitus_zone"
   # Retain inert defaults on upgrade. The direct reader ignores these options.
   styx_hermes_catalog_url: "https://homeassistant.local:8443"

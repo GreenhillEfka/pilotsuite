@@ -1,7 +1,7 @@
 configuration:
   ha_url:
-    name: "Home Assistant HTTPS address"
-    description: "Use the same HTTPS origin as the browser, including the port if required, without a path. The app must be able to reach it."
+    name: "Legacy · HA address"
+    description: "Alpha 147 uses the internal App API. A manually entered URL is no longer needed."
   zone_marker:
     name: "Habitus zone marker"
     description: "ID of the label shared by the presence sensors. Home Assistant keeps the individual zone labels."

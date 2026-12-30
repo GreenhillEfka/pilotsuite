@@ -218,3 +218,81 @@ test('the original form keeps its exact member and cannot fire after switching t
   form.onsubmit(event);assert.equal(prevented,1);
   await tools.get(member).onclick();assert.equal(calls,1);
 });
+
+import {projectBrainScene} from '../../pilotsuite/web/brain-scene-bridge.mjs';
+function linked(){
+  const data=fixture();
+  const add=(eid,labels,state)=>{
+    data.entities.push({entity_id:eid,id:(data.entities.length+1).toString(16).padStart(32,'0'),
+      disabled_by:null,hidden_by:null,labels});
+    data.states.push({entity_id:eid,state,attributes:{friendly_name:'Abend'}});
+  };
+  add('automation.evening',['a'],'off');
+  add('scene.evening',['a','b'],'2026-01-03T19:00:00Z');
+  add('script.finish',['a'],'off');
+  data.programs={'scene.evening':{members:['light.common','sensor.temp'],partial:false},
+    'automation.evening':{revision:'aa'.repeat(32),partial:false,steps:[
+      {label:'numeric_state',kind:'trigger',entity:'sensor.temp',references:['sensor.temp']},
+      {label:'scene.turn_on',kind:'action',entity:'scene.evening',references:['scene.evening']}],edges:[[0,1]]}};
+  return data;
+}
+test('direct program inventory, shared scene, one configured graph and identical Brain graph, no observed effect',()=>{
+  const {zones:[a,b]}=prepare(linked());
+  const out=compose(a),peer=compose(b);
+  assert.equal(out.status,'assembled');
+  const inventory=out.appView.nativeInventories.entries[0].result;
+  assert.equal(inventory.automations[0].native.enabled,false);
+  assert.equal(inventory.scenes[0].native.last_activation_at,'2026-01-03T19:00:00Z');
+  assert.equal(inventory.scripts[0].native.native_id,'script.finish');
+  assert.equal(peer.appView.nativeInventories.entries[0].result.automations.length,0);
+  assert.equal(b.programs[0].references.length,1);
+  assert.equal(b.programs[0].references[0].entity_id,'light.common');
+  const layout=designFor({zones:[a],slots:[{zone_id:a.scope.zone_id,label_id:'a',shape_id:BRAIN_DESIGN_MESH.slots[0].shape_id}]},true);
+  const brain=projectBrainScene(out.appView,layout);
+  const graph=inventory.automations[0].rule_links[0].graphProjection;
+  assert.strictEqual(brain.zones[0].modules[0].ruleProjection,graph);
+  assert.equal(graph.rules[0].edges[0].current.state,'unknown');
+  assert.equal(graph.rules[0].edges[0].historical_evidence.length,0);
+  for(const node of graph.rules[0].nodes)assert.ok(brain.zones[0].placements.some(p=>p.member_id===node.member_id&&p.position_status==='supplied'));
+  assert.match(out.assembly.element.textContent,/Regelpfad/);
+});
+test('unknown, missing config, foreign scene and stale graph cannot establish a relationship or an effect',()=>{
+  const data=linked();
+  data.states.find(s=>s.entity_id==='scene.evening').state='unknown';
+  data.states.find(s=>s.entity_id==='automation.evening').attributes.assumed_state=true;
+  const cfg=data.programs['automation.evening'];
+  cfg.steps[1].entity='scene.foreign';
+  cfg.steps[1].references=['scene.foreign'];
+  let view=compose(prepare(data).zones[0]).appView.nativeInventories.entries[0].result;
+  assert.equal(view.automations[0].native.enabled,null);
+  assert.equal(view.scenes[0].native.last_activation_at,null);
+  assert.equal(view.automations[0].rule_links[0].rule.nodes[1].member_id,null);
+  delete data.programs['automation.evening'];
+  view=compose(prepare(data).zones[0]).appView.nativeInventories.entries[0].result;
+  assert.equal(view.automations[0].rule_links.length,0);
+});
+
+test('Styx uses the active measurement and distinguishes current zero, endpoint, and the Recorder gap',()=>{
+  const {z,member,reply}=historySelection();
+  const doc=makeStockPresentationDocument();
+  doc.createElementNS=function(ns,tag){const el=this.createElement(tag);el.namespaceURI=ns;return el;};
+  const out=compose({...z,input:selectedMeasurement(z,member,reply)},doc);
+  const history=out.appView.styxContext.result.history_knowledge;
+  assert.equal(history.member_id,member);
+  assert.equal(history.current.value,0);
+  assert.equal(history.recorded.last_recorded.value,2);
+  assert.equal(history.recorded.gap_record_count,1);
+  assert.equal(compose(prepare().zones[1]).appView.styxContext.result,null);
+});
+
+import {ruleInput,ruleChoices} from '../../pilotsuite/web/ha-rules.mjs';
+test('only the selected zone can supply the rule target. No inferred legacy ownership',()=>{
+  const [a,b]=prepare(linked()).zones;
+  const pick={target:'scene.evening',action:'scene.turn_on',minutes:0,lux:null,when:'entered'};
+  assert.ok(ruleChoices(a).targets.some(z=>z.target===pick.target));
+  assert.equal(ruleInput(a,'x',pick).zone_id,a.scope.zone_id);
+  assert.throws(()=>ruleInput(b,'x',{...pick,target:'light.unknown'}));
+  for(const d of [{action:'automation.trigger'},{minutes:NaN},{minutes:1.2},{lux:'sensor.temp',below:20}])
+    assert.throws(()=>ruleInput(a,'x',{...pick,...d}));
+  assert.equal(a.programs.find(i=>i.row.domain==='automation').managed,false);
+});

@@ -1,6 +1,6 @@
 # PilotSuite
 
-> **29.12.2026 · Alpha 146 ist ein Prüfkandidat.** Aktueller veröffentlichter Stand ist Alpha 144. Die [Anleitung zur neuen Ansicht](pilotsuite/DOCS.md) beschreibt den direkten Weg über dein HA-Konto. Die folgenden Beschreibungen der früheren Auslieferung gelten für Alpha 146 nur, soweit die Anleitung dies ausdrücklich bestätigt.
+> **Alpha 147 · 30.12.2026** · [Anleitung zur PilotSuite-App](pilotsuite/DOCS.md). Die offizielle Home-Assistant-App-Berechtigung ersetzt die persönliche HTTPS-Einrichtung der Alpha 146. Für Zonen, Regelpfade, eigene HA-Automationen und einzeln bestätigte HA-Aktionen genügt der bestehende App-Eintrag. Weiter unten beschriebene frühere Oberflächen und Integrationen sind historische Referenzen.
 
 **Beyond Smart Home**
 

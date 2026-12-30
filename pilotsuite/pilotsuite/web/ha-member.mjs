@@ -18,7 +18,8 @@ export function selectedMeasurement(zone,member,reply){
   const request={request_id,context,window:{start_us,end_us},carry_in:null,
     coverage:[{context,start_us,end_us,status:'unknown'}],samples};
   return {...raw,scopeAliasInput:{...raw.scopeAliasInput,module_ids:[...raw.scopeAliasInput.module_ids,module_id]},
-    appRequests:{...raw.appRequests,historyRequests:[request]},
+    appRequests:{...raw.appRequests,historyRequests:[request],
+      styxSelection:{scope:context.scope,historySelection:{member_id:member,request_id}}},
     deviceContent:{...raw.deviceContent,historyBindings:[{member_id:member,request_id}]}};
 }
 

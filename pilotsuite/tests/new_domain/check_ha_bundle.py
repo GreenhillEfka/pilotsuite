@@ -13,15 +13,16 @@ import subprocess
 import sys
 import tempfile
 
-import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
 def bundle(tmp):
+    import yaml
     config = yaml.safe_load((ROOT/"config.yaml").read_text())
     assert config["slug"] == "pilotsuite" and config["ingress"] and config["ingress_port"] == 8099
-    assert not any(config.get(k) for k in ("ports", "auth_api", "hassio_api", "homeassistant_api", "host_network"))
+    assert config["homeassistant_api"] is True and config["panel_admin"] is True
+    assert not any(config.get(k) for k in ("ports", "auth_api", "hassio_api", "host_network"))
     # Verify both the build-stage boundary and the exact offline model input.
     expected_transfers = (
         'COPY --from=ollama_cpu /usr/bin/ollama /usr/bin/ollama',
@@ -87,7 +88,7 @@ def bundle(tmp):
     assert len(assets) == len(rt.ASSET_FILES) + 1
     assert {p.name for p in (tmp/"web").iterdir()} == set(rt.ASSET_FILES)
     assert assets["/"] == assets["/index.html"]
-    assert rt.VERSION == config["version"] == "0.1.0-alpha.146"
+    assert rt.VERSION == config["version"] == "0.1.0-alpha.147"
     assert rt.VERSION in config["breaking_versions"]
     assert ('name="application-version" content="'+rt.VERSION+'"').encode() in assets["/"].body
     for status in (rt.HEALTH, rt.READINESS):
@@ -128,8 +129,33 @@ def household():
             area["humidity_entity_id"] = "sensor.h"+str(i)
             add(area["humidity_entity_id"],[tag],tag,str(40+i),device_class="humidity",unit_of_measurement="%")
     add("media_player.portable",["z00","z01"],"z00","playing",friendly_name="Tragbarer Testlautsprecher")
+    add("scene.evening",["z00"],"z00","2026-03-01T10:00:00Z",friendly_name="Abend",
+        entity_id=["light.wall","sensor.t0"])
+    add("light.wall",["z00"],"z00","on",brightness=1,friendly_name="Wand")
+    add("automation.evening",["z00"],"z00","on",id="a1",friendly_name="Abendlicht")
+    add("script.finish",["z00"],"z00","off",friendly_name="Abschluss")
     add("sensor.unrelated",[],None,"OMIT_ME")
     return dict(labels=labels, areas=areas, entities=entities, states=states, devices=[])
+
+
+def program_case(case):
+    from brain_layout import SHAPES
+    case.client.home=household()
+    case.client.rules["automation.evening"]={
+        "id":"a1","triggers":[{"trigger":"numeric_state","entity_id":"sensor.t0","above":0}],
+        "conditions":[{"condition":"state","entity_id":"light.wall","state":"on"}],
+        "actions":[{"action":"scene.turn_on","target":{"entity_id":"scene.evening"}},
+                   {"action":"script.finish"}]}
+    data=case.request("/snapshot")
+    assert data["status"]=="supplied" and not data["slots"]
+    by_label={row["labels"][1]:"ha-zone-"+row["id"] for row in data["rows"]["entities"]
+              if row["entity_id"].startswith("binary_sensor.p")}
+    choices=[{"zone_id":by_label[f"z{i:02}"],"label_id":f"z{i:02}","shape_id":s}
+             for i,s in enumerate(sorted(SHAPES))]
+    assert case.request("/layout",dict(ref=data["layout_ref"],slots=choices))["status"]=="saved"
+    data=case.request("/snapshot")
+    assert data["slots"]==choices and not case.client.writes
+    return data
 
 
 def check(tmp):
@@ -154,6 +180,17 @@ def check(tmp):
             assert data["slots"] == choices
     finally:
         case.doCleanups()
+    from test_app_access import AppAccess
+    active=AppAccess()
+    active.setUp()
+    try:
+        direct=program_case(active)
+        for key in ("entities","states","labels","areas","devices"):
+            assert direct["rows"][key]==data["rows"][key]
+        assert "OMIT_ME" not in json.dumps(direct)
+        data=direct
+    finally:
+        active.doCleanups()
     program = r"""
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
@@ -183,9 +220,28 @@ assert.equal(designFor(input),null);
 input.slots=supplied.slots;
 assert.equal(designFor(input).zones.length,13);
 assert.equal(status.textContent.includes("13 von 13"),true);
+const {projectBrainScene}=await import(web+'brain-scene-bridge.mjs');
+const {prepareBrainScene3D}=await import(web+'brain-scene-renderer.mjs');
+const layout=designFor(input,true);
 const bindings=input.zones.map(z=>{
   const pane=composeSelectedStockZonePane(doc,z.input,{plan,stockSnapshotText:m=>m.state});
   assert.equal(pane.device_content_status,'included');
+  if(z.scope.tag==='z00'){
+    const inventory=pane.appView.nativeInventories.entries[0].result;
+    const one={...layout,zones:layout.zones.filter(r=>r.scope.zone_id===z.scope.zone_id)};
+    const scene=projectBrainScene(pane.appView,one);
+    const prepared=prepareBrainScene3D(scene);
+    const zone=prepared.slots.find(s=>s.binding).binding;
+    assert.equal(zone.positions.length,z.input.deviceContent.entity_metadata.length);
+    assert.equal(zone.edges.length,3);
+    const relation=inventory.automations[0].rule_links[0];
+    assert.strictEqual(relation.graphProjection,scene.zones[0].modules[0].ruleProjection);
+    assert.strictEqual(zone.edges[0].graph,relation.graphProjection);
+    assert.ok(zone.edges.every(e=>e.status==='configured'));
+    assert.equal(inventory.scenes[0].native.native_id,'scene.evening');
+    assert.equal(inventory.scripts[0].native.native_id,'script.finish');
+    console.log('PASS installed App, exact graph in inventory and Brain, 3 configured edges, no action');
+  }
   return pane.appView.zoneViews[0].projection.area_measurements.bindings;
 });
 assert.equal(bindings.filter(b=>b.temperature.report_status==='reported').length,13);
@@ -197,6 +253,8 @@ for(const i of [0,1,0]){
   assert.match(root.textContent,/Tragbarer Testlautsprecher/);
   assert.match(root.textContent,/0 °C/);
   assert.doesNotMatch(root.textContent,/OMIT_ME/);
+  if(i===0)assert.match(root.textContent,/Regelpfad/);
+  else assert.doesNotMatch(root.textContent,/automation\.evening/);
 }
 app.stop();
 console.log('PASS synthetic Python to packaged UI — 13 zones, 13 T, 10 RH, 3 unset, 1 shared player, A-B-A');

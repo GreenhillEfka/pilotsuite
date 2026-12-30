@@ -1,5 +1,9 @@
 # Current state — public baseline and a separate candidate
 
+## 2026-12-30 · Alpha 147
+
+Basis ist Alpha 146 aus PR #209. Der manuelle Adressabgleich war beim echten Einstieg hinderlich. Die neue Fassung verwendet die offizielle HA-App-Berechtigung für Core. Zonen, Automationen, Szenen, Brain und Styx verwenden gemeinsame Zuordnungen. Neue Regeln entstehen nur nach Bestätigung und werden von HA ausgeführt. Die direkte App benötigt keine Zusatzintegration. Der Versionsentwurf 0.1.18 hält die historischen Wiki- und API-Referenzen konsistent. Die reguläre Prüfserie und die tatsächliche installierte Oberfläche sind separat zu belegen.
+
 ## 2026-12-29 · Alpha 146 in Prüfung
 
 Die veröffentlichte Basis ist Alpha 144 (Commit 3a072b114738e74d46cd29054014f649753a8b06). Alpha 145 wurde verworfen. Dieser Kandidat führt die persönliche Home-Assistant-Anbindung und die Anzeigenkorrekturen zusammen. Die frühere native Integration wird für diesen Einstieg nicht benötigt. Ihr separater Versionsentwurf 0.1.17 hält die aktualisierte Wiki- und API-Referenz und die zugehörigen Build-Kennungen zusammen. Eine Auslieferung der Altintegration wurde nicht beauftragt. Der neue Container startet ausschließlich die direkte Ansicht. Die reguläre Installation, ein Upgrade mit Rückkehr, die reale Datenübergabe und die sechs vorgeschriebenen CI-Prüfungen sind offen. Keine Freigabe für eine laufende Installation.

@@ -123,31 +123,35 @@ def read_ha(origin, access, user, *, snapshot, detail=None):
             raise Problem("owner_mismatch")
         if not snapshot:
             return None
-        # The data producer is fixed. No client-supplied command or filter.
-        def inventory(first):
-            return {key: command(i, name) for i, (key, name) in enumerate(READS, first)}
+        return read_view(command, detail)
 
-        rows = inventory(2)
-        if detail is None:
-            return rows
-        kind, marker, (key, identity) = detail
-        eid = key[-1]
-        if member_view.candidates(narrow(rows, marker), marker).get(key) != identity:
-            raise Problem("selection_expired")
-        if kind == "original":
-            return {"status": "verified", "entity_id": eid}
-        unit = identity[-1]
-        if kind != "history" or not eid.startswith("sensor.") or unit is None:
-            raise Problem("history_unavailable")
-        window, options = member_view.period(eid)
-        records = command(7, "history/history_during_period", **options)
-        # Recheck the exact join within the same user's opened HA connection.
-        if member_view.candidates(narrow(inventory(8), marker), marker).get(key) != identity:
-            raise Problem("selection_expired")
-        try:
-            return member_view.series(records, eid, unit, window)
-        except ValueError:
-            raise Problem("history_unavailable") from None
+
+def read_view(command, detail):
+    # The data producer is fixed. No client-supplied command or filter.
+    def inventory(first):
+        return {key: command(i, name) for i, (key, name) in enumerate(READS, first)}
+
+    rows = inventory(2)
+    if detail is None:
+        return rows
+    kind, marker, (key, identity) = detail
+    eid = key[-1]
+    if member_view.candidates(narrow(rows, marker), marker).get(key) != identity:
+        raise Problem("selection_expired")
+    if kind == "original":
+        return {"status": "verified", "entity_id": eid}
+    unit = identity[-1]
+    if kind != "history" or not eid.startswith("sensor.") or unit is None:
+        raise Problem("history_unavailable")
+    window, options = member_view.period(eid)
+    records = command(7, "history/history_during_period", **options)
+    # Recheck the exact join within the same user's opened HA connection.
+    if member_view.candidates(narrow(inventory(8), marker), marker).get(key) != identity:
+        raise Problem("selection_expired")
+    try:
+        return member_view.series(records, eid, unit, window)
+    except ValueError:
+        raise Problem("history_unavailable") from None
 
 
 def narrow(rows, marker):
@@ -301,10 +305,13 @@ class HomeAssistant:
             self._save(user, grant["refresh_token"])
         return data
 
+    def _snapshot_rows(self, user):
+        return narrow(self._read(user), self.marker)
+
     def snapshot(self, user):
         with self._lock(user):
             self.layouts.pop(user, None)
-            rows = narrow(self._read(user), self.marker)
+            rows = self._snapshot_rows(user)
             layout = Layout(self._file(user).with_suffix(".layout"), rows, self.marker)
             layout.members = member_view.candidates(rows, self.marker)
             for entity in rows["entities"]:

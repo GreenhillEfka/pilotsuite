@@ -1,5 +1,11 @@
 # Host protection and the Home Assistant security rating
 
+## Alpha 147 Core grant
+
+The installed admin Ingress application uses the official Core App API for state, registry, history, events, confirmed services and creation of reviewed HA automations. Supervisor management and the Auth API stay disabled. Core credentials stay in the App process and are removed from the environment before launching the local model. The action catalog can have broad effects. Confirmations are limited to the active HA owner and bound to the current Ingress context. AppArmor stays enabled. Deployment and household verification require their own evidence.
+
+## Historical descriptions
+
 ## Direct App candidate for Alpha 146
 
 The image starts `pilotsuite_runtime.py` over admin Ingress. The manifest explicitly
