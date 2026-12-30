@@ -4,13 +4,14 @@
   <meta charset="utf-8">
   <meta name="color-scheme" content="light dark">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="application-version" content="0.1.0-alpha.153">
+  <meta name="application-version" content="0.1.0-alpha.154">
   <title>PilotSuite</title>
   <link rel="stylesheet" href="./pilotsuite.css">
 </head>
 <body>
+  <nav id="ps-navigation" class="ps-connect" aria-label="PilotSuite" hidden></nav>
   <header class="ps-connect">
-    <strong class="ps-brand">PilotSuite <span>Alpha 153</span></strong>
+    <strong class="ps-brand">PilotSuite <span>Alpha 154</span></strong>
     <p id="pilotsuite-start-status" role="status">Die Übersicht wird geladen …</p>
     <p id="ps-live" role="status"></p>
     <noscript>Für die Zonenansicht benötigt PilotSuite JavaScript im Home-Assistant-Fenster.</noscript>
@@ -18,6 +19,7 @@
       <label class="ps-picker" hidden>Habituszone <select id="picker" disabled></select></label>
       <button id="refresh" type="button" disabled>Zonen aktualisieren</button>
     </div>
+    <section id="ps-zones" aria-label="Habituszonen und Steuerung" hidden></section>
     <nav id="ps-jumps" class="ps-tools" aria-label="In dieser Zone" hidden></nav>
     <p id="ps-rule-receipt" role="status"></p>
     <details class="ha-tools" id="ps-profile" hidden></details>
@@ -27,6 +29,7 @@
     <details id="ha-tools" class="ha-tools">
       <summary>Home Assistant · Alle Entitäten, Verlauf und Aktionen</summary>
       <button id="ha-return" type="button" hidden>Zurück zur Zone</button>
+      <h2 id="ha-guided" tabindex="-1" hidden></h2>
       <p id="ha-info" role="status"></p>
       <p id="ha-events"></p>
       <button type="button" id="ha-reload">Bestand und Ereignisstand aktualisieren</button>
@@ -69,7 +72,7 @@
       <summary>Brain anordnen</summary>
       <p>Ordne deine Habituszonen den 13 Regionen des Gehirnmodells zu. Die Farben dienen der Orientierung.
       Die Zuordnung gilt nur für dein Konto und verändert keine Geräte oder HA-Labels.</p>
-      <label><input id="brain-markers" type="checkbox"> Mitglieder und Regelbezüge als symbolische Punkte anzeigen</label>
+      <label><input id="brain-markers" type="checkbox" checked> Mitglieder und Regelbezüge als symbolische Punkte anzeigen</label>
       <p>Die Positionen dienen der Navigation und zeigen keine tatsächlichen Standorte.</p>
       <button type="button" id="brain-suggest">Freie Regionen vorschlagen</button>
       <div id="brain-fields"></div>

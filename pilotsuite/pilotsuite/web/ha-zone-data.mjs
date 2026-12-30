@@ -144,7 +144,7 @@ function nativePrograms(scope,input,programs){
     const {stock_member}=links.get(native_id);
     const state=stock_member.state??null;
     const detail=programs?.[native_id],refs=new Set();
-    let partial=false,graph=null;
+    let partial=false,graph=null,anchor=false;
     const native={snapshot_id,kind,native_id,native_revision:null,label,aliases:[],
       reported_state:state,original_target:null};
     if(kind==='scene'){
@@ -172,7 +172,10 @@ function nativePrograms(scope,input,programs){
           for(const eid of new Set(step.references)){
             const member=local.get(eid);
             if(member){refs.add(eid);members.push(member);}
-            else if(eid===scope.anchor)members.push({...input.scopeAliasInput.presenceAnchor.alias,label:'Zonenpräsenz'});
+            else if(eid===scope.anchor){
+              anchor=true;
+              members.push({...input.scopeAliasInput.presenceAnchor.alias,label:'Zonenpräsenz'});
+            }
             else partial=true;
           }
           const names=members.map(m=>m.label.normalize('NFC').trim().toLowerCase());
@@ -222,7 +225,7 @@ function nativePrograms(scope,input,programs){
     records.push(native);
     associations.push({scope:zone,kind,native_id});
     items.push({row,partial,revision:graph?.rule_revision??null,
-      recipe:graph&&!partial?managedRecipe(detail,scope.anchor):null,managed:kind==='automation'&&!!graph&&detail.managed===true,hasGraph:!!graph,references:[...refs].map(eid=>local.get(eid))});
+      recipe:graph&&!partial?managedRecipe(detail,scope.anchor):null,managed:kind==='automation'&&!!graph&&detail.managed===true,hasGraph:!!graph,anchor,references:[...refs].map(eid=>local.get(eid))});
   }
   if(records.length)input.appRequests={nativeInventoryRequests:[
     {request_id:'inventory:'+zone_id,scope:zone,records,associations,rule_links}]};

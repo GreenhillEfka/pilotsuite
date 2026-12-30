@@ -57,7 +57,15 @@ export function startActions(doc,request=exchange,refresh=null){
   let scope=0,edit=0,selection=0,data=null,ticket=null,submitting=false,unclear=false;
   let fromZone=null,picked='',readIndex=()=>null;
   const finder=el('discovery'),back=el('return');
+  const guided=el('guided');
   let locate=null,after=null;
+  function showGuided(source){
+    if(!guided)return;
+    const guide=source?.guide;
+    panel.classList.toggle('ps-guided',!!guide);
+    guided.hidden=!guide;
+    guided.textContent=guide?guide.name+' · '+guide.title:'';
+  }
   function retire(){
     if(!after)return;
     after=null;
@@ -75,6 +83,7 @@ export function startActions(doc,request=exchange,refresh=null){
   function reset(){
     if(finder){finder.ontoggle=null;finder.open=false;finder.replaceChildren();}
     ++scope;++selection;discard();data=null;readings.clear();
+    showGuided(null);
     for(const id of ['entities','actions','fields','reading','history','events','info'])el(id).textContent='';
     action.value=entity.value=picked='';target.value=params.value='{}';
     el('area').hidden=true;el('inputs').disabled=false;
@@ -115,6 +124,8 @@ export function startActions(doc,request=exchange,refresh=null){
     reset();
     if(!alive(scope))return;
     const n=scope;
+    showGuided(fromZone);
+    if(fromZone?.guide&&guided){guided.focus({preventScroll:true});guided.scrollIntoView({block:'center'});}
     el('info').textContent='HA-Bestand wird geladen …';
     try{
       const answer=await request('catalog',{},AbortSignal.timeout(30000));
@@ -141,9 +152,15 @@ export function startActions(doc,request=exchange,refresh=null){
           action.value=suggested;
           params.value=fromZone.parameters;
         }
-        changed();action.focus();
+        changed();
+        if(fromZone.guide&&guided){
+          if(!suggested||fromZone.guide.state!==live.state||!current())throw Error('target_changed');
+          if(data.can_execute!==true)throw Error('owner_required');
+          el('info').textContent='Ziel · '+row.entity_id+' · '+suggested;
+          await review();
+        }else action.focus();
       }
-    }catch(e){if(alive(n))el('info').textContent=failure(e);}
+    }catch(e){if(alive(n)){discard();el('info').textContent=failure(e);}}
   }
   async function records(){
     const n=scope,s=++selection,eid=entity.value;
@@ -177,6 +194,8 @@ export function startActions(doc,request=exchange,refresh=null){
       preview.textContent=result.action.action+'\nZiel · '+(Object.keys(result.action.target).length?
         JSON.stringify(result.action.target,null,2):'Kein separates Ziel. Kann mehrere oder alle Geräte betreffen.')+
         '\nDaten · '+JSON.stringify(result.action.data,null,2);
+      if(fromZone?.guide&&guided)preview.textContent=fromZone.guide.title+' · '+fromZone.guide.name+
+        (fromZone.row.domain==='scene'?' · Die Szene kann mehrere Geräte betreffen.':'');
       notice.textContent='Bitte prüfen. Deine Bestätigung führt die Aktion einmalig über die HA-App aus. 60 Sekunden gültig.';
       confirm.hidden=false;
     }catch(e){if(alive(n)&&v===edit)notice.textContent=failure(e);}
@@ -233,6 +252,7 @@ export function startActions(doc,request=exchange,refresh=null){
         const same=()=>alive(n)&&edit===v&&selected===entity.value&&!fromZone&&
           locate?.(row)?.key===prior.key;
         if(!mounted||!same())return;
+        if(guided&&!guided.hidden)preview.textContent='';
         after=()=>{
           if(!same())return;
           const destination=locate(row);
@@ -257,14 +277,18 @@ export function startActions(doc,request=exchange,refresh=null){
     if(back)back.hidden=true;
     reset();panel.open=false;
   }
-  function openEntity(row,current,origin,suggested=null,parameters=null){
+  function openEntity(row,current,origin,suggested=null,parameters=null,guide=null){
     if(submitting||!current())return;
     if(parameters!==null&&!object(parameters))return;
     const {entity_id,member_id,domain}=row;
-    fromZone={row:{entity_id,member_id,domain},current,origin,suggested,parameters:JSON.stringify(parameters??{})};
+    fromZone={row:{entity_id,member_id,domain},current,origin,suggested,guide,parameters:JSON.stringify(parameters??{})};
     if(back)back.hidden=false;
     if(panel.open)return load();
     panel.open=true;
+  }
+  function openQuick(row,current,origin,suggested,parameters,guide){
+    if(!guide||!suggested||!current()||!origin?.isConnected)return;
+    return openEntity(row,current,origin,suggested,parameters,guide);
   }
   if(back)back.onclick=()=>{
     if(after){const go=after;retire();go();return;}
@@ -295,10 +319,17 @@ export function startActions(doc,request=exchange,refresh=null){
   entity.oninput=entity.onchange=syncSelection;
   el('records').onclick=records;
   action.oninput=target.oninput=changed;params.oninput=discard;
-  check.onclick=review;confirm.onclick=send;el('cancel').onclick=discard;
+  check.onclick=review;confirm.onclick=send;el('cancel').onclick=()=>{
+    if(submitting)return;
+    if(guided&&!guided.hidden){
+      if(back&&!back.hidden){back.click();return;}
+      if(!fromZone){panel.open=false;reset();return;}
+    }
+    discard();
+  };
   function membership(reader,resolve=null){
     retire();locate=resolve;readIndex=reader;
     if(finder){finder.open=false;finder.querySelector('ul')?.replaceChildren();}
   }
-  return {load,reset,openEntity,releaseZone,membership};
+  return {load,reset,openEntity,openQuick,releaseZone,membership};
 }

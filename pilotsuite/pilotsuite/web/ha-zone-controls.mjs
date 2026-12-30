@@ -1,0 +1,323 @@
+// A view over the same admitted rows used by the device cards and Brain.
+// No registry requests, inferred membership or independent state cache.
+const binary=s=>s==='on'||s==='off'?s:null;
+const known=s=>typeof s==='string'&&s!==''&&!['unknown','unavailable'].includes(s);
+const groupsOf=()=>({light:[],presence:[],lux:[],mood:[],climate:[],more:[]});
+function group(row){
+  const d=row.domain;
+  if(['light','switch','input_boolean'].includes(d))return 'light';
+  if(d==='timer'||(d==='binary_sensor'&&['occupancy','presence','motion'].includes(row.device_class)))return 'presence';
+  if(d==='sensor'&&row.device_class==='illuminance')return 'lux';
+  if(['scene','media_player'].includes(d))return 'mood';
+  if(['climate','fan','humidifier'].includes(d)||d==='sensor'&&['temperature','humidity'].includes(row.device_class))return 'climate';
+  return 'more';
+}
+export function zoneFacts(zone){
+  const {scope,input}=zone,{presenceAnchor,preparation}=input.scopeAliasInput;
+  const anchor=presenceAnchor?.record;
+  const presence=anchor?.snapshot_id===scope.snapshot_id&&anchor.entity.entity_id===scope.anchor?
+    binary(anchor.entity.state):null;
+  const source=new Map(preparation.registry_member_links.map(link=>[link.member_id,link]));
+  const lights={on:0,off:0,unknown:0},groups=groupsOf(),rules=[],local=new Map();
+  for(const row of input.deviceContent.entity_metadata){
+    const link=source.get(row.member_id);
+    if(row.snapshot_id!==scope.snapshot_id||link?.entity_id!==row.entity_id)continue;
+    const value=link.stock_member;
+    const entry={row,value,options:zone.sounds?.get(row.member_id)};
+    local.set(row,entry);
+    if(row.domain==='automation')continue;
+    if(row.domain==='light')lights[binary(value.state)??'unknown']++;
+    groups[group(row)].push(entry);
+  }
+  for(const p of zone.programs){
+    const entry=local.get(p.row);
+    if(!entry||p.row.domain!=='automation')continue;
+    rules.push({id:p.row.entity_id,member:p.row.member_id,row:p.row,state:binary(entry.value.state),
+      revision:p.revision,partial:p.partial,refs:p.references.filter(r=>local.has(r)&&r!==p.row),
+      managed:p.managed,program:p,anchor:p.anchor===true});
+  }
+  // With more than one sensor there is no implicit choice of room reference.
+  const value=groups.lux.length===1?groups.lux[0].value:null;
+  const lux=value?.unit==='lx'&&Number.isFinite(value.numeric)&&value.numeric>=0?value.state+' lx':null;
+  return {presence,lights,lux,groups,rules};
+}
+
+export function quickIntent({row,value,options}){
+  const d=row.domain,state=value.state;
+  if(d==='scene'&&state!=null&&state!=='unavailable')return {title:'Szene aktivieren',action:'scene.turn_on'};
+  if(!known(state))return null;
+  if(['light','input_boolean','switch','fan'].includes(d)&&binary(state)){
+    return state==='on'?{title:'Ausschalten',action:d+'.turn_off'}:{title:'Einschalten',action:d+'.turn_on'};
+  }
+  if(d==='media_player'&&['media_pause','media_play'].includes(options?.transport))
+    return {title:options.transport==='media_pause'?'Pause':'Fortsetzen',action:'media_player.'+options.transport};
+  return null;
+}
+export function ruleSignal(rule,recent){
+  const start=recent.get(rule.id);
+  return start&&rule.revision&&start.revision===rule.revision?start.started:null;
+}
+
+// All transitions return through the existing presentation owner. A refresh
+// retires every old callback, including those on already detached controls.
+export function houseSummary(zones,facts){
+  let present=0,unknown=0;
+  const lights=new Map();
+  for(const z of zones){
+    const value=facts.get(z);
+    if(value.presence==='on')present++;
+    else if(value.presence!=='off')unknown++;
+    for(const {row,value:sample} of value.groups.light){
+      if(row.domain!=='light')continue;
+      const state=binary(sample.state),id=row.member_id;
+      lights.set(id,!lights.has(id)||lights.get(id)===state?state:null);
+    }
+  }
+  return {present,unknown,lights:[...lights.values()].filter(s=>s==='on').length,
+    missing:[...lights.values()].filter(s=>s===null).length};
+}
+export function roomSummary(zone,house){
+  const area=house?.zones.find(z=>z.zone_id===zone.scope.zone_id&&z.revision===zone.scope.revision)?.area_measurements;
+  if(!area||house.snapshot_id!==zone.scope.snapshot_id)return [];
+  const values=[];
+  for(const [type,unit] of [['temperature','°C'],['relative_humidity','%']]){
+    const b=area.bindings[type];
+    if(b?.configuration_status!=='configured')continue;
+    const {status,value}=house.members.find(m=>m.id===b.report_member_id)?.report??{};
+    if(b.report_status==='reported'&&status==='consistent_supplied'&&value?.snapshot_id===house.snapshot_id&&
+       value.id===b.report_member_id&&(value.unit===unit||type==='temperature'&&value.unit==='°F'))
+      values.push(value.state+' '+value.unit);
+    else values.push(type==='temperature'?'Temperatur offen':'Feuchte offen');
+  }
+  return values;
+}
+export function showZoneControls({house,host,zones,zone,facts,selected,labels,visit,current,showMember,
+  goZone,goBrain,goRule,edit,actions,format,preferences,brain,firstMember}){
+  if(!host?.replaceChildren)return;
+  host.replaceChildren();host.hidden=false;
+  const doc=host.ownerDocument,view=facts.get(zone),allCards=new Map(),badges=new Map();
+  const key=JSON.stringify([zone.scope.zone_id,zone.scope.anchor,zone.scope.tag]);
+  const storage=preferences.defaults;
+  const append=(box,tag,cls='',text='')=>{
+    const el=doc.createElement(tag);if(cls)el.className=cls;
+    el.textContent=text;box.append(el);return el;
+  };
+  const make=(box,text,fn,cls='')=>{
+    const b=append(box,'button',cls,text);b.type='button';
+    b.onclick=()=>{if(current()&&b.isConnected)fn(b);};return b;
+  };
+  const signalText=s=>s==='on'?'Belegt':s==='off'?'Frei gemeldet':'Präsenz offen';
+  const lightsText=l=>{
+    const total=l.on+l.off+l.unknown;
+    if(!total)return 'Kein Licht zugeordnet';
+    return l.on+' an'+(l.off?' · '+l.off+' aus':'')+(l.unknown?' · '+l.unknown+' offen':'');
+  };
+  const name=row=>labels.get(row.member_id)??row.label;
+  const recent=new Map();
+  function paint(){
+    let total=0;
+    for(const [z,{tile,badge}] of allCards){
+      const starts=facts.get(z).rules.filter(rule=>ruleSignal(rule,recent));
+      total+=starts.length;
+      tile.dataset.started=String(!!starts.length);
+      badge.hidden=!starts.length;badge.textContent=starts.length?'HA-Start · '+starts.length:'';
+    }
+    const here=view.rules.filter(r=>ruleSignal(r,recent));
+    const last=here.sort((a,b)=>ruleSignal(b,recent)-ruleSignal(a,recent))[0];
+    live.hidden=!total;
+    live.textContent=last?'HA-Start · '+name(last.row)+' · '+time(ruleSignal(last,recent))+(here.length>1?' + '+(here.length-1)+' weitere':''):
+      total?'HA-Start in anderer Zone · Zonenübersicht öffnen':'';
+    for(const [rule,{line,stamp}] of badges){
+      const ts=ruleSignal(rule,recent);
+      line.dataset.started=String(!!ts);
+      stamp.hidden=!ts;
+      stamp.textContent=ts?'HA-Start um '+time(ts)+' · Wirkung offen':'';
+    }
+  }
+  const time=ts=>new Date(ts).toLocaleTimeString('de-DE');
+  const stats=houseSummary(zones,facts);
+  const home=append(host,'section','ps-z-house');
+  const houseTitle=append(home,'h2','','Haus');
+  append(home,'strong','',stats.present+' von '+zones.length+' Zonen belegt · '+stats.lights+' Lichter an');
+  if(stats.unknown||stats.missing)append(home,'small','',
+    [stats.unknown?'Präsenz offen in '+stats.unknown+' Zonen':'',stats.missing?'Lichtzustand offen bei '+stats.missing:''].filter(Boolean).join(' · '));
+  home.hidden=!preferences.home;
+  const top=append(host,'div','ps-zone-heading');
+  const back=make(top,'Habituszonen · '+zones.length,()=>toggle(!preferences.home),'ps-z-back');
+  back.setAttribute('aria-controls','ps-zone-grid');
+  const live=make(top,'',()=>{if(view.rules.some(r=>ruleSignal(r,recent)))draw('rules',true);else toggle(true);},'ps-z-live');
+  live.hidden=true;
+  const grid=append(host,'div','ps-z-grid');grid.id='ps-zone-grid';
+  for(const z of zones){
+    const item=facts.get(z),{presence,lights,lux,rules}=item;
+    const tile=make(grid,'',()=>{
+      preferences.home=false;preferences.module=null;
+      goZone(z.scope.zone_id);
+    },'ps-z-tile');
+    tile.dataset.presence=presence??'unknown';tile.dataset.zone=z.scope.zone_id;
+    if(z===zone)tile.setAttribute('aria-current','true');
+    append(tile,'strong','',z.title);
+    append(tile,'span','ps-z-presence',signalText(presence));
+    append(tile,'span','',lightsText(lights));
+    append(tile,'small','', [lux??(item.groups.lux.length?'Lux prüfen':''), rules.length+' Regeln'].filter(Boolean).join(' · '));
+    const room=roomSummary(z,house);
+    if(room.length)append(tile,'small','',room.join(' · '));
+    const badge=append(tile,'span','ps-z-live');badge.hidden=true;
+    allCards.set(z,{tile,badge});
+  }
+  function toggle(home){
+    preferences.home=home;houseTitle.parentElement.hidden=!home;grid.hidden=!home;back.setAttribute('aria-expanded',String(home));
+    back.textContent=home?'Habituszonen · '+zones.length+'  ▴':'‹ Alle Habituszonen · '+zones.length;
+    if(home)visit(allCards.get(zone).tile);else visit(title);
+  }
+  grid.hidden=!preferences.home;back.setAttribute('aria-expanded',String(preferences.home));
+  if(!preferences.home)back.textContent='‹ Alle Habituszonen · '+zones.length;
+  const detail=append(host,'section','ps-zone-detail');
+  const caption=append(detail,'div','ps-zone-heading');
+  const title=append(caption,'h2','',zone.title);title.id='ps-zone-title';
+  detail.setAttribute('aria-labelledby',title.id);
+  make(caption,selected?'Im Brain öffnen':'Brain einrichten',goBrain,'ps-z-brain');
+  append(detail,'p','ps-z-meta',[signalText(view.presence),lightsText(view.lights),view.lux,...roomSummary(zone,house)].filter(Boolean).join('  ·  '));
+  const options=append(detail,'div','ps-z-tabs');
+  const buttons=new Map();
+  const names={light:'Licht & Schalter',presence:'Anwesenheit',lux:'Helligkeit',mood:'Stimmung',climate:'Raumklima',rules:'Verbindungen',more:'Geräte',manage:'Verwalten'};
+  const defaultTab=()=>storage.get(key)??(view.groups.light.length?'light':view.rules.length?'rules':'presence');
+  for(const [id,label] of Object.entries(names)){
+    const b=make(options,label,()=>draw(id,true));
+    b.dataset.module=id;buttons.set(id,b);
+  }
+  const panel=append(detail,'div','ps-z-panel');
+  const open=(id,field)=>{
+    const target=doc.getElementById(id);
+    if(!target||target.hidden)return;
+    target.open=true;visit((field&&target.querySelector(field))||target.querySelector('summary')||target);
+  };
+  function tools(box){return append(box,'div','ps-z-actions');}
+  function show(row,origin){showMember(row.member_id,origin);}
+  function control(box,entry){
+    const {row,value}=entry;
+    const card=append(box,'article','ps-z-item');
+    const cardLabel=make(card,name(row),b=>show(row,b),'ps-z-name');
+    cardLabel.title=row.entity_id;
+    const state=row.domain==='scene'?'HA-Szene':zone.cardReadings?.get(row)??format(value);
+    append(card,'span','ps-z-value',state);
+    const bar=tools(card),intent=quickIntent(entry);
+    const direct=(origin,intent,data={})=>actions.openQuick(row,current,origin,intent.action,data,
+      {name:name(row),title:intent.title,state:value.state});
+    if(intent&&actions?.openQuick)make(bar,intent.title,b=>direct(b,intent),'ps-z-primary');
+    make(bar,'Gerätekarte',b=>show(row,b));
+    if(row.domain==='light'&&actions?.openQuick&&value.state==='on'&&Number.isInteger(value.brightnessPct)){
+      const range=append(card,'label','ps-z-adjust');
+      const text=append(range,'span','','Helligkeit · '+value.brightnessPct+' %');
+      const slider=append(range,'input');slider.type='range';slider.min='1';slider.max='100';
+      slider.value=String(Math.max(1,value.brightnessPct));
+      slider.oninput=()=>{text.textContent='Wunsch · '+slider.value+' %';};
+      make(card,'Helligkeit einstellen',b=>{
+        const pct=Number(slider.value);
+        if(Number.isInteger(pct)&&pct>=1&&pct<=100)
+          direct(b,{action:'light.turn_on',title:'Helligkeit auf '+pct+' % setzen'},{brightness_pct:pct});
+      });
+    }
+    if(edit&&['light','scene','script'].includes(row.domain))
+      make(bar,'Regel entwerfen',b=>edit.open(null,b,row.entity_id));
+    if(row.domain==='media_player'&&entry.options?.level!=null&&actions?.openQuick){
+      const l=append(card,'label','ps-z-adjust');
+      const text=append(l,'span','','Lautstärke · '+Math.round(entry.options.level*100)+' %');
+      const v=append(l,'input');v.type='range';v.min='0';v.max='100';v.value=String(Math.round(entry.options.level*100));
+      v.oninput=()=>{text.textContent='Wunsch · '+v.value+' %';};
+      make(card,'Lautstärke einstellen',b=>direct(b,{action:'media_player.volume_set',title:'Lautstärke auf '+v.value+' % setzen'},{volume_level:Number(v.value)/100}));
+    }
+    const links=view.rules.filter(r=>r.refs.includes(row));
+    if(links.length)make(bar,'Verbindungen · '+links.length,()=>draw('rules',true,row));
+  }
+  function rulesView(filter){
+    append(panel,'p','ps-z-meta','Gestrichelt zeigt eingerichtete Bezüge. Gold markiert einen gemeldeten HA-Start für bis zu 20 Sekunden. Ablauf und Gerätewirkung bleiben offen.');
+    const bar=tools(panel);
+    if(edit)make(bar,'Regel entwerfen & simulieren',b=>edit.open(null,b));
+    if(filter)make(bar,'Alle Regeln',()=>draw('rules',true));
+    const list=filter?view.rules.filter(r=>r.refs.includes(filter)):view.rules;
+    if(!list.length)append(panel,'p','','Keine Automation in dieser Zone zugeordnet.');
+    for(const r of list){
+      const line=append(panel,'article','ps-z-rule');line.dataset.rule=r.id;line.dataset.state=r.state??'unknown';
+      const text=r.state==='on'?'Aktiviert':r.state==='off'?'Deaktiviert':'Status offen';
+      append(line,'small','ps-z-kind',(r.managed?'PilotSuite':'Home Assistant')+' · '+text);
+      make(line,name(r.row),b=>goRule(r.id,b),'ps-z-name');
+      const stamp=append(line,'strong','ps-z-live');badges.set(r,{line,stamp});
+      const links=append(line,'div','ps-z-wires');
+      if(r.anchor)append(links,'span','','Zonenpräsenz');
+      for(const row of r.refs)make(links,name(row),b=>show(row,b));
+      if(!r.refs.length&&!r.anchor)append(links,'span','','Keine eindeutigen lokalen Bezüge');
+      if(r.partial)append(line,'small','','Bezüge unvollständig');
+      const bar=tools(line);
+      make(bar,r.managed&&edit?.canEdit(r.program)?'Anpassen und simulieren':r.revision?'Regelpfad ansehen':'Eintrag ansehen',b=>goRule(r.id,b));
+    }
+  }
+  function manage(){
+    append(panel,'p','','HA-Label · '+zone.scope.tag+'  ·  Präsenzmelder · '+zone.scope.anchor);
+    append(panel,'p','ps-z-meta','Die Mitglieder kommen aus den HA-Labels. Für mehrere Zonen dasselbe Gerät mit jedem passenden Zonenlabel kennzeichnen. Danach „Zonen aktualisieren“ wählen.');
+    const select=append(append(panel,'label','ps-z-adjust','Startmodul dieser Zone bis zum Schließen der Seite'),'select');
+    for(const [id,text] of Object.entries(names))if(id!=='manage')append(select,'option','',text).value=id;
+    select.value=defaultTab();
+    select.onchange=()=>{if(current()&&select.isConnected&&buttons.has(select.value)&&select.value!=='manage')storage.set(key,select.value);};
+    const bar=tools(panel);
+    for(const [id,title] of [['ps-profile','Anheftungen & Stimmung'],['ps-rules','Eigene Regeln'],['brain-options','Brain anordnen'],['ps-insights','Auswertung'],['ps-styx','Styx']]){
+      const target=doc.getElementById(id);
+      if(target&&!target.hidden)make(bar,title,()=>open(id));
+    }
+  }
+  // These are current zone links, independent of GPU picks and the 3D intent channel.
+  if(brain){
+    const routes=append(brain,'div','ps-brain-fallback ps-z-actions');
+    make(routes,'Zur Zonenübersicht',()=>toggle(true));
+    if(firstMember)make(routes,'Zu den Geräten',b=>showMember(firstMember,b));
+    if(view.rules.length)make(routes,'Zu den Verbindungen',()=>draw('rules',true));
+  }
+  const nav=doc.getElementById('ps-navigation');
+  if(nav){
+    nav.hidden=false;nav.replaceChildren();
+    const menu=make(nav,'Menü · '+zone.title,()=>setMenu(menu.getAttribute('aria-expanded')!=='true'),'ps-menu-toggle');
+    const pages=append(nav,'div','ps-main-links');
+    pages.id='ps-main-links';menu.setAttribute('aria-controls',pages.id);
+    function setMenu(expand){menu.setAttribute('aria-expanded',String(expand));nav.dataset.expanded=String(expand);}
+    setMenu(false);
+    const jump=(title,fn)=>make(pages,title,b=>{setMenu(false);fn(b);});
+    jump('Haus',()=>{toggle(true);visit(houseTitle);});
+    jump('Habituszonen',()=>toggle(true));
+    jump('Brain',goBrain);
+    jump('Automationen',()=>draw('rules',true));
+    jump('Szenen',()=>draw('mood',true));
+    jump('Lernen & Styx',()=>draw('learn',true));
+    nav.onkeydown=e=>{
+      if(e.key==='Escape'&&nav.dataset.expanded==='true'){setMenu(false);menu.focus();e.preventDefault();}
+    };
+  }
+  function draw(id,move=false,filter=null){
+    if(!buttons.has(id)&&id!=='learn')id=defaultTab();
+    preferences.module=id;
+    for(const [k,b] of buttons)b.setAttribute('aria-pressed',String(k===id));
+    badges.clear();panel.replaceChildren();
+    const h=append(panel,'h3','',(id==='learn'?'Lernen & Styx':names[id])+(filter?' · '+name(filter):''));
+    if(id==='manage')manage();
+    else if(id==='rules')rulesView(filter);
+    else if(id==='learn'){
+      append(panel,'p','ps-z-meta','Deine Auswahl · '+zone.title);
+      const bar=tools(panel);
+      const available=key=>{const el=doc.getElementById(key);return el&&!el.hidden;};
+      if(available('ps-insights'))make(bar,'Beobachtungen & Wegkarte',()=>open('ps-insights'));
+      else append(panel,'p','','Für diese Auswahl fehlen geeignete Beobachtungssignale.');
+      if(available('ps-styx'))make(bar,'Styx zur Zone fragen',()=>open('ps-styx','textarea'));
+    }
+    else{
+      const group=view.groups[id];
+      if(id==='presence')append(panel,'p','',signalText(view.presence)+' · '+zone.scope.anchor);
+      if(id==='mood'&&group.some(x=>x.row.domain==='media_player'))make(panel,'Stimmung auswählen',()=>open('ps-profile','fieldset select'));
+      if(edit&&['presence','lux'].includes(id))make(panel,'Präsenz- und Lichtregel planen',b=>edit.open(null,b));
+      if(!group.length)append(panel,'p','ps-z-meta',({presence:'Keine weiteren Melder oder Timer zugeordnet.',lux:'Kein Helligkeitssensor zugeordnet.',mood:'Keine Szene und kein Player zugeordnet.'})[id]??'Keine passenden Geräte zugeordnet.');
+      const list=append(panel,'div','ps-z-list');
+      for(const row of group)control(list,row);
+    }
+    paint();if(move)visit(h);
+  }
+  draw(preferences.module);
+  return starts=>{recent.clear();for(const [id,v] of starts)recent.set(id,v);paint();};
+}

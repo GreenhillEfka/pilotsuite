@@ -26,7 +26,7 @@ RUN python fetch.py
 
 FROM base
 
-ARG BUILD_VERSION="0.1.0-alpha.153"
+ARG BUILD_VERSION="0.1.0-alpha.154"
 ARG BUILD_ARCH="amd64"
 
 LABEL \
@@ -111,6 +111,7 @@ COPY \
     pilotsuite/web/ha-profile.mjs \
     pilotsuite/web/ha-actions.mjs \
     pilotsuite/web/ha-member.mjs \
+    pilotsuite/web/ha-zone-controls.mjs \
     pilotsuite/web/ha-zone-data.mjs \
     pilotsuite/web/ha-presentation.mjs \
     pilotsuite/web/measurement-history-projection.mjs \

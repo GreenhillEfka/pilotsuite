@@ -3,6 +3,11 @@ import {exchange} from './ha-actions.mjs';
 import {cardLabels} from './ha-member.mjs';
 
 const clock=us=>new Date(us/1000).toLocaleTimeString('de-DE');
+export function insightWindow(r){
+  const at=t=>new Date(t/1000).toLocaleString('de-DE');
+  return at(r.start_us)+' – '+at(r.end_us)+' · '+r.streams+' Quellen · '+
+    (r.coverage==='gaps'?'Lücken oder unklare Meldungen':'Abdeckung begrenzt');
+}
 const count=n=>Number.isSafeInteger(n)&&n>=0;
 const describe=name=>name==='motion'?'Bewegung':'Präsenz und Licht';
 const el=(parent,tag,text='',css='')=>{
@@ -135,7 +140,7 @@ function showLearning(box,r,chosen,reveal){
   if(r.with_light>=2&&r.coverage==='limited'){
     const feedback=el(box,'fieldset');
     el(feedback,'legend','Prüffrage · Folgt dieses Licht öfter der Zonenpräsenz?');
-    el(feedback,'p','In einem späteren Zeitraum erneut vergleichen. Die Bewertung gilt nur für diese Ansicht.');
+    el(feedback,'p',light.name+' · '+insightWindow(r)+'. Die Bewertung gilt nur für dieses Zeitfenster in dieser Ansicht.');
     const answer=el(feedback,'div','','ps-tools');
     const note=el(feedback,'p');note.setAttribute('role','status');
     for(const choice of ['Hilfreich','Unklar','Nicht hilfreich']){
@@ -183,8 +188,7 @@ export function bindInsights(doc,view,zone,current,selectZone,reveal,evidence){
           AbortSignal.any([job.signal,AbortSignal.timeout(45000)]));
         if(!valid())return;
         if(!validResult(r,mode,rows))throw Error('history_unavailable');
-        const text=clock(r.start_us)+' – '+clock(r.end_us)+' · '+r.streams+' Quellen · '+
-          (r.coverage==='gaps'?'Lücken oder unklare Meldungen':'Abdeckung begrenzt');
+        const text=insightWindow(r);
         note.textContent=text;
         if(mode==='motion')showMap(result,r,rows,id=>{if(current())selectZone(id);});
         else showLearning(result,r,rows,(id,opener)=>{if(current())reveal(id,opener);});
