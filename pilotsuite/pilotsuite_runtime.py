@@ -1,5 +1,8 @@
 """One Ingress entry and a fixed per-user Home Assistant read path."""
+import asyncio
+from contextlib import asynccontextmanager
 import json
+import signal
 from urllib.parse import parse_qs, urlencode
 from ha_user_data import HomeAssistant, Problem, owner, prefix
 from http import HTTPStatus
@@ -208,18 +211,68 @@ def create_handler(assets, app=None):
     return PilotSuiteHandler
 
 
+class ProcessProbe(BaseHTTPRequestHandler):
+    """Container-local process status only. No app, assets or household data."""
+
+    def log_message(self, _format, *_args):
+        return
+
+    def do_GET(self):
+        reply = HEALTH if self.path == "/health" else NOT_FOUND
+        self.send_response(reply.status)
+        self.send_header("Content-Type", reply.content_type)
+        self.send_header("Content-Length", str(len(reply.body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(reply.body)
+
+
 class IngressHTTPServer(ThreadingHTTPServer):
-    """Only the documented Supervisor transport peer reaches the HTTP handler."""
+    """Only the documented Supervisor peer reaches the application handler."""
 
     def verify_request(self, _request, client_address):
         return (
             type(client_address) is tuple
             and len(client_address) == 2
             and type(client_address[0]) is str
-            and client_address[0] == SUPERVISOR_PEER
+            and client_address[0] in (SUPERVISOR_PEER, "127.0.0.1")
             and type(client_address[1]) is int
             and 0 <= client_address[1] <= 65535
         )
+
+    def finish_request(self, request, client_address):
+        if client_address[0] == SUPERVISOR_PEER:
+            super().finish_request(request, client_address)
+        elif client_address[0] == "127.0.0.1":
+            ProcessProbe(request, client_address, self)
+
+
+async def serve(server):
+    from pilotsuite.bundled_ollama import bundled_ollama
+
+    loop = asyncio.get_running_loop()
+    stop = asyncio.Event()
+    signals = (signal.SIGTERM, signal.SIGINT)
+    for sig in signals:
+        loop.add_signal_handler(sig, stop.set)
+    try:
+        # Keep the existing private CPU process in the App lifetime. There is
+        # no HTTP forwarding from this UI to its model or presentation ports.
+        async with asynccontextmanager(bundled_ollama)({}):
+            if stop.is_set():
+                return
+            http = loop.run_in_executor(None, server.serve_forever)
+            stopped = asyncio.create_task(stop.wait())
+            try:
+                await asyncio.wait((http, stopped), return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                stopped.cancel()
+                if not http.done():
+                    await asyncio.to_thread(server.shutdown)
+                await http
+    finally:
+        for sig in signals:
+            loop.remove_signal_handler(sig)
 
 
 def main():
@@ -237,7 +290,7 @@ def main():
             "data readiness unknown.",
             flush=True,
         )
-        server.serve_forever()
+        asyncio.run(serve(server))
 
 
 if __name__ == "__main__":

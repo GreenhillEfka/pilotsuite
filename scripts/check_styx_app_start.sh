@@ -28,8 +28,8 @@ while True:
         with http.open("http://127.0.0.1:8099/health", timeout=2) as res:
             assert res.status == 200
         with http.open("http://127.0.0.1:11434/api/tags", timeout=2) as res:
-            names = {row["name"] for row in json.load(res)["models"]}
-        assert names == {"qwen3:0.6b", "qwen2.5:1.5b", "qwen3:4b-instruct-2507-q4_K_M"}, names
+            names = [row["name"] for row in json.load(res)["models"]]
+        assert names == ["qwen3:4b-instruct-2507-q4_K_M"], names
         break
     except OSError:
         if monotonic() >= deadline:
@@ -39,7 +39,7 @@ while True:
 # Tags alone can succeed even if a cached image contains different GGUF bytes.
 root = Path("/opt/ollama-models")
 verified = {}
-for name, expected in zip(("qwen3/0.6b", "qwen2.5/1.5b", "qwen3/4b-instruct-2507-q4_K_M"),
+for name, expected in zip(("qwen3/4b-instruct-2507-q4_K_M",),
                           sys.argv[1:], strict=True):
     manifest = (root / "manifests/registry.ollama.ai/library" / name).read_bytes()
     if hashlib.sha256(manifest).hexdigest() != expected:
@@ -57,7 +57,9 @@ for name, expected in zip(("qwen3/0.6b", "qwen2.5/1.5b", "qwen3/4b-instruct-2507
             verified[digest] = blob.stat().st_size
         if verified[digest] != size:
             raise ValueError(f"Packaged blob size mismatch: {name} {digest}")
-print(f"App healthy; Ollama lists all pinned models and {len(verified)} blobs match offline.")
-' "$(sha256sum "$manifests/qwen3/0.6b" | cut -d ' ' -f1)" \
-  "$(sha256sum "$manifests/qwen2.5/1.5b" | cut -d ' ' -f1)" \
-  "$(sha256sum "$manifests/qwen3/4b-instruct-2507-q4_K_M" | cut -d ' ' -f1)"
+assert {p.name for p in (root / "blobs").iterdir()} == {d.replace(":", "-") for d in verified}
+assert [p.relative_to(root).as_posix() for p in (root / "manifests").rglob("*") if p.is_file()] == [
+    "manifests/registry.ollama.ai/library/qwen3/4b-instruct-2507-q4_K_M"
+]
+print(f"App healthy. Only Qwen3 4B Instruct and {len(verified)} verified offline blobs are present.")
+' "$(sha256sum "$manifests/qwen3/4b-instruct-2507-q4_K_M" | cut -d ' ' -f1)"

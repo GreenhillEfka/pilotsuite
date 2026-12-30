@@ -1473,13 +1473,13 @@ const pins = [
   ],
   [
     "./check_ha_bundle.py",
-    8523,
-    "2d648997dfc9dc9993e8c2be9d4f2462f168bb627e4b0c71008762c113657f7f"
+    10735,
+    "95727a9ca07ee49991d642589c8448bf3a1de202a6d0ac1c106e1c052ec88fc0"
   ],
   [
     "../../DOCS.md",
-    4068,
-    "af46454255d05163f41d80c8cb3f63158022e266a790c0301d66bd48620fe743"
+    4257,
+    "d0126922832827acefc4c6c8f012d4584fb46c2efdc9124735bfbfe26b99e452"
   ],
   [
     "./ha-zone-data.test.mjs",
@@ -1488,8 +1488,8 @@ const pins = [
   ],
   [
     "./test_ha_user_data.py",
-    9181,
-    "46cb1ac918f1de7fbca86b31ed3353d75ad2f64eae708b2a8b840c175d0ee0a6"
+    12594,
+    "cc9f9b1fef43f7e2effbfb06d341657ef94bc8a1c3a2f4b746e4899895cb9127"
   ],
   [
     "../../ha_user_data.py",
@@ -1503,13 +1503,13 @@ const pins = [
   ],
   [
     "../../pilotsuite_runtime.py",
-    10144,
-    "06b4d983da61aa05ee70b1464caf1c690742ea38b71262d0282c0c050fbef7f3"
+    12096,
+    "03501b16f9b22e6b48ea340ac74579447c54eb596c3ff50cc9349bad783f3fa3"
   ],
   [
     "../../Dockerfile",
-    3826,
-    "08b5e0551a25aef38f8502060ad6e9a22cd5f0ae5731eeaae15d41afdc927b84"
+    7340,
+    "e8a9b953afb65563d9e0f40c1010e66142c228e7cd4f6f980d9285b2e633c3e6"
   ],
   [
     "../../config.yaml",
@@ -1543,8 +1543,8 @@ const pins = [
   ],
   [
     "../../.dockerignore",
-    2291,
-    "1dd49d41c7d2df41fdc50e09c41e1561816be6065e68c7f4475e51e80869e5bb"
+    2924,
+    "f0b283820aa41fd5334779809ba5753a6a5d77387480298c46fa13bbdc9a1f12"
   ],
   [
     "../../CHANGELOG.md",
@@ -1720,6 +1720,76 @@ const pins = [
     "../../../repository.yaml",
     93,
     "231510b20f0b413d36c45178ce5436c6ac13f5be75d319b818a10df875599236"
+  ],
+  [
+    "../../model-bundle/fetch.py",
+    2461,
+    "5f4e8004ff95f7457dbc47e0ed2d424b6ba566373c4fd0bc8b0a3db4be4c99ca"
+  ],
+  [
+    "../../model-bundle/manifests/qwen3/4b-instruct-2507-q4_K_M",
+    859,
+    "0edcdef34593eac1aa2be9c7d06c432dcf81945adca5eca2f27662c18f168ba0"
+  ],
+  [
+    "../../requirements-amd64.lock",
+    2588,
+    "12122de8268bc08b301f3ba5ab4fb3a58693a1802e29bd907c3e709cac001143"
+  ],
+  [
+    "../../pilotsuite/bundled_ollama.py",
+    3200,
+    "3a09ae8c90676fe103136f58a1a71479df671b9fe53f5548b43e96a4887fc402"
+  ],
+  [
+    "../../pilotsuite/stable_presentation_publisher.py",
+    13008,
+    "3445b3b22f78ffdc016a11bce6f4eb5f4df827bc772e17db2826ffd3db63f8ea"
+  ],
+  [
+    "../../pilotsuite/core/__init__.py",
+    42,
+    "640390b0ad22706ec015d37cf7e78a03477274cd3ca02f609daa8ebe1f8e8d64"
+  ],
+  [
+    "../../pilotsuite/core/evidence_bundle.py",
+    7479,
+    "9b3798435da1030ebabf5f64c2050156c34cdcda131cc77505937e9a0a66e688"
+  ],
+  [
+    "../../pilotsuite/core/evidence_store.py",
+    8065,
+    "6d96a3606712ff3d7d8bf1bb09d12920983e569c5dcecbb838d39b2a341af00d"
+  ],
+  [
+    "../../pilotsuite/core/knowledge_query.py",
+    16091,
+    "64ac6e18ce271760855daf2648c7dc17d9a009dc47b9702f531d388e000b8a42"
+  ],
+  [
+    "../../pilotsuite/core/settings.py",
+    9740,
+    "95821beecbe3b4d6b5de1bc83bcb39a6c10071d6d98c7c61ae7d24f49db5191d"
+  ],
+  [
+    "../../pilotsuite/core/hermes_models_contract.py",
+    7933,
+    "2d2632853c0606a8add2ea191eead91f697586b85e0063b6bd1f94cd2721e303"
+  ],
+  [
+    "../../pilotsuite/web/native-presentation-layout.json",
+    127,
+    "22666c8a9bdfecc200b87c721f63ed0639a85fe7715259baed6100f0b8027228"
+  ],
+  [
+    "../../model-bundle/README.md",
+    2064,
+    "ba421c3ea4e6c4a1ffc6bd9f87f4d33c3459556368b425ae004d1371962b5bdf"
+  ],
+  [
+    "../../../scripts/check_styx_app_start.sh",
+    2930,
+    "de15d22799cdf2e78ff81e976fc31630c226d17a943cfd6d550bbe5e97fdebe7"
   ]
 ];
 const texts = new Map();
@@ -1729,7 +1799,7 @@ for (const [file, bytes, sha] of pins) {
   assert.equal(createHash('sha256').update(b).digest('hex'), sha, file);
   texts.set(file, b.toString('utf8'));
 }
-assert.equal(pins.length, 297);
+assert.equal(pins.length, 311);
 
 // Existing same-app web ES import strings stay relative. This checks only
 // the declared URL arithmetic at an invented non-root path, not HA ingress,

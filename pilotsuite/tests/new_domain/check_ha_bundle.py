@@ -4,6 +4,8 @@ From the pilotsuite/ directory run python3 -B tests/new_domain/check_ha_bundle.p
 This never binds a port, starts a browser or reads a real HA configuration.
 """
 from pathlib import Path
+from hashlib import sha256
+import ast
 import json
 import re
 import shutil
@@ -20,12 +22,35 @@ def bundle(tmp):
     config = yaml.safe_load((ROOT/"config.yaml").read_text())
     assert config["slug"] == "pilotsuite" and config["ingress"] and config["ingress_port"] == 8099
     assert not any(config.get(k) for k in ("ports", "auth_api", "hassio_api", "homeassistant_api", "host_network"))
+    # Verify both the build-stage boundary and the exact offline model input.
+    expected_transfers = (
+        'COPY --from=ollama_cpu /usr/bin/ollama /usr/bin/ollama',
+        'COPY --from=ollama_cpu /styx/glibc/ /opt/styx/glibc/',
+        'COPY --from=ollama_cpu /styx/glibc/ld-linux-x86-64.so.2 /lib64/ld-linux-x86-64.so.2',
+        'COPY --from=ollama_cpu /styx/lib/ /usr/lib/ollama/',
+        'COPY --from=ollama_cpu /styx/notice/ /opt/styx/notice/',
+        'COPY --from=styx_weights /opt/ollama-models/ /opt/ollama-models/',
+    )
+    model_files = {
+        "model-bundle/fetch.py",
+        "model-bundle/manifests/qwen3/4b-instruct-2507-q4_K_M",
+    }
+    transfers = []
     copied = set()
     for line in (ROOT/"Dockerfile").read_text().replace("\\\n", " ").splitlines():
         if not line.startswith("COPY "):
             continue
+        if line.startswith("COPY --from="):
+            transfers.append(line)
+            continue
         _, *names, dest = line.split()
-        assert dest.startswith("/opt/pilotsuite/")
+        if dest.startswith("/model-bundle/"):
+            assert names == [dest[1:]] and names[0] in model_files
+            src = ROOT/names[0]
+            assert src.is_file() and not src.is_symlink() and src not in copied
+            copied.add(src)
+            continue
+        assert dest.startswith("/opt/pilotsuite/") and ".." not in Path(dest).parts
         for name in names:
             src = ROOT/name
             assert src.is_file() and not src.is_symlink() and "tests" not in src.parts
@@ -37,7 +62,25 @@ def bundle(tmp):
             copied.add(src)
             shutil.copyfile(src, out)
             assert src.read_bytes() == out.read_bytes()
+    assert tuple(transfers) == expected_transfers
+    assert {ROOT/f for f in model_files} <= copied
+    inventory = ast.parse((ROOT/"model-bundle/fetch.py").read_text())
+    manifests, = [ast.literal_eval(node.value) for node in inventory.body
+                  if isinstance(node, ast.Assign) and [t.id for t in node.targets] == ["MANIFESTS"]]
+    tag = "4b-instruct-2507-q4_K_M"
+    digest = "0edcdef34593eac1aa2be9c7d06c432dcf81945adca5eca2f27662c18f168ba0"
+    assert manifests == {("qwen3", tag): digest}
+    manifest = (ROOT/"model-bundle/manifests/qwen3"/tag).read_bytes()
+    assert sha256(manifest).hexdigest() == digest
     sys.path.insert(0, str(tmp))
+    from pilotsuite import VERSION, bundled_ollama, stable_presentation_publisher
+    from pilotsuite.core.settings import Settings
+    assert VERSION == config["version"] and Settings is not None
+    assert bundled_ollama.PREFERRED_OFFLINE_MODEL == "qwen3:" + tag
+    assert not stable_presentation_publisher.PUBLISHER_READY
+    assert tmp in Path(bundled_ollama.__file__).parents
+    assert tmp in Path(stable_presentation_publisher.__file__).parents
+
     import pilotsuite_runtime as rt
     assert Path(rt.__file__).parent == tmp
     assets = rt.load_assets()

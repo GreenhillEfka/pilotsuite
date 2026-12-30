@@ -191,3 +191,71 @@ class DataTests(unittest.TestCase):
         self.assertEqual(json.loads(wire)["status"], "supplied")
         self.assertEqual(json.loads(request("/snapshot",who=SECOND)[1])["status"], "approval_required")
         self.assertEqual(json.loads(request("/disconnect")[1])["status"], "disconnected")
+
+
+class ContainerTests(unittest.TestCase):
+    def setUp(self):
+        self.server = runtime.IngressHTTPServer.__new__(runtime.IngressHTTPServer)
+        self.server.RequestHandlerClass = runtime.create_handler({}, None)
+
+    def call(self, ip, line):
+        class Exchange:
+            def __init__(self):
+                self.body = bytearray()
+
+            def makefile(self, *args):
+                return BytesIO((line + " HTTP/1.0\r\nHost: localhost\r\n\r\n").encode())
+
+            def sendall(self, data):
+                self.body.extend(data)
+
+        request = Exchange()
+        addr = (ip, 12000)
+        if not self.server.verify_request(request, addr):
+            return None
+        self.server.finish_request(request, addr)
+        headers, body = bytes(request.body).split(b"\r\n\r\n", 1)
+        return int(headers.split()[1]), body
+
+    def test_local_probe_reports_process_only(self):
+        self.assertEqual(self.call("127.0.0.1", "GET /health"), (200, runtime.HEALTH.body))
+        self.assertEqual(json.loads(runtime.HEALTH.body)["data_readiness"], "unknown")
+
+    def test_local_probe_is_separate_from_ingress(self):
+        def trap(*_):
+            self.fail("loopback reached the application")
+        self.server.RequestHandlerClass = trap
+        for line in ("GET /", "GET /health?data", "GET /readyz", "GET /healthz",
+                     "GET /callback", "POST /history", "POST /connect", "POST /snapshot",
+                     "POST /disconnect", "POST /original", "POST /layout", "POST /health"):
+            with self.subTest(line=line):
+                code, _ = self.call("127.0.0.1", line)
+                self.assertIn(code, (404, 405, 501))
+
+    def test_supervisor_entry_and_unrelated_peer(self):
+        self.assertIsNone(self.call("192.0.2.1", "GET /health"))
+        self.assertIsNone(self.call("127.0.0.2", "GET /"))
+        self.assertEqual(self.call(runtime.SUPERVISOR_PEER, "GET /readyz"), (200, runtime.READINESS.body))
+        self.assertEqual(self.call(runtime.SUPERVISOR_PEER, "GET /health")[0], 404)
+
+    def test_pinned_offline_model_and_dormant_presentation_resources(self):
+        docker = (Path(__file__).resolve().parents[2] / "Dockerfile").read_text()
+        self.assertIn("COPY --from=styx_weights /opt/ollama-models/ /opt/ollama-models/", docker)
+        self.assertIn("COPY --from=ollama_cpu /usr/bin/ollama /usr/bin/ollama", docker)
+        self.assertIn("PILOTSUITE_CANONICAL_BUILD=1", docker)
+        self.assertIn("pilotsuite/bundled_ollama.py", docker)
+        self.assertIn("pilotsuite/stable_presentation_publisher.py", docker)
+        self.assertNotIn("EXPOSE ", docker)
+        self.assertEqual(docker.count("\nCMD "), 1)
+
+    def test_only_one_model_is_in_the_image_context(self):
+        import ast
+        root = Path(__file__).resolve().parents[2]
+        tag = "4b-instruct-2507-q4_K_M"
+        names = [s for s in (root/".dockerignore").read_text().splitlines()
+                 if s.startswith("!model-bundle/manifests/") and not s.endswith("/")]
+        self.assertEqual(names, ["!model-bundle/manifests/qwen3/" + tag])
+        tree = ast.parse((root/"model-bundle/fetch.py").read_text())
+        manifests, = [ast.literal_eval(node.value) for node in tree.body
+                      if isinstance(node, ast.Assign) and [t.id for t in node.targets] == ["MANIFESTS"]]
+        self.assertEqual(list(manifests), [("qwen3", tag)])

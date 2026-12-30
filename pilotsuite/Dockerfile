@@ -1,4 +1,30 @@
-FROM ghcr.io/home-assistant/base-python:3.14-alpine3.24-2026.06.1@sha256:f5a3334bf992c36fbf2d1a0fbd7138cc5689967c1f98e3982111195be273eb76
+FROM ollama/ollama@sha256:6697852aa235e8fb4e1e77cfab9bbf70d51d3760cb0d266e9fb43cf2b8e44f66 AS ollama_cpu
+# Isolate glibc to the model process; the HA app still uses its stock musl base.
+RUN set -eu; \
+    mkdir -p /styx/glibc /styx/lib /styx/notice; \
+    cp -a /usr/lib/ollama/*.so* /styx/lib/; \
+    if test -x /usr/lib/ollama/llama-server; then cp -a /usr/lib/ollama/llama-server /styx/lib/; fi; \
+    cp -L /lib64/ld-linux-x86-64.so.2 /styx/glibc/; \
+    LD_LIBRARY_PATH=/usr/lib/ollama ldd /usr/bin/ollama /styx/lib/* > /styx/ldd; \
+    if grep -F 'not found' /styx/ldd; then exit 1; fi; \
+    for lib in $(awk '/=> \// { print $3 }' /styx/ldd | sort -u); do \
+        case "$lib" in /usr/lib/ollama/*|/styx/lib/*) ;; *) cp -L "$lib" /styx/glibc/ ;; esac; \
+    done; \
+    for pkg in libc6 libstdc++6 libgcc-s1 libgomp1; do \
+        if test -f "/usr/share/doc/$pkg/copyright"; then cp "/usr/share/doc/$pkg/copyright" "/styx/notice/$pkg.copyright"; fi; \
+    done; \
+    for notice in /usr/lib/ollama/*LICENSE* /usr/lib/ollama/*NOTICE*; do \
+        if test -f "$notice"; then cp "$notice" /styx/notice/; fi; \
+    done
+
+FROM ghcr.io/home-assistant/base-python:3.14-alpine3.24-2026.06.1@sha256:f5a3334bf992c36fbf2d1a0fbd7138cc5689967c1f98e3982111195be273eb76 AS base
+FROM base AS styx_weights
+WORKDIR /model-bundle
+COPY model-bundle/fetch.py /model-bundle/fetch.py
+COPY model-bundle/manifests/qwen3/4b-instruct-2507-q4_K_M /model-bundle/manifests/qwen3/4b-instruct-2507-q4_K_M
+RUN python fetch.py
+
+FROM base
 
 ARG BUILD_VERSION="0.1.0-alpha.146"
 ARG BUILD_ARCH="amd64"
@@ -16,9 +42,36 @@ LABEL \
     org.opencontainers.image.version="${BUILD_VERSION}"
 
 WORKDIR /opt/pilotsuite
+RUN apk add --no-cache openssl=3.5.10-r0 && openssl version
+COPY requirements-amd64.lock /opt/pilotsuite/requirements-amd64.lock
 COPY requirements-app.lock /opt/pilotsuite/requirements-app.lock
-RUN python3 -m venv /opt/pilotsuite/venv && \
+RUN test "$BUILD_ARCH" = amd64 && python3 -m venv /opt/pilotsuite/venv && \
+    /opt/pilotsuite/venv/bin/python -m pip --isolated install --no-index --no-cache-dir --only-binary=:all: --require-hashes -r requirements-amd64.lock && \
     /opt/pilotsuite/venv/bin/python -m pip install --no-cache-dir --no-deps --only-binary=:all: --require-hashes -r requirements-app.lock
+RUN /opt/pilotsuite/venv/bin/python -c "from zoneinfo import ZoneInfo; ZoneInfo('Europe/Berlin')"
+
+COPY --from=ollama_cpu /usr/bin/ollama /usr/bin/ollama
+COPY --from=ollama_cpu /styx/glibc/ /opt/styx/glibc/
+COPY --from=ollama_cpu /styx/glibc/ld-linux-x86-64.so.2 /lib64/ld-linux-x86-64.so.2
+COPY --from=ollama_cpu /styx/lib/ /usr/lib/ollama/
+COPY --from=ollama_cpu /styx/notice/ /opt/styx/notice/
+RUN LD_LIBRARY_PATH=/opt/styx/glibc:/usr/lib/ollama /usr/bin/ollama --version
+COPY --from=styx_weights /opt/ollama-models/ /opt/ollama-models/
+
+# Ship the offline model runtime and the existing disabled presentation publisher.
+# Only /opt/pilotsuite/web is served by the Ingress handler.
+COPY pilotsuite/__init__.py /opt/pilotsuite/pilotsuite/__init__.py
+COPY pilotsuite/bundled_ollama.py /opt/pilotsuite/pilotsuite/bundled_ollama.py
+COPY pilotsuite/stable_presentation_publisher.py /opt/pilotsuite/pilotsuite/stable_presentation_publisher.py
+COPY pilotsuite/core/__init__.py /opt/pilotsuite/pilotsuite/core/__init__.py
+COPY pilotsuite/core/evidence_bundle.py /opt/pilotsuite/pilotsuite/core/evidence_bundle.py
+COPY pilotsuite/core/evidence_store.py /opt/pilotsuite/pilotsuite/core/evidence_store.py
+COPY pilotsuite/core/knowledge_query.py /opt/pilotsuite/pilotsuite/core/knowledge_query.py
+COPY pilotsuite/core/settings.py /opt/pilotsuite/pilotsuite/core/settings.py
+COPY pilotsuite/core/hermes_models_contract.py /opt/pilotsuite/pilotsuite/core/hermes_models_contract.py
+COPY pilotsuite/web/native-presentation-layout.json /opt/pilotsuite/pilotsuite/web/native-presentation-layout.json
+COPY pilotsuite/web/project-wiki.html /opt/pilotsuite/pilotsuite/web/project-wiki.html
+
 COPY pilotsuite/web/ha-index.html /opt/pilotsuite/web/index.html
 COPY member_view.py /opt/pilotsuite/member_view.py
 COPY brain_layout.py /opt/pilotsuite/brain_layout.py
@@ -78,5 +131,8 @@ COPY \
     pilotsuite/web/zone-role-reference.mjs \
     /opt/pilotsuite/web/
 
-ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+ENV PATH="/opt/pilotsuite/venv/bin:$PATH" \
+    PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 \
+    PILOTSUITE_CANONICAL_BUILD=1 \
+    PILOTSUITE_DATA_DIR=/data PILOTSUITE_OPTIONS=/data/options.json
 CMD ["/opt/pilotsuite/venv/bin/python", "/opt/pilotsuite/pilotsuite_runtime.py"]

@@ -8,7 +8,7 @@
 
 Die App liest den aktuellen Stand deiner Habituszonen über dein eigenes Home-Assistant-Konto. Die Ansicht umfasst die Zonen, die zugeordneten Geräte, die vorhandenen Raumreferenzen und die symbolische Brain-Ansicht. Sie zeigt den Zeitpunkt des letzten Abrufs. Mit **Aktualisieren** holst du einen neuen Stand. Die App schaltet keine Geräte und bearbeitet weder Szenen noch Automationen.
 
-Dieser Stand ist für eine separate Prüfung bestimmt. Bitte Alpha 144 damit noch nicht ersetzen. Dieser Versionswechsel ist im Paket für eine bewusste Entscheidung bei der Aktualisierung markiert. Die bisherigen Styx-Modelle, die vollständige Regel- und Szenenbedienung sowie die aktive Lernoberfläche sind im neuen Startpfad noch nicht verfügbar. Alte Optionsnamen bleiben für die Prüfung des Upgrades bekannt. Die neue Oberfläche wertet nur die beiden unten genannten Einstellungen aus. Das Verhalten bestehender Daten bei Upgrade und Rückkehr ist noch offen.
+Dieser Stand ist für eine separate Prüfung bestimmt. Bitte Alpha 144 damit noch nicht ersetzen. Dieser Versionswechsel ist im Paket für eine bewusste Entscheidung bei der Aktualisierung markiert. Das AMD64-Image enthält ausschließlich das bisher bevorzugte lokale Styx-Modell Qwen3 4B Instruct. Die Modelldateien belegen rund 2,5 GB vor Komprimierung. Der Modelldienst läuft nur innerhalb des Containers. Die neue Ansicht bietet bislang keinen Styx-Chat, keine vollständige Regel- und Szenenbedienung und keine aktive Lernoberfläche. Alte Optionsnamen bleiben für die Prüfung des Upgrades bekannt. Die neue Oberfläche wertet nur die beiden unten genannten Einstellungen aus. Das Verhalten bestehender Daten bei Upgrade und Rückkehr ist noch offen.
 
 ## Einmalig verbinden
 
