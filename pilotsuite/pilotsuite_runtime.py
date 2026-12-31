@@ -13,7 +13,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import NamedTuple
 
-VERSION = "0.1.0-alpha.169"
+VERSION = "0.1.0-alpha.170"
 PORT = 8099
 SUPERVISOR_PEER = "172.30.32.2"
 ASSET_ROOT = Path(__file__).parent / "web"

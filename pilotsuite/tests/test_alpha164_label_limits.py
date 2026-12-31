@@ -74,3 +74,89 @@ class Limits(unittest.TestCase):
                                                     config_reads=n, source_reads=0))
             self.assertFalse(v["automation_hints"] or v["helper_hints"])
             self.assertFalse(w.pending)
+
+    def test_partial_201_plus_9_identifies_only_failed_steps(self):
+        w = BusyInventory(8)
+        w.failed = "automation.a_001"
+        saved = w.fixture.source
+
+        def stored(uid, timeout):
+            result = saved(uid, timeout)
+            if uid == "r_145":
+                raise TimeoutError("do not expose")
+            return result
+        w.fixture.source = stored
+        v = w.read()
+        self.assertEqual(v["hint_diagnostics"], dict(skipped_budget=0, skipped_time=0, issues=[
+            dict(entity_id=w.failed, reason="config"), dict(entity_id="automation.a_145", reason="source")]))
+        self.assertEqual(v["hint_limits"], dict(config_reads=201, source_reads=9,
+                                                read=True, count=False, time=False))
+        self.assertEqual([h["entity_id"] for h in v["automation_hints"]], [RULE])
+        self.assertEqual(len(v["helper_hints"]), 2)
+        self.assertEqual((len(w.configs()),len(w.fixture.calls)), (201,9))
+        self.assertNotIn("do not expose", str(v))
+        self.assertNotIn("hint_diagnostics", BusyInventory(8).read())
+
+    def test_skipped_counts_include_pending_sources_without_double_counting(self):
+        for wire, budget, timed in [(BusyInventory(55),1,0), (BusyInventory(24,slow=True),0,18),
+                                    (Wire(extra=256,latency=0),1,0), (Wire(latency=7),0,193),
+                                    (Wire(extra=260,latency=7),5,248)]:
+            v = wire.read()
+            self.assertEqual(v["hint_diagnostics"], dict(skipped_budget=budget, skipped_time=timed, issues=[]))
+            self.assertLessEqual(len(wire.configs()) + len(wire.fixture.calls), 256)
+            self.assertFalse(wire.pending)
+
+    def test_failed_identity_references_and_blueprint_never_become_suggestions(self):
+        for change, reason in [
+                (lambda f: f.cfg.update(id="do not expose"), "identity"),
+                (lambda f: f.cfg["actions"].extend([{}] * 4096), "references"),
+                (lambda f: f.cfg.update(use_blueprint=None), "blueprint"),
+                (lambda f: f.saved.update(id="do not expose"), "identity"),
+                (lambda f: f.inputs.update(bewegung={"other":"do not expose"}), "blueprint"),
+                (lambda f: f.inputs.update(lichter={"other":"do not expose"}), "blueprint")]:
+            with self.subTest(reason=reason):
+                wire = Wire(extra=0)
+                change(wire.fixture)
+                v = wire.read()
+                self.assertEqual(v["hint_diagnostics"], dict(skipped_budget=0, skipped_time=0,
+                    issues=[dict(entity_id=RULE, reason=reason)]))
+                self.assertFalse(v["automation_hints"] or v["helper_hints"])
+                self.assertNotIn("do not expose", str(v))
+
+    def test_diagnostics_do_not_republish_a_retired_rule(self):
+        w = BusyInventory(1)
+        w.failed = "automation.a_001"
+        saved = w.fixture.source
+
+        def stored(uid, timeout):
+            row = next(r for r in w.fixture.rows["entities"] if r["entity_id"] == w.failed)
+            row["hidden_by"] = "user"
+            return saved(uid, timeout)
+        w.fixture.source = stored
+        view = w.read()
+        self.assertTrue(view["hints_incomplete"])
+        self.assertFalse(view["hint_diagnostics"]["issues"])
+        self.assertNotIn(w.failed, str(view))
+
+    def test_default_blueprint_without_inputs_does_not_trigger_extra_inventory(self):
+        wire = Wire(extra=0)
+        wire.fixture.saved["use_blueprint"].pop("input")
+        view = wire.read()
+        self.assertFalse(view["automation_hints"] or view["helper_hints"])
+        self.assertEqual(sum(m["type"]=="get_states" for m in wire.requests), 1)
+        self.assertEqual(len(wire.fixture.calls), 1)
+
+    def test_outside_selection_is_not_exhausted_read_budget(self):
+        wire = Wire(extra=259, latency=0)
+        send = wire.send
+
+        def stop_after_201(raw):
+            send(raw)
+            if wire.requests[-1]["type"] == "automation/config" and len(wire.configs()) == 201:
+                wire.clock = 7
+        wire.send = stop_after_201
+        view = wire.read()
+        self.assertEqual(view["hint_limits"], dict(config_reads=201, source_reads=0,
+                                                   count=False, time=True, read=False))
+        self.assertEqual(view["hint_diagnostics"], dict(skipped_budget=4, skipped_time=55, issues=[]))
+        self.assertFalse(wire.pending)

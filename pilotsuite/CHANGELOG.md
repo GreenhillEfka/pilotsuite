@@ -4,6 +4,12 @@
 
 Weitere Änderungen nach dieser Fassung folgen hier.
 
+## [0.1.0-alpha.170] - 2026-12-31
+
+- Neue Licht- und Zahlenhelferwerte erscheinen in der geöffneten Zone, ihren Regelpfaden und im Brain. Wenn sich der bearbeitete Helfer in HA ändert, bleibt dein Entwurf mit einem Konflikthinweis sichtbar. Beim Verwerfen gilt der jüngste bestätigte Wert.
+- Unter **Verwalten** und **Verbindungen** siehst du bei einer unvollständigen Labelprüfung, welche Regeln sich nicht auswerten ließen und wie viele wegen einer Grenze offen geblieben sind.
+- Lädt das 3D-Modell noch, kann ein gerade gemeldeter Automationsstart im ersten sichtbaren Bild aufleuchten. Ältere Starts lösen keinen nachträglichen Puls aus.
+
 ## [0.1.0-alpha.169] - 2026-12-31
 
 - Ein neuer HA-Automationsstart hebt in der Brain-Übersicht alle zugehörigen Regionen kurz in Gold hervor. Bei reduzierter Bewegung bleibt der Hinweis ruhig. Laufende Automationen erscheinen separat.

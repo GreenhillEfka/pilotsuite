@@ -210,7 +210,7 @@ test('orbit state is local JSON, rejects invalid poses atomically and never repl
 
 // Mount the real segment, inspect its GPU frame and pick its drawn marker.
 // Use the packaged atlas and the inert GL protocol fixture, without a browser.
-async function mount(t,grouped,{snapshot='s',device='dev',reducedMotion=true,status='0 lx',report=snapshot,mixed=false,overview=false,shared=null}={}){
+async function mount(t,grouped,{snapshot='s',device='dev',reducedMotion=true,status='0 lx',report=snapshot,mixed=false,overview=false,shared=null,light=null,pathRules=null,beforeAtlas=null}={}){
   const {renderBrainScene3D,connectBrainRules}=await import('../pilotsuite/web/brain-scene-renderer.mjs');
   const {BRAIN_DESIGN_MESH}=await import('../pilotsuite/web/brain-semantic-mesh.mjs');
   const {makeBrainGLProtocolFixture}=await import('./new_domain/brain-scene-renderer.test.mjs');
@@ -221,6 +221,11 @@ async function mount(t,grouped,{snapshot='s',device='dev',reducedMotion=true,sta
     members:[{id:'m',snapshot_id:snapshot,memberships:[{...scope,basis:membership.basis}]}],
     zones:[{scope,zone:{...scope,memberships:[membership]},geometry,geometry_status:'supplied',
       placements:[{member_id:'m',membership,position_status:'supplied',position:geometry.center}]}]};
+  if(pathRules){
+    const moduleScope={...scope,module_id:'light'};
+    scene.zones[0].modules=[{scope:moduleScope,ruleProjection:{
+      schema:'pilotsuite.passive-rule-flow/1',scope:moduleScope,rules:pathRules,evidence:[]}}];
+  }
   const extras=mixed?[
     ['minutes','input_number','0 min'],['lux','sensor','0 lx'],['rule','automation','off'],['prior','sensor','99 lx']
   ]:[];
@@ -280,7 +285,8 @@ async function mount(t,grouped,{snapshot='s',device='dev',reducedMotion=true,sta
   if(overview)out.element.dataset.overview='true';
   const host=new Element(),walk=n=>[n,...n.children.flatMap(walk)],find=(n,cls)=>walk(n).find(e=>e.className===cls);
   const row={member_id:'m',snapshot_id:snapshot,entity_id:'sensor.test',domain:'sensor',status,
-    device_id:grouped?device:null};
+    device_id:grouped?device:null,
+    ...(light?{entity_id:'light.m',domain:'light',state:'off',status:'Aus',quickTitle:'Einschalten'}:{})};
   const devices=grouped?[{device_id:device,label:'Lampe',members:[row]}]:[];
   const metadata=new Map([['m',{...row,snapshot_id:report}]]);
   for(const [id,domain,status] of extras)metadata.set(id,{member_id:id,entity_id:domain+'.'+id,
@@ -289,12 +295,141 @@ async function mount(t,grouped,{snapshot='s',device='dev',reducedMotion=true,sta
   const networks=new Map([[scope.zone_id,rules]]);
   if(shared)for(const z of scene.zones.slice(1))networks.set(z.scope.zone_id,[shared]);
   const refresh=connectBrainRules(out.element,null,new Map(),metadata,null,networks,
-    ()=>({title:'Quick',invoke:()=>calls.push('command')}),{host,devices});
+    id=>{
+      const invoke=()=>calls.push('command');
+      if(!light)return {title:'Quick',invoke};
+      if(id!=='m'||!['on','off'].includes(light.state))return null;
+      return {title:light.state==='on'?'Ausschalten':'Einschalten',invoke,dim(parent,part){
+        if(light.state!=='on'||!Number.isInteger(light.brightnessPct))return null;
+        const wrapper=new Element(),slider=new Element();
+        slider.dataset.directPart=part;wrapper.append(slider);parent.append(wrapper);
+        return slider;
+      }};
+    },{host,devices});
+  beforeAtlas?.(doc,refresh);
   await new Promise(resolve=>out.element.addEventListener('ps-atlas-ready',resolve,{once:true}));
   const mirror=find(host,'ps-segment-view'),select=find(host,'ps-segment-select');
   const main=find(out.element,'ps-brain-3d__canvas'),mini=find(out.element,'ps-mini__view');
   return {mirror,select,main,mini,host,gl,doc,calls,out,walk,find,element:out.element,refresh,scene};
 }
+
+test('External brain readings repaint existing group, entity and helper without resetting either camera or acting',async t=>{
+  const {captureBrainView,refreshBrainReadings}=await import('../pilotsuite/web/brain-scene-renderer.mjs');
+  const light={state:'off'};
+  const {host,element,mirror,main,doc,walk,select,find,calls}=await mount(t,true,{mixed:true,light});
+  const part=(root,name)=>walk(root).find(e=>e.dataset.directPart===name);
+  const reading=find(host,'ps-segment-reading');
+  const group=walk(host).find(e=>e.dataset.segmentDevice==='dev');
+  const helper=walk(host).find(e=>e.dataset.segmentMember==='minutes');
+  helper.onclick();
+  walk(element).find(e=>e.attrs['data-shape-id']).emit('click');
+  const device=walk(element).find(e=>e.dataset.brainDevice==='dev');
+  const member=id=>walk(element).find(e=>e.attrs['data-brain-member']===id);
+  const lamp=member('m');
+  const update=(value,minutes)=>{
+    Object.assign(light,value);
+    const rows=new Map([['m',value]]);
+    if(minutes!==undefined)rows.set('minutes',{state:String(minutes),numeric:minutes,unit:'min',text:minutes+' min'});
+    return refreshBrainReadings(element,rows);
+  };
+  assert.equal(group.dataset.power,'off');assert.equal(device.dataset.power,'off');
+  calls.length=0;
+  assert.equal(update({state:'on',brightnessPct:40,text:'Ein · 40 %'},7),true);
+  for(const b of [device,group,lamp]){
+    assert.equal(b.dataset.power,'on');assert.match(b.textContent,/Ein · 40 %/);
+  }
+  assert.match(helper.textContent,/7 min/);assert.match(member('minutes').textContent,/7 min/);
+  assert.match(reading.textContent,/7 min/);assert.equal(select.value,'minutes');
+  assert.equal(refreshBrainReadings(element,new Map(['absent','lux','prior'].map(id=>[id,light]))),false);
+  assert.deepEqual(calls,[]);
+
+  update({state:'off',text:'Aus'},0);
+  assert.match(reading.textContent,/0 min/);
+  group.onclick();
+  const entity=walk(host).find(e=>e.dataset.segmentMember==='m');
+  entity.onclick();device.emit('click');lamp.emit('click');
+  main.emit('keydown',{key:'ArrowLeft'});mirror.emit('keydown',{key:'+'});
+  const before=captureBrainView(element);
+  const quick=walk(element).find(e=>e.dataset.brainQuick==='');
+  assert.match(quick.textContent,/Einschalten/);
+  assert.equal(part(host,'segment-brightness'),undefined);
+  const sliders=()=>[part(host,'segment-brightness'),part(element,'brain-brightness')];
+  calls.length=0;
+  update({state:'on',brightnessPct:21,text:'Ein · 21 %'});
+  const [segmentDim,brainDim]=sliders();
+  assert.ok(segmentDim&&brainDim);
+  assert.match(part(host,'segment').textContent,/Ausschalten/);
+  assert.match(quick.textContent,/Ausschalten/);
+  assert.deepEqual(calls,[]);
+  brainDim.focus();calls.length=0;
+  update({state:'on',brightnessPct:62,text:'Ein · 62 %'});
+  assert.equal(sliders()[0],segmentDim);assert.equal(sliders()[1],brainDim);
+  assert.equal(doc.activeElement,brainDim);assert.equal(member('m'),lamp);
+  assert.equal(walk(host).find(e=>e.dataset.segmentMember==='m'),entity);
+  for(const value of [reading.textContent,entity.title,entity.textContent,lamp.attrs['aria-description'],
+    find(element,'ps-cortex__hover').textContent,select.children.find(o=>o.value==='m').textContent])
+    assert.match(value,/Ein · 62 %/);
+  assert.ok(walk(element).some(e=>e.className==='ps-brain-symbol'&&e.dataset.power==='on'));
+  assert.deepEqual(captureBrainView(element),before);
+  assert.deepEqual(calls,[]);
+  select.focus();calls.length=0;
+  update({state:'unavailable',text:'Nicht verfügbar'});
+  assert.deepEqual(sliders(),[undefined,undefined]);
+  assert.equal(quick.hidden,true);assert.ok(!part(host,'segment')||part(host,'segment').hidden);
+  assert.equal(lamp.dataset.power,'unknown');assert.match(reading.textContent,/Nicht verfügbar/);
+  update({state:'on',brightnessPct:0,text:'Ein · 0 %'});
+  assert.ok(sliders().every(Boolean));assert.equal(quick.hidden,false);
+  assert.match(reading.textContent,/Ein · 0 %/);
+  assert.equal(doc.activeElement,select);assert.deepEqual(captureBrainView(element),before);
+  assert.ok(!walk(element).some(e=>e.dataset.pulse==='true'||e.dataset.started==='true'));
+  assert.deepEqual(calls,[]);
+});
+
+test('Brain updates both captions for the exact helper step in place and on reopening the zone',async t=>{
+  const {captureBrainView,refreshBrainReadings}=await import('../pilotsuite/web/brain-scene-renderer.mjs');
+  const rule=rule_id=>({rule_id,rule_revision:'r1',label:'Nachlauf',nodes:[
+    {node_id:'start',member_id:'m',kind:'trigger',label:'Licht'},
+    {node_id:'step',member_id:'minutes',kind:'condition',label:'gemeldet 5 min'},
+    {node_id:'wait',member_id:null,kind:'action',label:'delay'}
+  ],edges:[['start','step'],['step','wait']].map(([from_node_id,to_node_id],i)=>({
+    edge_id:'e'+i,from_node_id,to_node_id,configured:true,historical_evidence:[],current:{state:'unknown',evidence_ids:[]}}))});
+  const pathRules=[rule('automation.rule'),rule('automation.other')],original=structuredClone(pathRules);
+  const {element,walk,find,main,calls,doc}=await mount(t,false,{mixed:true,pathRules});
+  const open=()=>walk(element).find(e=>e.attrs['data-shape-id']).emit('click');
+  const edge=(i,id='automation.rule')=>walk(element).findLast(e=>e.attrs['data-rule-id']===id&&e.attrs['data-edge-id']==='e'+i);
+  const labels=(n,revision='r1')=>new Map([['automation.rule',{revision,
+    nodes:new Map([['start','Licht'],['step','gemeldet '+n+' min'],['wait','delay']])}]]);
+  open();main.emit('keydown',{key:'ArrowLeft'});main.focus();
+  const pose=captureBrainView(element),first=edge(0);
+  assert.match(first.textContent,/gemeldet 5 min/);
+  calls.length=0;
+  const next=labels(7);
+  refreshBrainReadings(element,new Map([['minutes',{state:'7',numeric:7,unit:'min',text:'7 min'}]]),next);
+  assert.equal(edge(0),first);assert.match(first.textContent,/Licht → gemeldet 7 min/);
+  assert.match(edge(1).textContent,/gemeldet 7 min → Wartezeit.*Konfiguriert/);
+  assert.match(edge(0,'automation.other').textContent,/gemeldet 5 min/);
+  refreshBrainReadings(element,new Map(),labels(13,'r2'));
+  assert.match(first.textContent,/gemeldet 7 min/);
+  assert.deepEqual(captureBrainView(element),pose);assert.equal(doc.activeElement,main);assert.deepEqual(calls,[]);
+  const close=()=>find(element,'ps-brain-3d__controls').children[0].emit('click');
+  close();next.get('automation.rule').nodes.clear();open();
+  assert.match(edge(0).textContent,/gemeldet 7 min/);
+  close();refreshBrainReadings(element,new Map(),labels(0));open();
+  assert.match(edge(1).textContent,/gemeldet 0 min → Wartezeit/);
+  assert.deepEqual(pathRules,original);
+});
+
+test('External brain readings cannot attach to stale metadata or a detached or disposed panel',async t=>{
+  const {refreshBrainReadings}=await import('../pilotsuite/web/brain-scene-renderer.mjs');
+  const changes=new Map([['m',{state:'on',text:'Ein'}]]);
+  const stale=await mount(t,false,{light:{state:'off'},report:'old'});
+  assert.equal(refreshBrainReadings(stale.element,changes),false);
+  const {element,out}=await mount(t,false,{light:{state:'off'}});
+  element.isConnected=false;
+  assert.equal(refreshBrainReadings(element,changes),false);
+  element.isConnected=true;out.dispose();
+  assert.equal(refreshBrainReadings(element,changes),false);
+});
 
 for(const grouped of [false,true])test(grouped?
   'wheel over a physical device enters its entities and zooming out collapses them without actuation':
@@ -634,5 +769,46 @@ for(const overview of [true,false])test('Full Brain lights all and only the zone
   assert.deepEqual(labels('pulse'),both);
   refresh(empty,empty);
   assert.equal(frame,null);assert.deepEqual(colors(),base);assert.deepEqual(labels('pulse'),none);
+  assert.deepEqual(calls,[]);
+});
+
+for(const mode of ['live','snapshot','late','expired','withdrawn','hidden','reduced'])
+test('Pending Brain atlas preserves the running state and checks the first visible pulse: '+mode,async t=>{
+  const id='automation.shared',revision='a'.repeat(64);
+  const shared={id,revision,member:'shared',state:'on',refs:[]};
+  const runs=new Map([[id,{revision,current:1,text:'1 Lauf',remaining:35000}]]);
+  const starts=new Map([[id,{revision,started:1,remaining:19990}]]);
+  let now=5000,frame=null,early=false,reduce=false;
+  t.mock.method(performance,'now',()=>now);
+  const tick=()=>{const f=frame;frame=null;f?.(now);};
+  const beforeAtlas=(doc,refresh)=>{
+    doc.defaultView.matchMedia=()=>({matches:reduce});
+    doc.defaultView.requestAnimationFrame=f=>{assert.equal(frame,null);frame=f;return 1;};
+    doc.defaultView.cancelAnimationFrame=()=>{frame=null;};
+    refresh(new Map(),runs,false);
+    refresh(starts,runs,mode!=='snapshot');
+    early=!!frame;
+    now+=mode==='expired'?19990:mode==='late'?1590:1250;
+    tick();
+    if(mode==='withdrawn')refresh(new Map(),runs,false);
+    doc.hidden=mode==='hidden';reduce=mode==='reduced';
+  };
+  const {element,walk,calls,refresh,gl,doc}=await mount(t,false,{overview:true,reducedMotion:false,shared,beforeAtlas});
+  const marks=()=>walk(element).filter(n=>n.dataset.regionKey);
+  const count=field=>marks().filter(n=>n.dataset[field]==='true').length;
+  const colors=()=>gl.draws.filter(d=>d.mode===gl.TRIANGLES).slice(-3).map(d=>d.color);
+  const first=colors();
+  assert.equal(count('running'),2);
+  assert.equal(count('started'),['expired','withdrawn'].includes(mode)?0:2);
+  assert.equal(count('pulse'),mode==='live'?2:0);
+  assert.equal(early,false,'no animation frames while the atlas cannot draw');
+  assert.equal(!!frame,mode==='live');
+  now+=1200;tick();
+  assert.equal(frame,null);assert.equal(count('running'),2);assert.equal(count('pulse'),0);
+  const steady=colors();
+  assert.equal(first.filter((rgb,i)=>rgb.some((v,k)=>v>steady[i][k])).length,mode==='live'?2:0);
+  doc.hidden=false;reduce=false;
+  refresh(starts,runs,true);
+  assert.equal(frame,null,'the same event is never replayed');
   assert.deepEqual(calls,[]);
 });

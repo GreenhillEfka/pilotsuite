@@ -10,7 +10,7 @@ async function fixture({state='5',unit='min',min=0,max=60,step=1,partial=false,e
   function add(entity_id,state,attributes={}){
     const id=(entities.length+1).toString(16).padStart(32,'0');
     entities.push({entity_id,id,labels:entity_id===anchor?['habitus_zone','room']:['room'],hidden_by:null,disabled_by:null});
-    states.push({entity_id,state,attributes:{friendly_name:'Gleich',...attributes}});
+    states.push({entity_id,state,last_updated:'2026-12-20T10:00:00Z',attributes:{friendly_name:'Gleich',...attributes}});
   }
   add(anchor,'off',{device_class:'occupancy'});add(target,'on');
   add(helper,state,{unit_of_measurement:unit,min,max,step});
@@ -76,6 +76,7 @@ test('Exakte Abstände ab Ist, Grenzen und native Schrittweite ohne Klemmen oder
 function render({zone,view,showZoneControls},id=helper,index=0){
   const doc={getElementById:()=>null,createElement:tag=>({
     tag,dataset:{},ownerDocument:doc,children:[],textContent:'',isConnected:true,
+    addEventListener(type,fn){this['on'+type]=fn;},
     replaceChildren(){this.children=[];},append(el){this.children.push(el);},setAttribute(key,v){this[key]=v;},
     get valueAsNumber(){return Number(this.value);},checkValidity(){return this.valueAsNumber>=+this.min&&this.valueAsNumber<=+this.max;}
   })};
@@ -85,11 +86,110 @@ function render({zone,view,showZoneControls},id=helper,index=0){
     preferences:{defaults:new Map(),module:'rules'},current:()=>active,format:v=>v.state+' '+v.unit,
     actions:{openEntity:(...args)=>calls.push(args)}});
   const all=n=>[n,...n.children.flatMap(all)];
-  const editor=all(host).filter(n=>n.dataset.ruleHelperId===id)[index];
-  const nodes=all(editor);
-  return {calls,nodes,input:nodes.find(n=>n.tag==='input'),
-    button:label=>nodes.find(n=>n.tag==='button'&&n.textContent===label),expire:()=>{active=false;}};
+  const editors=all(host).filter(n=>n.dataset.ruleHelperId===id),editor=editors[index];
+  return {calls,editors,editor,get nodes(){return all(editor);},input:all(editor).find(n=>n.tag==='input'),
+    button:label=>all(editor).find(n=>n.tag==='button'&&n.textContent===label),expire:()=>{active=false;}};
 }
+
+function reading(f,ui,n){
+  const member=f.view.helpers.get(f.row);
+  const detail=typeof n==='number'?{state:String(n),numeric:n,unit:'min',text:n+' min'}:
+    {state:n,text:n==='unknown'?'Unbekannt':'Nicht verfügbar'};
+  Object.assign(member,{state:detail.state,numeric:detail.numeric,unit:detail.unit});
+  assert.equal(ui.editor.dataset.liveHelper,f.row.member_id);
+  ui.editor['onps-reading']({target:ui.editor,detail});
+}
+
+test('Geänderter Istwert lässt offenen Entwurf unberührt, Verwerfen nimmt den letzten Bericht',async()=>{
+  const f=await fixture(),ui=render(f),check=ui.button('Helferwert prüfen');
+  const definition=JSON.stringify(f.view.rules[0].program.parameters);
+  ui.editor.open=true;ui.input.value='15';ui.input.oninput();
+  reading(f,ui,5);assert(!check.disabled);
+  reading(f,ui,7);reading(f,ui,7);
+  assert.equal(ui.input.value,'15');assert(ui.editor.open);
+  const text=ui.nodes.map(n=>n.textContent).join(' ');
+  assert.match(text,/Gemeldet · 7 min/);assert.match(text,/Dauer.*input_number\.minutes/);
+  assert.match(text,/Ist 7 min/);assert.match(text,/Entwurf/);assert.match(text,/Konflikt/);
+  assert(!ui.button('−2 min → 3 min'));
+  for(const label of ['−2 min → 5 min','−1 min → 6 min','+1 min → 8 min','+2 min → 9 min'])
+    assert(ui.button(label));
+  assert(check.disabled);check.onclick();assert.deepEqual(ui.calls,[]);
+  ui.button('Entwurf verwerfen').onclick();
+  assert.equal(ui.input.value,'7');assert(check.disabled);
+  assert.equal(JSON.stringify(f.view.rules[0].program.parameters),definition);
+  assert.deepEqual(ui.calls,[]);
+});
+
+test('Null bleibt gültig. Fehlende Berichte blockieren Entwurf und Simulation bis zur Rückkehr',async()=>{
+  const f=await fixture(),ui=render(f),check=ui.button('Helferwert prüfen');
+  reading(f,ui,0);
+  assert.equal(ui.input.value,'0');assert(check.disabled);
+  assert(ui.button('−1 min → außerhalb des Bereichs').disabled);
+  ui.button('+1 min → 1 min').onclick();assert(!check.disabled);
+  for(const unavailable of ['unknown','unavailable']){
+    reading(f,ui,unavailable);
+    const text=ui.nodes.map(n=>n.textContent).join(' ');
+    assert.match(text,unavailable==='unknown'?/Unbekannt/:/Nicht verfügbar/);
+    assert.doesNotMatch(text,/Ist 0 min|Vorabsimulation/);
+    assert.equal(ui.input.value,'1');assert(ui.input.disabled);assert(check.disabled);
+    check.onclick();assert.deepEqual(ui.calls,[]);
+  }
+  reading(f,ui,7);assert(!ui.input.disabled);assert(check.disabled);
+  assert.equal(ui.input.value,'1');ui.button('Entwurf verwerfen').onclick();
+  assert.equal(ui.input.value,'7');assert.deepEqual(ui.calls,[]);
+});
+
+test('Eine neue Meldung beendet die bisherige Prüfung, ohne neue Prüfung oder Übernahme auszulösen',async()=>{
+  const f=await fixture(),ui=render(f);
+  ui.input.value='15';ui.input.oninput();ui.button('Helferwert prüfen').onclick();
+  const current=ui.calls[0][1];assert(current());
+  reading(f,ui,7);assert(!current());assert.equal(ui.calls.length,1);
+  ui.input.value='14';ui.input.oninput();
+  ui.button('Helferwert prüfen').onclick();
+  assert.equal(ui.calls.length,2);assert.equal(ui.calls[1][5].state,'7');
+  assert.deepEqual(ui.calls[1][4],{value:14});
+  ui.expire();reading(f,ui,3);
+  assert.equal(ui.input.value,'14');assert.equal(ui.calls.length,2);
+});
+
+test('Mehrere Regeln teilen die aktuelle Meldung, nicht ihre lokalen Entwürfe',async()=>{
+  const f=await fixture(),ui=render(f);
+  const second=ui.editors[1],all=n=>[n,...n.children.flatMap(all)];
+  ui.input.value='15';ui.input.oninput();
+  reading(f,ui,7);reading(f,{editor:second},7);
+  assert.equal(ui.input.value,'15');
+  assert.equal(all(second).find(n=>n.tag==='input').value,'7');
+  assert(!all(second).some(n=>n.textContent.includes('Konflikt')));
+  assert(all(second).some(n=>n.textContent==='+2 min → 9 min'));
+  assert.deepEqual(ui.calls,[]);
+});
+
+test('Bei ursprünglich fehlenden Grenzen bleibt eine neue Zahlenmeldung rein informativ',async()=>{
+  const f=await fixture({state:'unavailable'}),ui=render(f);
+  reading(f,ui,0);
+  assert.match(ui.nodes.find(n=>n.tag==='summary').textContent,/Gemeldet · 0 min/);
+  assert(!ui.nodes.some(n=>n.tag==='input'||n.textContent==='Helferwert prüfen'));
+  assert.deepEqual(ui.calls,[]);
+});
+
+test('Erneut geöffnete Helferansicht nach Meldungsausfall verwendet nur bestätigte Grenzen und Einheit',async()=>{
+  const {acceptReadings}=await import(web+'ha-zone-data.mjs');
+  const f=await fixture(),{row,zone}=f;
+  const send=(state,seconds,attributes={})=>acceptReadings([zone],[{
+    member_id:row.member_id,entity_id:row.entity_id,device_id:null,state,attributes,
+    last_updated:'2026-12-20T10:00:0'+seconds+'Z'
+  }]);
+  assert.equal(send('unknown',1).size,1);
+  const ui=render(f);
+  assert(ui.input?.disabled);assert.equal(ui.input.value,'');
+  const limits={min:0,max:60,step:1,unit_of_measurement:'min'};
+  assert.equal(send('7',2,{...limits,unit_of_measurement:'lx'}).size,0);
+  const report=send('7',3,limits).get(row.member_id);
+  assert.equal(report.numeric,7);
+  ui.editor['onps-reading']({target:ui.editor,detail:{...report,text:'7 min'}});
+  assert.equal(ui.input.value,'7');assert(!ui.input.disabled);
+  assert(ui.button('+1 min → 8 min'));assert.deepEqual(ui.calls,[]);
+});
 
 test('Bloße Erwähnung zeigt den Helfer, aber keine Vorabsimulation für die fremde Regel',async()=>{
   const f=await fixture(),ui=render(f,helper,3);

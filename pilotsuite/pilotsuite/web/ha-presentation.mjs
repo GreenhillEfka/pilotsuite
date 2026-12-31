@@ -1,12 +1,13 @@
 import {zoneFacts,lightAfterrun,showZoneControls,quickIntent,stepLinks,attachDimmer} from './ha-zone-controls.mjs';
 import {cameraView} from './ha-camera.mjs';
 import {profileFor} from './ha-profile.mjs';
+import {refreshRuleLabels} from './rule-flow-visual.mjs';
 import {bindInsights} from './ha-insights.mjs';
 import {bindRules,windowStarts,windowRuns} from './ha-rules.mjs';
-import {deviceSymbol,brainShapeKeys,brainVolumeSlot,connectBrainRules,captureBrainView,restoreBrainView} from './brain-scene-renderer.mjs';
+import {deviceSymbol,brainShapeKeys,brainVolumeSlot,connectBrainRules,refreshBrainReadings,captureBrainView,restoreBrainView} from './brain-scene-renderer.mjs';
 import {exchange} from './ha-actions.mjs';
 import {cardLabels,memberTools,readMeasurement,selectedMeasurement} from './ha-member.mjs';
-import {collectHaZones,zoneDeviceGroups} from './ha-zone-data.mjs';
+import {collectHaZones,zoneDeviceGroups,acceptReadings} from './ha-zone-data.mjs';
 import {composeSelectedStockZonePane} from './stock-selected-zone-pane.mjs';
 import {mountPilotSuitePresentation} from './passive-presentation-entry.mjs';
 import {BRAIN_DESIGN_MESH} from './brain-semantic-mesh.mjs';
@@ -265,7 +266,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
   let active=null,session=null,choice=null,selected=null,seq=0,stopped=false,disconnecting=false;
   let dockZone=null,openRegion=null,visibleView=null,parked=null;
   const preferences={section:'house',module:null,defaults:new Map()};
-  let interacted=false,interaction=0,paused=false,closeCameras=()=>{},refreshStarts=null,endStarts=null;
+  let interacted=false,interaction=0,paused=false,closeCameras=()=>{},refreshStarts=null,endStarts=null,refreshValues=null;
   const live=doc.getElementById?.('ps-live');
   const notify=text=>{if(live&&live.textContent!==text){live.textContent=text;live.hidden=!text;}};
   const clear=()=>{
@@ -274,7 +275,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
   };
   function clearView(){
     dockZone?.(false);dockZone=openRegion=null;
-    endStarts?.();endStarts=refreshStarts=null;
+    endStarts?.();endStarts=refreshStarts=refreshValues=null;
     closeCameras();closeCameras=()=>{};
     notify('');
     actions?.releaseZone();
@@ -332,6 +333,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
       if(item.row.domain==='automation'&&(item.hasGraph||item.startRevision))
         programs.set(item.row.entity_id,item);
     result.hasRules=programs.size>0;
+    result.hasReadings=zones.some(z=>z.liveReports.size>0);
     const formatZone=id=>titles.get(id)??id;
     const labels=new Map();
     const generationId=active;
@@ -554,7 +556,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
         const own=byKey(root,'[data-zone-id]','data-zone-id',zone.scope.zone_id);
         if(own)visit(byKey(own,'[data-native-id]','data-native-id',row.entity_id));
       },load);
-      endStarts?.();endStarts=refreshStarts=null;
+      endStarts?.();endStarts=refreshStarts=refreshValues=null;
       if(root.querySelectorAll&&root.querySelector){
         const rules=new Map(zone.programs.filter(x=>x.row.domain==='automation').map(x=>[x.row.entity_id,x]));
         const presentations=new Map();
@@ -657,7 +659,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
               dim:(host,part,selected)=>attachDimmer(host,entry.row,entry.value,actions,
                 ()=>current()&&card.isConnected&&selected()===member,labels.get(member)??entry.row.label,part),
               invoke:origin=>{
-              if(!current()||!card.isConnected)return;
+              if(!current()||!card.isConnected||quickIntent(entry)?.action!==intent.action)return;
               if(entry.row.domain==='scene')linkMember(root,card,origin,chosen.geometry.shape_id);
               actions.openQuick(entry.row,current,origin,intent.action,{},
                 {name:labels.get(member),title:intent.title,state:entry.value.state});
@@ -725,6 +727,50 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
           activity?.(valid,runs);
           const expiry=[...valid.values(),...runs.values()].map(x=>x.remaining);
           if(expiry.length)clearTimer=doc.defaultView.setTimeout(()=>refreshNow(),Math.ceil(Math.min(...expiry)));
+        };
+        refreshValues=changes=>{
+          if(!current())return;
+          otherViews.clear();
+          const localChanges=new Map();
+          for(const [id,value] of changes){
+            const entry=entries.get(id);
+            if(!entry||!zone.liveReports.has(id))continue;
+            const text=reportText(entry.value),card=cards.get(id);
+            localChanges.set(id,{...value,text});
+            const report=card?.querySelector('.ps-device-inventory__report-value');
+            if(report)report.textContent=text;
+            const tools=card?.querySelector('.ps-tools');
+            if(tools&&entry.row.domain==='light'&&actions){
+              syncDetailSwitch(tools,entry.row,entry.value,actions,current);
+              if(!tools.querySelector('[data-live-dimmer]'))
+                attachDimmer(tools,entry.row,entry.value,actions,current,labels.get(id)??entry.row.label,'detail-brightness');
+            }
+          }
+          activity?.readings?.(changes);
+          if(!localChanges.size)return;
+          const labelsByRule=new Map();
+          for(const member of localChanges.keys()){
+            for(const {rule,revision,node} of zone.liveReports.get(member).captions??[]){
+              if(rules.get(rule)?.revision!==revision)continue;
+              if(!labelsByRule.has(rule))labelsByRule.set(rule,{revision,nodes:new Map()});
+              labelsByRule.get(rule).nodes.set(node.node_id,node.label);
+            }
+          }
+          for(const [id,{nodes}] of labelsByRule){
+            const article=ruleRows.get(id);
+            if(article?.isConnected)refreshRuleLabels(article,nodes);
+          }
+          refreshBrainReadings(root.querySelector('.ps-anatomical'),localChanges,labelsByRule);
+          note?.refresh?.();
+          const board=doc.getElementById('ps-zones');
+          for(const el of doc.querySelectorAll?.('[data-live-dimmer],[data-live-helper],[data-live-reference]')??[]){
+            if(!root.contains(el)&&!board?.contains(el))continue;
+            const {liveDimmer,liveHelper,liveReference}=el.dataset;
+            const id=liveDimmer??liveHelper??liveReference,detail=localChanges.get(id);
+            if(!detail)continue;
+            if(liveReference)el.textContent=(labels.get(id)??entries.get(id).row.label)+' · '+detail.text;
+            else el.dispatchEvent(new CustomEvent('ps-reading',{detail}));
+          }
         };
         refreshStarts=(rows,elapsed,running=[],pulse=false)=>{
           observed=performance.now()-elapsed;result.starts=rows;result.running=running;refreshNow(pulse);
@@ -880,9 +926,11 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
     if(!win?.setTimeout)return;
     const validCursor=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
     const interrupted='Der Ereignisabgleich wurde unterbrochen.';
-    const live=!!(view.hasRules&&view.layout_ref&&validCursor(events.signal));
-    let after=events.signal,timer;
-    notify((live?'Automationsstarts werden live gemeldet.':'Zustandsabgleich aktiv.')+
+    const live=!!((view.hasRules||view.hasReadings)&&view.layout_ref&&validCursor(events.signal));
+    // Keep the original snapshot revision for revalidation on tab return.
+    // A timeout at an already applied revision must not rebuild this view.
+    let after=events.signal,applied=events.revision,timer;
+    notify((live&&view.hasRules?'Automationsstarts werden live gemeldet.':'Zustandsabgleich aktiv.')+
       (events.gap?' Frühere Unterbrechung.':''));
     local.signal.addEventListener('abort',()=>win.clearTimeout(timer),{once:true});
     const schedule=()=>{if(current())timer=win.setTimeout(tick,live?0:12000);};
@@ -904,13 +952,19 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
         if(live&&(!validCursor(reply.events.signal)||!Number.isInteger(reply.waited_ms)||
            reply.waited_ms<0||reply.waited_ms>15000))throw Error('ha_unavailable');
         const signaled=live&&after!==reply.events.signal;
+        const changes=live&&reply.readings&&acceptReadings(view.zones,reply.readings);
+        const updated=changes?.size>0;
+        if(updated)refreshValues?.(changes);
         after=reply.events.signal;
         // Only time actually spent waiting for HA precedes the sample.
         refreshStarts?.(reply.starts,Math.max(0,performance.now()-t-(live?reply.waited_ms:0)),reply.running,signaled);
-        if(reply.events.revision!==events.revision){
-          if(!signaled&&quiet())return read(true);
+        if(reply.events.revision!==applied){
+          if(updated)applied=reply.events.revision;
+          if(!signaled&&!updated&&quiet())return read(true);
           if(!quiet())interacted=true;
-          notify(live?'Automationsstarts live · '+manual:manual);
+          notify(live&&view.hasReadings?
+            'Licht und Zahlenhelfer werden abgeglichen. Weitere Daten über „Zonen aktualisieren“.':
+            live?'Automationsstarts live · '+manual:manual);
         }
         schedule();
       }catch(error){
@@ -1294,6 +1348,7 @@ function bindZoneNavigation(doc,root,zone,current,actions,history,cards,own,nati
       const title=(labels.get(ref.member_id)??ref.label)+' · '+reportText(member);
       const b=button(tools,title,origin=>{if(current())revealMember(root,ref.member_id,origin);});
       b.title=ref.entity_id;
+      if(zone.liveReports?.has(ref.member_id))b.dataset.liveReference=ref.member_id;
     }
     if(actions)button(tools,'In Aktionen öffnen',b=>{if(current())actions.openEntity(row,current,b);});
   }
@@ -1305,7 +1360,8 @@ function bindZoneNavigation(doc,root,zone,current,actions,history,cards,own,nati
     if(['light','switch','fan','input_boolean'].includes(row.domain)){
       const reading=links.get(row.entity_id)?.stock_member;
       const state=reading?.state;
-      if(state==='on'||state==='off')link(state==='on'?'Ausschalten prüfen':'Einschalten prüfen',
+      if(row.domain==='light')syncDetailSwitch(tools,row,reading,actions,current);
+      else if(state==='on'||state==='off')link(state==='on'?'Ausschalten prüfen':'Einschalten prüfen',
         row.domain+(state==='on'?'.turn_off':'.turn_on'));
       attachDimmer(tools,row,reading,actions,current,labels.get(row.member_id)??row.label,'detail-brightness');
     }
@@ -1313,6 +1369,24 @@ function bindZoneNavigation(doc,root,zone,current,actions,history,cards,own,nati
   }
 }
 
+
+function syncDetailSwitch(tools,row,reading,actions,current){
+  let toggle=tools.querySelector('[data-live-switch]');
+  const intent=()=>quickIntent({row,value:reading});
+  const next=intent();
+  if(!toggle&&next){
+    toggle=button(tools,'',origin=>{
+      const action=intent();
+      if(current()&&origin.isConnected&&action&&origin.textContent===action.title+' prüfen')
+        actions.openEntity(row,current,origin,action.action);
+    });
+    toggle.dataset.liveSwitch=row.member_id;
+  }
+  if(toggle){
+    toggle.hidden=!next;
+    if(next)toggle.textContent=next.title+' prüfen';
+  }
+}
 
 const styxProviders=new Map([
   ['bundled','Mitgeliefertes lokales Modell'],['hermes','Hermes Agent'],
@@ -1327,8 +1401,8 @@ export function bindStyx(doc,zone,view,ref,current,route){
     const node=doc.createElement(tag);node.textContent=text;area.append(node);return node;
   };
   add('summary','Styx · '+zone.title+' verstehen');
-  const base=zoneEvidence(zone,view),selected=new Map();
-  let facts=base;
+  const selected=new Map();
+  let base=zoneEvidence(zone,view),facts=base;
   const preview=add('pre',facts);
   let changed=()=>{};
   const update=(key,text)=>{
@@ -1337,6 +1411,14 @@ export function bindStyx(doc,zone,view,ref,current,route){
     facts=evidenceText([base.split('\n')[0],...selected.values(),...base.split('\n').slice(1)]);
     preview.textContent=facts;
     changed();
+  };
+  update.refresh=()=>{
+    if(!current()||!preview.isConnected)return;
+    const now=zoneEvidence(zone,view);
+    if(now===base)return;
+    base=now;
+    const next=evidenceText([base.split('\n')[0],...selected.values(),...base.split('\n').slice(1)]);
+    if(next!==facts){facts=next;preview.textContent=facts;changed();}
   };
   // Only an absent route retains the former bundled-only contract.
   const {primary,fallback,ready}=route===undefined?{primary:'bundled',fallback:'none',ready:true}:route??{};
