@@ -4,6 +4,15 @@
 
 Weitere Änderungen nach dieser Fassung folgen hier.
 
+## [0.1.0-alpha.160] - 2026-12-31
+
+- **Habituszonen** bündelt Hausstatus und Zonenauswahl. Das Dropdown im Seitenmenü wechselt direkt die Zone. Ein Klick auf die Hirnregion oder die Kachel öffnet dieselbe Zone. Der Rückweg führt zur selben Kachel.
+- Jede zugeordnete Zone besitzt eine eigene farbige Region. Das 3D-Segment lässt sich separat drehen und vom Gerät zu seinen Entitäten zoomen. Licht, Medienplayer und zugeordnete Aktionsziele sind größer dargestellt. Zuordnungen in den Regelschritten führen zu den passenden Entitäten und Helfern.
+- Eine eigene Markierung zeigt von Home Assistant gemeldete laufende Automationen bereits beim Öffnen. Ein Start und eine beobachtete Wirkung bleiben getrennt.
+- Dimmbare Lichter lassen sich in der Zone, Gerätekarte und beiden 3D-Ansichten direkt einstellen. Pro abgeschlossener Bewegung wird nur der letzte Zielwert gesendet.
+- Beim direkten Schalten bleibt die Zone sichtbar, während Home Assistant den neuen Datenstand liefert. Die Auswahl und die 3D-Ansicht bleiben bei unveränderter Zuordnung erhalten.
+- Bei kurzer Rückkehr in den Tab prüft PilotSuite zunächst, ob der letzte Datenstand noch gültig ist. Bei Änderungen werden die Daten neu geladen.
+
 ## [0.1.0-alpha.159] - 2026-12-31
 
 - Die Zonenansicht unterscheidet fehlende Labels für eine vorhandene Blueprint-Regel, ihren Timer, die Luxgrenze und den Sensor. Vorschläge ändern keine Labels.

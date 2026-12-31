@@ -2,7 +2,7 @@
 const test=require('node:test');
 const assert=require('node:assert/strict');
 const path=require('node:path');
-let atlas,partitionAtlas,regionMarkers,brainShapeKeys;
+let atlas,partitionAtlas,regionMarkers,brainShapeKeys,occupiedAtlas,volumeMarkers;
 test.before(async t=>{
   t.mock.method(globalThis,'fetch',async url=>{
     const file=path.basename(url.pathname);
@@ -10,7 +10,7 @@ test.before(async t=>{
     return new Response(require('node:fs').readFileSync(path.join(__dirname,'../pilotsuite/web/app-panel',file)));
   });
   const api=await import('../pilotsuite/web/brain-atlas.mjs');
-  ({partitionAtlas,regionMarkers}=api);
+  ({partitionAtlas,regionMarkers,occupiedAtlas,volumeMarkers}=api);
   ({brainShapeKeys}=await import('../pilotsuite/web/brain-scene-renderer.mjs'));
   atlas=await api.anatomicalRegions();
 });
@@ -83,4 +83,89 @@ test('all 1024 supported slot IDs get distinct display colors even across differ
     colors.add(part.color);
   }
   assert.equal(colors.size,1024);
+});
+
+// Independent parity check with both half-rays through the complete mesh,
+// including the seam triangles. A point between disconnected solids fails.
+function enclosed({data},p){
+  for(let k=0;k<3;k++){
+    const x=(k+1)%3,y=(k+2)%3;
+    let before=0,after=0;
+    for(let i=0;i<data.length;i+=18){
+      const ax=data[i+x],ay=data[i+y],bx=data[i+x+6],by=data[i+y+6],cx=data[i+x+12],cy=data[i+y+12];
+      const side=(a,b,c,d)=>(c-a)*(p[y]-b)-(d-b)*(p[x]-a);
+      const u=side(bx,by,cx,cy),v=side(cx,cy,ax,ay),w=side(ax,ay,bx,by);
+      if(!(u>0&&v>0&&w>0||u<0&&v<0&&w<0))continue;
+      const z=(u*data[i+k]+v*data[i+k+6]+w*data[i+k+12])/(u+v+w);
+      if(Math.abs(p[k]-z)<1e-9)return false;
+      if(p[k]>z)before++;else after++;
+    }
+    if(!(before%2&&after%2))return false;
+  }
+  return true;
+}
+
+test('occupied 1/3/13/14/39-zone layouts place actual markers inside their own mesh',()=>{
+  for(const n of [1,3,13,14,39]){
+    const rows=occupiedAtlas(atlas,brainShapeKeys.slice(0,n)).filter(r=>r.shape);
+    assert.equal(rows.length,n);
+    for(const row of rows){
+      const items=members(4),marks=volumeMarkers(row,items,null,'zone-'+row.shape);
+      assert.equal(marks.length,items.length);
+      for(const [i,p] of marks.entries()){
+        assert.equal(p.descriptor,items[i].descriptor);
+        assert.equal(p.member_id,items[i].member_id);
+        assert.ok(enclosed(row,p.position.map(Math.fround)),n+' '+row.shape+' '+i);
+      }
+    }
+  }
+});
+
+test('same explicit devices cluster and independent IDs stay stable through reorder and refresh',()=>{
+  const row=atlas[2],items=members(32),device=p=>['m0','m3','m7'].includes(p.member_id)?'dev':null;
+  const markers=volumeMarkers(row,items,device,'A');
+  assert.equal(new Set(markers.map(p=>p.position.map(Math.fround).join())).size,items.length);
+  const updated=items.toReversed().map(p=>({...p,label:'updated',descriptor:{revision:2}}));
+  const refresh=volumeMarkers({...row,data:row.data.slice()},updated,device,'A');
+  assert.deepEqual(refresh.map(p=>p.position).reverse(),markers.map(p=>p.position));
+  assert.notDeepEqual(volumeMarkers(row,items,device,'B')[0].position,markers[0].position);
+  const distance=p=>Math.hypot(...p.position.map((v,k)=>v-markers[0].position[k]));
+  for(const i of [3,7])assert.ok(distance(markers[i])<Math.max(...row.extent)*.08);
+  assert.ok(markers.some(p=>distance(p)>.2));
+  assert.deepEqual(volumeMarkers(row,[],null,'A'),[]);
+});
+
+test('an open skin without a bounded interval keeps all identities on a real triangle',()=>{
+  const row={shape:'skin',center:[.5,.5,0],extent:[1,1,0],
+    data:new Float32Array([0,0,0,0,0,1,1,0,0,0,0,1,0,1,0,0,0,1])};
+  const items=members(20),marks=volumeMarkers(row,items,null,'A');
+  assert.equal(marks.length,items.length);
+  for(const p of marks)assert.equal(faceOf(row,p.position),0);
+  assert.equal(new Set(marks.map(p=>p.position.map(Math.fround).join())).size,items.length);
+  assert.deepEqual(volumeMarkers(row,items.toReversed(),null,'A').reverse(),marks);
+});
+
+test('disconnected solids never place a marker in the space between them',()=>{
+  const data=[];
+  for(const x of [-3,2]){
+    // Two closed unit boxes; no triangle spans the gap (-2,2).
+    const points=Array.from({length:8},(_,i)=>[x+(i&1),(i>>1)&1,(i>>2)&1,0,0,1]);
+    for(const [a,b,c,d] of [[0,2,3,1],[4,5,7,6],[0,1,5,4],[2,6,7,3],[0,4,6,2],[1,3,7,5]])
+      for(const i of [a,b,c,a,c,d])data.push(...points[i]);
+  }
+  const row={shape:'pair',data:new Float32Array(data),center:[0,.5,.5],extent:[6,1,1]};
+  const marks=volumeMarkers(row,members(64),null,'pair-zone');
+  assert.equal(new Set(marks.map(p=>Math.sign(p.position[0]))).size,2);
+  for(const p of marks){
+    assert.ok(enclosed(row,p.position));
+    assert.ok(Math.abs(p.position[0])>2);
+  }
+});
+
+test('a dense device cluster retains distinct GPU points in a thin cut',()=>{
+  const row=occupiedAtlas(atlas,brainShapeKeys.slice(0,39)).find(r=>r.shape==='ps-brain-13-v1:R-rear-lower~1');
+  const items=members(1024).map((p,i)=>({...p,member_id:'registry:'+String(i).padStart(32,'0')}));
+  const marks=volumeMarkers(row,items,()=> 'dev-1','zone-22');
+  assert.equal(marks.length,items.length);
+  assert.equal(new Set(marks.map(p=>p.position.map(Math.fround).join())).size,items.length);
 });

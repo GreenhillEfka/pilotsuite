@@ -144,6 +144,24 @@ export function simulateRule(zone,fields,sample){
   return ruleWalk(zone,fields,sample).status;
 }
 
+// Current HA runs are separate from start events, enabled state and outcomes.
+export function windowRuns(programs,rows,elapsed){
+  const runs=new Map(),seen=new Set();
+  if(!Array.isArray(rows)||!Number.isFinite(elapsed)||elapsed<0||elapsed>=35000)return runs;
+  const local=new Map(programs.filter(p=>p.row.domain==='automation'&&(p.hasGraph||p.startRevision))
+    .map(p=>[p.row.entity_id,p.revision??p.startRevision]));
+  for(const item of rows){
+    const id=item?.entity_id;
+    if(seen.has(id)){runs.delete(id);continue;}
+    seen.add(id);
+    if(!local.has(id)||typeof item?.revision!=='string'||!/^[a-f0-9]{64}$/.test(item.revision)||
+       local.get(id)!==item.revision||!Number.isSafeInteger(item.current)||item.current<=0)continue;
+    runs.set(id,{revision:item.revision,current:item.current,remaining:35000-elapsed,
+      text:'Laufend laut HA · '+item.current+(item.current===1?' Ausführung':' Ausführungen')});
+  }
+  return runs;
+}
+
 export function windowStarts(programs,rows,elapsed){
   const starts=new Map(),seen=new Set();
   if(!Array.isArray(rows)||!Number.isFinite(elapsed)||elapsed<0)return starts;

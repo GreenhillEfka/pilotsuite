@@ -186,3 +186,203 @@ test('wheel preserves fractional trackpad steps, line/page units, page scroll an
   assert.equal(wheel(-120),false);
   assert.equal(frames(),4);
 });
+
+test('orbit state is local JSON, rejects invalid poses atomically and never replays input',async()=>{
+  const {orbit,wheel,canvas,frames,bar,pointer}=await camera();
+  const start=orbit.capture();
+  wheel(-55);
+  for(const key of ['ArrowRight','ArrowDown'])canvas.keydown({key,preventDefault(){}});
+  const moved=JSON.parse(JSON.stringify(orbit.capture())),direction=orbit.direction();
+  const before=frames();
+  assert.equal(orbit.restore(start),true);
+  assert.equal(orbit.restore(moved),true);
+  assert.deepEqual(orbit.direction(),direction);
+  assert.ok(bar.some(b=>b.textContent===Math.round(moved.zoom*100)+' %'));
+  for(const invalid of [null,{}, {...start,pitch:1.27},{...start,yaw:NaN},{...start,zoom:.1},{...start,zoom:4}]){
+    assert.equal(orbit.restore(invalid),false);
+    assert.deepEqual(orbit.capture(),moved);
+  }
+  pointer('pointerdown',1,22);
+  assert.equal(orbit.restore(start),false);
+  pointer('pointerup',1,22);
+  assert.equal(frames(),before);
+});
+
+// Mount the real segment, inspect its GPU frame and pick its drawn marker.
+// Use the packaged atlas and the inert GL protocol fixture, without a browser.
+async function mount(t,grouped,{snapshot='s',device='dev',reducedMotion=true,status='0 lx',report=snapshot}={}){
+  const {renderBrainScene3D,connectBrainRules}=await import('../pilotsuite/web/brain-scene-renderer.mjs');
+  const {BRAIN_DESIGN_MESH}=await import('../pilotsuite/web/brain-semantic-mesh.mjs');
+  const {makeBrainGLProtocolFixture}=await import('./new_domain/brain-scene-renderer.test.mjs');
+  const gl=makeBrainGLProtocolFixture(assert);
+  const scope={zone_id:'z',snapshot_id:snapshot,revision:snapshot},membership={id:'m',basis:['direct']};
+  const geometry=BRAIN_DESIGN_MESH.slots[0].geometry;
+  const scene={schema:'pilotsuite.passive-brain-scene/1',snapshot_id:snapshot,
+    members:[{id:'m',snapshot_id:snapshot,memberships:[{...scope,basis:membership.basis}]}],
+    zones:[{scope,zone:{...scope,memberships:[membership]},geometry,geometry_status:'supplied',
+      placements:[{member_id:'m',membership,position_status:'supplied',position:geometry.center}]}]};
+  t.mock.method(globalThis,'fetch',async url=>{
+    const file=require('node:path').basename(url.pathname);
+    assert.match(file,/^brain-anatomy-(?:indices-v1\.bin|vertices-v1\.bin|segments-v1\.json)$/);
+    return new Response(require('node:fs').readFileSync(require('node:path').join(__dirname,'../pilotsuite/web/app-panel',file)));
+  });
+  const calls=[];
+  const doc={documentElement:{dataset:{brainAtlas:'anatomy-v1'}},
+    defaultView:{Event,requestAnimationFrame(f){calls.push('frame');if(reducedMotion)f();return 1;},cancelAnimationFrame(){}},
+    createElement:()=>new Element()};
+  class Element extends EventTarget{
+    children=[];style={setProperty(){}};dataset={};attrs={};value='';isConnected=true;
+    scrollIntoView(){calls.push('scroll');}
+    get lastElementChild(){return this.children.at(-1);}
+    append(...items){for(const i of items){i.parentElement=this;this.children.push(i);}}
+    replaceChildren(...items){this.children=[];this.append(...items);}
+    remove(){this.parentElement.children=this.parentElement.children.filter(i=>i!==this);}
+    removeAttribute(k){delete this.attrs[k];}
+    setAttribute(k,v){this.attrs[k]=v;}
+    getBoundingClientRect(){return {width:320,height:230,left:21,top:15};}
+    getContext(type){
+      if(type==='webgl')return gl;
+      return {clearRect(){},drawImage:source=>{this.matrix=source.matrix??gl.matrices.at(-1);},
+        beginPath(){},arc:(x,y)=>{this.point={clientX:21+x*320/this.width,clientY:15+y*230/this.height};},
+        fill(){},stroke(){}};
+    }
+    emit(type,args){return this.dispatchEvent(Object.assign(new Event(type,{cancelable:true}),args));}
+    focus(){calls.push('focus');doc.activeElement=this;this.emit('focus');}
+  }
+  const out=renderBrainScene3D(doc,scene,{selectedScope:scope,reducedMotion,formatMember:()=> 'Lux',
+    onIntent:()=>calls.push('intent')});
+  t.after(()=>out.dispose());
+  const host=new Element(),walk=n=>[n,...n.children.flatMap(walk)],find=(n,cls)=>walk(n).find(e=>e.className===cls);
+  const row={member_id:'m',snapshot_id:snapshot,entity_id:'sensor.test',domain:'sensor',status,
+    device_id:grouped?device:null};
+  const devices=grouped?[{device_id:device,label:'Lampe',members:[row]}]:[];
+  connectBrainRules(out.element,null,new Map(),new Map([['m',{...row,snapshot_id:report}]]),null,new Map(),
+    ()=>({title:'Quick',invoke:()=>calls.push('command')}),{host,devices});
+  await new Promise(resolve=>out.element.addEventListener('ps-atlas-ready',resolve,{once:true}));
+  const mirror=find(host,'ps-segment-view'),select=find(host,'ps-segment-select');
+  const main=find(out.element,'ps-brain-3d__canvas'),mini=find(out.element,'ps-mini__view');
+  return {mirror,select,main,mini,host,gl,doc,calls,out,walk,find,element:out.element};
+}
+
+for(const grouped of [false,true])test(grouped?
+  'wheel over a physical device enters its entities and zooming out collapses them without actuation':
+  'embedded zone camera turns and continuously zooms without moving the main or mini camera',async t=>{
+  const {mirror,select,main,mini,host,gl,doc}=await mount(t,grouped);
+  const home=mirror.matrix,wide=gl.matrices.at(-1);
+  assert.ok(home&&mirror.point);
+  assert.equal(mirror.tabIndex,0);
+  assert.notEqual(mirror.attrs['aria-hidden'],'true');
+  assert.equal(mirror.emit('wheel',{deltaY:-.5}),true);
+  const mouse={pointerId:1,isPrimary:true,pointerType:'mouse',button:0,clientX:60,clientY:100};
+  mirror.emit('pointerdown',mouse);
+  assert.equal(doc.activeElement,mirror);
+  mirror.emit('pointermove',{...mouse,clientX:100});
+  mirror.emit('pointerup',{...mouse,clientX:100});
+  if(grouped){
+    const rotatedPose=mirror.matrix;
+    assert.equal(host.dataset.level,'zone');
+    assert.equal(mirror.emit('wheel',{...mirror.point,deltaY:-45}),false);
+    assert.equal(host.dataset.selectedDevice,'dev');
+    assert.equal(host.dataset.level,'device');
+    assert.equal(select.value,'');
+    assert.notDeepEqual(mirror.matrix,home);
+    assert.deepEqual(gl.matrices.at(-1),wide);
+    mirror.emit('keydown',{key:'-'});
+    assert.equal(host.dataset.level,'zone');
+    assert.equal(host.dataset.selectedDevice,undefined);
+    assert.equal(select.value,'');
+    assert.deepEqual(mirror.matrix,rotatedPose);
+    return;
+  }
+  const rotated=mirror.matrix;
+  assert.notDeepEqual(rotated,home);
+  mirror.emit('click',mirror.point);
+  assert.equal(select.value,'');
+  assert.equal(mirror.emit('wheel',{deltaY:-.5,ctrlKey:true}),true);
+  assert.deepEqual(mirror.matrix,rotated);
+  assert.equal(mirror.emit('wheel',{deltaY:-.5}),false);
+  assert.notDeepEqual(mirror.matrix,rotated);
+  assert.deepEqual(gl.matrices.at(-1),wide);
+  assert.deepEqual(mini.matrix,home);
+  const point={...mouse,...mirror.point};
+  mirror.emit('pointerdown',point);mirror.emit('pointerup',point);mirror.emit('click',point);
+  assert.equal(select.value,'m');
+  const detail=mirror.matrix;
+  main.emit('keydown',{key:'ArrowRight'});
+  assert.deepEqual(mirror.matrix,detail);
+  assert.notDeepEqual(mini.matrix,home);
+  assert.notDeepEqual(gl.matrices.at(-1),wide);
+  mirror.emit('keydown',{key:'Home'});
+  assert.deepEqual(mirror.matrix,home);
+  assert.equal(select.value,'m');
+});
+
+for(const grouped of [false,true])test('view survives a fresh snapshot without animation, focus, scroll or intent, grouped='+grouped,async t=>{
+  const {captureBrainView,restoreBrainView}=await import('../pilotsuite/web/brain-scene-renderer.mjs');
+  const old=await mount(t,grouped);
+  const pick=()=>{old.select.value='m';old.select.emit('change');};
+  if(grouped)pick();
+  pick();
+  old.mirror.emit('keydown',{key:'ArrowUp'});
+  old.mirror.emit('keydown',{key:'+'});
+  old.walk(old.element).find(b=>b.attrs['data-shape-id']).emit('click');
+  if(grouped)old.walk(old.element).find(b=>b.dataset.brainDevice==='dev').emit('click');
+  old.walk(old.element).find(b=>b.attrs['data-brain-member']==='m').emit('click');
+  old.main.emit('keydown',{key:'ArrowLeft'});
+  old.main.emit('keydown',{key:'-'});
+  const saved=JSON.parse(JSON.stringify(captureBrainView(old.element)));
+  assert.equal(saved.level,'member');assert.equal(saved.member_id,'m');
+  assert.equal(saved.segmentMember,'m');assert.equal(saved.segmentDevice,grouped?'dev':null);
+  const now=await mount(t,grouped,{snapshot:'s2',status:'42 lx',reducedMotion:false});
+  const initial=captureBrainView(now.element);
+  for(const bad of [{zone_id:'other'},{shape_id:'other'},{device_id:'other'},{member_id:'other'},
+    {segmentMember:'other'},{segmentDevice:'other'},{level:'zone'},{segment:{...saved.segment,zoom:12}}]){
+    assert.equal(restoreBrainView(now.element,{...saved,...bad}),false);
+    assert.deepEqual(captureBrainView(now.element),initial);
+  }
+  assert.equal(restoreBrainView(now.element,saved),true);
+  assert.deepEqual(captureBrainView(now.element),saved);
+  assert.deepEqual(now.gl.matrices.at(-1),old.gl.matrices.at(-1));
+  assert.deepEqual(now.mirror.matrix,old.mirror.matrix);
+  assert.equal(now.select.value,'m');
+  assert.match(now.find(now.host,'ps-segment-reading').textContent,/42 lx/);
+  assert.deepEqual(now.calls,[]);
+  assert.equal(restoreBrainView(now.element,initial),true);
+  assert.equal(now.select.value,'');
+  assert.deepEqual(captureBrainView(now.element),initial);
+  assert.deepEqual(now.calls,[]);
+  now.element.isConnected=false;
+  assert.equal(restoreBrainView(now.element,saved),false);
+  assert.equal(captureBrainView(now.element),null);
+  now.element.isConnected=true;
+  assert.deepEqual(captureBrainView(now.element),initial);
+  if(grouped){
+    const changed=await mount(t,true,{device:'different'});
+    assert.equal(restoreBrainView(changed.element,saved),false);
+  }
+  now.out.dispose();
+  assert.equal(captureBrainView(now.element),null);
+  assert.equal(restoreBrainView(now.element,saved),false);
+});
+
+test('device-only and zone views restore without inventing a selected member or accepting stale metadata',async t=>{
+  const {captureBrainView,restoreBrainView}=await import('../pilotsuite/web/brain-scene-renderer.mjs');
+  const old=await mount(t,true);
+  old.walk(old.element).find(b=>b.attrs['data-shape-id']).emit('click');
+  const zone=captureBrainView(old.element);
+  old.walk(old.element).find(b=>b.dataset.brainDevice==='dev').emit('click');
+  old.select.value='m';old.select.emit('change');
+  const device=captureBrainView(old.element);
+  assert.equal(device.level,'device');assert.equal(device.segmentDevice,'dev');
+  const now=await mount(t,true,{snapshot:'s2',reducedMotion:false});
+  for(const view of [device,zone]){
+    assert.equal(restoreBrainView(now.element,view),true);
+    assert.deepEqual(captureBrainView(now.element),view);
+    assert.equal(now.select.value,'');
+    assert.deepEqual(now.calls,[]);
+  }
+  const stale=await mount(t,true,{snapshot:'s2',report:'s'});
+  const initial=captureBrainView(stale.element);
+  assert.equal(restoreBrainView(stale.element,{...device,segment:null,segmentDevice:null}),false);
+  assert.deepEqual(captureBrainView(stale.element),initial);
+});

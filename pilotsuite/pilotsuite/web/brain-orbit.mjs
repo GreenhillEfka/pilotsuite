@@ -1,6 +1,6 @@
 // Camera-only gestures. The surrounding page keeps vertical scrolling,
 // browser pinch zoom and native keyboard navigation.
-export function orbitTools({document,canvas,host,listen,render,usable}){
+export function orbitTools({document,canvas,host,listen,render,usable,level}){
   const home=.22,slop=5;
   let yaw=home,pitch=.12,zoom=1,origin=null,pinch=null,suppress=false;
   const pointers=new Map();
@@ -12,9 +12,10 @@ export function orbitTools({document,canvas,host,listen,render,usable}){
     zoom=Math.min(3.75,Math.max(.7,value));
     out.textContent=Math.round(100*zoom)+' %';
   };
-  const turn=(horizontal=0,vertical=0,factor=1)=>{
+  const turn=(horizontal=0,vertical=0,factor=1,point=null)=>{
     if(!usable())return;
     yaw+=horizontal; pitch=Math.max(-1.26,Math.min(1.26,pitch+vertical));
+    if(factor!==1&&level?.(zoom,zoom*factor,point))return;
     setZoom(zoom*factor);
     if(pointers.size===2)rebase();
     render();
@@ -81,7 +82,10 @@ export function orbitTools({document,canvas,host,listen,render,usable}){
       const distance=span();
       if(!pinch||!distance){rebase();return;}
       const prior=zoom;
-      setZoom(pinch.zoom*(distance/pinch.distance));
+      const [a,b]=pointers.values();
+      const next=pinch.zoom*(distance/pinch.distance);
+      if(next!==prior&&level?.(prior,next,{clientX:(a.x+b.x)/2,clientY:(a.y+b.y)/2}))return;
+      setZoom(next);
       if(prior!==zoom)render();
       return;
     }
@@ -103,9 +107,20 @@ export function orbitTools({document,canvas,host,listen,render,usable}){
     const unit=e.deltaMode===1?16:e.deltaMode===2?(canvas.clientHeight||200):1;
     const dy=e.deltaY*unit;
     if(!Number.isFinite(dy)||dy===0)return;
-    e.preventDefault();turn(0,0,Math.exp(-Math.max(-200,Math.min(200,dy))*.002));
+    e.preventDefault();turn(0,0,Math.exp(-Math.max(-200,Math.min(200,dy))*.002),valid(e)?e:null);
   });
+  // A camera handoff is not a gesture. Validate both cameras before applying
+  // either one, without crossing levels or scheduling a render here.
+  const canRestore=view=>!pointers.size&&!!view&&
+    ['yaw','pitch','zoom'].every(key=>Number.isFinite(Object.getOwnPropertyDescriptor(view,key)?.value))&&
+    Math.abs(view.pitch)<=1.26&&view.zoom>=.7&&view.zoom<=3.75;
   return {get zoom(){return zoom;},get dragging(){return pointers.size>0;},
+    capture:()=>({yaw,pitch,zoom}),canRestore,
+    restore(view){
+      if(!canRestore(view))return false;
+      yaw=view.yaw;pitch=view.pitch;setZoom(view.zoom);
+      return true;
+    },
     // Either finger can release first. Only a fresh primary press arms a tap.
     consume(){return suppress;},
     center(){const previous=zoom;setZoom(1);rebase();return previous;},
