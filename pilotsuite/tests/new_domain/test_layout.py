@@ -189,6 +189,9 @@ class InstalledLayoutTests(unittest.TestCase):
         view = self.snapshot()
         replacement = next(r for r in view["slots"] if r["label_id"] == b["label_id"])
         self.assertNotEqual(replacement["shape_id"], b["shape_id"])
+        self.assertEqual(view["layout_reserved"], [b["shape_id"]])
+        self.assertEqual(self.save(view, *view["slots"])["layout_reserved"], [b["shape_id"]])
+        view = self.snapshot()
         previous = self.path.read_bytes()
         for shape in (a["shape_id"], b["shape_id"], min(SHAPES)+"~0", min(SHAPES)+"~01",
                       min(SHAPES)+"~2", min(SHAPES)+"~999", a["shape_id"]+"~1", "unknown~1"):
@@ -197,7 +200,9 @@ class InstalledLayoutTests(unittest.TestCase):
                 self.assertEqual(denied["status"], "layout_expired")
                 self.assertEqual(self.path.read_bytes(), previous)
         anchor["id"] = original
-        self.assertEqual(self.snapshot()["slots"], fixed + [a, b])
+        restored = self.snapshot()
+        self.assertEqual(restored["slots"], fixed + [a, b])
+        self.assertEqual(restored["layout_reserved"], [replacement["shape_id"]])
 
     def test_layout_storage_1024_and_limit_without_partial_write(self):
         self.add_zones(1023)

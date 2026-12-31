@@ -613,6 +613,26 @@ test('editor persists independent volumes, opt-out and a high retained ID withou
   assert.deepEqual(sent[1],{ref:'ref-2',slots:data.slots.slice(1)});
 });
 
+test('editor never offers a temporarily absent zone’s reserved region to an opted-out zone',async()=>{
+  const keys=BRAIN_DESIGN_MESH.slots.map(s=>s.shape_id).sort();
+  for(const full of [false,true]){
+    const doc=makeStockPresentationDocument(),data=volumeSnapshot(2);
+    data.slots=[{...data.slots[0],shape_id:keys[1]}];
+    data.layout_reserved=full?keys.filter(k=>k!==keys[1]):[keys[0]];
+    const view=await collectHaZones(async()=>data,()=>true,'snapshot');
+    const editor=Object.fromEntries(['box','fields','suggest','save','note'].map(k=>[k,doc.createElement('div')]));
+    editLayout(doc,editor,view,()=>true,()=>assert.fail('unexpected save'),()=>assert.fail('unexpected apply'));
+    const [existing,empty]=editor.fields.children.map(label=>label.children[0]);
+    assert.equal(empty.value,'');
+    editor.suggest.onclick();
+    assert.equal(existing.value,keys[1]);
+    assert.equal(empty.value,full?'':keys[2]);
+    for(const select of [existing,empty])
+      assert.ok([...select.children].every(option=>!data.layout_reserved.includes(option.value)));
+    if(full)assert.match(editor.note.textContent,/keine freie Region/i);
+  }
+});
+
 test('unavailable preference store keeps confirmed regions readable and never claims a save',async()=>{
   const doc=makeStockPresentationDocument(),data=volumeSnapshot(14);
   const view=await collectHaZones(async()=>({...data,layout_unavailable:true}),()=>true,'snapshot');

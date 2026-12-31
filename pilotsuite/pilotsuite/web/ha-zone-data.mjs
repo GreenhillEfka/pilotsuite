@@ -612,7 +612,7 @@ export async function collectHaZones(request,current,snapshot_id){
   if(current()!==true)throw new Error('HA_CONTEXT_EXPIRED');
   if(result?.status!=='supplied'||!text(result.marker))throw new Error('HA_CONTEXT_MISSING');
   const view=prepareHaZones(result.rows,snapshot_id,result.marker);
-  return {...view,slots:result.slots,layout_ref:result.layout_ref,
+  return {...view,slots:result.slots,layout_ref:result.layout_ref,layout_reserved:result.layout_reserved,
     layout_overflow:result.layout_overflow,layout_unavailable:result.layout_unavailable===true,
     events:result.events,eligible:result.eligible,starts:result.starts,running:result.running};
 }

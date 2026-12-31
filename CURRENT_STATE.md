@@ -1,5 +1,9 @@
 # Current state — public baseline and a separate candidate
 
+## 2026-12-31 · Alpha 165
+
+Auf [Alpha 164](https://github.com/GreenhillEfka/pilotsuite/pull/229) folgt der direkte Weg von der Region zur Zonensteuerung und zu den Geräteentitäten. Die vorhandenen Zuordnungen und Bedienelemente bleiben maßgeblich. Eine fehlende Regelverbindung blendet keine Geräte aus. Die reale Abnahme nach dem Update wird separat geführt.
+
 ## 2026-12-31 · Alpha 164
 
 Auf Basis von [Alpha 163](https://github.com/GreenhillEfka/pilotsuite/pull/227) und [PR 228](https://github.com/GreenhillEfka/pilotsuite/pull/228) priorisiert die Labelprüfung bereits ermittelte Quellkandidaten nach ihren konkreten Bezügen. Zeit- und Abrufgrenze gelten unverändert. Die [Anleitung](pilotsuite/DOCS.md) erläutert die hausweiten Angaben und die getrennte Zählung direkt zugeordneter Regeln.

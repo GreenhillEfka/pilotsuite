@@ -386,3 +386,23 @@ test('device-only and zone views restore without inventing a selected member or 
   assert.equal(restoreBrainView(stale.element,{...device,segment:null,segmentDevice:null}),false);
   assert.deepEqual(captureBrainView(stale.element),initial);
 });
+
+test('Segment shows the local physical device before selecting a rule and only its entities on entry',async t=>{
+  const {host,walk,calls,select,doc,find}=await mount(t,true);
+  const device=()=>walk(host).find(b=>b.dataset.segmentDevice==='dev');
+  const entity=()=>walk(host).find(b=>b.dataset.segmentMember==='m');
+  assert.match(device()?.textContent??'',/Lampe/);
+  assert.equal(entity(),undefined);
+  device().onclick();
+  assert.equal(host.dataset.level,'device');
+  assert.equal(doc.activeElement,select);
+  assert.match(entity().textContent,/sensor.test/);
+  entity().onclick();
+  assert.equal(host.dataset.level,'member');
+  assert.equal(entity().attrs['aria-pressed'],'true');
+  find(host,'ps-segment-up').emit('click');
+  assert.equal(host.dataset.level,'zone');
+  assert.ok(device());
+  assert.equal(entity(),undefined);
+  assert.equal(calls.includes('command'),false);
+});
