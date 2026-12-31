@@ -2,7 +2,7 @@
 const test=require('node:test');
 const assert=require('node:assert/strict');
 
-async function form(create,{recreate=false}={}){
+async function form(create,{recreate=false,withExisting=false}={}){
   const {bindRules}=await import('../pilotsuite/web/ha-rules.mjs');
   const nodes=[],calls=[];
   function element(tag){
@@ -17,6 +17,13 @@ async function form(create,{recreate=false}={}){
   const zone={title:'Test',scope:{anchor:'binary_sensor.p',tag:'zone',zone_id:'z'},programs:[],
     input:{scopeAliasInput:{preparation:{registry_member_links:[]}},
       deviceContent:{entity_metadata:[{domain:'light',label:'Lampe',entity_id:'light.test'}]}}};
+  if(withExisting){
+    const row={label:'Alt',domain:'automation',member_id:'a',entity_id:'automation.alt'};
+    zone.programs.push({row,references:[{entity_id:'light.test'}]},
+      {row:{...row,entity_id:'automation.flur'},references:[{entity_id:'light.flur'}]});
+    zone.hints=[{entity_id:'automation.chip',state:'on',lights:[{entity_id:'light.test'}]}];
+    zone.input.scopeAliasInput.preparation.registry_member_links.push({member_id:'a',stock_member:{state:'off'}});
+  }
   let previews=0,refreshes=0;
   const ask=async(path,data)=>{
     calls.push([path,data]);
@@ -27,10 +34,13 @@ async function form(create,{recreate=false}={}){
   };
   bindRules(doc,zone,{layout_ref:'snapshot'},()=>true,null,null,()=>++refreshes,ask);
   const all=tag=>nodes.filter(n=>n.tag===tag);
-  const [when,target,lux]=all('select'),[check,save]=all('button'),[minutes,,accept]=all('input');
+  const [when,target,lux]=all('select'),[check,save]=all('button'),[minutes]=all('input');
+  const checks=all('input').filter(n=>n.type==='checkbox');
+  assert.equal(checks.length,1);
+  const [accept]=checks;
   panel.open=true;when.value='left';minutes.value=7;target.value='1';lux.value='';
   const confirm=()=>{accept.checked=true;accept.onchange();return save.onclick();};
-  return {panel,calls,check,save,accept,confirm,minutes,target,fields:all('fieldset')[0],
+  return {panel,calls,existing:nodes.find(n=>n.className==='ps-rule-existing'),all,check,save,accept,confirm,minutes,target,fields:all('fieldset')[0],
     note:nodes.find(n=>n.role==='status'),refreshes:()=>refreshes};
 }
 
@@ -86,4 +96,16 @@ test('a definite refusal before creation restores editing but discards the old c
     assert.equal(f.minutes.value,7);assert.equal(f.target.value,'1');
     assert.equal(f.calls.length,2);assert.equal(f.refreshes(),0);
   }
+});
+
+test('target selection preserves an off rule and a separate pending tag without a request',async()=>{
+  const f=await form(null,{withExisting:true});
+  f.fields.oninput();
+  assert.equal(f.existing.hidden,false);
+  const links=f.all('li').map(n=>n.textContent);
+  assert(links.includes('HA-Bestand · automation.alt · deaktiviert'));
+  assert(links.includes('Zonenzuordnung prüfen · automation.chip · aktiviert'));
+  assert(!links.some(x=>x.includes('automation.flur')));
+  f.target.value='';f.fields.oninput();assert.equal(f.existing.hidden,true);
+  assert.equal(f.calls.length,0);
 });

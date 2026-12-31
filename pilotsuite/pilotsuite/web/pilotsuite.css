@@ -523,7 +523,7 @@
 /* Installed App. The existing views share a single selected zone. */
 html[data-brain-atlas] body{margin:0;background:#f2f6fa;font-family:system-ui,-apple-system,sans-serif}
 html[data-brain-atlas] :is(.ps-connect,.ps-presentation-root){max-width:1480px;margin-inline:auto}
-html[data-brain-atlas] .ps-connect{
+html[data-brain-atlas] header.ps-connect{
   display:grid;grid-template-columns:repeat(4,minmax(0,1fr));align-items:center;
   gap:.35rem .7rem;padding-block:1.05rem .7rem;box-shadow:0 6px 24px #1026410d
 }
@@ -588,7 +588,7 @@ html[data-brain-atlas] .ps-presentation-root__brain{grid-row:1;grid-template-col
 .ps-anatomical .ps-brain-3d__controls>:empty{display:none!important}
 @media (prefers-color-scheme:dark){html[data-brain-atlas] body{background:#0b111c}}
 @media(max-width:850px){
-  html[data-brain-atlas] .ps-connect{grid-template-columns:repeat(2,minmax(0,1fr))}
+  html[data-brain-atlas] header.ps-connect{grid-template-columns:repeat(2,minmax(0,1fr))}
   .ps-presentation-root .ps-anatomical{grid-template-columns:minmax(0,1fr);gap:.8rem}
   .ps-anatomical .ps-mini{grid-column:1;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.25fr);align-items:center}
   .ps-mini canvas{grid-column:1;grid-row:1/3}
@@ -596,7 +596,7 @@ html[data-brain-atlas] .ps-presentation-root__brain{grid-row:1;grid-template-col
   .ps-mini button:not(:first-of-type):not([hidden]){grid-column:1/-1}
 }
 @media(max-width:550px){
-  html[data-brain-atlas] .ps-connect{padding:.86rem .8rem .35rem;gap:.25rem .65rem}
+  html[data-brain-atlas] header.ps-connect{padding:.86rem .8rem .35rem;gap:.25rem .65rem}
   .ps-connect .ps-tools .ps-picker{display:grid;gap:.22rem}
   .ps-connect .ps-tools .ps-picker select{max-width:100%;width:100%}
   .ps-connect #refresh{width:100%}
@@ -797,7 +797,7 @@ html[data-brain-atlas] .ps-presentation-root__brain{grid-row:1;grid-template-col
 @media (min-width:1100px){
   body:has(>#ps-navigation:not([hidden])){padding-inline-start:13.6rem}
   #ps-navigation{position:fixed;inset:0 auto 0 0;width:13.6rem;border-right:1px solid var(--ps-line);padding:2rem .65rem}
-  #ps-navigation:before{content:"PilotSuite";display:block;font-weight:800;padding:0 .85rem 1.3rem;letter-spacing:-.03em}
+  #ps-navigation:before{content:"PilotSuite";display:block;white-space:nowrap;font-weight:800;padding:0 .85rem 1.3rem;letter-spacing:-.03em}
   #ps-navigation .ps-menu-toggle{display:none}
   #ps-navigation .ps-main-links,#ps-navigation[data-expanded=false] .ps-main-links{display:grid;grid-template-columns:1fr;max-height:calc(100dvh - 7rem)}
 }
@@ -824,7 +824,7 @@ html[data-brain-atlas] .ps-presentation-root__brain{grid-row:1;grid-template-col
 .ps-brain-key[data-started=true],.ps-zone-segment[data-started=true]{box-shadow:inset 0 0 0 2px #ffc459}
 .ps-device-result{display:block;flex-basis:100%;overflow-wrap:anywhere;font-size:.95rem;line-height:1.55}
 .ps-tag-hint{border-inline-start:4px solid var(--sea);padding:1rem;overflow-wrap:anywhere}
-.ps-tag-hint small{display:block}
+.ps-tag-hint small,.ps-tag-hint>strong,.ps-helper-hint>strong{display:block;margin-bottom:.3rem}
 @media(max-width:620px){
   .ps-zone-segment{grid-template-columns:minmax(0,1fr);gap:.4rem}
   .ps-segment-view{width:min(100%,12rem);justify-self:center}
@@ -853,6 +853,7 @@ html[data-brain-atlas] .ps-presentation-root__brain{grid-row:1;grid-template-col
 .ps-flow-items{display:flex;flex-wrap:wrap;list-style:none;padding:0;gap:.45rem;margin:.5rem 0}
 .ps-flow-step{display:flex;flex:1 1 11rem;min-width:0;flex-direction:column;gap:.3rem;border:1px solid var(--ps-line);border-radius:.95rem .95rem .95rem .27rem;padding:.7rem;overflow-wrap:anywhere}
 .ps-flow-link{color:var(--ps-accent)!important;font-weight:600}
+.ps-helper>small,.ps-helper>strong{display:block;margin-block:.3rem}
 .ps-helper>button,.ps-path .ps-z-actions{margin:.35rem .35rem .35rem 0}
 .ps-z-panel select,.ps-z-panel input,.ps-z-panel label,.ps-z-panel fieldset,#ps-rules fieldset,#ps-rules select{box-sizing:border-box;min-width:0;max-width:100%}
 .ps-z-panel fieldset,#ps-rules label{overflow-wrap:anywhere}
@@ -868,3 +869,10 @@ html[data-brain-atlas] .ps-presentation-root__brain{grid-row:1;grid-template-col
 .ps-helper-set>summary{cursor:pointer;line-height:1.55;padding:.55rem .1rem;font-weight:600}
 .ps-helper-set>ul{margin:.25rem 0 .75rem;padding-inline-start:1.3rem}
 .ps-helper-set li+li{margin-top:.45rem}
+
+.ps-module-plan,.ps-helper-hint,.ps-tag-hint,.ps-rule-existing{margin:.65rem 0;overflow-wrap:anywhere}
+.ps-module-plan>summary{cursor:pointer;font-weight:650}
+.ps-module-plan[open]>summary{margin-bottom:.55rem}
+.ps-module-plan li,.ps-helper-hint li{margin:.3rem 0}
+.ps-helper-hint{border-inline-start:4px solid var(--ps-accent)}
+.ps-z-panel textarea,#ps-rules input[type=time]{width:100%;min-width:0;max-width:100%;box-sizing:border-box}

@@ -112,7 +112,39 @@ function observation(snapshot_id,row,s,values){
 // reference never admits an extra member. All three views reuse the same graph.
 // Only the editor's exact supported definition can be brought back as inputs.
 // Keep HA's IDs and references. Translated titles are never parsed.
-export function managedRecipe(detail,anchor){
+export function managedRecipe(detail,anchor,groups=[]){
+  if(detail?.managed!==true||detail.partial!==false||!Array.isArray(detail.steps)||!Array.isArray(detail.edges))return null;
+  const steps=detail.steps.slice(),trigger=steps[0],option={};
+  if(trigger?.entity!==anchor){
+    if(!groups.includes(trigger?.entity))return null;
+    option.presence_source=trigger.entity;
+  }
+  const pos=steps[1]?.label==='numeric_state'?2:1,clock=steps[pos]?.label==='time'?steps[pos]:null;
+  const fork=pos+(clock?1:0),parallel=steps[fork]?.label==='parallel';
+  if(!clock&&!parallel)return simpleRecipe(detail,trigger?.entity,option);
+  const empty=s=>s?.entity===null&&Array.isArray(s.references)&&!s.references.length&&!s.branch&&!Object.hasOwn(s,'helper');
+  if(steps.length!==fork+(parallel?3:1)||detail.edges.length!==steps.length-1||
+     !detail.edges.every((e,i)=>Array.isArray(e)&&e.length===2&&e[0]===(parallel&&i===fork+1?fork:i)&&e[1]===i+1))return null;
+  if(clock){
+    if(!empty(clock)||clock.kind!=='condition'||clock.after===clock.before||
+       ![clock.after,clock.before].every(s=>typeof s==='string'&&/^(?:[01]\d|2[0-3]):[0-5]\d:00$/.test(s)))return null;
+    option.time_window={after:clock.after.slice(0,5),before:clock.before.slice(0,5)};
+  }
+  let light=steps[fork];
+  if(parallel){
+    const script=steps[fork+2],branch=(s,i)=>s?.kind==='action'&&Array.isArray(s.branch)&&s.branch.length===1&&s.branch[0]==='Parallel '+i;
+    if(!empty(steps[fork])||steps[fork].kind!=='action'||trigger?.to!=='on'||
+       !branch(steps[fork+1],1)||steps[fork+1].label!=='light.turn_on'||!branch(script,2)||
+       script.label!=='script.turn_on'||!/^script\.[a-z0-9_]+$/.test(script.entity)||Object.hasOwn(script,'helper')||
+       !Array.isArray(script.references)||script.references.length!==1||script.references[0]!==script.entity)return null;
+    option.music_script=script.entity;
+    light={...steps[fork+1],branch:undefined};
+  }
+  const core=[...steps.slice(0,pos),light];
+  return simpleRecipe({...detail,steps:core,edges:detail.edges.slice(0,pos)},trigger?.entity,option);
+}
+
+function simpleRecipe(detail,anchor,option){
   if(detail?.managed!==true||detail.partial!==false||!Array.isArray(detail.steps)||
      ![2,3].includes(detail.steps.length)||!Array.isArray(detail.edges)||
      detail.edges.length!==detail.steps.length-1||
@@ -139,18 +171,18 @@ export function managedRecipe(detail,anchor){
   if(condition?.helper)helpers.threshold=condition.helper;
   if(action.helper)helpers.brightness=action.helper;
   if(new Set(Object.values(helpers)).size!==Object.keys(helpers).length)return null;
-  return {when,minutes:trigger.minutes??null,lux:condition?.entity??null,below:condition?.below??null,
+  return {...option,when,minutes:trigger.minutes??null,lux:condition?.entity??null,below:condition?.below??null,
     target:action.entity,action:action.label,...(Object.keys(helpers).length?{helpers}:{})};
 }
 
 export const helperRoles={duration:['min',0,1440,'Dauer'],threshold:['lx',1,200000,'Luxgrenze'],brightness:['%',1,100,'Helligkeit']};
 
 // Do not infer settings from names, other rooms or a helper's current value.
-function parameter(step,node,managed,anchor,local,links){
+function parameter(step,node,managed,anchor,local,links,aggregates){
   const entity=step.entity,member=local.get(entity),primary=links.get(entity)?.stock_member;
   if(!step.references.includes(entity))return null;
   let role;
-  if(step.kind==='trigger'&&step.label==='state'&&(entity===anchor||
+  if(step.kind==='trigger'&&step.label==='state'&&(entity===anchor||aggregates.get(member)?.kind==='presence'||
      member?.domain==='binary_sensor'&&['occupancy','presence','motion'].includes(member.device_class)))role='duration';
   else if(step.kind==='condition'&&step.label==='numeric_state'&&member?.domain==='sensor'&&
      member.device_class==='illuminance'&&primary?.unit==='lx')role='threshold';
@@ -169,7 +201,7 @@ function parameter(step,node,managed,anchor,local,links){
   return {...base,value};
 }
 
-function nativePrograms(scope,input,programs){
+function nativePrograms(scope,input,programs,aggregates){
   const {zone_id,revision,snapshot_id}=scope;
   const zone={zone_id,revision,snapshot_id},module_id='Automationen';
   const moduleScope={...zone,module_id};
@@ -182,7 +214,7 @@ function nativePrograms(scope,input,programs){
     if(!['scene','automation','script'].includes(kind))continue;
     const {stock_member}=links.get(native_id);
     const state=stock_member.state??null;
-    const detail=programs?.[native_id],refs=new Set(),parameters=[];
+    const detail=programs?.[native_id],refs=new Set(),parameters=[],roles=new Set();
     let partial=false,graph=null,anchor=false;
     const native={snapshot_id,kind,native_id,native_revision:null,label,aliases:[],
       reported_state:state,original_target:null};
@@ -200,11 +232,17 @@ function nativePrograms(scope,input,programs){
       partial=true;
       const revisionKnown=/^[a-f0-9]{64}$/.test(detail?.revision);
       const inputs=detail?.blueprint_inputs;
-      if(revisionKnown&&detail.partial===true&&Array.isArray(inputs)&&inputs.length<=384){
+      if(revisionKnown&&detail.managed!==true&&Array.isArray(inputs)&&inputs.length<=384){
         for(const eid of inputs){
-          if(typeof eid!=='string'||!/^(binary_sensor|sensor|light)\.[a-z0-9_]+$/.test(eid))continue;
-          if(eid===scope.anchor)anchor=true;
-          else if(local.has(eid))refs.add(eid);
+          if(typeof eid!=='string'||!/^(binary_sensor|sensor|light|timer|input_number)\.[a-z0-9_]+$/.test(eid))continue;
+          if(eid===scope.anchor){anchor=true;roles.add('presence');}
+          else if(local.has(eid)){
+            refs.add(eid);
+            const m=local.get(eid);
+            if(m.domain==='timer'||m.domain==='light')roles.add(m.domain);
+            if(m.domain==='sensor'&&m.device_class==='illuminance')roles.add('lux');
+            if(m.domain==='binary_sensor'&&['motion','occupancy','presence'].includes(m.device_class))roles.add('presence');
+          }
         }
       }
       if(revisionKnown&&Array.isArray(detail.steps)&&
@@ -226,20 +264,37 @@ function nativePrograms(scope,input,programs){
             }
             else partial=true;
           }
+          // Module facets only describe references in this very graph. They
+          // do not impose an execution order or create another automation.
+          if(step.kind==='trigger'&&(step.entity===scope.anchor||members.some(m=>
+              aggregates.get(m)?.kind==='presence'||m.domain==='binary_sensor'&&
+              ['motion','occupancy','presence'].includes(m.device_class))))roles.add('presence');
+          if(step.kind==='condition'&&step.label==='time')roles.add('time');
+          for(const m of members){
+            if(m.domain==='sensor'&&m.device_class==='illuminance')roles.add('lux');
+            if(m.domain==='timer')roles.add('timer');
+            if(step.kind==='action'&&['light','scene','script','media_player'].includes(m.domain)&&
+                step.label.startsWith(m.domain+'.'))roles.add(m.domain);
+          }
           const names=members.map(m=>m.label.normalize('NFC').trim().toLowerCase());
           const distinguish=new Set(names).size!==names.length;
           const ids=[];
           const timed=step.kind==='condition'&&step.label==='time';
           const wait=step.kind==='action'&&(step.label==='delay'||step.label==='wait_template');
-          let label=step.label;
+          let label=step.label==='parallel'?'Parallel':step.label;
+          if(timed&&(step.after||step.before)){
+            const parts=['after','before'].map(k=>/^(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$/.test(step[k])?
+              (k==='after'?'Ab ':'Vor ')+step[k]:null).filter(Boolean);
+            if(parts.length)label='HA-Ortszeit · '+parts.join(' · ');
+          }
           if(step.kind==='action'&&step.media_source==='SoundCloud'&&
             ['media_player.select_source','media_player.play_media'].includes(step.label)&&
             step.references.length===1&&step.references[0]===step.entity&&local.get(step.entity)?.domain==='media_player')
-            label+=' · SoundCloud vorgesehen';
-          if((timed||wait)&&step.references.length&&!members.length)label+=' · Bezug unklar';
+            {label+=' · SoundCloud vorgesehen';roles.add('soundcloud');}
+          if((timed||wait||step.label==='parallel')&&step.references.length&&!members.length)label+=' · Bezug unklar';
           if(detail.managed===true&&step.references.length===1&&step.references[0]===step.entity){
             const member=local.get(step.entity);
-            if(step.kind==='trigger'&&step.label==='state'&&step.entity===scope.anchor&&
+            if(step.kind==='trigger'&&step.label==='state'&&(step.entity===scope.anchor||aggregates.get(member)?.kind==='presence')&&
                Number.isSafeInteger(step.minutes)&&step.minutes>=0&&step.minutes<=1440&&
                ((step.from==='on'&&step.to==='off')||(step.from==='off'&&step.to==='on')))
               label=(step.to==='on'?'Aus → Ein':'Ein → Aus')+' · '+
@@ -249,7 +304,7 @@ function nativePrograms(scope,input,programs){
                Number.isSafeInteger(step.below)&&step.below>=1&&step.below<=200000)
               label='Helligkeit unter '+step.below+' lx';
           }
-          const field=parameter(step,'n'+i,detail.managed===true,scope.anchor,local,links);
+          const field=parameter(step,'n'+i,detail.managed===true,scope.anchor,local,links,aggregates);
           if(field){
             parameters.push(field);
             if(field.helper){
@@ -260,7 +315,7 @@ function nativePrograms(scope,input,programs){
             }else if(!detail.managed)label+=' · '+field.title+' '+field.value+' '+field.unit;
           }else if(step.helper||step.declared?.helper)partial=true;
           if(Array.isArray(step.branch)&&step.branch.length>0&&step.branch.length<=7&&
-             Array.from(step.branch).every(s=>text(s)&&/^(Wenn|Dann|Sonst|Variante ([1-9]|[12][0-9]|3[0-2]))$/.test(s))){
+             Array.from(step.branch).every(s=>text(s)&&/^(Wenn|Dann|Sonst|(?:Variante|Parallel) ([1-9]|[12][0-9]|3[0-2]))$/.test(s))){
             const path=step.branch.join(' › ');
             // A text-only step keeps its literal kind, with the branch on its incoming edge.
             if((timed||wait)&&!step.references.length&&detail.edges.some(pair=>pair[1]===i))
@@ -289,9 +344,9 @@ function nativePrograms(scope,input,programs){
     }
     records.push(native);
     associations.push({scope:zone,kind,native_id});
-    items.push({row,partial,graph,parameters,revision:graph?.rule_revision??null,
+    items.push({row,partial,graph,parameters,moduleRoles:[...roles],revision:graph?.rule_revision??null,
       startRevision:kind==='automation'&&/^[a-f0-9]{64}$/.test(detail?.revision)?detail.revision:null,
-      recipe:graph&&!partial?managedRecipe(detail,scope.anchor):null,managed:kind==='automation'&&!!graph&&detail.managed===true,hasGraph:!!graph,anchor,references:[...refs].map(eid=>local.get(eid))});
+      recipe:graph&&!partial?managedRecipe(detail,scope.anchor,[...aggregates].filter(([,v])=>v.kind==='presence').map(([r])=>r.entity_id)):null,managed:kind==='automation'&&!!graph&&detail.managed===true,hasGraph:!!graph,anchor,references:[...refs].map(eid=>local.get(eid))});
   }
   if(records.length)input.appRequests={nativeInventoryRequests:[
     {request_id:'inventory:'+zone_id,scope:zone,records,associations,rule_links}]};
@@ -314,7 +369,7 @@ function nativePrograms(scope,input,programs){
 }
 
 
-export function prepareHaZones({labels,entities,areas,devices,states,programs,automation_hints,sensor_groups,discovery_areas:relations,incomplete=false},snapshot_id,marker='habitus_zone'){
+export function prepareHaZones({labels,entities,areas,devices,states,programs,automation_hints,helper_hints,sensor_groups,discovery_areas:relations,incomplete=false},snapshot_id,marker='habitus_zone'){
   if(!text(snapshot_id)||!text(marker))throw new Error('HA_CONTEXT_MISSING');
   const labelIndex=index(labels,'label_id'),stateIndex=index(states,'entity_id');
   const areaIndex=index(areas,'area_id'),deviceIndex=index(devices,'id');
@@ -355,7 +410,7 @@ export function prepareHaZones({labels,entities,areas,devices,states,programs,au
     const records=[],entity_metadata=[],reporter_metadata=[],cardReadings=new Map(),platforms=new Map(),sounds=new Map();
     const area=areaIndex.get(areaOf(a));
     // Keep confirmed configuration metadata separate from measured values.
-    const unreportedLux=new Set(),deviceLinks=new Map(),limits=new Map();
+    const unreportedLux=new Set(),deviceLinks=new Map(),limits=new Map(),idleMinutes=new Map();
     for(const link of preparation.registry_member_links){
       const {entity_id,member_id,stock_member}=link;
       const e=registry.get(entity_id),s=stateIndex.get(entity_id),device=deviceIndex.get(e.device_id);
@@ -376,6 +431,14 @@ export function prepareHaZones({labels,entities,areas,devices,states,programs,au
         const {min,max,step}=s.attributes??{};
         if([min,max,step].every(Number.isFinite)&&min<max&&step>0&&stock_member.numeric>=min&&stock_member.numeric<=max)
           limits.set(row,{min,max,step});
+      }
+      if(row.domain==='timer'&&stock_member.state==='idle'){
+        const {duration,remaining,finishes_at}=s.attributes;
+        const parts=typeof duration==='string'&&/^(\d{1,11}):([0-5]\d):00$/.exec(duration);
+        if(parts&&remaining==null&&finishes_at==null){
+          const minutes=Number(parts[1])*60+Number(parts[2]);
+          if(minutes>0)idleMinutes.set(row,minutes);
+        }
       }
       const card=cardReading(domain(entity_id),stock_member.state,s.attributes);
       if(domain(entity_id)==='sensor'||domain(entity_id)==='binary_sensor'&&e.value_origin==='group')platforms.set(member_id,e.value_origin);
@@ -422,7 +485,9 @@ export function prepareHaZones({labels,entities,areas,devices,states,programs,au
     }
     // A suggested label is not a member, a rule path or an executable action.
     const hints=tagHints(scope,entity_metadata,automation_hints);
-    zones.push({name,scope,input,incomplete,deviceLinks,parts,limits,aggregates,cardReadings,platforms,sounds,unreportedLux,discovery_areas,hints,programs:nativePrograms(scope,input,programs)});
+    const native=nativePrograms(scope,input,programs,aggregates);
+    const helperHints=helperTagHints(scope,entity_metadata,hints,native,helper_hints);
+    zones.push({name,scope,input,incomplete,deviceLinks,parts,limits,idleMinutes,aggregates,cardReadings,platforms,sounds,unreportedLux,discovery_areas,hints,helperHints,programs:native});
   }
   for(const z of zones)z.title=zones.some(other=>other!==z&&other.name===z.name)?z.name+' · '+z.scope.tag:z.name;
   return {zones,reason:zones.length?null:'no_matching_zones',incomplete,excluded:anchors.length-zones.length};
@@ -486,6 +551,23 @@ export function tagHints(scope,members,items){
        !/^registry:[a-f0-9]{32}$/.test(item.member_id)||!/^[a-f0-9]{64}$/.test(item.revision)||
        !['on','off'].includes(item.state)||!matches(item.motion,'binary_sensor')||!matches(item.lights,'light'))continue;
     result.set(item.entity_id,result.has(item.entity_id)?null:item);
+  }
+  return [...result.values()].filter(Boolean);
+}
+
+export function helperTagHints(scope,members,hints,programs,entries){
+  if(!Array.isArray(entries))return [];
+  const domains=new Map([['nachlauf','timer'],['lux','sensor'],['lux_grenze_entitaet','input_number']]);
+  const rules=new Set(hints.map(h=>h.entity_id));
+  for(const p of programs)if(p.row.domain==='automation'&&p.row.snapshot_id===scope.snapshot_id&&
+    /^[a-f0-9]{64}$/.test(p.startRevision))rules.add(p.row.entity_id);
+  const local=new Set(members.map(r=>r.entity_id)),result=new Map();
+  for(const item of entries){
+    if(item?.zone!==scope.zone_id||!rules.has(item.automation)||!domains.has(item.role)||
+      typeof item.entity_id!=='string'||!/^[a-z_]+\.[a-z0-9_]+$/.test(item.entity_id)||
+      domain(item.entity_id)!==domains.get(item.role)||local.has(item.entity_id))continue;
+    const key=item.automation+'|'+item.role;
+    result.set(key,result.has(key)?null:item);
   }
   return [...result.values()].filter(Boolean);
 }

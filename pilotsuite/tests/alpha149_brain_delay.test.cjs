@@ -139,3 +139,20 @@ test('Eine Zeitbedingung im Zweig behält beide Kanten, ein fremder Bezug bleibt
   const x=await fixture([trigger,step('condition','time','sensor.foreign'),light],[[0,1],[1,2]]);
   assert.deepEqual(x.render().captions,[]);
 });
+
+test('Configured HA local time and both parallel branches stay visible without adding spatial shortcuts',async()=>{
+  const lux=step('condition','numeric_state','light.hall');
+  const timed={...step('condition','time'),after:'22:00:00',before:'06:00:00'};
+  const parallel=step('action','parallel');
+  const f=await fixture([trigger,lux,timed,parallel,{...light,branch:['Parallel 1']},{...sceneStep,branch:['Parallel 2']}],
+    [[0,1],[1,2],[2,3],[3,4],[3,5]]);
+  const {binding}=f.render();
+  assert.deepEqual(binding.captions.map(p=>p.edge.edge_id),['e0','e1','e2','e3','e4']);
+  const [,incoming,fork,left,right]=binding.captions;
+  assert.equal(incoming.to.label,'HA-Ortszeit · Ab 22:00:00 · Vor 06:00:00');
+  assert.equal(fork.to.label,'Parallel');
+  assert.match(left.to.label,/Parallel 1/);assert.match(right.to.label,/Parallel 2/);
+  for(const p of [incoming,fork,left,right])assert.equal(p.drawn,false);
+  const x=await fixture([trigger,{...timed,references:['sensor.foreign']},light],[[0,1],[1,2]]);
+  assert.deepEqual(x.render().binding.captions,[]);
+});

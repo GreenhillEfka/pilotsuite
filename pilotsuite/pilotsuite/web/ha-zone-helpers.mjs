@@ -10,7 +10,8 @@ const kinds={
   timer:{title:'Timer',domain:'timer',unit:'min',min:1,max:1440},
   duration:{title:'Nachlauf',domain:'input_number',unit:'min',min:0,max:1440},
   threshold:{title:'Lichtschwelle',domain:'input_number',unit:'lx',min:1,max:200000},
-  brightness:{title:'Helligkeit',domain:'input_number',unit:'%',min:1,max:100}
+  brightness:{title:'Helligkeit',domain:'input_number',unit:'%',min:1,max:100},
+  scene:{title:'Lichtszene vorbereiten',domain:'scene',unit:null}
 };
 const methods={min:'Minimum',max:'Maximum',mean:'Mittelwert',median:'Median'};
 const states=new Map([['unknown','Unbekannt'],['unavailable','Nicht verfügbar'],['on','Ein'],['off','Aus']]);
@@ -70,11 +71,12 @@ function matches(spec,row){
     ['motion','occupancy','presence'].includes(row.device_class):row.device_class===spec.device);
 }
 function suitable(spec,row,value){
+  if(spec===kinds.scene)return row.domain==='light'&&/^light\.[a-z0-9_]+$/.test(row.entity_id);
   return matches(spec,row)&&(row.domain==='binary_sensor'||
     (spec.device==='temperature'?['°C','°F'].includes(value.unit):value.unit===spec.unit));
 }
 function available(value){
-  if(value.id.startsWith('binary_sensor.'))return ['on','off'].includes(value.state);
+  if(value.id.startsWith('light.')||value.id.startsWith('binary_sensor.'))return ['on','off'].includes(value.state);
   const {numeric:n,state,unit}=value;
   if(!text(state)||!Number.isFinite(n)||Number(state)!==n)return false;
   if(unit==='%')return n>=0&&n<=100;
@@ -86,7 +88,8 @@ function report(zone,row,value){
   const area=zone.parts?.get(row);
   const reading=states.get(value.state)??zone.cardReadings?.get(row)??
     (text(value.state)?value.state+(text(value.unit)?' '+value.unit:''):'Keine Meldung');
-  return name+row.entity_id+' · '+reading+(text(area)?' · Teilbereich '+area:'');
+  const level=row.domain==='light'&&value.state==='on'&&Number.isInteger(value.brightnessPct)?' · '+value.brightnessPct+' %':'';
+  return name+row.entity_id+' · '+reading+level+(text(area)?' · Teilbereich '+area:'');
 }
 
 // Keep an explicitly assigned room reference or anchor separate from a group.
@@ -138,6 +141,23 @@ function proposals(zone,local,key){
   return sets;
 }
 
+// A scene is a manual handoff only. The fresh preview may differ from the
+// earlier zone display. Never reconstruct native brightness from its rounded %.
+function sceneTemplate(reply){
+  const {name,entities,sources}=reply;
+  if(Object.hasOwn(reply,'ticket')||!entities||typeof entities!=='object'||Array.isArray(entities)||
+     Object.keys(entities).length!==sources.length)throw Error('invalid_request');
+  for(const id of sources){
+    const row=entities[id];
+    if(!Object.hasOwn(entities,id)||!row||typeof row!=='object'||Array.isArray(row)||
+       !Object.hasOwn(row,'state')||!['on','off'].includes(row.state)||
+       Object.keys(row).some(k=>k!=='state'&&k!=='brightness')||
+       Object.hasOwn(row,'brightness')&&(row.state!=='on'||!Number.isInteger(row.brightness)||
+         row.brightness<1||row.brightness>255))throw Error('invalid_request');
+  }
+  return JSON.stringify({name,entities},null,2);
+}
+
 export function bindZoneHelpers({panel,zone,view,ref,current,refresh,visit,initialKind,ask=exchange}){
   const p=zone.input.scopeAliasInput.preparation;
   const same=()=>current()&&p===zone.input.scopeAliasInput.preparation&&p?.status==='prepared'&&p.scope&&
@@ -149,7 +169,7 @@ export function bindZoneHelpers({panel,zone,view,ref,current,refresh,visit,initi
   };
   const box=add(panel,'section','','ps-z-item'),local=members(zone,view);
   const active=()=>same()&&box.isConnected&&!box.closest?.('[hidden]');
-  add(box,'h3','Sammelsensoren & Helfer · '+zone.title);
+  add(box,'h3','Sammelsensoren, Helfer & Szenen · '+zone.title);
   add(box,'strong','Vorhandene Helfer · gemeldeter Stand');
   const sections=zoneSections(zone,Array.from(local,([row,value])=>({row,value})),true);
   const compact=Array.from(sections.values()).reduce((count,entries)=>count+entries.length,0)>6;
@@ -167,8 +187,8 @@ export function bindZoneHelpers({panel,zone,view,ref,current,refresh,visit,initi
     if(caption)add(box,'p',caption,'ps-z-meta');
   }
   if(!text(ref)){add(box,'p','Bitte die Zone vor dem Anlegen aktualisieren.');return;}
-  add(box,'p','Du legst nur einen neuen HA-Helfer an. Zonenanker, Raumreferenzen und Regeln bleiben unverändert.','ps-z-meta');
-  const fields=add(box,'fieldset');add(fields,'legend','Neuer Helfer');
+  add(box,'p','Zonenanker, Raumreferenzen und Regeln bleiben unverändert.','ps-z-meta');
+  const fields=add(box,'fieldset');add(fields,'legend','Helfer anlegen oder Lichtszene vorbereiten');
   const suggestions=add(fields,'div');
   function select(parent,name,label,items){
     const el=add(add(parent,'label',label,'ps-z-adjust'),'select');el.name=name;
@@ -176,7 +196,7 @@ export function bindZoneHelpers({panel,zone,view,ref,current,refresh,visit,initi
     for(const [key,title] of Object.entries(items))add(el,'option',title).value=key;
     return el;
   }
-  const kind=select(fields,'kind','Helfertyp',Object.fromEntries(Object.entries(kinds).map(([k,s])=>[k,s.title])));
+  const kind=select(fields,'kind','Helfertyp oder Szene',Object.fromEntries(Object.entries(kinds).map(([k,s])=>[k,s.title])));
   const options=add(fields,'div');
   const note=add(box,'p','','ps-z-meta');note.setAttribute('role','status');
   const check=add(add(box,'div','','ps-z-actions'),'button','Vorschau prüfen');
@@ -195,10 +215,12 @@ export function bindZoneHelpers({panel,zone,view,ref,current,refresh,visit,initi
       body.value=n;
     }else{
       const picked=sources.filter(s=>s.el.checked);
-      if(picked.length<2||picked.length>128||method&&!Object.hasOwn(methods,method.value))return null;
+      const scene=spec===kinds.scene;
+      if(picked.length<(scene?1:2)||picked.length>(scene?32:128)||method&&!Object.hasOwn(methods,method.value))return null;
       const unit=picked[0].unit;
       if(picked.some(s=>s.el.disabled||s.unit!==unit))return null;
-      body.method=method?method.value:'any';body.sources=picked.map(s=>s.id);
+      if(!scene)body.method=method?method.value:'any';
+      body.sources=picked.map(s=>s.id);
     }
     return body;
   }
@@ -219,12 +241,15 @@ export function bindZoneHelpers({panel,zone,view,ref,current,refresh,visit,initi
     ++seq;pending=null;preview.hidden=create.disabled=true;summary.textContent=note.textContent='';
     check.disabled=!selection();
     const chosen=sources.filter(s=>s.el.checked);
-    if(chosen.length>128)note.textContent='Wähle höchstens 128 Quellen.';
+    if(spec===kinds.scene&&chosen.length>32)note.textContent='Wähle höchstens 32 Lampen.';
+    else if(chosen.length>128)note.textContent='Wähle höchstens 128 Quellen.';
     else if(chosen.some(s=>s.unit!==chosen[0].unit))note.textContent='Wähle nur Quellen mit derselben Einheit.';
   }
   function configure(selected=[]){
     number=method=null;sources=[];options.textContent='';
     spec=Object.hasOwn(kinds,kind.value)?kinds[kind.value]:null;
+    const scene=spec===kinds.scene;
+    suggestions.hidden=create.hidden=scene;
     if(!spec)return reset();
     if(spec.min!=null){
       const label=spec.title+' ('+spec.min+'–'+spec.max+' '+spec.unit+')';
@@ -233,10 +258,11 @@ export function bindZoneHelpers({panel,zone,view,ref,current,refresh,visit,initi
       number.oninput=number.onchange=reset;
       if(spec.domain==='input_number')add(options,'p','Nach einem HA-Neustart gilt wieder der gewählte Anfangswert.','ps-z-meta');
     }else{
-      if(kind.value!=='presence'){
+      if(!scene&&kind.value!=='presence'){
         method=select(options,'method','Auswertung',methods);method.onchange=reset;
       }
-      add(options,'p',method?'Wähle 2 bis 128 Quellen mit derselben Einheit.':
+      add(options,'p',scene?'Wähle 1 bis 32 Lampen. Die Vorschau liest ihre aktuellen Zustände für eine Vorlage im HA-Szeneneditor. Keine Lampe wird geschaltet.':
+        method?'Wähle 2 bis 128 Quellen mit derselben Einheit.':
         'Wähle 2 bis 128 Melder. Mindestens ein aktiver Melder genügt für Präsenz.','ps-z-meta');
       for(const [row,value] of local){
         if(grouped(zone,row)||!suitable(spec,row,value))continue;
@@ -246,7 +272,8 @@ export function bindZoneHelpers({panel,zone,view,ref,current,refresh,visit,initi
         add(label,'span',' '+report(zone,row,value));
         el.onchange=reset;sources.push({el,row,id:row.entity_id,unit:method?value.unit:null});
       }
-      if(sources.filter(s=>!s.el.disabled).length<2)add(options,'p','Weniger als zwei geeignete Quellen gemeldet.');
+      if(sources.filter(s=>!s.el.disabled).length<(scene?1:2))
+        add(options,'p',scene?'Keine Lampen mit Ein- oder Aus-Meldung in dieser Zone.':'Weniger als zwei geeignete Quellen gemeldet.');
     }
     reset();
   }
@@ -279,13 +306,34 @@ export function bindZoneHelpers({panel,zone,view,ref,current,refresh,visit,initi
       const reply=await ask('helper-preview',data,AbortSignal.timeout(35000));
       if(n!==seq||!active())return;
       if(key!==JSON.stringify(fresh()))throw Error('selection_expired');
-      if(reply?.status!=='helper_preview')throw Error(reply?.status);
+      const scene=spec===kinds.scene;
+      if(reply?.status!==(scene?'scene_editor_required':'helper_preview'))throw Error(reply?.status);
       const unit=spec.unit===undefined?sources.find(s=>s.el.checked).unit:spec.unit;
       if(!Array.isArray(reply.sources)||reply.sources.length!==data.sources.length)throw Error('invalid_request');
       const ids=new Set(reply.sources);
-      if(!text(reply.ticket)||!text(reply.name)||ids.size!==reply.sources.length||
+      if((!scene&&!text(reply.ticket))||!text(reply.name)||ids.size!==reply.sources.length||
          !data.sources.every(id=>ids.has(id))||reply.unit!==unit||reply.domain!==spec.domain||
          !['zone_id','label_id','kind','method','value'].every(k=>data[k]===reply[k]))throw Error('invalid_request');
+      if(scene){
+        const template=sceneTemplate(reply);
+        add(summary,'h4','Szenenvorlage · '+reply.name);
+        add(summary,'p',zone.title+' · Frisch gemeldete Lampenwerte. Farben und Effekte sind nicht enthalten.');
+        const list=add(summary,'ul');
+        for(const {id,row,el} of sources){
+          if(!el.checked)continue;
+          const {state,brightness}=reply.entities[id],area=zone.parts?.get(row);
+          const title=row.label===id?id:row.label+' · '+id;
+          add(list,'li',title+' · '+states.get(state)+(brightness?' · Helligkeit '+brightness+'/255':'')+
+            (text(area)?' · Teilbereich '+area:''));
+        }
+        const field=add(add(summary,'label','Vorlage für eine neue Szene','ps-z-adjust'),'textarea');
+        field.readOnly=true;field.cols=14;field.rows=8;field.value=template;
+        const copy=add(summary,'button','Vorlage auswählen');copy.type='button';
+        copy.onclick=()=>{if(active()&&field.isConnected){field.focus();field.select();}};
+        add(summary,'p','Wähle in Home Assistant Einstellungen → Automationen & Szenen → Szenen → Szene erstellen. Wenn der YAML-Editor verfügbar ist, kopiere die Vorlage dorthin. Prüfe die Werte und speichere sie als neue Szene.');
+        note.textContent='Nur Vorschau. Die Szene ist nicht gespeichert oder aktiviert. Kein Zonenlabel wurde geändert.';
+        preview.hidden=false;visit(summary);return;
+      }
       add(summary,'h4','Vorschau · '+reply.name);
       add(summary,'p',zone.title+' · HA-Label '+reply.label_id+' · '+spec.title+' · '+reply.domain);
       if(number)add(summary,'p',data.value+' '+unit);
@@ -298,11 +346,12 @@ export function bindZoneHelpers({panel,zone,view,ref,current,refresh,visit,initi
       preview.hidden=create.disabled=false;visit(summary);
     }catch(error){
       if(n!==seq||!active())return;
-      reset();note.textContent=errors.get(error.message)??'Keine bestätigte Vorschau. Bitte Auswahl prüfen.';
+      reset();note.textContent=spec===kinds.scene?'Keine bestätigte Szenenvorlage. Bitte die Zone aktualisieren und die Lampen erneut prüfen.':
+        errors.get(error.message)??'Keine bestätigte Vorschau. Bitte Auswahl prüfen.';
     }
   };
   create.onclick=async()=>{
-    if(locked||!pending||!active())return;
+    if(locked||spec===kinds.scene||!pending||!active())return;
     if(pending.key!==JSON.stringify(fresh())){reset();note.textContent=errors.get('selection_expired');return;}
     const {ticket}=pending;pending=null;
     locked=fields.disabled=create.disabled=cancel.disabled=true;note.textContent='HA legt den Helfer an …';

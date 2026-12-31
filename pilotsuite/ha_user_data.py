@@ -279,6 +279,11 @@ def narrow(rows, marker):
                         if remaining is not None and duration is not None and remaining <= duration:
                             out["remaining"] = left
                     elif state == "idle" and end is None and left is None:
+                        # The idle duration is a report, never a remaining time or a run.
+                        duration = timer_interval(attrs.get("duration"))
+                        if (r.get("platform") == "timer" and duration and not duration[2]
+                                and (duration[0] or duration[1])):
+                            out["duration"] = attrs["duration"]
                         if attrs.get("last_transition") in ("finished", "cancelled"):
                             out["last_transition"] = attrs["last_transition"]
         reports.append(rpt)

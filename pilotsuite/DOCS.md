@@ -1,8 +1,8 @@
 # PilotSuite für Home Assistant
 
-> Dokumentation für PilotSuite 0.1.0-alpha.158.
+> Dokumentation für PilotSuite 0.1.0-alpha.159.
 
-- Release: `0.1.0-alpha.158`
+- Release: `0.1.0-alpha.159`
 
 ## Öffnen
 
@@ -20,7 +20,22 @@ Der vorherige Eintrag für die Adresse bleibt beim Update zulässig und wird ign
 
 **Verbindungen** zeigt auch deaktivierte Automationen. Gestrichelte Linien im Brain markieren eingerichtete Bezüge. Gold kennzeichnet einen gemeldeten Regelstart für höchstens 20 Sekunden. Ein Start belegt weder den ausgeführten Zweig noch die Gerätewirkung. Wähle **Verwalten** und **Weitere Gerätezuordnungen prüfen**, um Vorschläge anhand desselben Geräts oder eines markierten HA-Bereichs zu sehen. Wenn eine bestehende Blueprint-Regel die Zone, ihren Melder und ihr Licht nennt, kann PilotSuite ein fehlendes Zonenlabel vorschlagen. Der Hinweis bestätigt keine Gerätezuordnung. Prüfe das Label in HA. Die App ändert dabei keine Tags und legt keine Automation an. Die Suche ist begrenzt. Ausbleibende Vorschläge belegen keine Lücke.
 
+### Von der Präsenz zur passenden Aktion
+
+1. Öffne **Habituszonen**, wähle deine Zone und dann **Verbindungen**. Unter **Zuordnung prüfen** siehst du die erkannten Lücken. Nennt eine Blueprint-Regel dieselbe Zone, deren Melder und Licht, kann PilotSuite auch auf einen bereits vorhandenen Nachlauftimer, eine Luxgrenze oder einen Helligkeitssensor ohne Zonenlabel hinweisen. Prüfe die genannten Entitäten in HA, ergänze dort bei Bedarf das Label und wähle **Zonen aktualisieren**.
+2. Klappe den Regelpfad auf. Vergleiche die vorhandenen Bezüge und Helfer, auch bei deaktivierten Regeln. Bei einem direkt gebundenen Minutenhelfer kannst du eine oder zwei Minuten mehr oder weniger ausprobieren. Das ändert zuerst nur den Entwurf. Eine Änderung am gemeinsamen Helfer kann weitere Regeln betreffen. Ein separater Timer hat seinen eigenen gemeldeten Zustand.
+3. Fehlen Quellen für die gewünschte Regel, öffne **Verwalten**. Wähle die passenden Sensoren der Teilbereiche und prüfe die vorgeschlagene Gruppe. Eine neue Präsenzgruppe ändert den Zonenanker nicht. Nach dem Anlegen kannst du die Gruppe bei vollständig gemeldeten Quellen in einer neuen Regel auswählen.
+4. Öffne **Regel entwerfen & simulieren**. Wähle Präsenzbeginn oder -ende, eine Wartezeit, das Ziel und bei Bedarf den Luxsensor mit Grenze. Das optionale Zeitfenster gilt bei Prüfung der Bedingungen nach der Wartezeit in HA-Ortszeit. Von 22:00 bis 06:00 gilt ab 22:00 und endet um 06:00. Lass für den ganzen Tag beide Felder leer.
+5. Bei Präsenzbeginn und **Licht an** kannst du zusätzlich ein vorhandenes Zonenskript auswählen, etwa für SoundCloud. Prüfe, was dieses Skript tut. HA fordert beide Zweige parallel an. Ob Musik spielt und das Licht an ist, erkennst du erst an den jeweiligen Meldungen.
+6. Spiele das Beispiel durch, prüfe die Zusammenfassung und bestätige erst dann die gewünschte eigene HA-Regel. Nach dem Neuladen zeigen die zugehörigen Module und das Brain denselben konfigurierten Pfad. Ein Puls zeigt einen gemeldeten Regelstart. Welcher Zweig gelaufen ist, bleibt ohne eigenen Beleg offen.
+
+Unter **Stimmung → Lichtszene vorbereiten** kannst du ein bis 32 Lampen auswählen. Die Vorlage enthält den gemeldeten Schaltzustand und gegebenenfalls die native Helligkeit. Prüfe die Werte im HA-Szeneneditor und speichere dort als neue Szene. Füge bei Bedarf das Zonenlabel hinzu und aktualisiere die Zone. Farbe und Effekte sind nicht Bestandteil dieser Vorlage.
+
 ### Geräte, Sammelsensoren und Helfer in einer Zone
+
+Wählst du im Regelentwurf ein Ziel, siehst du auch bekannte Regelbezüge zu diesem Ziel. Prüfe dabei deaktivierte Regeln und offene Zuordnungen. Eine Erwähnung im Regelpfad kann auch eine Bedingung sein. Ohne Treffer bleibt offen, ob weitere Automationen das Gerät steuern.
+
+Bei einem eingebundenen Timer im Ruhezustand zeigt **Verbindungen** die gemeldete Dauer in ganzen Minuten und mögliche Abweichungen um eine oder zwei Minuten. Das sind Rechenbeispiele. Wie lange der Timer beim nächsten Start tatsächlich läuft, kann die Automation vorgeben.
 
 Öffne **Geräte** oder wähle im Brain erst die Zone, dann ein Gerät und anschließend eine Entität. Klappe **Entitätsdetails** für weitere Angaben auf. Das gemeinsame HA-Gerät bestimmt die Gruppe. Einzelne Helfer und Sensoren ohne Gerät bleiben separat erreichbar. Klappe bei längeren Listen die passende Gruppe auf, etwa **Timer** oder **Zahlenhelfer · lx**. In der Automation findest du die zugehörigen Helfer direkt am Regelpfad. Beim Wechsel in eine andere Zone siehst du nur die dort zugeordneten Entitäten.
 

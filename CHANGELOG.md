@@ -4,6 +4,13 @@
 
 Weitere Änderungen nach dieser Fassung folgen hier.
 
+## [0.1.0-alpha.159] - 2026-12-31
+
+- Die Zonenansicht unterscheidet fehlende Labels für eine vorhandene Blueprint-Regel, ihren Timer, die Luxgrenze und den Sensor. Vorschläge ändern keine Labels.
+- Eigene Regeln können eine bestätigte Präsenzgruppe verwenden, ein Zeitfenster in HA-Ortszeit prüfen und bei Ankunft Licht und ein vorhandenes Skript parallel starten.
+- Modul und Brain zeigen die konfigurierten Bedingungen und Zweige. Die Simulation bleibt lokal. Gebundene Minutenhelfer bieten einen Vergleich um eine oder zwei Minuten.
+- Die Zonenverwaltung bereitet eine Lichtszene mit frisch gemeldeten Werten für den HA-Editor vor. Speichern und Zuordnung erfolgen in Home Assistant.
+
 ## [0.1.0-alpha.158] - 2026-12-30
 
 - Zone und Brain gruppieren die Entitäten eines HA-Geräts und behalten beim Wechsel die Zuordnung zur Zone.
