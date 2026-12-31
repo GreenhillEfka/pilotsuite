@@ -454,6 +454,41 @@ async function modulePath(split=false,tag='a',missing=false){
   return {...page,plan,rows,text};
 }
 
+test('Module plan · HA time windows keep only a unique incoming branch, including with a helper refresh',async()=>{
+  const steps=[
+    {kind:'trigger',label:'state',references:['binary_sensor.a'],entity:'binary_sensor.a'},
+    {kind:'action',label:'choose',references:[]},
+    {kind:'condition',label:'time',references:[],branch:['Variante 1'],after:'18:00:00'},
+    {kind:'action',label:'light.turn_on',entity:'light.one',references:['light.one'],branch:['Variante 1']},
+    {kind:'condition',label:'time',references:[],branch:['Variante 2'],after:'20:00:00'},
+    {kind:'action',label:'media_player.select_source',media_source:'SoundCloud',entity:'media_player.player',
+      references:['media_player.player'],branch:['Variante 2']},
+    {kind:'condition',label:'time',references:[],branch:['Sonst'],after:'21:00:00'},
+    {kind:'condition',label:'time',references:[],before:'23:00:00'}
+  ];
+  const detail={revision:'a'.repeat(64),managed:false,partial:true,steps,
+    edges:[[0,1],[1,2],[2,3],[1,4],[4,5],[3,6],[5,6],[6,7]]};
+  const {panel,calls,zone,activity}=await mount({module:'rules',extra:[
+    ['automation.choice',['a'],'on'],['input_number.limit',['a'],'12',{unit_of_measurement:'lx',min:0,max:100,step:1}]
+  ],snapshot:()=>({programs:{'automation.choice':detail}})});
+  const entry=walk(panel).find(n=>n.dataset.moduleRule==='automation.choice');
+  const times=()=>walk(entry).filter(n=>n.tag==='li').map(li=>walk(li).map(n=>n.textContent).join(''));
+  const expected=['Variante 1 · HA-Ortszeit · Ab 18:00:00','Variante 2 · HA-Ortszeit · Ab 20:00:00',
+    'HA-Ortszeit · Ab 21:00:00','HA-Ortszeit · Vor 23:00:00'];
+  assert.deepEqual(times(),expected);
+  const helper=zone.input.deviceContent.entity_metadata.find(n=>n.entity_id==='input_number.limit');
+  let refreshed=false;
+  panel.querySelectorAll=selector=>{
+    assert.equal(selector,'[data-live-caption]');
+    refreshed=true;
+    return walk(panel).filter(n=>n.dataset.liveCaption!==undefined);
+  };
+  activity.readings(new Map([[helper.member_id,true]]));
+  assert.equal(refreshed,true);
+  assert.deepEqual(times(),expected);
+  assert.deepEqual(calls,[]);
+});
+
 test('Module plan · one combined rule retains local conditions, exact helper and configured media without an editor',async()=>{
   const {rows,text,panel,calls}=await modulePath();
   assert.equal(rows.length,1);
@@ -654,4 +689,66 @@ test('Ein reines Kopplungsziel verspricht keine Auswahl',async()=>{
   assert.match(text,/Kopplung öffnen/);
   assert.doesNotMatch(text,/aktuelle Auswahl|Auswahl öffnen/);
   retire();
+});
+
+test('Workshop · module overview separates proposed rule, timer and lux tags from assigned entities',async()=>{
+  const rule='automation.hall',motion='binary_sensor.motion';
+  const extra=[[motion,['a'],'off',{device_class:'motion'}]];
+  const text=box=>walk(box).map(n=>n.textContent).join(' ');
+  for(const stale of [false,true])for(const sensor of [false,true]){
+    const {host,panel,zone,calls,doc}=await mount({module:'light',extra,snapshot:entities=>{
+      const ref=eid=>({entity_id:eid,member_id:'registry:'+entities.find(r=>r.entity_id===eid).id});
+      const key='ha-zone-'+entities[0].id;
+      const hint={entity_id:rule,member_id:'registry:'+'f'.repeat(32),revision:'a'.repeat(64),zone_id:key,
+        label_id:'a',state:'off',motion:[ref(motion)],lights:[ref('light.one')]};
+      if(stale)hint.lights[0].member_id=ref('light.two').member_id;
+      return {automation_hints:[hint],helper_hints:[
+        {zone:key,automation:rule,role:'nachlauf',entity_id:'timer.after'},
+        {zone:key,automation:rule,role:'lux_grenze_entitaet',entity_id:'input_number.threshold'},
+        ...(sensor?[{zone:key,automation:rule,role:'lux',entity_id:'sensor.outside'}]:[])]};
+    }});
+    const open=id=>walk(host).find(n=>n.dataset.module===id).onclick();
+    const info=()=>walk(panel).find(n=>n.className==='ps-module-hints');
+    assert.equal(zone.programs.some(p=>p.row.entity_id===rule),false);
+    if(stale)assert.equal(info(),undefined);
+    else{
+      assert.ok(info());
+      assert.match(text(info()),/Präsenz und Licht · 1/);
+      assert.doesNotMatch(text(info()),/Nachlauftimer|Luxgrenze/);
+      assert.doesNotMatch(text(panel),/Zugehörige Automationen/);
+    }
+    open('presence');
+    if(stale)assert.equal(info(),undefined);
+    else{
+      assert.match(text(info()),/Präsenz und Licht · 1.*Nachlauftimer · 1/);
+      const timer=walk(info()).find(n=>n.tag==='button'&&n.textContent.includes('Nachlauftimer'));
+      timer.onclick();
+      assert.equal(doc.focus.textContent,'Nachlauftimer · timer.after');
+      const back=walk(panel).find(n=>n.textContent==='Zurück zu Anwesenheit');
+      back.onclick();
+      assert.equal(panel.dataset.active,'presence');
+      assert.equal(doc.focus,walk(info()).find(n=>n.tag==='button'&&n.textContent.includes('Nachlauftimer')));
+      assert.notEqual(doc.focus,timer);
+    }
+    open('lux');
+    if(stale)assert.equal(info(),undefined);
+    else{
+      assert.match(text(info()),/Luxgrenze · 1/);
+      assert.equal(text(info()).includes('Helligkeitssensor · 1'),sensor);
+      assert.doesNotMatch(text(info()),/Nachlauftimer/);
+      walk(info()).find(n=>n.tag==='button').onclick();
+      assert.equal(panel.dataset.active,'rules');
+      assert.match(text(panel),/automation.hall · Deaktiviert/);
+      const focused=sensor?'Helligkeitssensor · sensor.outside':'Luxgrenze · input_number.threshold';
+      assert.equal(doc.focus.textContent,focused,'the matching target, not the first timer in the list');
+      walk(panel).find(n=>n.textContent==='Zurück zu Helligkeit').onclick();
+      walk(info()).find(n=>n.tag==='button'&&n.textContent.includes('Luxgrenze')).onclick();
+      assert.equal(doc.focus.textContent,'Luxgrenze · input_number.threshold');
+    }
+    open('rules');
+    const plan=cls(panel,'ps-z-item ps-module-plan');
+    if(!stale&&sensor)assert.match(text(plan),/Helligkeitssensor.*Label prüfen/);
+    assert.doesNotMatch(text(plan),/ohne Luxbedingung planen/);
+    assert.deepEqual(calls,[]);
+  }
 });

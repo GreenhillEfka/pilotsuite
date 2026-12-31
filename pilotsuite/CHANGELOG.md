@@ -4,6 +4,12 @@
 
 Weitere Änderungen nach dieser Fassung folgen hier.
 
+## [0.1.0-alpha.172] - 2026-12-31
+
+- In Anwesenheit, Licht und Helligkeit führen Hinweise auf fehlende Zonenlabels direkt zum jeweiligen Vorschlag und zurück.
+- Am Licht siehst du zugehörige Szenen und Regeln mit Szenenbezug. Auf der Szene kannst du die Karten der lokalen Mitglieder öffnen.
+- Bei einem eindeutigen Zeitfenster zeigt die Kurzansicht auch den benannten Regelzweig.
+
 ## [0.1.0-alpha.171] - 2026-12-31
 
 - Auf der Gerätekarte schaltest du unterstützte Einzelgeräte direkt. Technische Angaben lassen sich aufklappen. Die Karte zeigt weiterhin den gemeldeten Zustand.

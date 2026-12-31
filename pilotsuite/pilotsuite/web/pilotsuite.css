@@ -1025,6 +1025,10 @@ html[data-brain-atlas] .ps-presentation-root__brain{grid-row:1;grid-template-col
 .ps-communication-options details,.ps-homekit-pool,.ps-communication-settings div{background:var(--ps-panel);
  border:1px solid var(--ps-line);border-radius:.72rem;overflow:hidden}
 .ps-communication-options dl,.ps-homekit-pool ul{margin:.5rem .9rem;padding:0}
+.ps-module-hints{display:flex;flex-wrap:wrap;align-items:center;gap:.4rem .75rem;padding:.65rem .8rem;
+  margin-block:.7rem;background:var(--ps-accent-soft);border-inline-start:3px solid var(--ps-accent);border-radius:.65rem}
+.ps-module-hints button{font-size:.9rem;font-variant-numeric:tabular-nums}
+.ps-hint-back{margin-block-start:.4rem}
 .ps-homekit-pool{margin-block:1rem}
 .ps-homekit-pool ul{list-style:none;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,13rem),1fr));gap:.4rem}
 .ps-homekit-filter{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem .85rem;padding:.4rem .8rem}

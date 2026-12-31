@@ -1,8 +1,8 @@
 # PilotSuite für Home Assistant
 
-> Dokumentation für PilotSuite 0.1.0-alpha.171.
+> Dokumentation für PilotSuite 0.1.0-alpha.172.
 
-- Release: `0.1.0-alpha.171`
+- Release: `0.1.0-alpha.172`
 
 ## Eine Zone steuern
 
@@ -28,7 +28,9 @@ Bei umfangreichen Regellisten bleiben Name und Kennung jeder Regel sichtbar. Üb
 - Unter **Nachrichten & Sprache** findest du die Spracheinstellungen der Zone und das gemeinsame Profil mit Ziel, Lautstärke und Ruhezeiten, soweit in HA eingerichtet. **Ruhe ab** und **Ruhe bis** unterscheiden Beginn und Ende. Fehlen Angaben zu Kanälen oder Sprechern, weist das Modul darauf hin. Das Nachrichtenstudio übernimmt Kanalauswahl, Vorschau und Versand. Rückmeldungen und Journal bleiben dort beim ursprünglichen Auftrag. Eine technische Annahme bestätigt weder das Lesen noch das Hören.
 - **Weitere HA-Ansichten** öffnet die vorhandenen Bereiche für Multimedia, Haushalt, Haushaltsgeräte, System und Konfiguration. Die Links öffnen Home Assistant in einem neuen Tab. PilotSuite behält die Zone. Diese Zusatzansichten werden erst beim Öffnen gelesen.
 
-Unter **Verbindungen** siehst du die Regelpfade der Zone. **Tageszeit** zeigt ausdrücklich konfigurierte Zeitfenster. Vergleiche bei einem gebundenen Nachlaufhelfer die Varianten um eine oder zwei Minuten mit dem gemeldeten Wert. Das ändert keine Einstellung. Fest eingetragene Werte einer passenden Bestandsregel kannst du getrennt von Helfern prüfen.
+Unter **Zonenlabel prüfen** führt dich das Modul direkt zum Vorschlag für die bestehende Regel, den Nachlauftimer, einen Helligkeitssensor oder die Luxgrenze. Eine Regel für Präsenz und Licht kann in beiden Modulen stehen. Es bleibt dieselbe Automation. Mit **Zurück zu …** gelangst du wieder zur Ausgangsstelle. Die Ansicht ändert keine Labels.
+
+Unter **Verbindungen** siehst du die Regelpfade der Zone. **Tageszeit** zeigt ausdrücklich konfigurierte Zeitfenster. Hat ein Zeitfenster genau einen benannten eingehenden Zweig, siehst du auch dessen Namen. Vergleiche bei einem gebundenen Nachlaufhelfer die Varianten um eine oder zwei Minuten mit dem gemeldeten Wert. Das ändert keine Einstellung. Fest eingetragene Werte einer passenden Bestandsregel kannst du getrennt von Helfern prüfen.
 
 **Während du einen Helfer bearbeitest**, bleiben neue Meldungen zu Licht und Zahlenhelfern in der offenen Ansicht sichtbar, sofern die Verbindung und die Zuordnung in HA gültig bleiben. Änderst du beispielsweise einen Nachlauf von 5 auf 15 Minuten und meldet HA inzwischen 7 Minuten, bleibt dein Entwurf von 15 Minuten stehen. Prüfe ihn neu oder wähle **Entwurf verwerfen**, um die 7 Minuten zu übernehmen. Dabei sendet PilotSuite keinen Befehl. Ein fester Wert und ein früherer Lauf bleiben unverändert.
 
@@ -67,7 +69,9 @@ Der vorherige Eintrag für die Adresse bleibt beim Update zulässig und wird ign
 5. Bei Präsenzbeginn und **Licht an** kannst du zusätzlich ein vorhandenes Zonenskript auswählen, etwa für SoundCloud. Prüfe, was dieses Skript tut. HA fordert beide Zweige parallel an. Ob Musik spielt und das Licht an ist, erkennst du erst an den jeweiligen Meldungen.
 6. Spiele das Beispiel durch, prüfe die Zusammenfassung und bestätige erst dann die gewünschte eigene HA-Regel. Nach dem Neuladen zeigen die zugehörigen Module und das Brain denselben konfigurierten Pfad. Ein Puls zeigt einen gemeldeten Regelstart. Welcher Zweig gelaufen ist, bleibt ohne eigenen Beleg offen.
 
-Unter **Stimmung → Lichtszene vorbereiten** kannst du ein bis 32 Lampen auswählen. Die Vorlage enthält den gemeldeten Schaltzustand und gegebenenfalls die native Helligkeit. Prüfe die Werte im HA-Szeneneditor und speichere dort als neue Szene. Füge bei Bedarf das Zonenlabel hinzu und aktualisiere die Zone. Farbe und Effekte sind nicht Bestandteil dieser Vorlage.
+Öffne am Licht **Szenenbezüge**, um zu den zugehörigen Szenen und ihren verknüpften Regeln zu springen. Auf der Szene führt **Szenenmitglieder** wieder zu den Geräten in dieser Zone. Ein Verweis öffnet die jeweilige Karte, ohne die Szene zu starten. **Zurück zur Auswahl** bringt dich zum Ausgangspunkt.
+
+Unter **Stimmung & Musik → Lichtszene vorbereiten** kannst du ein bis 32 Lampen auswählen. Die Vorlage enthält den gemeldeten Schaltzustand und gegebenenfalls die native Helligkeit. Prüfe die Werte im HA-Szeneneditor und speichere dort als neue Szene. Füge bei Bedarf das Zonenlabel hinzu und aktualisiere die Zone. Farbe und Effekte sind nicht Bestandteil dieser Vorlage.
 
 ### Geräte, Sammelsensoren und Helfer in einer Zone
 
