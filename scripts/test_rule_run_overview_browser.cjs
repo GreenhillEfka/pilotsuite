@@ -62,7 +62,11 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
   assert.equal(await proof.getByText('Nicht bestätigt',{exact:true}).count(),2);
   assert.equal(await scope.getByText('must-not-render',{exact:true}).count(),0);
   assert.deepEqual(await reads(),[['brain_runs','binary_sensor.office'],['brain_runs','binary_sensor.office']]);
-  await opener.click();assert.equal(await scope.locator('li').count(),0);
+  await opener.click();
+  // The details element closes before its toggle handler removes the run list.
+  await scope.locator('li').first().waitFor({state:'detached'});
+  assert.equal(await scope.evaluate(details=>details.open),false);
+  assert.equal(await scope.locator('li').count(),0);
   await page.evaluate(()=>{window.hold=true;});
   await opener.click();await page.waitForFunction(()=>pending.length===1);
   await page.evaluate(()=>{panel.openView('rules',{anchor:'binary_sensor.hall'});pending.shift()();hold=false;});
