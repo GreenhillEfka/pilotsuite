@@ -88,3 +88,29 @@ test('Fehlende oder ungültige Daten erzeugen keine Werte, Nachrichten oder Ziel
   assert.equal(nodes(host,'a').length,0);
   assert.doesNotMatch(text(host),/fremd|\[object|undefined|NaN|Infinity|0 %/);
 });
+
+test('Studio, Rückmeldungen, hausweite Profile und weitere Seiten haben getrennte Ziele',async()=>{
+  const {communicationDesk}=await load(),host=mount();
+  const data={pages:['dokumentation','nachrichtenstudio','profile','zonen','rueckmeldungen','stimmen','stimmen'],
+    channels:[{label:'Mobil',value:'phone'}],speakers:[{label:'Büro',value:'box'}],
+    settings:[{id:'input_select.habituszonen_ansageziel',label:'Ansageziel',value:'Haus'}],
+    sender:'Privat',target:'Fremdes Ziel',message:'Interner Text'};
+  communicationDesk(host,data);
+  const area=name=>walk(host).find(n=>n.className===name);
+  const desk=area('ps-communication-studio'),house=area('ps-communication-house');
+  assert.equal(desk?.tag,'section');assert.equal(house?.tag,'section');
+  assert.deepEqual(nodes(desk,'a').map(n=>n.attrs.href),[base+'nachrichtenstudio',base+'rueckmeldungen']);
+  assert.match(text(desk),/Nachricht vorbereiten.*Absender.*Ziel.*prüf.*Freigabe.*keine Zustellung/s);
+  assert.match(text(desk),/Kanäle.*1.*Mobil.*Sprecher.*1.*Büro/);
+  assert.doesNotMatch(text(desk),/Ansageziel|Privat|Fremdes Ziel|Interner Text/);
+  assert.deepEqual(nodes(house,'a').map(n=>n.attrs.href),[base+'profile',base+'zonen']);
+  assert.match(text(house),/Zonenübergreifende Einstellungen.*Ansageziel.*Haus/);
+  const extra=area('ps-communication-more');
+  assert.equal(extra?.tag,'details');assert.ok(!extra.open);
+  assert.match(text(extra.children[0]),/Weitere.*2/);
+  assert.deepEqual(nodes(extra,'a').map(n=>n.attrs.href).sort(),[base+'dokumentation',base+'stimmen']);
+  communicationDesk(host,{pages:['rueckmeldungen']});
+  assert.equal(nodes(host,'details').length,0);
+  assert.equal(nodes(host,'a').length,1);
+  assert.doesNotMatch(text(host),/Nachricht vorbereiten|Absender|Ansageziel|Büro|Zonenübergreifende Einstellungen/);
+});

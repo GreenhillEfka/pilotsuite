@@ -192,7 +192,10 @@ class ZoneHelperTests(unittest.TestCase):
                 self.reset(kind, None, value)
                 p = self.preview()
                 self.assertEqual(p["unit"], unit)
-                self.assertEqual(self.create(p)["status"], "helper_created")
+                receipt = self.create(p)
+                self.assertEqual(receipt["status"], "helper_created")
+                if kind != "timer":
+                    self.assertEqual(receipt.get("member_id"), "registry:" + "f"*32)
                 expected = (dict(name=p["name"], duration="24:00:00", restore=False) if kind == "timer"
                             else dict(name=p["name"], min=low, max=high, initial=value, mode="box",
                                       step=1, unit_of_measurement=unit))

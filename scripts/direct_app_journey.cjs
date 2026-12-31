@@ -126,13 +126,18 @@ module.exports=async function directJourney(browser){
       const toggle=rules.locator(':scope > summary');
       await toggle.press('Enter');
       const fields=rules.locator('fieldset select');
-      await fields.nth(1).waitFor();
-      const names=await fields.nth(1).locator('option').allTextContents();
+      const targetField=rules.getByRole('group',{name:'Aktion & Medien',exact:true}).getByRole('combobox',{name:'Ziel und Aktion',exact:true});
+      const luxField=rules.getByRole('group',{name:'Helligkeit & Zeit',exact:true}).getByRole('combobox',{name:'Helligkeit',exact:true});
+      await targetField.waitFor();
+      await luxField.waitFor();
+      const names=await targetField.locator('option').allTextContents();
       const target=names.findIndex(name=>name.includes('Abendbeleuchtung')&&name.includes('scene.evening'));
       assert.ok(target>0);
-      await fields.nth(1).selectOption({index:target});
-      await fields.nth(2).selectOption('sensor.lux');
-      assert.match(await fields.nth(2).locator('option:checked').textContent(),/Helligkeit am Fenster/);
+      await targetField.selectOption({index:target});
+      assert.equal(await targetField.locator('option:checked').textContent(),names[target]);
+      await luxField.selectOption('sensor.lux');
+      assert.equal(await luxField.inputValue(),'sensor.lux');
+      assert.match(await luxField.locator('option:checked').textContent(),/Helligkeit am Fenster/);
       await checkSize();
       assert.ok(await fields.evaluateAll(rows=>rows.every(s=>{
         const rect=s.getBoundingClientRect();

@@ -4,7 +4,7 @@
 const test=require('node:test');
 const assert=require('node:assert/strict');
 
-async function overview(reports,selected=0){
+async function overview(reports,selected=0,compact=false){
   const {prepareHaZones}=await import('../pilotsuite/web/ha-zone-data.mjs');
   const {composeSelectedStockZonePane}=await import('../pilotsuite/web/stock-selected-zone-pane.mjs');
   const {renderHouseOverview}=await import('../pilotsuite/web/house-overview-renderer.mjs');
@@ -28,7 +28,22 @@ async function overview(reports,selected=0){
     assert.equal(out.status,'assembled');
     return out.appView;
   };
-  const otherZoneViews=zones.filter((_,i)=>i!==selected).map(z=>pane(z.input).zoneViews[0]);
+  const {otherZoneView}=await import('../pilotsuite/web/ha-presentation.mjs');
+  const otherZoneViews=zones.filter((_,i)=>i!==selected).map(z=>{
+    if(!compact)return pane(z.input).zoneViews[0];
+    const create=doc.createElement;
+    let count=0;
+    doc.createElement=tag=>{count++;return create.call(doc,tag);};
+    const regular=pane(z.input).zoneViews[0],full=count;
+    count=0;
+    const reduced=otherZoneView(doc,z.input,plan);
+    doc.createElement=create;
+    assert.ok(count<full,'unselected zone avoids the disposable inventory');
+    assert.deepEqual(reduced.projection,regular.projection);
+    assert.deepEqual(reduced.ruleProjections,regular.ruleProjections);
+    assert.ok(z.input.deviceContent.entity_metadata.length,'device details still available on selection');
+    return reduced;
+  });
   const view=pane({...zones[selected].input,otherZoneViews});
   const before=JSON.stringify(view.houseState),formatted=[];
   const titles=new Map(zones.map(z=>[z.scope.zone_id,z.title]));
@@ -73,4 +88,9 @@ test('House with no known anchor keeps zero coverage visible even though the sha
   const text=await overview([['unknown'],['unavailable']]);
   assert.match(text,/Ein 0 · Aus 0 · Unbekannt 2/);
   assert.match(text,/0 von 2 angezeigten Zonen.*lückenhaft/);
+});
+
+test('Unselected zones retain all house data without building throwaway device inventories',async()=>{
+  const reports=[['on'],['unknown'],['off']];
+  for(const selected of [0,1,2])assert.equal(await overview(reports,selected,true),await overview(reports,selected));
 });

@@ -524,7 +524,7 @@ export function prepareHaZones({labels,entities,areas,devices,states,programs,au
         }
       }
       const card=cardReading(domain(entity_id),stock_member.state,s.attributes);
-      if(domain(entity_id)==='sensor'||domain(entity_id)==='binary_sensor'&&e.value_origin==='group')platforms.set(member_id,e.value_origin);
+      if(domain(entity_id)==='sensor'||['binary_sensor','light'].includes(domain(entity_id))&&e.value_origin==='group')platforms.set(member_id,e.value_origin);
       if(domain(entity_id)==='media_player')sounds.set(member_id,mediaOptions(stock_member.state,s.attributes));
       if(card)cardReadings.set(row,card);
       if(area&&areaOf(e)===area.area_id&&domain(entity_id)==='sensor')
@@ -645,7 +645,7 @@ export async function collectHaZones(request,current,snapshot_id){
   if(current()!==true)throw new Error('HA_CONTEXT_EXPIRED');
   if(result?.status!=='supplied'||!text(result.marker))throw new Error('HA_CONTEXT_MISSING');
   const view=prepareHaZones(result.rows,snapshot_id,result.marker);
-  return {...view,view_keys:result.view_keys,slots:result.slots,layout_ref:result.layout_ref,layout_reserved:result.layout_reserved,
+  return {...view,draft_scope:result.draft_scope,styx_route:result.styx_route,view_keys:result.view_keys,slots:result.slots,layout_ref:result.layout_ref,layout_reserved:result.layout_reserved,
     layout_overflow:result.layout_overflow,layout_unavailable:result.layout_unavailable===true,
     events:result.events,eligible:result.eligible,starts:result.starts,running:result.running};
 }

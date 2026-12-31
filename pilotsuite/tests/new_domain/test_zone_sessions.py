@@ -34,6 +34,35 @@ class Sessions(unittest.TestCase):
         self.case.app.events._invalidate()
         self.assertNotEqual(initial, hint())
 
+    def test_draft_hint_follows_only_the_same_document_and_actor_after_creation(self):
+        def hint(n=1, **kw):
+            value = self.call('/snapshot', extra={'X-PilotSuite-Window': str(n).zfill(32)}, **kw)
+            self.assertRegex(value['draft_scope'], '^[0-9a-f]{64}$')
+            self.assertNotEqual(value['draft_scope'], value['layout_ref'])
+            return value['draft_scope']
+        self.assertNotIn('draft_scope', self.call('/snapshot'))
+        old = hint()
+        self.case.app.events._invalidate()
+        self.assertEqual(old, hint())
+        self.assertNotEqual(old, hint(2))
+        self.assertNotEqual(old, hint(scope='/api/hassio_ingress/other'))
+        self.case.client.users[0]['id'] = '8'*32
+        self.assertNotEqual(old, hint(user='8'*32))
+
+    def test_scene_source_filter_gets_no_group_members_or_raw_platform(self):
+        home = self.case.client.home
+        for index, platform in [('4', 'group'), ('5', 'ordinary')]:
+            eid = 'light.lamp_' + index
+            home['entities'].append(dict(id=index*32, entity_id=eid, platform=platform, labels=['Flur'],
+                                         hidden_by=None, disabled_by=None))
+            home['states'].append(dict(entity_id=eid, state='on', attributes={'entity_id': ['light.other']}))
+        rows = self.call('/snapshot')['rows']
+        entities = {e['entity_id']: e for e in rows['entities']}
+        self.assertEqual(entities['light.lamp_4'].get('value_origin'), 'group')
+        self.assertNotIn('value_origin', entities['light.lamp_5'])
+        self.assertNotIn('platform', entities['light.lamp_4'])
+        self.assertNotIn('light.other', str(rows))
+
     def test_mobile_and_web_can_read_the_same_zone_independently(self):
         phone, tablet, web = map(self.view, (1, 2, 3))
         self.assertEqual(len({phone['ref'],tablet['ref'],web['ref']}), 3)

@@ -1,5 +1,5 @@
 name: "PilotSuite"
-version: 0.1.0-alpha.168
+version: 0.1.0-alpha.169
 slug: pilotsuite
 description: "Habituszonen, Ereignisse, Verlauf und bestätigte Aktionen über die Home Assistant App-API."
 url: "https://github.com/GreenhillEfka/pilotsuite"
@@ -18,6 +18,7 @@ breaking_versions:
   - 0.1.0-alpha.154
   - 0.1.0-alpha.155
   - 0.1.0-alpha.156
+  - 0.1.0-alpha.169
   - 0.1.0-alpha.168
   - 0.1.0-alpha.167
   - 0.1.0-alpha.166
@@ -50,46 +51,20 @@ panel_title: "PilotSuite"
 panel_icon: mdi:brain
 options:
   zone_marker: "habitus_zone"
-  # Retain inert defaults on upgrade. The direct reader ignores these options.
-  styx_hermes_catalog_url: "https://homeassistant.local:8443"
-  styx_hermes_catalog_key: ""
-  styx_hermes_catalog_ca: ""
-  styx_hermes_manual_enabled: false
-  styx_hermes_manual_profile: ""
+  styx_chat_provider: bundled
+  styx_chat_fallback: none
 schema:
-  ha_url: str?
   zone_marker: str
-# Historical fields are accepted for upgrade only.
-  log_level: list(trace|debug|info|warning|error)?
-  golden_zone_area_ids:
-    - str?
-  refresh_interval_seconds: int(10,3600)?
-  audit_retention: int(100,50000)?
-  product_atlas_manifest_sha256: "match(^$|^[0-9a-f]{64}$)?"
-  product_atlas_current_scope: "match(^$|^hz_[0-9a-f]{32}:[1-9][0-9]{0,15}$)?"
-  native_capture_sha256: "match(^$|^[0-9a-f]{64}$)?"
-  routine_capture_sha256: "match(^$|^[0-9a-f]{64}$)?"
-  routine_review_sha256: "match(^$|^[0-9a-f]{64}$)?"
-  follow_on_review_sha256: "match(^$|^[0-9a-f]{64}$)?"
-  product_run_catalog_sha256: "match(^$|^[0-9a-f]{64}$)?"
-  product_run_instance_id: "match(^$|^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$)?"
-  styx_assist_key: password?
-  styx_assist_peer: str?
-  styx_assist_zone_id: str?
-  styx_assist_zone_revision: int?
-  styx_assist_ollama_url: str?
-  styx_assist_model: str?
-  styx_assist_provider: list(ollama_local|hermes_inference)?
-  styx_assist_hermes_url: str?
-  styx_assist_hermes_key: password?
-  styx_hermes_catalog_url: "match(^https://homeassistant[.]local:8443/?$)?"
-  styx_hermes_catalog_key: password?
-  styx_hermes_catalog_ca: str?
-  styx_hermes_manual_enabled: bool?
-  styx_hermes_manual_profile: str?
-  styx_litellm_key: password?
-  styx_litellm_shared_peer: str?
-  styx_litellm_mode: list(zone_focus|text)?
+  styx_chat_provider: list(bundled|hermes|ollama_local|ollama_cloud)
+  styx_chat_fallback: list(none|bundled|ollama_local|ollama_cloud)
+  styx_hermes_api_key: password?
+  styx_hermes_model: str?
+  styx_hermes_ca: str?
+  styx_ollama_origin: str?
+  styx_ollama_model: str?
+  styx_ollama_api_key: password?
+  styx_ollama_cloud_model: str?
+  styx_ollama_cloud_key: password?
 backup_exclude:
   - "styx-provider-secrets"
   - "styx-provider-secrets/*"

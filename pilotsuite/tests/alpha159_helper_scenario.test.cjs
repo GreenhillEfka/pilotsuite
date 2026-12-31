@@ -184,3 +184,75 @@ test('Stunden und Minuten der Meldung, keine Übernahme aus einem früheren Rege
   f.view.rules[0].program.graph.scope={...f.zone.scope,snapshot_id:'vorher'};
   assert.doesNotMatch(text(),/Ruhezustand/);
 });
+
+const sample={
+  status:'insights',mode:'habitus',complete:false,coverage:'limited',start_us:0,end_us:900e6,
+  first_common_us:0,streams:2,starts:2,with_light:1,reference:0,eligible:0,omitted:0,
+  timeline:[[20e6,'presence','off'],[330e6,'presence','on'],[350e6,'presence','off'],
+    [360e6,'light','on'],[780e6,'presence','on']],return_seconds:[310,430]
+};
+async function compareLight(t,f,report=sample){
+  const {bindInsights}=await import(web+'ha-insights.mjs');
+  const {zone,view}=f,light=zone.input.deviceContent.entity_metadata.find(m=>m.entity_id===target);
+  const doc={getElementById:id=>id==='ps-insights'?panel:null,createElement:tag=>({
+    tag,ownerDocument:doc,children:[],textContent:'',isConnected:true,
+    replaceChildren(){this.children=[];},append(el){this.children.push(el);},setAttribute(key,v){this[key]=v;},
+    removeAttribute(key){delete this[key];},get valueAsNumber(){return Number(this.value);},checkValidity(){return true;}
+  })};
+  const panel=doc.createElement('details'),all=n=>[n,...n.children.flatMap(all)],rows=()=>all(panel);
+  const requests=[];
+  const mock=t.mock.method(globalThis,'fetch',async(url,options)=>{
+    requests.push([url,JSON.parse(options.body)]);
+    return {ok:true,json:async()=>report};
+  });
+  try{
+    bindInsights(doc,{layout_ref:'scope',zones:[zone],eligible:[light.member_id]},zone,()=>true,
+      assert.fail,assert.fail,()=>{},selected=>f.lightAfterrun(zone,view,selected));
+    assert.deepEqual(requests,[]);
+    panel.open=true;
+    const select=rows().find(n=>n.tag==='select');
+    select.value=light.member_id;select.onchange();
+    await rows().find(n=>n.textContent==='Präsenz und Licht vergleichen').onclick();
+    return {rows,requests,clear(){select.value='';select.onchange();},light,
+      text:()=>rows().map(n=>n.textContent).join(' ')};
+  }finally{mock.mock.restore();}
+}
+test('Gebundener 7-min-Nachlauf und freie Rechnung nutzen dieselben beiden Rückkehrabstände',async t=>{
+  const f=await fixture({state:'7'}),before=JSON.stringify(f.zone.input);
+  const ui=await compareLight(t,f);
+  assert.match(ui.text(),/automation\.a.*input_number\.minutes.*7 min/);
+  assert.doesNotMatch(ui.text(),/automation\.[bcd]/);
+  const lines=()=>ui.rows().filter(n=>n.tag==='li'&&n.textContent.includes('Abständen')).map(n=>n.textContent);
+  assert.deepEqual(lines().map(s=>s.split(' Abständen')[0]),[0,1,1,2,2].map((n,i)=>(5+i)+' Min. · '+n+' von 2'));
+  assert.match(lines()[2],/gemeldet/);
+  const input=ui.rows().find(n=>n.type==='number');
+  input.value='6';input.oninput();
+  assert.ok(lines().some(s=>s.startsWith('6 Min. · 1 von 2')&&s.includes('Vergleichswert')));
+  assert.equal(JSON.stringify(f.zone.input),before);
+  ui.clear();assert.doesNotMatch(ui.text(),/input_number|Nachlauf vergleichen/);
+  assert.deepEqual(ui.requests,[['./insights',{ref:'scope',mode:'habitus',members:[ui.light.member_id]}]]);
+});
+test('Nur zulässige Schritte des gemeldeten Helfers, keine Zuordnung bei mehrdeutigem Bezug oder Lücken',async t=>{
+  const ui=await compareLight(t,await fixture({state:'7',min:5,max:9,step:2}));
+  assert.match(ui.text(),/5 Min\..*7 Min\..*9 Min\./);
+  assert.doesNotMatch(ui.text(),/[68] Min\. ·/);
+  for(const [args,report] of [[{external:{from:'on',to:'off'}}],[{partial:true}],[{state:'unavailable'}],
+    [{},{...sample,coverage:'gaps'}],[{},{...sample,return_seconds:[]}]]){
+    const negative=await compareLight(t,await fixture(args),report);
+    assert.doesNotMatch(negative.text(),/input_number|automation\./);
+    if(report?.return_seconds.length!==0)assert.match(negative.text(),/Vergleichswert in Minuten/);
+  }
+});
+test('Kein Nachlauf aus Belegtmeldung, fremdem Licht, anderem Anker oder veralteter Regel',async()=>{
+  const f=await fixture({state:'7'}),{zone,view}=f;
+  const light={zone:zone.scope.zone_id,id:zone.input.deviceContent.entity_metadata.find(m=>m.entity_id===target).member_id};
+  const check=(patch={},facts=view)=>f.lightAfterrun(zone,facts,{...light,...patch});
+  assert.equal(check({zone:'other'}),null);
+  assert.equal(check({id:'another'}),null);
+  assert.equal(check({}, {...view,rules:view.rules.slice(1)}),null);
+  for(const modify of [rule=>rule.revision='e'.repeat(64),rule=>rule.program.parameters[0].entity='binary_sensor.other',
+    rule=>rule.program.graph.nodes.at(-1).member_id='another',rule=>rule.program.graph.scope={...zone.scope,snapshot_id:'S2'}]){
+    const x=await fixture({state:'7'});modify(x.view.rules[0]);
+    assert.equal(x.lightAfterrun(x.zone,x.view,light),null);
+  }
+});

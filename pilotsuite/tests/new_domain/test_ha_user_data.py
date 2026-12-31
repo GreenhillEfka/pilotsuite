@@ -86,13 +86,16 @@ class DataTests(unittest.TestCase):
 
     def test_inactive_legacy_hermes_fields_are_not_a_personal_connection(self):
         import yaml
-        defaults = yaml.safe_load((Path(__file__).resolve().parents[2] / "config.yaml").read_text())["options"]
+        tests = Path(__file__).resolve().parents[1]
+        defaults = yaml.safe_load((tests / "fixtures/alpha168_hermes_catalog.yaml").read_text())["options"]
+        current = yaml.safe_load((tests.parent / "config.yaml").read_text())["options"]
         self.assertEqual(defaults["styx_hermes_catalog_key"], "")
         self.assertEqual(defaults["styx_hermes_catalog_ca"], "")
         self.assertIs(defaults["styx_hermes_manual_enabled"], False)
         self.assertEqual(defaults["styx_hermes_manual_profile"], "")
-        for fields in (defaults, dict(defaults, styx_hermes_manual_enabled=True,
-                                       styx_hermes_catalog_key="fictitious-legacy-value")):
+        legacy = dict(defaults, styx_hermes_manual_enabled=True,
+                      styx_hermes_catalog_key="fictitious-legacy-value")
+        for fields in (defaults, legacy, current, current | legacy):
             app = ha.HomeAssistant(dict(fields, ha_url=ORIGIN), self.folder)
             with self.assertRaisesRegex(ha.Problem, "^approval_required$"):
                 app.snapshot(USER)

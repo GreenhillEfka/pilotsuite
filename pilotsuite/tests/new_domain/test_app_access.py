@@ -411,6 +411,102 @@ class AppAccess(unittest.TestCase):
         self.assertEqual(result["edges"],[[0,1],[1,2]])
         self.assertIsNone(result["steps"][3]["entity"])
 
+    def _preview_styx(self,**options):
+        self.app=gateway.InstalledApp(options,self.app.folder,"synthetic")
+        snapshot=self.request('/snapshot')
+        zid,label=next(iter(self.app.layouts[USER].allowed))
+        return (snapshot,dict(ref=snapshot['layout_ref'],zone_id=zid,label_id=label,
+                              question='Warum?',facts='Lux 0, Meldung unvollständig.'))
+
+    def test_styx_ignores_old_options_and_fails_locally_on_bad_new_options(self):
+        for bad in [dict(styx_hermes_manual_enabled=True,styx_hermes_catalog_key='synthetic-legacy-material'),
+                    dict(styx_assist_provider='hermes_inference',styx_assist_hermes_key='synthetic-legacy-material')]:
+            snapshot,_=self._preview_styx(**bad)
+            self.assertEqual(snapshot['styx_route'],dict(primary='bundled',fallback='none',ready=True))
+            self.assertNotIn('synthetic-legacy-material',str(snapshot))
+        for bad in [dict(styx_chat_provider='hermes'),dict(styx_chat_provider='ollama_cloud'),
+                    dict(styx_chat_provider='ollama_local',styx_ollama_origin='http://192.168.10.3:11434',
+                         styx_ollama_model='local',styx_ollama_api_key='synthetic-local-credential'),
+                    dict(styx_chat_provider='bad'),dict(styx_chat_fallback='bundled')]:
+            snapshot,data=self._preview_styx(**bad)
+            self.assertIs(snapshot['styx_route']['ready'],False)
+            self.assertNotIn('synthetic-local-credential',str(snapshot))
+            self.assertNotEqual(self.request('/styx',data)['status'],'explained')
+
+    def test_styx_stated_destinations_only_and_explicit_fallback(self):
+        secret='synthetic-api-material-123'
+        opts=dict(styx_chat_provider='hermes',styx_chat_fallback='ollama_cloud',
+                  styx_hermes_api_key=secret,styx_ollama_cloud_key='synthetic-cloud-credential',
+                  styx_ollama_cloud_model='demo')
+        with patch('styx_chat.fixed_manual_transport') as create,patch('styx_chat.ollama_answer',return_value='Nur Messwerte.') as ask:
+            snap,data=self._preview_styx(**opts)
+            self.assertNotIn(secret,str(snap))
+            route={'primary':'hermes','fallback':'ollama_cloud'}
+            self.assertEqual(snap['styx_route'],dict(route,ready=True))
+            self.assertNotIn(secret,repr(self.app.styx))
+            valid=dict(data,route=route,confirmed=True)
+            for extra in [dict(confirmed=1),dict(confirmed=False),dict(route=dict(route,fallback='none')),
+                          dict(ref='old'),dict(confirmed=None),dict(origin='http://other')]:
+                self.assertNotEqual(self.request('/styx',{**valid,**extra})['status'],'explained')
+            self.assertNotEqual(self.request('/styx',data)['status'],'explained')
+            create.assert_not_called()
+            ask.assert_not_called()
+            from unittest.mock import AsyncMock
+            create.return_value.read=AsyncMock(return_value=(503,None))
+            result=self.request('/styx',valid)
+            self.assertEqual(result,dict(status='explained',provider='ollama_cloud',fallback_used=True,answer='Nur Messwerte.'))
+            create.return_value.complete.assert_not_called()
+            ask.assert_called_once()
+            self.assertNotIn(secret,repr(ask.call_args))
+            self.assertFalse(self.client.writes)
+
+    def test_styx_agent_limit_includes_json_escaping_before_dispatch(self):
+        _,data=self._preview_styx(styx_chat_provider='hermes',styx_chat_fallback='bundled',
+                                  styx_hermes_api_key='synthetic-api-material-123')
+        data.update(route=dict(primary='hermes',fallback='bundled'),confirmed=True,
+                    facts='"'*2900,question='Was wurde beobachtet?')
+        with patch('styx_chat.fixed_manual_transport') as create,patch.object(gateway,'local_explanation') as local:
+            self.assertEqual(self.request('/styx',data),dict(status='model_input_limit'))
+            create.assert_not_called()
+            local.assert_not_called()
+
+    def test_styx_hermes_no_redispatch_on_ambiguous_outcome(self):
+        from unittest.mock import AsyncMock
+        with patch('styx_chat.fixed_manual_transport') as create,patch('styx_chat.ollama_answer') as fallback:
+            _,data=self._preview_styx(styx_chat_provider='hermes',styx_chat_fallback='bundled',
+                                      styx_hermes_api_key='synthetic-api-material-123')
+            data.update(route=dict(primary='hermes',fallback='bundled'),confirmed=True)
+            model='hermes-agent'
+            transport=create.return_value
+            transport.read=AsyncMock(return_value=(200,dict(object='list',data=[dict(id=model)])))
+            transport.complete=AsyncMock(return_value=(200,dict(object='chat.completion',model=model,
+                 choices=[dict(index=0,finish_reason='stop',message=dict(role='assistant',content='Nur Text.'))])))
+            self.assertEqual(self.request('/styx',data),dict(status='explained',provider='hermes',
+                                                              fallback_used=False,answer='Nur Text.'))
+            self.app.local_ready=lambda:True
+            transport.complete.side_effect=TimeoutError()
+            with patch.object(gateway,'local_explanation') as local:
+                self.assertEqual(self.request('/styx',data)['status'],'model_unconfirmed')
+                local.assert_not_called()
+            self.assertEqual(transport.complete.await_count,2)
+            fallback.assert_not_called()
+            self.assertFalse(self.client.writes)
+
+    def test_styx_fallback_will_not_use_a_retired_view(self):
+        from unittest.mock import AsyncMock
+        _,data=self._preview_styx(styx_chat_provider='hermes',styx_chat_fallback='bundled',
+                                  styx_hermes_api_key='synthetic-api-material-123')
+        self.app.local_ready=lambda:True
+        data.update(route=dict(primary='hermes',fallback='bundled'),confirmed=True)
+        def retire(*args):
+            self.client.users.clear()
+            return (503,None)
+        with patch('styx_chat.fixed_manual_transport') as create,patch.object(gateway,'local_explanation') as local:
+            create.return_value.read=AsyncMock(side_effect=retire)
+            self.assertNotEqual(self.request('/styx',data)['status'],'explained')
+            local.assert_not_called()
+            create.return_value.complete.assert_not_called()
+
     def test_styx_same_zone_explicit_question_only_returns_text(self):
         snap=self.request('/snapshot')
         zid,label=next(iter(self.app.layouts[USER].allowed))

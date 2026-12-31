@@ -346,6 +346,15 @@ test('Ein Einstieg für Habituszonen, die gewählte Zone öffnet separat ohne zw
   assert.deepEqual(current(),['Habituszonen']);
   assert.equal(navItems[1].children[0],chooser);
   assert.equal(navItems[1].children[1].getAttribute('aria-label'),'Zone öffnen · '+zone.title);
+  assert.deepEqual(navItems.filter(b=>b.dataset.page).map(b=>b.dataset.page),['house','brain','rules','mood','learn']);
+  assert.equal(navItems.find(b=>b.className==='ps-nav-context').textContent,zone.title);
+  assert.equal(navItems.find(b=>b.dataset.page==='rules').getAttribute('aria-describedby'),'ps-zone-context');
+  assert.equal(navItems.find(b=>b.dataset.page==='house').getAttribute('aria-describedby'),undefined);
+  const mod=nodes.filter(n=>n.dataset.module&&n.tag==='button');
+  assert.ok(mod.length>3);
+  assert.ok(mod.every(b=>b.getAttribute('aria-controls')==='ps-module-body'));
+  const body=nodes.find(n=>n.id==='ps-module-body');
+  assert.equal(body.getAttribute('aria-labelledby'),'ps-module-heading');
   const skip=nodes.find(x=>x.className==='ps-skip-content');
   const summary=nodes.find(x=>x.className==='ps-z-house');
   const grid=nodes.find(x=>x.className==='ps-z-grid');
@@ -376,6 +385,11 @@ test('Ein Einstieg für Habituszonen, die gewählte Zone öffnet separat ohne zw
   assert.equal(focused.textContent,'Habituszonen');
   for(const name of ['Szenen','Automationen','Lernen & Styx','Brain']){
     click(name);assert.deepEqual(current(),[name]);assert.ok(grid.hidden);assert.ok(!detail.hidden);
+    if(name!=='Brain'){
+      assert.equal(body.dataset.active,preferences.module);
+      assert.equal(body.children[0].id,'ps-module-heading');
+      assert.equal(body.children[1].textContent,zone.title);
+    }
   }
   brain.dataset.level='device';
   click('Brain');

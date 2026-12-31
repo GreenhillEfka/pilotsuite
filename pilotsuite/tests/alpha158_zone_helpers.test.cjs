@@ -47,7 +47,7 @@ async function fixture({extra=0,alter=()=>{},ref='r',initialKind,area,more=()=>{
     add('sensor.h'+n,'52','humidity','%');
   }
   for(let i=0;i<extra;i++)add('sensor.extra'+i,'1','illuminance','lx');
-  more(add);
+  more(add,entities);
   if(area)for(const e of entities)e.area_id='room';
   const areas=area?[{area_id:'room',...area}]:[];
   const {zones:[zone]}=prepareHaZones({labels,entities,states,devices:[],areas},'s1');
@@ -64,7 +64,7 @@ async function fixture({extra=0,alter=()=>{},ref='r',initialKind,area,more=()=>{
     button:text=>f.find(n=>n.tag==='button'&&n.textContent===text),
     check:()=>f.button('Vorschau prüfen').onclick(),create:()=>f.button('In HA anlegen').onclick()
   };
-  f.handle=bindZoneHelpers({zone,view,panel,ref,initialKind,current:()=>f.active,refresh:()=>f.loads++,visit:n=>{f.focus=n;},
+  f.handle=bindZoneHelpers({zone,view,panel,ref,initialKind,current:()=>f.active,refresh:reply=>{f.loads++;f.receipt=reply;},visit:n=>{f.focus=n;},
     ask:async(path,body)=>{f.calls.push([path,structuredClone(body)]);return path==='helper-preview'?f.review(body):f.save(body);}});
   return f;
 }
@@ -332,4 +332,23 @@ test('Einzelne Entitäten bleiben in ihrer eigenen Klasse ohne fingierte Geräte
   assert.equal(new Set([...sets.values()].flat()).size,items.length);
   assert.equal(zoneSections(z,items,true).size,3);
   assert.equal(zoneSections(z,[{row:{domain:'light',member_id:'S'},value:{}}],true).size,0);
+});
+
+test('Lichtszene bietet nur Einzellampen an, Lichtgruppe bleibt in der Zone sichtbar',async()=>{
+  const f=await fixture({initialKind:'scene',more(add,entities){
+    add('light.gruppe','on');entities.at(-1).value_origin='group';
+    add('light.einzeln','off');
+  }});
+  assert(f.rows.some(r=>r.entity_id==='light.gruppe'));
+  assert(!f.source('light.gruppe'));assert(f.source('light.einzeln'));
+  assert.match(f.panel.textContent,/Lichtgruppen/);
+  assert.deepEqual(f.calls,[]);
+});
+
+test('Nur eine bestätigte Helferanlage liefert die Identität an dieselbe Aktualisierung',async()=>{
+  const f=await fixture({initialKind:'duration'});
+  f.change('value','0');await f.check();
+  const created={status:'helper_created',entity_id:'input_number.neu',kind:'duration',member_id:'registry:'+'a'.repeat(32)};
+  f.save=()=>created;await f.create();
+  assert.equal(f.loads,1);assert.deepEqual(f.receipt,created);
 });

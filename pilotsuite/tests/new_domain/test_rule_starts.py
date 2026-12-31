@@ -117,3 +117,24 @@ class Starts(TestCase):
         self.assertNotEqual(before,self.events.summary()["signal"])
         with self.assertRaisesRegex(gw.Problem,"selection_expired"):
             self.lab.app.workspace(stock.USER,stock.PREFIX,"/events",dict(ref=self.ref,after=before))
+
+    def test_registry_change_during_wait_expires_ref_even_when_connected(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Event
+        waiting = Event()
+        watch = self.events.changed
+        original = watch.wait
+        def entered(timeout=None):
+            waiting.set()
+            return original(timeout)
+        before = self.events.summary()["signal"]
+        with patch.object(watch, "wait", side_effect=entered), ThreadPoolExecutor(1) as pool:
+            pending = pool.submit(self.request, "/events",
+                                  dict(ref=self.ref, after=before))
+            self.assertTrue(waiting.wait(2))
+            self.event("entity_registry_updated", entity_id="sensor.other")
+            self.assertEqual(pending.result(timeout=2), {"status":"selection_expired"})
+        self.assertTrue(self.events.summary()["connected"])
+        self.assertNotEqual(before, self.events.summary()["signal"])
+        self.ref = self.request("/snapshot")["layout_ref"]
+        self.assertEqual([], self.read())

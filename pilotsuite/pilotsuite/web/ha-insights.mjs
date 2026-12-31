@@ -149,7 +149,7 @@ export function feedbackCaption(previous,scope,light,r){
   return r.starts?summary+'Spätere Beobachtung · Licht in '+r.with_light+' von '+r.starts+
     ' Fenstern. Die Zahlen allein belegen keine Wirkung.':'';
 }
-function showLearning(box,r,chosen,reveal,previous,answerQuestion){
+function showLearning(box,r,chosen,reveal,previous,answerQuestion,afterrun){
   const light=chosen[0];
   el(box,'h3','Zonenpräsenz und Licht · 15 Minuten');
   button(box,light.name+' · Zur Gerätekarte',event=>reveal(light.id,event.currentTarget));
@@ -160,7 +160,19 @@ function showLearning(box,r,chosen,reveal,previous,answerQuestion){
   if(r.return_seconds.length){
     const sim=el(box,'details');
     el(sim,'summary','Nachlauf vergleichen · '+r.return_seconds.length+' beobachtete Aus–Ein-Abstände der Zonenpräsenz');
-    const label=el(sim,'label','Vergleichswert in Minuten');
+    const compare=(list,n,caption='')=>{
+      const covered=r.return_seconds.filter(g=>g<=n*60).length;
+      el(list,'li',n+' Min. · '+covered+' von '+r.return_seconds.length+' Abständen'+caption);
+    };
+    const bound=r.coverage==='limited'&&r.first_common_us!=null&&!r.timeline.some(([,kind])=>kind==='gap')&&afterrun?.(light);
+    if(bound){
+      const status=bound.state==='on'?'aktiviert':bound.state==='off'?'deaktiviert':'Status offen';
+      el(sim,'p','Nachlauf ab Freimeldung · '+bound.rule+' ('+status+') · '+bound.helper+' · gemeldet '+bound.minutes+' min');
+      const list=el(sim,'ul');
+      const values=[bound.minutes,...bound.variants.filter(v=>v.valid).map(v=>v.minutes)];
+      for(const n of values.sort((a,b)=>a-b))compare(list,n,n===bound.minutes?' · gemeldeter Wert':'');
+    }
+    const label=el(sim,'label',bound?'Freier Vergleichswert in Minuten':'Vergleichswert in Minuten');
     const minutes=el(label,'input');
     minutes.type='number';minutes.min='1';minutes.max='120';minutes.step='1';
     const result=el(sim,'ul');result.setAttribute('aria-live','polite');
@@ -170,7 +182,7 @@ function showLearning(box,r,chosen,reveal,previous,answerQuestion){
       for(const delta of [-2,-1,0,1,2]){
         const n=minutes.valueAsNumber+delta;
         if(n<1||n>120)continue;
-        el(result,'li',n+' Min. · '+r.return_seconds.filter(g=>g<=n*60).length+' von '+r.return_seconds.length+' Abständen'+(delta===0?' · Vergleichswert':''));
+        compare(result,n,delta===0?' · Vergleichswert':'');
       }
     };
     el(sim,'p','Reine Zeitrechnung. Ein fehlender Wechsel kann das Ergebnis ändern. Kein Timer und keine Regel werden geändert.');
@@ -201,7 +213,7 @@ function showLearning(box,r,chosen,reveal,previous,answerQuestion){
   }
 }
 
-export function bindInsights(doc,view,zone,current,selectZone,reveal,evidence){
+export function bindInsights(doc,view,zone,current,selectZone,reveal,evidence,afterrun){
   const panel=doc.getElementById?.('ps-insights');if(!panel)return;
   panel.hidden=true;panel.open=false;panel.replaceChildren();
   if(!view.layout_ref)return;
@@ -246,7 +258,7 @@ export function bindInsights(doc,view,zone,current,selectZone,reveal,evidence){
             if(!current()||!panel.open||!button.isConnected||selected()[0]!==rows[0])return false;
             feedback=feedbackFor(zone.scope,rows[0],r,choice);
             return !!feedback;
-          });
+          },afterrun);
         evidence(mode,describe(mode)+' · '+text+' · '+(mode==='motion'?
           r.pairs.reduce((n,x)=>n+x[2],0)+' gerichtete Sensorfolgen in der Auswahl. Keine Personen- oder Wegerkennung.':
           rows[0].name+' · '+r.with_light+' Fenster mit Licht danach, '+r.reference+' davor, '+r.starts+' betrachtet. Ursache unklar.'));

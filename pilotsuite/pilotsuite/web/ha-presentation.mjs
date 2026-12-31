@@ -1,4 +1,4 @@
-import {zoneFacts,showZoneControls,quickIntent,stepLinks,attachDimmer} from './ha-zone-controls.mjs';
+import {zoneFacts,lightAfterrun,showZoneControls,quickIntent,stepLinks,attachDimmer} from './ha-zone-controls.mjs';
 import {cameraView} from './ha-camera.mjs';
 import {profileFor} from './ha-profile.mjs';
 import {bindInsights} from './ha-insights.mjs';
@@ -251,6 +251,15 @@ export function takePane(doc,view,now=Date.now()){
   return null;
 }
 
+// The house and Brain need the other zones' projections, never the
+// disposable device-card DOM. Keep the full input for actual selection.
+export function otherZoneView(doc,input,plan){
+  const {deviceContent,...summary}=input;
+  const view=composeSelectedStockZonePane(doc,summary,{plan,stockSnapshotText:reportText});
+  if(view.status!=='assembled')throw new Error('display');
+  return view.appView.zoneViews[0];
+}
+
 export function startHaPresentation({root,status,picker,connect,disconnect,refresh,plan,request=post,editor=null,save=saveLayout,readSeries=readMeasurement,actions=null}){
   const doc=root.ownerDocument;
   let active=null,session=null,choice=null,selected=null,seq=0,stopped=false,disconnecting=false;
@@ -283,7 +292,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
     const insights=doc.getElementById?.('ps-insights');
     if(insights){insights.ontoggle=null;insights.textContent='';insights.hidden=true;insights.open=false;}
     const styx=doc.getElementById?.('ps-styx');
-    if(styx){styx.textContent='';styx.hidden=true;}
+    if(styx){styx.ontoggle=null;styx.textContent='';styx.hidden=true;}
     session?.release();
     session=null;choice=null;
     root.textContent='';picker.textContent='';picker.disabled=true;root.hidden=true;
@@ -299,7 +308,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
     if(disconnect)disconnect.hidden=!['marker_missing','no_matching_zones','owner_mismatch','read_unavailable','inconsistent_data','display'].includes(code);
   }
 
-  function display(result,received=performance.now()){
+  function display(result,received=performance.now(),draft=null){
     const {zones}=result;
     if(!zones.length){inform(result.reason);return;}
     const markers=doc.getElementById?.('brain-markers');
@@ -344,11 +353,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
       for(const row of rows)labels.set(row.member_id,qualified.get(row)??row.label);
       const context={view_id,...zone.scope,...zone.input.layout};
       const otherZoneViews=zones.filter(z=>z!==zone).map(z=>{
-        if(!otherViews.has(z)){
-          const view=composeSelectedStockZonePane(doc,z.input,{plan,stockSnapshotText:reportText});
-          if(view.status!=='assembled')throw new Error('display');
-          otherViews.set(z,view.appView.zoneViews[0]);
-        }
+        if(!otherViews.has(z))otherViews.set(z,otherZoneView(doc,z.input,plan));
         return otherViews.get(z);
       });
       const input={...(history?.input??zone.input),otherZoneViews};
@@ -530,7 +535,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
       });
       const moodPanel=profile.bind(root,zone,current,(member,origin)=>revealMember(root,member,origin),actions,reportText);
       closeCameras=cameraView(root,zone,result,current);
-      const note=bindStyx(doc,zone,out.result.appView,result.layout_ref,current);
+      const note=bindStyx(doc,zone,out.result.appView,result.layout_ref,current,result.styx_route);
       moodPanel?.watch(mood=>{
         if(!current()||!note)return;
         const row=mood?.player;
@@ -543,7 +548,8 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
       bindInsights(doc,result,zone,current,next=>{
         picker.focus({preventScroll:true});
         if(current()&&doc.activeElement===picker)choice(next);
-      },(member,origin)=>revealMember(root,member,origin),note??(()=>{}));
+      },(member,origin)=>revealMember(root,member,origin),note??(()=>{}),
+        light=>lightAfterrun(zone,facts.get(zone),light));
       const editorLink=bindRules(doc,zone,result,current,actions,row=>{
         const own=byKey(root,'[data-zone-id]','data-zone-id',zone.scope.zone_id);
         if(own)visit(byKey(own,'[data-native-id]','data-native-id',row.entity_id));
@@ -603,7 +609,8 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
           if(current()&&form?.isConnected&&form.getAttribute('action')==='./original')
             form.requestSubmit();
         };
-        const activity=showZoneControls({deviceSymbol,moodPanel,chooser:picker.closest?.('label'),openOriginal:original,ref:result.layout_ref,refresh:load,devices,grouped,house:out.result.appView.houseState,host:doc.getElementById?.('ps-zones'),zones,zone,facts,
+        const activity=showZoneControls({deviceSymbol,moodPanel,chooser:picker.closest?.('label'),openOriginal:original,ref:result.layout_ref,
+          draft,refresh:resume=>read(false,null,null,null,resume),devices,grouped,house:out.result.appView.houseState,host:doc.getElementById?.('ps-zones'),zones,zone,facts,
           reviewLabels:()=>{if(current())void read(false,null,null,zone.scope);},
           selected:!!chosen,current,labels,index:profile.index,preferences,goBrain,goRule:open,edit:editorLink,actions,format:reportText,visit,
           brain:root.querySelector('.ps-brain-3d'),firstMember:[...cards].find(([,card])=>card)?.[0],
@@ -613,6 +620,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
             if(!current()||doc.activeElement!==picker)return;
             choice(next);visit(doc.getElementById('ps-zone-title'));
           }});
+        draft=null;
         dockZone=activity?.dock;openRegion=activity?.openRegion;
         const local=facts.get(zone);
         const entries=new Map(Object.values(local.groups).flat().map(x=>[x.row.member_id,x]));
@@ -857,6 +865,10 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
   }
   const manual='Neue Daten verfügbar. Bitte „Zonen aktualisieren“ wählen.';
   const streamReady=e=>e?.connected===true&&typeof e.revision==='string'&&e.revision.trim()!=='';
+  // A register event can expire the server's view while HA is still online.
+  // One fresh, independent snapshot per minute at most. No operation, form
+  // contents, old callback or expired reference crosses this boundary.
+  let renewedAt=-Infinity;
   function watch(view,local,current){
     const events=view.events;
     if(!events)return;
@@ -904,13 +916,27 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
       }catch(error){
         if(!current())return;
         if(live&&ref!==view.layout_ref){schedule();return;}
-        failed(error.message,interrupted);
+        if(error.message==='selection_expired'&&/^[A-Za-z0-9_-]{24}$/.test(ref)&&validCursor(events.structure)){
+          const now=performance.now();
+          if(now-renewedAt>=60000){
+            renewedAt=now;
+            const priorZone=view.zones.find(z=>z.scope.zone_id===selected);
+            const resume={zone:priorZone?.scope,owner:view.draft_scope};
+            actions?.reset?.();
+            return read(false,null,null,null,null,resume);
+          }
+          failed(error.message,'Die Zuordnung ist erneut abgelaufen. Bitte die Zonen aktualisieren.');
+          return;
+        }
+        const reason=error?.name==='TimeoutError'?'Zeitgrenze beim Ereignisabgleich erreicht.':
+          error?.name==='TypeError'?'Keine gültige Antwort beim Ereignisabgleich.':interrupted;
+        failed(error.message,reason);
       }
     }
     if(live)void tick();else schedule();
   }
-  function load(){return read(false);}
-  async function read(automatic,prior=null,transition=null,review=null){
+  function load(){renewedAt=-Infinity;return read(false);}
+  async function read(automatic,prior=null,transition=null,review=null,draft=null,renewal=null){
     if(stopped||disconnecting||doc.hidden||!root.isConnected)return;
     if(transition){
       // Keep the old image, never its ability to issue another command.
@@ -925,7 +951,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
       notify('Neue Zonendaten werden gelesen …');
     }else{
       paused=false;parked=null;clear();interacted=false;
-      status.textContent=prior?'Ansicht wird geprüft …':
+      status.textContent=renewal?'Zuordnung wird neu eingelesen …':prior?'Ansicht wird geprüft …':
         review?'Home Assistant wird neu gelesen · Labelprüfung bis zu 25 Sekunden …':'Home Assistant wird gelesen …';
     }
     const local=active=new AbortController(),n=++seq,initialInput=interaction;
@@ -951,7 +977,15 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
       }
       if(!data)data=await collectHaZones(path=>review?request(path,local.signal,true):request(path,local.signal),current,new Date().toISOString()+' · '+n);
       if(!current())return;
-      if(local.signal.aborted||(automatic&&!streamReady(data.events)))throw Error('ha_unavailable');
+      if(local.signal.aborted||((automatic||renewal)&&!streamReady(data.events)))throw Error('ha_unavailable');
+      if(renewal){
+        const priorZone=renewal.zone;
+        const next=data.zones.find(z=>z.scope.zone_id===priorZone?.zone_id)?.scope;
+        if(!next||!renewal.owner||renewal.owner!==data.draft_scope||
+           next.anchor!==priorZone.anchor||next.tag!==priorZone.tag){
+          selected=null;preferences.section='house';preferences.module=null;preferences.defaults.clear();
+        }
+      }
       if(transition){
         const {origin}=transition;
         const board=doc.getElementById('ps-zones');
@@ -977,7 +1011,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
           preferences.section=saved.section;
         }
       }
-      display(data,received);
+      display(data,received,interaction===initialInput?draft:null);
       if(current()&&data.zones.length){
         if(review&&selected===review.zone_id&&data.zones.some(({scope:s})=>
             s.zone_id===selected&&s.anchor===review.anchor&&s.tag===review.tag)){
@@ -1280,10 +1314,15 @@ function bindZoneNavigation(doc,root,zone,current,actions,history,cards,own,nati
 }
 
 
-function bindStyx(doc,zone,view,ref,current){
+const styxProviders=new Map([
+  ['bundled','Mitgeliefertes lokales Modell'],['hermes','Hermes Agent'],
+  ['ollama_local','Ollama (lokaler Dienst)'],['ollama_cloud','Ollama Cloud']
+]);
+
+export function bindStyx(doc,zone,view,ref,current,route){
   const area=doc.getElementById?.('ps-styx');
   if(!area)return;
-  area.textContent='';area.open=false;area.hidden=false;
+  area.ontoggle=null;area.textContent='';area.open=false;area.hidden=false;
   const add=(tag,text)=>{
     const node=doc.createElement(tag);node.textContent=text;area.append(node);return node;
   };
@@ -1291,38 +1330,101 @@ function bindStyx(doc,zone,view,ref,current){
   const base=zoneEvidence(zone,view),selected=new Map();
   let facts=base;
   const preview=add('pre',facts);
-  add('p','Nur diese Auswahl und deine Frage gehen an das lokale Modell. Die Antwort kann irren. Styx kann hier nichts ausführen.');
-  const q=add('textarea','');q.rows=2;q.maxLength=600;q.placeholder='Was meldet diese Zone?';
-  q.setAttribute('aria-label','Frage zu dieser Zone');
-  const ask=add('button','Styx fragen');ask.type='button';
-  const notice=add('p','');notice.setAttribute('role','status');
-  ask.onclick=async()=>{
-    if(!current()||!q.isConnected||ask.disabled)return;
-    const question=q.value.trim();
-    if(!question){notice.textContent='Gib eine Frage zur angezeigten Auswahl ein.';return;}
-    ask.disabled=q.disabled=true;
-    notice.textContent='Das lokale Modell antwortet …';
-    try{
-      const before=facts;
-      const answer=await exchange('styx',{ref,zone_id:zone.scope.zone_id,label_id:zone.scope.tag,
-        question,facts},AbortSignal.timeout(110000));
-      if(current()&&q.isConnected&&before===facts&&answer.status==='explained')notice.textContent=answer.answer;
-    }catch{
-      if(current()&&q.isConnected)notice.textContent='Styx ist gerade nicht verfügbar. Aktualisiere die Zone oder versuche es später erneut.';
-    }finally{
-      if(q.isConnected)ask.disabled=q.disabled=false;
-    }
-  };
-  return (key,text)=>{
+  let changed=()=>{};
+  const update=(key,text)=>{
     if(!current()||!preview.isConnected)return;
     if(text)selected.set(key,text);else if(!selected.delete(key))return;
     facts=evidenceText([base.split('\n')[0],...selected.values(),...base.split('\n').slice(1)]);
     preview.textContent=facts;
+    changed();
+  };
+  // Only an absent route retains the former bundled-only contract.
+  const {primary,fallback,ready}=route===undefined?{primary:'bundled',fallback:'none',ready:true}:route??{};
+  if(ready!==true||!styxProviders.has(primary)||primary===fallback||
+     (fallback!=='none'&&(!styxProviders.has(fallback)||fallback==='hermes'))){
+    add('p','Styx ist nicht eingerichtet. Prüfe den Anbieter in der App-Konfiguration von PilotSuite. Die angezeigte Auswahl bleibt verfügbar.');
+    return update;
+  }
+  const external=primary!=='bundled'||fallback!=='none';
+  if(external){
+    add('p','Empfänger · '+styxProviders.get(primary)+(fallback==='none'?' · Kein Ausweichziel':
+      ' · Mögliches Ausweichziel · '+styxProviders.get(fallback)));
+    add('p','Die genannten Anbieter können deine Frage und die oben angezeigten Daten verarbeiten. PilotSuite zeigt die Antwort als Text. Sie kann Fehler enthalten.');
+    if(primary==='hermes')add('p','Hermes ist ein eigenständiger Agent. Er kann seine eigenen Werkzeuge gemäß seiner Konfiguration einsetzen.');
+  }else add('p','Nur diese Auswahl und deine Frage gehen an das lokale Modell. Die Antwort kann irren. Styx kann hier nichts ausführen.');
+  const q=add('textarea','');q.rows=2;q.maxLength=600;q.placeholder='Was meldet diese Zone?';
+  q.setAttribute('aria-label','Frage zu dieser Zone');
+  const consent=external?doc.createElement('input'):null;
+  if(consent){
+    const label=add('label','');
+    consent.type='checkbox';consent.checked=false;consent.autocomplete='off';
+    const text=doc.createElement('span');
+    text.textContent='Ich bestätige den Versand dieser Frage und Auswahl an den Empfänger'+
+      (fallback==='none'?'.':' und bei Bedarf an das Ausweichziel.');
+    label.append(consent,text);
+  }
+  const ask=add('button','Styx fragen');ask.type='button';ask.disabled=external;
+  const notice=add('p','');notice.setAttribute('role','status');
+  const {zone_id,tag,revision,snapshot_id}=zone.scope;
+  const visible=()=>current()&&area.open&&!area.hidden&&q.isConnected&&ask.isConnected&&
+    preview.isConnected&&preview.textContent===facts&&zone.scope.zone_id===zone_id&&
+    zone.scope.tag===tag&&zone.scope.snapshot_id===snapshot_id&&view.snapshot_id===snapshot_id&&zone.scope.revision===revision&&
+    (route===undefined||(route.ready===true&&route.primary===primary&&route.fallback===fallback));
+  let generation=0,approved=null;
+  const reset=()=>{
+    approved=null;
+    if(consent){consent.checked=false;ask.disabled=true;}
+  };
+  changed=()=>{
+    generation++;
+    reset();
     notice.textContent='';
   };
+  q.oninput=changed;
+  area.ontoggle=()=>{if(!area.open&&(external||q.disabled))changed();};
+  if(consent)consent.onchange=()=>{
+    if(!visible()||!consent.checked||q.disabled){reset();return;}
+    approved=q.value;ask.disabled=false;
+  };
+  ask.onclick=async()=>{
+    if(!visible()||ask.disabled||q.disabled)return;
+    if(consent&&(!consent.checked||approved!==q.value)){reset();return;}
+    const input=q.value,question=input.trim(),version=generation;
+    if(!question){reset();notice.textContent='Gib eine Frage zur angezeigten Auswahl ein.';return;}
+    const valid=()=>visible()&&version===generation&&q.value===input;
+    reset();
+    ask.disabled=q.disabled=true;
+    if(consent)consent.disabled=true;
+    notice.textContent=external?'Styx wartet auf die Antwort …':'Das lokale Modell antwortet …';
+    try{
+      const answer=await exchange('styx',{ref,zone_id,label_id:tag,question,facts,
+        ...(external?{route:{primary,fallback},confirmed:true}:{})},AbortSignal.timeout(110000));
+      if(!valid())return;
+      if(answer?.status!=='explained'||typeof answer.answer!=='string'||!answer.answer.trim())throw Error('invalid_reply');
+      if(external){
+        const {provider,fallback_used}=answer;
+        if(typeof fallback_used!=='boolean'||!styxProviders.has(provider)||
+           provider!==(fallback_used?fallback:primary))throw Error('invalid_route');
+        notice.textContent=(fallback_used?'Antwort vom Ausweichziel ':'Antwort von ')+styxProviders.get(provider)+' · '+answer.answer;
+      }else notice.textContent=answer.answer;
+    }catch(error){
+      if(valid())notice.textContent=error?.message==='model_input_limit'
+        ?'Die Auswahl und die Frage sind zusammen zu lang für Hermes. Kürze die Frage oder wähle weniger Belege. Es wurde nichts an den Anbieter gesendet.'
+        :error?.message==='model_unconfirmed'||primary==='hermes'
+        ?'Keine bestätigte Agentenantwort. Eine Verarbeitung durch Hermes ist möglich. Prüfe den Verlauf vor einer weiteren Frage.'
+        :'Styx ist gerade nicht verfügbar. Prüfe die App-Konfiguration oder aktualisiere die Zone.';
+    }finally{
+      if(q.isConnected){
+        if(!valid())notice.textContent='';
+        q.disabled=false;ask.disabled=external;
+        if(consent)consent.disabled=false;
+      }
+    }
+  };
+  return update;
 }
 
-// The local model and the preview get the same complete lines, including
+// The model and the preview get the same complete lines, including
 // the units, time window and any qualification at the end of each line.
 export function evidenceText(lines,more=false){
   const suffix='Auswahl gekürzt.';

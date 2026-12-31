@@ -26,7 +26,7 @@ RUN python fetch.py
 
 FROM base
 
-ARG BUILD_VERSION="0.1.0-alpha.168"
+ARG BUILD_VERSION="0.1.0-alpha.169"
 ARG BUILD_ARCH="amd64"
 
 LABEL \
@@ -77,6 +77,9 @@ COPY member_view.py /opt/pilotsuite/member_view.py
 COPY brain_layout.py /opt/pilotsuite/brain_layout.py
 COPY ha_insights.py /opt/pilotsuite/ha_insights.py
 COPY ha_camera.py /opt/pilotsuite/ha_camera.py
+COPY styx_chat.py /opt/pilotsuite/styx_chat.py
+COPY pilotsuite/core/hermes_catalog_tls.py /opt/pilotsuite/pilotsuite/core/hermes_catalog_tls.py
+COPY pilotsuite/core/hermes_manual_chat.py /opt/pilotsuite/pilotsuite/core/hermes_manual_chat.py
 COPY ha_gateway.py /opt/pilotsuite/ha_gateway.py
 COPY ha_rules.py /opt/pilotsuite/ha_rules.py
 COPY ha_zone_helpers.py /opt/pilotsuite/ha_zone_helpers.py
@@ -95,6 +98,7 @@ COPY \
     pilotsuite/web/app-panel/brain-anatomy-segments-v1.json \
     pilotsuite/web/app-panel/brain-anatomy-attribution-v1.txt \
     pilotsuite/web/app-read-view.mjs \
+    pilotsuite/web/ingress-openapi.json \
     pilotsuite/web/bootstrap.mjs \
     pilotsuite/web/brain-atlas.mjs \
     pilotsuite/web/brain-orbit.mjs \

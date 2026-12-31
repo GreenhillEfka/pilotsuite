@@ -1,94 +1,43 @@
 configuration:
-  ha_url:
-    name: "Legacy · HA address"
-    description: "Alpha 147 uses the internal App API. A manually entered URL is no longer needed."
   zone_marker:
     name: "Habitus zone marker"
     description: "ID of the label shared by the presence sensors. Home Assistant keeps the individual zone labels."
-  log_level:
-    name: Legacy · Advanced · Log level
-    description: Unused by this app view.
-  golden_zone_area_ids:
-    name: Legacy · Advanced · Initial areas (first setup only)
-    description: Unused by this app view.
-  refresh_interval_seconds:
-    name: Legacy · Advanced · Refresh interval
-    description: Unused by this app view.
-  audit_retention:
-    name: Legacy · Advanced · Audit retention
-    description: Unused by this app view.
-  product_atlas_manifest_sha256:
-    name: Legacy · Advanced · Approved knowledge publication checksum
-    description: Unused by this app view.
-  product_atlas_current_scope:
-    name: Legacy · Advanced · Atlas reviewed zone revision
-    description: Unused by this app view.
-  native_capture_sha256:
-    name: Legacy · Advanced · Native run recording checksum
-    description: Unused by this app view.
-  routine_capture_sha256:
-    name: Legacy · Advanced · Routine observation checksum
-    description: Unused by this app view.
-  routine_review_sha256:
-    name: Legacy · Advanced · Reviewed routine checksum
-    description: Unused by this app view.
-  follow_on_review_sha256:
-    name: Legacy · Advanced · Reviewed follow-on evidence checksum
-    description: Unused by this app view.
-  product_run_catalog_sha256:
-    name: Legacy · Advanced · Reviewed run catalog checksum
-    description: Unused by this app view.
-  product_run_instance_id:
-    name: Legacy · Advanced · Verified Home Assistant instance for run evidence
-    description: Unused by this app view.
-  styx_assist_key:
-    name: Legacy · Optional · Styx Assist connection key
-    description: Unused by this app view.
-  styx_assist_peer:
-    name: Legacy · Optional · Styx Assist peer
-    description: Unused by this app view.
-  styx_assist_zone_id:
-    name: Legacy · Optional · Styx Assist zone
-    description: Unused by this app view.
-  styx_assist_zone_revision:
-    name: Legacy · Optional · Styx Assist zone revision
-    description: Unused by this app view.
-  styx_assist_ollama_url:
-    name: Legacy · Optional · Styx Assist Ollama endpoint
-    description: Unused by this app view.
-  styx_assist_model:
-    name: Legacy · Optional · Styx Assist model
-    description: Unused by this app view.
-  styx_assist_provider:
-    name: Legacy · Optional · Styx Assist provider
-    description: Unused by this app view.
-  styx_assist_hermes_url:
-    name: 'Legacy · Advanced · Hermes Assist (separate): endpoint'
-    description: Unused by this app view.
-  styx_assist_hermes_key:
-    name: 'Legacy · Advanced · Hermes Assist (separate): key'
-    description: Unused by this app view.
-  styx_hermes_catalog_url:
-    name: Legacy · Hermes (local) · HTTPS endpoint
-    description: Unused by this app view.
-  styx_hermes_catalog_key:
-    name: Legacy · Hermes (local) · API password
-    description: Unused by this app view.
-  styx_hermes_catalog_ca:
-    name: 'Legacy · Advanced · Hermes (local): public CA certificate'
-    description: Unused by this app view.
-  styx_hermes_manual_enabled:
-    name: Legacy · Hermes (local) · Allow manual messages
-    description: Unused by this app view.
-  styx_hermes_manual_profile:
-    name: Legacy · Hermes (local) · Exact model ID
-    description: Unused by this app view.
-  styx_litellm_key:
-    name: Legacy · Optional · LiteLLM connection key
-    description: Unused by this app view.
-  styx_litellm_shared_peer:
-    name: Legacy · Optional · LiteLLM peer
-    description: Unused by this app view.
-  styx_litellm_mode:
-    name: Legacy · Optional · LiteLLM mode
-    description: Unused by this app view.
+  styx_chat_provider:
+    name: "Styx · Chat provider"
+    description: >-
+      Choose bundled to use the included model. Styx sends messages to other
+      providers only after you confirm. The Hermes agent can use tools and
+      share data with external providers.
+  styx_chat_fallback:
+    name: "Styx · Fallback provider"
+    description: >-
+      Choose none to disable fallback. If you switch to a third-party provider,
+      you must also confirm sending the message to that provider.
+  styx_hermes_api_key:
+    name: "Hermes · API password"
+    description: >-
+      Access password for the Hermes add-on at https://homeassistant.local:8443.
+      Enable its API server. No username is required.
+  styx_hermes_model:
+    name: "Hermes · Agent"
+    description: "Model ID from the Hermes catalog. Leave blank for the default hermes-agent."
+  styx_hermes_ca:
+    name: "Hermes · CA certificate"
+    description: "For a private CA, paste its public certificate in PEM format. Never enter a private key."
+  styx_ollama_origin:
+    name: "Local Ollama · Server address"
+    description: >-
+      Use HTTP or HTTPS with a private IP address or a .local name and an optional port,
+      e.g. http://ollama.local:11434. An API key requires HTTPS.
+  styx_ollama_model:
+    name: "Local Ollama · Model"
+    description: "Exact model name on your local Ollama server, including the tag if needed."
+  styx_ollama_api_key:
+    name: "Local Ollama · API key"
+    description: "For the local HTTPS server only. Leave blank if the server does not require a key."
+  styx_ollama_cloud_model:
+    name: "Ollama Cloud · Model"
+    description: "Model name for https://ollama.com. Confirmed messages go to this external service."
+  styx_ollama_cloud_key:
+    name: "Ollama Cloud · API key"
+    description: "Dedicated key for https://ollama.com. The local server does not use it."

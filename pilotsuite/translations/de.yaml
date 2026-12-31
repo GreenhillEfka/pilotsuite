@@ -1,94 +1,43 @@
 configuration:
-  ha_url:
-    name: "Altbestand · HA-Adresse"
-    description: "Seit Alpha 147 wird keine manuell eingetragene HA-Adresse mehr benötigt."
   zone_marker:
     name: "Kennzeichen für Habituszonen"
     description: "ID des gemeinsamen Labels der Anwesenheitssensoren. Die übrigen Zonenlabels bleiben in Home Assistant."
-  log_level:
-    name: Altbestand · Erweitert · Protokollstufe
-    description: Wird in dieser Ansicht nicht verwendet.
-  golden_zone_area_ids:
-    name: Altbestand · Erweitert · Startbereiche (nur Ersteinrichtung)
-    description: Wird in dieser Ansicht nicht verwendet.
-  refresh_interval_seconds:
-    name: Altbestand · Erweitert · Aktualisierungsintervall
-    description: Wird in dieser Ansicht nicht verwendet.
-  audit_retention:
-    name: Altbestand · Erweitert · Audit-Aufbewahrung
-    description: Wird in dieser Ansicht nicht verwendet.
-  product_atlas_manifest_sha256:
-    name: Altbestand · Erweitert · Prüfsumme der freigegebenen Wissenspublikation
-    description: Wird in dieser Ansicht nicht verwendet.
-  product_atlas_current_scope:
-    name: 'Altbestand · Erweitert · Wissensatlas: geprüfter Zonenstand'
-    description: Wird in dieser Ansicht nicht verwendet.
-  native_capture_sha256:
-    name: Altbestand · Erweitert · Prüfsumme für native Laufaufzeichnungen
-    description: Wird in dieser Ansicht nicht verwendet.
-  routine_capture_sha256:
-    name: Altbestand · Erweitert · Prüfsumme für Routinebeobachtung
-    description: Wird in dieser Ansicht nicht verwendet.
-  routine_review_sha256:
-    name: Altbestand · Erweitert · Prüfsumme geprüfter Routinen
-    description: Wird in dieser Ansicht nicht verwendet.
-  follow_on_review_sha256:
-    name: Altbestand · Erweitert · Prüfsumme der geprüften Nachlaufbelege
-    description: Wird in dieser Ansicht nicht verwendet.
-  product_run_catalog_sha256:
-    name: Altbestand · Erweitert · Prüfsumme des freigegebenen Laufkatalogs
-    description: Wird in dieser Ansicht nicht verwendet.
-  product_run_instance_id:
-    name: Altbestand · Erweitert · Geprüfte Home-Assistant-Instanz für Laufbelege
-    description: Wird in dieser Ansicht nicht verwendet.
-  styx_assist_key:
-    name: 'Altbestand · Optional · Styx Assist: Verbindungsschlüssel'
-    description: Wird in dieser Ansicht nicht verwendet.
-  styx_assist_peer:
-    name: 'Altbestand · Optional · Styx Assist: Gegenstelle'
-    description: Wird in dieser Ansicht nicht verwendet.
-  styx_assist_zone_id:
-    name: 'Altbestand · Optional · Styx Assist: Zone'
-    description: Wird in dieser Ansicht nicht verwendet.
-  styx_assist_zone_revision:
-    name: 'Altbestand · Optional · Styx Assist: Zonenstand'
-    description: Wird in dieser Ansicht nicht verwendet.
-  styx_assist_ollama_url:
-    name: 'Altbestand · Optional · Styx Assist: Ollama-Adresse'
-    description: Wird in dieser Ansicht nicht verwendet.
-  styx_assist_model:
-    name: 'Altbestand · Optional · Styx Assist: Modell'
-    description: Wird in dieser Ansicht nicht verwendet.
-  styx_assist_provider:
-    name: 'Altbestand · Optional · Styx Assist: Anbieter'
-    description: Wird in dieser Ansicht nicht verwendet.
-  styx_assist_hermes_url:
-    name: 'Altbestand · Erweitert · Hermes Assist (separat): Adresse'
-    description: Wird in dieser Ansicht nicht verwendet.
-  styx_assist_hermes_key:
-    name: 'Altbestand · Erweitert · Hermes Assist (separat): Schlüssel'
-    description: Wird in dieser Ansicht nicht verwendet.
-  styx_hermes_catalog_url:
-    name: Altbestand · Hermes (lokal) · HTTPS-Adresse
-    description: Wird in dieser Ansicht nicht verwendet.
-  styx_hermes_catalog_key:
-    name: Altbestand · Hermes (lokal) · API-Passwort
-    description: Wird in dieser Ansicht nicht verwendet.
-  styx_hermes_catalog_ca:
-    name: 'Altbestand · Erweitert · Hermes (lokal): öffentliches CA-Zertifikat'
-    description: Wird in dieser Ansicht nicht verwendet.
-  styx_hermes_manual_enabled:
-    name: Altbestand · Hermes (lokal) · Manuelle Nachrichten erlauben
-    description: Wird in dieser Ansicht nicht verwendet.
-  styx_hermes_manual_profile:
-    name: Altbestand · Hermes (lokal) · Exakte Modell-ID
-    description: Wird in dieser Ansicht nicht verwendet.
-  styx_litellm_key:
-    name: 'Altbestand · Optional · LiteLLM: Verbindungsschlüssel'
-    description: Wird in dieser Ansicht nicht verwendet.
-  styx_litellm_shared_peer:
-    name: 'Altbestand · Optional · LiteLLM: Gegenstelle'
-    description: Wird in dieser Ansicht nicht verwendet.
-  styx_litellm_mode:
-    name: 'Altbestand · Optional · LiteLLM: Modus'
-    description: Wird in dieser Ansicht nicht verwendet.
+  styx_chat_provider:
+    name: "Styx · Chat-Anbieter"
+    description: >-
+      „bundled“ nutzt das mitgelieferte Modell. Nachrichten an andere Anbieter
+      sendet Styx nur nach deiner Bestätigung. Der Hermes-Agent kann Werkzeuge
+      einsetzen und Daten an externe Anbieter weitergeben.
+  styx_chat_fallback:
+    name: "Styx · Ersatzanbieter"
+    description: >-
+      „none“ deaktiviert den Ersatzanbieter. Auch beim Wechsel zu einem
+      Drittanbieter musst du den Versand der Nachricht ausdrücklich bestätigen.
+  styx_hermes_api_key:
+    name: "Hermes · API-Passwort"
+    description: >-
+      Zugangspasswort des Hermes-Add-ons für https://homeassistant.local:8443.
+      Aktiviere dort den API-Server. Ein Benutzername ist nicht erforderlich.
+  styx_hermes_model:
+    name: "Hermes · Agent"
+    description: "Modell-ID aus dem Hermes-Katalog. Leer lassen für den Standard hermes-agent."
+  styx_hermes_ca:
+    name: "Hermes · CA-Zertifikat"
+    description: "Bei eigener CA das öffentliche Zertifikat im PEM-Format einfügen. Keinen privaten Schlüssel eingeben."
+  styx_ollama_origin:
+    name: "Ollama lokal · Serveradresse"
+    description: >-
+      HTTP oder HTTPS mit privater IP-Adresse oder .local-Namen und optionalem Port,
+      z. B. http://ollama.local:11434. Mit API-Schlüssel ist HTTPS erforderlich.
+  styx_ollama_model:
+    name: "Ollama lokal · Modell"
+    description: "Exakter Modellname auf dem lokalen Ollama-Server, bei Bedarf mit Tag."
+  styx_ollama_api_key:
+    name: "Ollama lokal · API-Schlüssel"
+    description: "Nur für den lokalen HTTPS-Server. Leer lassen, wenn er keinen Schlüssel benötigt."
+  styx_ollama_cloud_model:
+    name: "Ollama Cloud · Modell"
+    description: "Modellname für https://ollama.com. Bestätigte Nachrichten gehen an diesen externen Dienst."
+  styx_ollama_cloud_key:
+    name: "Ollama Cloud · API-Schlüssel"
+    description: "Eigener Schlüssel für https://ollama.com. Der lokale Server verwendet ihn nicht."

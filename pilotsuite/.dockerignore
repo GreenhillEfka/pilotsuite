@@ -26,6 +26,7 @@ pilotsuite/web/app-panel/*
 !pilotsuite/core/w08_window_reference.py
 !pilotsuite/core/w08_window_wilson_composition.py
 !pilotsuite/web/app-read-view.mjs
+!pilotsuite/web/ingress-openapi.json
 !pilotsuite/web/bootstrap.mjs
 !pilotsuite/web/brain-atlas.mjs
 !pilotsuite/web/brain-orbit.mjs
@@ -102,3 +103,6 @@ model-bundle/manifests/qwen3/*
 !pilotsuite/web/native-presentation-layout.json
 !pilotsuite/web/project-wiki.html
 !requirements-amd64.lock
+!styx_chat.py
+!pilotsuite/core/hermes_catalog_tls.py
+!pilotsuite/core/hermes_manual_chat.py

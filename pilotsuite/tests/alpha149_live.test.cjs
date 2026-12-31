@@ -311,3 +311,44 @@ test('a new frame receives only a one-use view hint after a fresh matching snaps
   rememberPane(denied,view,zone_id,{section:'brain'},1000);
   assert.equal(takePane(denied,view,5000),null);
 });
+
+test('a scoped expired watch retires the old view and reads once, never repeats a write or loops',async t=>{
+  const f=await fixture(t,true);
+  const hold=Promise.withResolvers();
+  f.awaitRead=hold.promise;f.error='selection_expired';
+  const job=f.tick();await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(f.reads,2);assert.equal(f.polls,1);
+  assert.equal(f.root.textContent,'');assert.ok(f.picker.disabled);
+  assert.match(f.status.textContent,/Zuordnung.*neu/);
+  assert.equal(f.timers.size,0);hold.resolve();await job;
+  assert.match(f.root.textContent,/Raum 2/);
+  assert.equal(f.timers.size,1);
+  await f.tick();
+  assert.equal(f.reads,2);assert.equal(f.polls,2);assert.equal(f.timers.size,0);
+  assert.ok(f.root.hidden);assert.match(f.status.textContent,/Zuordnung/);
+  await f.app.refresh();assert.equal(f.reads,3);
+  await f.tick();assert.equal(f.reads,4);
+});
+
+for(const mode of ['hidden','offline','late','manual']){
+  test('bounded watch renewal '+mode,async t=>{
+    const f=await fixture(t,true),hold=Promise.withResolvers();
+    f.awaitRead=hold.promise;f.error='selection_expired';
+    const job=f.tick();await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(f.reads,2);
+    if(mode==='hidden'){f.doc.hidden=true;f.fire('visibilitychange');}
+    if(mode==='offline')f.offline=true;
+    if(mode==='manual'||mode==='late'){
+      f.awaitRead=null;f.error=null;
+      await f.app.refresh();
+      if(mode==='late')f.app.stop();
+    }
+    hold.resolve();await job;
+    if(mode==='manual'){
+      assert.match(f.root.textContent,/Raum 3/);assert.equal(f.timers.size,1);
+    }else{
+      assert.equal(f.root.textContent,'');assert.equal(f.timers.size,0);
+    }
+    assert.equal(f.polls,1);
+  });
+}

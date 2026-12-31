@@ -1,6 +1,6 @@
 # PilotSuite
 
-> **Alpha 168 · 31.12.2026** · [Anleitung zur PilotSuite-App](pilotsuite/DOCS.md). Die offizielle Home-Assistant-App-Berechtigung ersetzt die persönliche HTTPS-Einrichtung der Alpha 146. Für Zonen, Regelpfade, eigene HA-Automationen und direkte Einzelgerätebefehle genügt der bestehende App-Eintrag. Weiter unten beschriebene frühere Oberflächen und Integrationen sind historische Referenzen.
+> **Alpha 169 · 31.12.2026** · [Anleitung zur PilotSuite-App](pilotsuite/DOCS.md). Die offizielle Home-Assistant-App-Berechtigung ersetzt die persönliche HTTPS-Einrichtung der Alpha 146. Für Zonen, Regelpfade, eigene HA-Automationen und direkte Einzelgerätebefehle genügt der bestehende App-Eintrag. Weiter unten beschriebene frühere Oberflächen und Integrationen sind historische Referenzen.
 
 **Beyond Smart Home**
 
@@ -22,8 +22,7 @@ Das passive Profil liest aus Home Assistant; Öffnen und Anzeigen ändern keine
 Geräte, Regeln, Rollen oder Tags. Vorhandene eng begrenzte native Bedien- und
 Verwaltungspfade verwenden ausschließlich die aktuellen HA-Rechte und eine
 ausdrückliche Bedienentscheidung. Allgemeine automatische Ausführung bleibt
-gesperrt; Zonen und Konfiguration können lokal in PilotSuite gespeichert werden. Der Styx-Textchat im bestehenden App-Panel nutzt zwei mitgelieferte lokale
-Modelle ohne Hausdaten oder Steuerzugriff. Laufinspektor, Styx und Wissensatlas erfinden
+gesperrt; Zonen und Konfiguration können lokal in PilotSuite gespeichert werden. Styx erklärt die von dir geprüfte Auswahl standardmäßig lokal. Optional wählst du Hermes oder Ollama und bestätigst die Empfänger in der App. Laufinspektor, Styx und Wissensatlas erfinden
 keine Belege: Ohne die für den jeweiligen Pfad erforderliche und separat freigegebene
 Quelle bleibt eine Beleglücke.
 

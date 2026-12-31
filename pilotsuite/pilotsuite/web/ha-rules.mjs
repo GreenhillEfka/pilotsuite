@@ -179,6 +179,29 @@ export function windowStarts(programs,rows,elapsed){
   }
   return starts;
 }
+// A single in-document return from the helper editor. Labels and option
+// indexes cannot identify a device or a rule across the snapshot refresh.
+function draftMember(zone,id){
+  const rows=zone.input.deviceContent.entity_metadata.filter(row=>row.entity_id===id);
+  const links=zone.input.scopeAliasInput.preparation.registry_member_links.filter(link=>link.entity_id===id);
+  const row=rows[0],link=links[0];
+  if(rows.length!==1||links.length!==1||row.snapshot_id!==zone.scope.snapshot_id||
+     !/^registry:[a-f0-9]{32}$/.test(row.member_id)||row.member_id!==link.member_id||
+     row.member_id!=='registry:'+link.registry_row?.id||link.registry_row.entity_id!==id||
+     !link.registry_row.labels?.includes(zone.scope.tag))return null;
+  return row;
+}
+function draftKey(zone,view,data){
+  const {zone_id,tag,anchor}=zone.scope;
+  const root=zone.input.scopeAliasInput.preparation.anchor_registry_row;
+  if(!/^[a-f0-9]{64}$/.test(view.draft_scope)||!root||root.entity_id!==anchor||
+     zone_id!=='ha-zone-'+root.id||!root.labels?.includes(tag))return null;
+  const members=[data.target,data.lux,data.presence_source,data.music_script,data.edit?.entity_id,
+    ...Object.values(data.helpers??{})].filter(Boolean).map(id=>draftMember(zone,id));
+  if(!members.every(Boolean))return null;
+  return JSON.stringify([view.draft_scope,zone_id,tag,anchor,members.map(r=>[r.member_id,r.device_id])]);
+}
+
 export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchange){
   const panel=doc.getElementById?.('ps-rules');
   if(!panel)return;
@@ -213,43 +236,48 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
   const {targets,sensors}=ruleChoices(zone);
   if(!targets.length){el(panel,'p','Diese Zone hat kein direkt zugeordnetes Licht, Skript oder Szenenziel.');return;}
   const fields=el(panel,'fieldset');
-  const select=(name,rows)=>{
-    const c=el(el(fields,'label',name),'select');
+  const group=text=>{
+    const box=el(fields,'fieldset');el(box,'legend',text);return box;
+  };
+  const presence=group('Präsenz & Dauer'),conditions=group('Helligkeit & Zeit'),effect=group('Aktion & Medien');
+  const select=(parent,name,rows)=>{
+    const c=el(el(parent,'label',name),'select');
     for(const [key,title] of rows)el(c,'option',title).value=key;
     return c;
   };
-  const number=(name,min,max,value)=>{
-    const c=el(el(fields,'label',name),'input');c.type='number';c.min=min;c.max=max;c.value=value;return c;
+  const number=(parent,name,min,max,value)=>{
+    const c=el(el(parent,'label',name),'input');c.type='number';c.min=min;c.max=max;c.value=value;return c;
   };
-  const when=select('Auslöser',[['entered','Präsenz beginnt · Aus → Ein'],['left','Präsenz endet · Ein → Aus']]);
-  el(fields,'small',zone.scope.anchor);
-  const minutes=number('Zustand bleibt bestehen (Minuten, 0 für sofort)',0,1440,0);
-  const target=select('Ziel und Aktion',[['','Bitte auswählen'],...targets.map((x,i)=>[String(i),x.name])]);
-  const lux=select('Helligkeit',[['','Ohne Lux-Bedingung'],...sensors.map(s=>[s.eid,s.name])]);
-  const below=number('Nur unter diesem Luxwert',1,200000,30);below.parentElement.hidden=true;
+  const when=select(presence,'Auslöser',[['entered','Präsenz beginnt · Aus → Ein'],['left','Präsenz endet · Ein → Aus']]);
+  const groups=presenceGroups(zone);
+  const trigger=groups.length?select(presence,'Präsenzquelle',[
+    ['','Zonenanker · '+zone.scope.anchor],...groups.map(r=>[r.entity_id,'Sammelsensor · '+r.label+' · '+r.entity_id])]):null;
+  if(!trigger)el(presence,'small',zone.scope.anchor);
+  const minutes=number(presence,'Zustand bleibt bestehen (Minuten, 0 für sofort)',0,1440,0);
+  const target=select(effect,'Ziel und Aktion',[['','Bitte auswählen'],...targets.map((x,i)=>[String(i),x.name])]);
+  const lux=select(conditions,'Helligkeit',[['','Ohne Lux-Bedingung'],...sensors.map(s=>[s.eid,s.name])]);
+  const below=number(conditions,'Nur unter diesem Luxwert',1,200000,30);below.parentElement.hidden=true;
   const choices=ruleHelperChoices(zone),controls={};
+  const sections={duration:presence,threshold:conditions,brightness:effect};
   for(const [role,options] of Object.entries(choices)){
     if(!options.size)continue;
     const caption=helperRoles[role][3]+' · Quelle';
     const fallback=role==='brightness'?'Ohne Helligkeitsvorgabe':'Fester Wert';
-    const pick=select(caption,[['',fallback],...Array.from(options,([id,o])=>[id,o.text])]);
+    const pick=select(sections[role],caption,[['',fallback],...Array.from(options,([id,o])=>[id,o.text])]);
     pick.dataset.ruleHelper=role;
     controls[role]=pick;
   }
   if(Object.keys(controls).length)
     el(fields,'small','Ein verknüpfter Zahlenhelfer liefert den Wert bei der Ausführung in Home Assistant. Die Simulation nutzt die aktuelle Meldung.');
-  const groups=presenceGroups(zone);
-  const trigger=groups.length?select('Präsenzquelle',[
-    ['','Zonenanker · '+zone.scope.anchor],...groups.map(r=>[r.entity_id,'Sammelsensor · '+r.label+' · '+r.entity_id])]):null;
   function clock(parent,label){
     const c=el(el(parent,'label',label),'input');c.type='time';c.step=60;c.value='';return c;
   }
-  const after=clock(fields,'Tageszeit · ab (optional)'),before=clock(fields,'Bis (ausschließlich)');
-  el(fields,'small','HA-Ortszeit nach der Wartezeit. Für den ganzen Tag beide Felder leer lassen. Über Mitternacht z. B. 22:00 bis 06:00.');
+  const after=clock(conditions,'Tageszeit · ab (optional)'),before=clock(conditions,'Bis (ausschließlich)');
+  el(conditions,'small','HA-Ortszeit nach der Wartezeit. Für den ganzen Tag beide Felder leer lassen. Über Mitternacht z. B. 22:00 bis 06:00.');
   const scripts=targets.filter(t=>t.action==='script.turn_on');
-  const music=scripts.length?select('Parallel zum Einschalten des Lichts',[
+  const music=scripts.length?select(effect,'Parallel zum Einschalten des Lichts',[
     ['','Kein zusätzliches Skript'],...scripts.map(t=>[t.target,t.name])]):null;
-  const scriptInfo=el(fields,'small','Wähle z. B. dein SoundCloud-Skript. Prüfe seine Ziele in HA. Beide Zweige starten unabhängig voneinander.');
+  const scriptInfo=el(effect,'small','Wähle z. B. dein SoundCloud-Skript. Prüfe seine Ziele in HA. Beide Zweige starten unabhängig voneinander.');
   const describe=(r,role,fallback='')=>{
     const id=r.helpers?.[role],option=choices[role].get(id);
     return id?option?.text??id+' · Wert offen':fallback;
@@ -257,7 +285,7 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
   let requestHelper=null;
   const offers=el(fields,'div');offers.className='ps-z-actions';
   const hints=[];
-  const caption=el(offers,'small','Optional · Neue Helfer werden separat in HA angelegt. Nach dem Anlegen lädt die Zone neu. Ungespeicherte Eingaben gehen verloren.');
+  const caption=el(offers,'small','Nach der Helferanlage lädt die Zone neu. Nur ein vollständiger, eindeutig zugeordneter Entwurf kann hier fortgesetzt werden.');
   function updateOffers(){
     let shown=0;
     for(const {hint,role} of hints){
@@ -322,9 +350,8 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
   for(const [key,text] of [['entered','Aus → Ein'],['left','Ein → Aus'],['unchanged','Unverändert'],['unknown','Unbekannt']]){
     el(transition,'option',text).value=key;
   }
-  const elapsed=number('Dauer des Zustands in Minuten',0,1440,0);
-  const reading=number('Helligkeit im Beispiel (lx)',0,10000000,'');reading.step='any';
-  sample.append(elapsed.parentElement);sample.append(reading.parentElement);
+  const elapsed=number(sample,'Dauer des Zustands in Minuten',0,1440,0);
+  const reading=number(sample,'Helligkeit im Beispiel (lx)',0,10000000,'');reading.step='any';
   const sampleTime=clock(sample,'Beispiel · HA-Ortszeit bei Prüfung');
   const trail=el(sim,'ol');trail.className='ps-rule-walk';trail.hidden=true;
   let projection=null;
@@ -380,16 +407,31 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
       (!r.music_script||scripts.some(s=>s.target===r.music_script))&&
       Object.entries(r.helpers??{}).every(([role,eid])=>choices[role]?.has(eid));
   }
-  function open(item,origin,preset=null){
+  const selections=new Map();
+  function showOption(pick,key){
+    if(!pick)return;
+    const previous=selections.get(pick);
+    if(previous?.key!==key){
+      const values=previous?.values??new Map();
+      if(previous?.key)values.set(previous.key,pick.value);
+      if(!key)pick.value='';
+      else if(previous?.key||values.has(key))pick.value=values.get(key)??'';
+      selections.set(pick,{key,values});
+    }
+    pick.parentElement.hidden=!key;
+  }
+  let returnButton=null,returnHint=null;
+  function open(item,origin,preset=null,resumed=null){
     if(saving||!current()||item&&!canEdit(item))return false;
     if(item&&editing===item&&dirty){
       source=origin;panel.open=true;title.focus?.();title.scrollIntoView?.({block:'start'});return true;
     }
-    const r=item?.recipe;
+    const r=resumed??item?.recipe;
     const idx=targets.findIndex(t=>t.target===(r?.target??preset)&&(!r||t.action===r.action));
     if(dirty&&!(doc.defaultView?.confirm?.('Den ungespeicherten Entwurf verwerfen?')))return false;
     editing=item;source=origin;
-    panel.open=true;dirty=false;
+    selections.clear();
+    panel.open=true;dirty=!!resumed;
     title.textContent=item?'Regel anpassen · '+item.row.label:'Neue HA-Automation';
     intro.textContent=item?'Diese eigene Regel behält Zone, Wechsel und Ziel. Dauer, Helligkeit und Lichtaktion kannst du ändern.':
       'Lege den Wechsel, die Wartezeit und das Ziel fest. Die Helligkeitsgrenze ist optional.';
@@ -414,20 +456,14 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
     clearWalk();reading.parentElement.hidden=!lux.value;
     sampleTime.parentElement.hidden=!after.value&&!before.value;
     if(sampleTime.parentElement.hidden)sampleTime.value='';
-    scriptInfo.hidden=!music||when.value!=='entered'||targets[target.value]?.action!=='light.turn_on';
-    if(music){
-      music.parentElement.hidden=scriptInfo.hidden;
-      if(scriptInfo.hidden)music.value='';
-    }
-    if(controls.threshold){
-      controls.threshold.parentElement.hidden=!lux.value;
-      if(!lux.value)controls.threshold.value='';
-    }
-    if(controls.brightness){
-      const on=targets[target.value]?.action==='light.turn_on';
-      controls.brightness.parentElement.hidden=!on;
-      if(!on)controls.brightness.value='';
-    }
+    const light=targets[target.value]?.action==='light.turn_on'?targets[target.value].target:null;
+    const parallel=when.value==='entered'?light:null;
+    scriptInfo.hidden=!music||!parallel;
+    showOption(music,parallel);
+    showOption(controls.threshold,lux.value||null);
+    showOption(controls.brightness,light);
+    // A close event from the previous details pane may arrive after mounting.
+    if(returnButton&&(dirty||editing||panel.open))returnHint.hidden=returnButton.hidden=true;
     minutes.parentElement.hidden=!!controls.duration?.value;
     below.parentElement.hidden=!lux.value||!!controls.threshold?.value;
     pre.textContent=note.textContent='';save.disabled=true;updateOffers();compareTarget();
@@ -437,12 +473,12 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
   const valid=n=>n===seq&&current()&&panel.open&&save.isConnected;
   panel.ontoggle=()=>{if(!panel.open)invalidate();};
   const input=()=>{
-    const helpers=Object.fromEntries(Object.entries(controls).filter(([,pick])=>pick.value)
+    const helpers=Object.fromEntries(Object.entries(controls).filter(([,pick])=>!pick.parentElement.hidden&&pick.value)
       .map(([role,pick])=>[role,pick.value]));
     const fields=ruleInput(zone,view.layout_ref,{...targets[target.value],when:when.value,
       minutes:minutes.valueAsNumber,lux:lux.value||null,below:below.valueAsNumber,
       ...(trigger?.value?{presence_source:trigger.value}:{}),
-      ...(music?.value?{music_script:music.value}:{}),
+      ...(!scriptInfo.hidden&&music?.value?{music_script:music.value}:{}),
       ...(after.value||before.value?{time_window:{after:after.value,before:before.value}}:{}),
       ...(Object.keys(helpers).length?{helpers}:{})});
     if(editing)fields.edit={entity_id:editing.row.entity_id,revision:editing.revision};
@@ -542,6 +578,45 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
     note.textContent=result?.status==='rule_saved_unverified'?
       'In HA gespeichert. Aktivierung oder Zonenlabel ausstehend. Bitte in HA prüfen · '+result.rule_id:uncertain;
   }
+  function handoff(role){
+    const n=seq;
+    let data;
+    try{data=input();}catch{return;}
+    const key=draftKey(zone,view,data);
+    if(!key)return;
+    delete data.ref;
+    return created=>{
+      if(!current()||saving||n!==seq||created?.status!=='helper_created'||created.kind!==role||
+         !/^input_number\.[a-z0-9_]+$/.test(created.entity_id)||!/^registry:[a-f0-9]{32}$/.test(created.member_id)||
+         zone.input.deviceContent.entity_metadata.some(r=>r.entity_id===created.entity_id||r.member_id===created.member_id))return;
+      return {data,key,role,id:created.entity_id,member:created.member_id};
+    };
+  }
+  function offerDraft(host,draft){
+    if(!draft||returnButton)return;
+    const {key,data,role,id,member}=draft;
+    const matches=data.edit?owned.filter(p=>p.row.entity_id===data.edit.entity_id):[];
+    const item=matches[0]??null;
+    const ready=()=>{
+      const helper=draftMember(zone,id),limits=zone.limits?.get(helper);
+      const [,min,max]=helperRoles[role]??[];
+      if(!current()||dirty||editing||saving||panel.open||!key||key!==draftKey(zone,view,data)||
+         !choices[role]?.has(id)||helper?.member_id!==member||
+         limits?.min!==min||limits?.max!==max||limits?.step!==1||
+         (data.edit&&(matches.length!==1||!canEdit(item)||!item.revision||item.revision!==data.edit.revision)))return false;
+      try{ruleInput(zone,null,data);return true;}catch{return false;}
+    };
+    if(!ready())return;
+    returnButton=button(host,'Entwurf fortsetzen',()=>{
+      if(returnButton.hidden||!returnButton.isConnected||!ready())return;
+      if(open(item,null,null,data)){
+        note.textContent='Entwurf wieder geöffnet. Prüfe die Werte und wähle den neuen Helfer bei Bedarf selbst aus.';
+        controls[role].focus?.();
+      }
+    });
+    returnHint=el(host,'small','Helfer angelegt · '+id+' · Noch nicht mit dem Entwurf verknüpft.');
+    returnHint.className='ps-rule-return-hint';
+  }
   function onHelpers(fn){
     if(requestHelper||typeof fn!=='function')return;
     requestHelper=fn;
@@ -549,12 +624,12 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
       if(helperAvailability(zone,role,null,choices)!=='offer')continue;
       const hint=button(offers,title+' als Helfer vorbereiten',()=>{
         if(!requestHelper||saving||!current())return;
-        invalidate();requestHelper(role);
+        invalidate();requestHelper(role,handoff(role));
       });
       hint.title='Kein passender Zahlenhelfer mit Einheit '+unit+' für diese Zone gemeldet';
       hints.push({hint,role});
     }
     updateOffers();
   }
-  return {open,canEdit,onSimulation:fn=>{projection=fn;},onHelpers};
+  return {open,canEdit,offerDraft,onSimulation:fn=>{projection=fn;},onHelpers};
 }
