@@ -1,5 +1,9 @@
 # Current state — public baseline and a separate candidate
 
+## 2026-12-31 · Alpha 163
+
+Die App baut auf [Alpha 162](https://github.com/GreenhillEfka/pilotsuite/pull/225) und der [Korrektur der Browserprüfung](https://github.com/GreenhillEfka/pilotsuite/pull/226) auf. Bei der Labelprüfung können bis zu acht Leseanfragen gleichzeitig offen sein. Die Gesamtgrenzen und die zweite Prüfung der Zuordnungen bleiben erhalten. Die [Anleitung](pilotsuite/DOCS.md) beschreibt das Verhalten bei unvollständigen Ergebnissen.
+
 ## 2026-12-31 · Alpha 162
 
 [Alpha 161](https://github.com/GreenhillEfka/pilotsuite/pull/224) ist die veröffentlichte Ausgangsbasis auf [main 670fac84](https://github.com/GreenhillEfka/pilotsuite/commit/670fac841b7e2bd249858370bce59980d1810dc1). Die [Anleitung](pilotsuite/DOCS.md) beschreibt Schnellbedienung, Verbindungen und die Übergabe an die vorhandenen HomeKit- und Nachrichtenansichten.

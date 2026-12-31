@@ -4,6 +4,11 @@
 
 Weitere Änderungen nach dieser Fassung folgen hier.
 
+## [0.1.0-alpha.163] - 2026-12-31
+
+- PilotSuite liest bestehende Regeln in kleinen Gruppen über dieselbe Home-Assistant-Verbindung. Damit bleibt bei großen Beständen mehr Zeit, passende Zonenlabels und Helfer zu prüfen.
+- Bei einer unvollständigen Labelprüfung bleiben bestätigte Hinweise sichtbar. PilotSuite schlägt dann keine vermeintlich fehlende Lichtregel oder fehlende Zahlenhelfer vor. Deine Zuordnungen bleiben erhalten.
+
 ## [0.1.0-alpha.162] - 2026-12-31
 
 - In großen Zonen zeigt PilotSuite zuerst alle Regeltitel und Kennungen. Die Schritte und Verbindungen umfangreicher Regellisten erscheinen beim Öffnen des jeweiligen Pfads aus dem bereits geladenen Datenstand.

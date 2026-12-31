@@ -33,7 +33,7 @@ function documentForZone(){
 }
 
 async function mount({module='light',preferences={section:'detail',module,defaults:new Map()},
-  tag='a',total,request,refresh,ready=true,extra=[],base=true,hints,helperHints}={}){
+  tag='a',total,request,refresh,ready=true,extra=[],base=true,hints,helperHints,snapshot}={}){
   const {prepareHaZones}=await import(web+'ha-zone-data.mjs');
   const {showZoneControls,zoneFacts}=await import(web+'ha-zone-controls.mjs');
   const labels=['habitus_zone','a','b'].map(label_id=>({label_id,name:label_id}));
@@ -58,7 +58,7 @@ async function mount({module='light',preferences={section:'detail',module,defaul
     add('media_player.player',['a'],'playing',{supported_features:5,volume_level:0});
   }
   for(const spec of extra)add(...spec);
-  const {zones}=prepareHaZones({labels,entities,areas:[],devices:[],states},'s1');
+  const {zones}=prepareHaZones({labels,entities,areas:[],devices:[],states,...snapshot?.(entities)},'s1');
   const zone=zones.find(z=>z.scope.tag===tag),facts=new Map(zones.map(z=>[z,zoneFacts(z)]));
   if(hints)zone.hints=hints;
   if(helperHints)zone.helperHints=helperHints;
@@ -68,7 +68,7 @@ async function mount({module='light',preferences={section:'detail',module,defaul
   showZoneControls({host,zones,zone,ref:request?'scope-a':null,serviceRequest:request,refresh,preferences,selected:true,current:()=>active,labels:new Map(),facts,
     brain:doc.createElement('div'),format:v=>v.state,actions:ready?actions:null,
     visit:el=>{doc.focus=el;return true;}});
-  return {host,doc,calls,preferences,retire:()=>{active=false;},toggle:cls(host,'ps-quick-toggle'),
+  return {host,doc,zone,calls,preferences,retire:()=>{active=false;},toggle:cls(host,'ps-quick-toggle'),
     strip:cls(host,'ps-zone-quick'),list:cls(host,'ps-quick-list'),panel:cls(host,'ps-z-panel')};
 }
 
@@ -82,6 +82,48 @@ test('Tag hints lead to the exact settings in HA and never write from the list',
     '/config/entities?more-info-entity-id='+id+'&more-info-view=settings'));
   assert.ok(links.every(a=>a.attrs.target==='_blank'&&a.attrs.rel==='noopener noreferrer'));
   assert.equal(calls.length,0);
+});
+
+test('Workshop · incomplete label checks keep proven links in both views, never a stale member',async()=>{
+  const rule='automation.workshop',timer='timer.workshop',limit='input_number.workshop',motion='binary_sensor.motion';
+  const extra=[[motion,['a'],'off',{device_class:'motion'}]];
+  for(const module of ['rules','manage'])for(const incomplete of [false,true])for(const stale of [false,true]){
+    const {panel,calls,zone}=await mount({module,extra,snapshot:entities=>{
+      const id=eid=>entities.find(r=>r.entity_id===eid).id;
+      const ref=eid=>({entity_id:eid,member_id:'registry:'+id(eid)});
+      const key='ha-zone-'+id('binary_sensor.a');
+      const hint={entity_id:rule,member_id:'registry:'+'f'.repeat(32),revision:'a'.repeat(64),zone_id:key,
+        label_id:'a',state:'on',motion:[ref(motion)],lights:[ref('light.one')]};
+      if(stale)hint.motion[0].member_id=ref('light.two').member_id;
+      return {hints_incomplete:incomplete,automation_hints:[hint],helper_hints:[
+        {zone:key,automation:rule,role:'nachlauf',entity_id:timer},
+        {zone:key,automation:rule,role:'lux_grenze_entitaet',entity_id:limit}]};
+    }});
+    assert.deepEqual(walk(panel).filter(n=>n.tag==='a').map(n=>n.attrs.href),
+      (stale?[]:[rule,timer,limit]).map(eid=>'/config/entities?more-info-entity-id='+eid+'&more-info-view=settings'));
+    assert.equal(walk(panel).filter(n=>/Labelprüfung unvollständig/.test(n.textContent)).length,incomplete?1:0);
+    assert.equal(zone.programs.some(p=>p.row.entity_id===rule),false);
+    assert.deepEqual(calls,[]);
+  }
+});
+
+test('Workshop · an incomplete scan without hints proves no gap and leaves current controls available',async()=>{
+  const {modulePlan,zoneFacts}=await import(web+'ha-zone-controls.mjs');
+  const {helperAvailability}=await import(web+'ha-rules.mjs');
+  for(const module of ['rules','manage']){
+    const {zone,panel,host,calls}=await mount({module,snapshot:()=>({hints_incomplete:true}),
+      extra:[['input_number.local',['a'],'35',{unit_of_measurement:'lx'}]]});
+    assert.equal(zone.incomplete,false);
+    assert.equal(modulePlan(zone,zoneFacts(zone)).gap,false);
+    assert.equal(helperAvailability(zone,'threshold'),'present');
+    for(const role of ['duration','brightness'])assert.equal(helperAvailability(zone,role),'uncertain');
+    const text=walk(panel).map(n=>n.textContent).join(' ');
+    assert.match(text,/Labelprüfung unvollständig/);
+    assert.doesNotMatch(text,/Keine Automation in dieser Zone zugeordnet/);
+    walk(host).find(n=>n.dataset.module==='light').onclick();
+    assert.ok(part(cards(panel).find(c=>cls(c,'ps-z-name').title==='light.one'),'switch'));
+    assert.deepEqual(calls,[]);
+  }
 });
 
 test('Compact strip precedes the segment and lends each control once without changing the module',async()=>{

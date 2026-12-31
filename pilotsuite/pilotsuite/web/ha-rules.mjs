@@ -34,7 +34,8 @@ export function helperAvailability(zone,role,rule=null,choices=ruleHelperChoices
     if(rule.partial||!p.parameters.some(field=>field.role===role))return 'uncertain';
   }
   if(choices[role].size)return 'present';
-  if(zone.incomplete||zone.helperHints?.some(h=>h.role===({duration:'nachlauf',threshold:'lux_grenze_entitaet'})[role]))return 'uncertain';
+  if(zone.incomplete||zone.hintsIncomplete||
+     zone.helperHints?.some(h=>h.role===({duration:'nachlauf',threshold:'lux_grenze_entitaet'})[role]))return 'uncertain';
   const rows=zone.input.deviceContent.entity_metadata;
   const links=zone.input.scopeAliasInput.preparation.registry_member_links;
   for(const row of rows){
