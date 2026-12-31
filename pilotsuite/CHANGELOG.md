@@ -4,6 +4,11 @@
 
 Weitere Änderungen nach dieser Fassung folgen hier.
 
+## [0.1.0-alpha.167] - 2026-12-31
+
+- HomeKit zeigt in der Zone, wenn die Auswahl für eine andere Home-Assistant-Version geprüft wurde. Ist die Zuordnung der Versionsangabe unklar, bleibt das sichtbar. Auswahl und Kopplung bleiben getrennt.
+- Die Labelprüfung spart das Nachlesen gespeicherter Vorlagen, wenn Bewegung und Licht für den jeweiligen Hinweis keiner gemeinsamen Zone angehören können. Passende Vorlagen für noch unzugeordnete Regeln bleiben berücksichtigt.
+
 ## [0.1.0-alpha.166] - 2026-12-31
 
 - Im 3D-Segment der Zone sind einzelne Entitäten und Helfer auch neben Gerätegruppen aufklappbar.

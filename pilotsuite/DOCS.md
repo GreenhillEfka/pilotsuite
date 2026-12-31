@@ -1,8 +1,8 @@
 # PilotSuite für Home Assistant
 
-> Dokumentation für PilotSuite 0.1.0-alpha.166.
+> Dokumentation für PilotSuite 0.1.0-alpha.167.
 
-- Release: `0.1.0-alpha.166`
+- Release: `0.1.0-alpha.167`
 
 ## Eine Zone steuern
 
@@ -24,13 +24,13 @@ Bei umfangreichen Regellisten bleiben Name und Kennung jeder Regel sichtbar. Üb
 
 Öffne eine Habituszone und wähle **Schnellbedienung**. Die Leiste holt geeignete Licht- und Medienkarten aus den Modulen nach oben. Schließen oder Escape bringt sie zurück. Ein Gerät behält seine Zuordnung und seinen gemeldeten Zustand.
 
-- Unter **HomeKit** führt **Auswahl öffnen** zur vorhandenen HomeKit-Auswahl dieser Zone. Bei „Nur Anzeige“ kannst du die Auswahl einsehen. Speichern ist nur bei freigegebener Bearbeitung möglich. **Kopplung öffnen** erscheint unabhängig davon, wenn die zugehörige Ansicht eingerichtet ist. Die Kandidatenliste allein sagt nichts über eine Freigabe aus. Bei unklarer Zuordnung öffnest du die allgemeine Brückenverwaltung.
+- Unter **HomeKit** führt **Auswahl öffnen** zur vorhandenen HomeKit-Auswahl dieser Zone. Bei „Nur Anzeige“ kannst du die Auswahl einsehen. Weicht die für diese Auswahl geprüfte Home-Assistant-Version ab, nennt PilotSuite den Grund. Fehlt eine eindeutige Versionsangabe für diesen Eintrag und seine Kandidaten, bleibt die Prüfung offen. Erst die Zielkarte in Home Assistant entscheidet über das Speichern. **Kopplung öffnen** erscheint unabhängig davon, wenn die zugehörige Ansicht eingerichtet ist. Die Kandidatenliste allein sagt nichts über eine Freigabe aus. Bei unklarer Zuordnung öffnest du die allgemeine Brückenverwaltung.
 - Unter **Nachrichten & Sprache** findest du die Spracheinstellungen der Zone und das gemeinsame Profil mit Ziel, Lautstärke und Ruhezeiten, soweit in HA eingerichtet. Das Nachrichtenstudio übernimmt Kanalauswahl, Vorschau und Versand. Rückmeldungen und Journal bleiben dort beim ursprünglichen Auftrag. Eine technische Annahme bestätigt weder das Lesen noch das Hören.
 - **Weitere HA-Ansichten** öffnet die vorhandenen Bereiche für Multimedia, Haushalt, Haushaltsgeräte, System und Konfiguration. Die Links öffnen Home Assistant in einem neuen Tab. PilotSuite behält die Zone. Diese Zusatzansichten werden erst beim Öffnen gelesen.
 
 Unter **Verbindungen** siehst du die Regelpfade der Zone. **Tageszeit** zeigt ausdrücklich konfigurierte Zeitfenster. Vergleiche bei einem gebundenen Nachlaufhelfer die Varianten um eine oder zwei Minuten mit dem gemeldeten Wert. Das ändert keine Einstellung. Fest eingetragene Werte einer passenden Bestandsregel kannst du getrennt von Helfern prüfen.
 
-**Hausweite Labelprüfung unvollständig** erscheint unter **Verwalten** und **Verbindungen**, wenn ein Teil der Daten fehlt. Der Hinweis nennt die erreichte Abruf- oder Zeitgrenze und weist getrennt auf nicht auswertbare Daten hin. Jeder Abruf einer Regelkonfiguration und jeder zusätzliche Abruf einer gespeicherten Definition zählt einzeln. Die Grenze von 256 gilt für alle diese Abrufe im Haus zusammen. Eine Regel kann zwei Abrufe benötigen.
+**Hausweite Labelprüfung unvollständig** erscheint unter **Verwalten** und **Verbindungen**, wenn ein Teil der Daten fehlt. Der Hinweis nennt die erreichte Abruf- oder Zeitgrenze und weist getrennt auf nicht auswertbare Daten hin. Jeder Abruf einer Regelkonfiguration und jeder zusätzliche Abruf einer gespeicherten Definition zählt einzeln. Die Grenze von 256 gilt für alle diese Abrufe im Haus zusammen. Eine Regel kann zwei Abrufe benötigen. PilotSuite überspringt das Nachlesen der gespeicherten Vorlage, wenn die Zonenbezüge einen Treffer bereits ausschließen. Bei noch nicht zugeordneten Regeln kann das passende Licht erst in der Vorlage stehen.
 
 Wenn die Zeit abgelaufen ist und noch Abrufe übrig sind, kannst du **Labelprüfung vertiefen** wählen. PilotSuite liest die Zonen neu ein und gibt der Regelprüfung einmal bis zu 25 statt 7 Sekunden. Das Laden des Inventars kann zusätzliche Zeit beanspruchen. Die vertiefte Prüfung ersetzt den vorherigen Stand. Eine verbleibende Grenze oder nicht auswertbare Meldung wird angezeigt. Labels, Helfer und Regeln bleiben unverändert.
 

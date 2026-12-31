@@ -40,6 +40,47 @@ class ZoneServices(unittest.TestCase):
         self.assertEqual([x.get("url_path") for x in self.lovelace], ["habitus-zonen"])
         self.assertFalse(self.client.writes)
 
+    def test_selection_version_from_same_channel_and_exact_entry_and_pool(self):
+        self.prepare()
+        offer = self.views["habitus-zonen"]["views"][0]["cards"][0]
+        send = self.client.send
+        def versioned(raw):
+            send(raw)
+            if json.loads(raw)["type"] == "auth":
+                self.client.pending["ha_version"] = running
+        self.client.send = versioned
+        pool = [{"entity_id": item["entity_id"]} for item in reversed(offer["pool"])]
+        contract = dict(entry_id=zones.ENTRY, core_version="2026.12.4", pool=pool)
+        for running, declared, check in [
+            ("2026.12.4", dict(contract, core_version="2026.11.1"), "mismatch"),
+            ("2026.12.4", contract, "match"),
+            (None, contract, "unknown"), (False, contract, "unknown"),
+            ("2026.12.4rc1", contract, "unknown"),
+            ("2026.12.4", None, "unknown"),
+            ("2026.12.4", dict(contract, core_version=""), "unknown"),
+            ("2026.12.4", dict(contract, core_version="2026.13.0"), "unknown"),
+            ("2026.12.4", dict(contract, entry_id="f"*32), "unknown"),
+            ("2026.12.4", dict(contract, pool=pool[:1]), "unknown"),
+            ("2026.12.4", dict(contract, pool=pool + pool[:1]), "unknown"),
+            ("2026.12.4", dict(contract, pool=[pool[0], {}]), "unknown"),
+        ]:
+            with self.subTest(running=running, check=check, declared=declared):
+                offer["approved_source_contract"] = declared
+                self.lovelace.clear()
+                got = self.request("/zone-services", self.payload)["destination"]
+                self.assertEqual(got.get("version_check"), check)
+                self.assertIs(got["configurable"], check == "match")
+                self.assertEqual(got["view"], "sample-a")
+                self.assertEqual(len(got["pool"]), 2)
+                self.assertNotIn(zones.ENTRY, json.dumps(got))
+                self.assertNotIn("2026.", json.dumps(got))
+                self.assertEqual([x["url_path"] for x in self.lovelace], ["habitus-zonen"])
+        offer.update(allow_save=False, approved_source_contract=contract)
+        got = self.request("/zone-services", self.payload)["destination"]
+        self.assertFalse(got["configurable"])
+        self.assertEqual(got.get("version_check"), "match")
+        self.assertFalse(self.client.writes)
+
     def test_mismatch_and_changed_layout_before_dashboard(self):
         self.prepare()
         for delta in [{"label_id":"other"}, {"ref":"stale"}, {"zone_id":[]},

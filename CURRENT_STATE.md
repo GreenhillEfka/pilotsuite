@@ -1,5 +1,9 @@
 # Current state — public baseline and a separate candidate
 
+## 2026-12-31 · Alpha 167
+
+Auf [Alpha 166](https://github.com/GreenhillEfka/pilotsuite/pull/231) folgt ein Versionshinweis für die vorhandene HomeKit-Auswahl jeder Zone. Die Labelprüfung vermeidet zusätzliche Abrufe bei eindeutig unpassenden Zonenbezügen. Die tatsächliche Bearbeitung der Auswahl bleibt bei Home Assistant.
+
 ## 2026-12-31 · Alpha 166
 
 Auf [Alpha 165](https://github.com/GreenhillEfka/pilotsuite/pull/230) folgen eigenständige Helfer im gemischten Brain-Segment und der Zugang zu den vorhandenen Skripten aus dem Zonenkopf. Bei Zeitüberschreitung kannst du unter Verwalten oder Verbindungen eine vertiefte Prüfung starten. Sie nutzt den vorhandenen Zonenabruf. Die reale Webabnahme erfolgt separat.

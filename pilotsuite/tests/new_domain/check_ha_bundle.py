@@ -119,7 +119,7 @@ def bundle(tmp):
     assert {p.name for p in (tmp/"web").iterdir()} == set(rt.ASSET_FILES)
     assert assets["/"] == assets["/index.html"]
     check_brain_assets(assets, copied)
-    assert rt.VERSION == config["version"] == "0.1.0-alpha.166"
+    assert rt.VERSION == config["version"] == "0.1.0-alpha.167"
     assert rt.VERSION in config["breaking_versions"]
     assert ('name="application-version" content="'+rt.VERSION+'"').encode() in assets["/"].body
     for status in (rt.HEALTH, rt.READINESS):

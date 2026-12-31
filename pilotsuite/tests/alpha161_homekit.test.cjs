@@ -54,6 +54,24 @@ test('Nur Anzeige und aufklappbare Kandidaten ohne Freigabe- oder Kopplungsbehau
   assert.equal(elements('form').length,0);
 });
 
+for(const check of ['mismatch','unknown','match',undefined]){
+  test('HomeKit zeigt den Versionshinweis getrennt von der Kandidatenliste · '+(check??'Altbestand'),async()=>{
+    for(const configurable of [true,false]){
+      const d={...sample(),configurable};
+      if(check!==undefined)d.version_check=check;
+      const before=structuredClone(d);
+      const {elements}=await render(d);
+      const hint=elements('p')[0].textContent;
+      const prefix=!configurable||check==='mismatch'?'Nur Anzeige. ':'';
+      const reason=check==='mismatch'?'Die Auswahl ist für die installierte Home-Assistant-Version nicht geprüft. ':
+        check==='unknown'?'Versionsprüfung nicht belegt. Die Bearbeitung hängt von Home Assistant ab. ':'';
+      assert.equal(hint,prefix+reason+'Die Liste bestätigt weder Freigabe noch Kopplung.');
+      assert.equal(elements('li').length,3);
+      assert.deepEqual(d,before);
+    }
+  });
+}
+
 test('Gleiche Titel bleiben getrennt. Nur lokale Entitäten führen zum Detail mit ihrem Ursprung',async()=>{
   const calls=[],local=new Map([['light.first',origin=>calls.push(origin)],
     ['light.second',false],['light.other',()=>assert.fail('kein Kandidat')]]);
