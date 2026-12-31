@@ -141,6 +141,23 @@ function proposals(zone,local,key){
   return sets;
 }
 
+// Keep the module shortcut and the editor on exactly the same set of local
+// rows. The room reference is context, never an extra source.
+export function moduleProposals(zone,view,module){
+  const keys={presence:['presence'],lux:['lux'],climate:['temperature','humidity']}[module];
+  if(!keys)return [];
+  const local=members(zone,view),result=[];
+  for(const kind of keys)for(const [unit,rows] of proposals(zone,local,kind)){
+    const title=kinds[kind].title.split(' · ')[1]+(unit?' ('+unit+')':'');
+    result.push({kind,unit,rows,caption:title+' · '+rows.length+' Quellen'});
+  }
+  return result;
+}
+function sameProposal(zone,local,{kind,unit,rows}){
+  const now=proposals(zone,local,kind).get(unit);
+  return now?.length===rows.length&&rows.every(row=>now.includes(row));
+}
+
 // A scene is a manual handoff only. The fresh preview may differ from the
 // earlier zone display. Never reconstruct native brightness from its rounded %.
 function sceneTemplate(reply){
@@ -158,7 +175,7 @@ function sceneTemplate(reply){
   return JSON.stringify({name,entities},null,2);
 }
 
-export function bindZoneHelpers({panel,zone,view,ref,current,refresh,visit,initialKind,ask=exchange}){
+export function bindZoneHelpers({panel,zone,view,ref,current,refresh,visit,initialKind,entry,ask=exchange}){
   const p=zone.input.scopeAliasInput.preparation;
   const same=()=>current()&&p===zone.input.scopeAliasInput.preparation&&p?.status==='prepared'&&p.scope&&
     ['anchor','tag','zone_id','revision','snapshot_id'].every(k=>zone.scope[k]===p.scope[k]);
@@ -189,6 +206,14 @@ export function bindZoneHelpers({panel,zone,view,ref,current,refresh,visit,initi
   if(!text(ref)){add(box,'p','Bitte die Zone vor dem Anlegen aktualisieren.');return;}
   add(box,'p','Zonenanker, Raumreferenzen und Regeln bleiben unverändert.','ps-z-meta');
   const fields=add(box,'fieldset');add(fields,'legend','Helfer anlegen oder Lichtszene vorbereiten');
+  if(entry?.back){
+    const back=add(fields,'button',entry.backLabel,'ps-hint-back');
+    back.type='button';
+    back.onclick=()=>{
+      if(!active()||locked||!back.isConnected)return;
+      reset();entry.back();
+    };
+  }
   const suggestions=add(fields,'div');
   function select(parent,name,label,items){
     const el=add(add(parent,'label',label,'ps-z-adjust'),'select');el.name=name;
@@ -206,6 +231,7 @@ export function bindZoneHelpers({panel,zone,view,ref,current,refresh,visit,initi
   for(const button of [check,create,cancel])button.type='button';
   let spec,number,method,sources=[],seq=0,pending=null,locked=false;
 
+  let selectedProposal=null;
   function selection(){
     if(!spec||kinds[kind.value]!==spec)return null;
     const body={ref,zone_id:p.scope.zone_id,label_id:p.scope.tag,kind:kind.value,sources:[],method:null,value:null};
@@ -228,6 +254,7 @@ export function bindZoneHelpers({panel,zone,view,ref,current,refresh,visit,initi
     if(!active())return null;
     const data=selection();if(!data)return null;
     const now=members(zone,view);
+    if(selectedProposal&&!sameProposal(zone,now,selectedProposal))return null;
     for(const {el,row,id,unit} of sources){
       if(!el.checked)continue;
       const value=now.get(row);
@@ -245,7 +272,9 @@ export function bindZoneHelpers({panel,zone,view,ref,current,refresh,visit,initi
     else if(chosen.length>128)note.textContent='Wähle höchstens 128 Quellen.';
     else if(chosen.some(s=>s.unit!==chosen[0].unit))note.textContent='Wähle nur Quellen mit derselben Einheit.';
   }
-  function configure(selected=[]){
+  function configure(proposal=null){
+    selectedProposal=proposal;
+    const selected=proposal?.rows??[];
     number=method=null;sources=[];options.textContent='';
     spec=Object.hasOwn(kinds,kind.value)?kinds[kind.value]:null;
     const scene=spec===kinds.scene;
@@ -289,15 +318,26 @@ export function bindZoneHelpers({panel,zone,view,ref,current,refresh,visit,initi
       ' · Kein passender Sammelsensor belegt.','ps-z-meta');
     choose.onclick=()=>{
       if(!active()||locked||!choose.isConnected)return;
-      const now=proposals(zone,members(zone,view),key).get(unit);
-      if(now?.length!==rows.length||!rows.every(r=>now.includes(r))){
+      const offer={kind:key,unit,rows};
+      if(!sameProposal(zone,members(zone,view),offer)){
         reset();note.textContent=errors.get('selection_expired');return;
       }
-      kind.value=key;configure(rows);visit(method??kind);
+      kind.value=key;configure(offer);visit(method??kind);
     };
   }
   if(typeof initialKind==='string'&&Object.hasOwn(kinds,initialKind))kind.value=initialKind;
-  configure();
+  const proposal=entry?.proposal;
+  const stale=proposal&&(proposal.kind!==kind.value||!sameProposal(zone,local,proposal));
+  configure(stale?null:proposal);
+  if(stale)note.textContent=errors.get('selection_expired');
+  if(entry?.rule&&number){
+    const {id,value}=entry.rule;
+    if(Number.isSafeInteger(value)&&value>=spec.min&&value<=spec.max){
+      number.value=String(value);reset();
+      add(options,'p',id+' · Fest eingestellt: '+value+' '+spec.unit+
+        '. Der neue Helfer wird nicht automatisch mit der Regel verbunden.','ps-z-meta');
+    }else add(options,'p',id+' · Mehrere Einstellungen. Bitte den Anfangswert selbst wählen.','ps-z-meta');
+  }
   cancel.onclick=()=>{if(!locked&&active()){reset();visit(check);}};
   check.onclick=async()=>{
     if(locked||check.disabled)return;
@@ -376,5 +416,5 @@ export function bindZoneHelpers({panel,zone,view,ref,current,refresh,visit,initi
     }
     note.textContent='Anlage nicht bestätigt. Bitte zuerst die Helfer in Home Assistant prüfen. Keine automatische Wiederholung.';
   };
-  return {focus:()=>active()&&!locked&&visit(kind)};
+  return {focus:()=>active()&&!locked&&visit(entry?.rule?number??kind:entry?.proposal?method??kind:kind)};
 }

@@ -4,6 +4,11 @@
 
 Weitere Änderungen nach dieser Fassung folgen hier.
 
+## [0.1.0-alpha.173] - 2026-12-31
+
+- In Anwesenheit, Helligkeit und Raumklima kannst du passende Sammelsensoren direkt aus dem Modul vorbereiten. Die Auswahl trennt unterschiedliche Einheiten.
+- Ein eindeutiger fester Wert aus einer Regel erscheint als Vorschlag im Helferformular, auch bei 0 Minuten. Der Rückweg führt zum Regelpfad. Die bestehende Regel wird nicht automatisch geändert.
+
 ## [0.1.0-alpha.172] - 2026-12-31
 
 - In Anwesenheit, Licht und Helligkeit führen Hinweise auf fehlende Zonenlabels direkt zum jeweiligen Vorschlag und zurück.

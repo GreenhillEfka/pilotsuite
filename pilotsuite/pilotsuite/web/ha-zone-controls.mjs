@@ -4,7 +4,7 @@ import {catalogMatch,communicationDesk} from './ha-profile.mjs';
 import {homeKitModule} from './ha-member.mjs';
 import {standardReview,zoneDeviceGroups} from './ha-zone-data.mjs';
 import {exchange} from './ha-actions.mjs';
-import {bindZoneHelpers,zoneSections} from './ha-zone-helpers.mjs';
+import {bindZoneHelpers,moduleProposals,zoneSections} from './ha-zone-helpers.mjs';
 import {ruleHelperChoices,helperAvailability} from './ha-rules.mjs';
 
 export function sharedZoneText(row,index){
@@ -972,7 +972,40 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
     back.hidden=true;
   }
   const choices=ruleHelperChoices(zone);
-  const helpersOpen=(role,carry)=>draw('manage',true,null,role,carry);
+  const helpersOpen=(role,carry,entry)=>draw('manage',true,null,role,carry,entry);
+  const helperOrigins=new Map();
+  let ruleFilter=null;
+  function fromModule(parent,label,kind,token,{proposal,rule,path}={}){
+    const from=preferences.module,filter=ruleFilter;
+    const button=make(parent,label,()=>{
+      if(rule&&helperAvailability(zone,kind,rule,choices)!=='offer')return;
+      const fixed=rule?.program.parameters.filter(p=>p.role===kind);
+      helpersOpen(kind,null,{
+        proposal,rule:rule?{id:rule.id,value:fixed.length===1?fixed[0].value:null}:null,
+        backLabel:rule?'Zurück zum Regelpfad':'Zurück zu '+names[from],
+        back:()=>{
+          draw(from,true,filter);
+          const origin=helperOrigins.get(token);
+          if(!origin?.button.isConnected)return;
+          if(origin.path)origin.path.open=true;
+          visit(origin.button);
+        }
+      });
+    });
+    helperOrigins.set(token,{button,path});
+  }
+  function moduleHelpers(id){
+    const offered=moduleProposals(zone,view,id);
+    if(offered.length){
+      const box=append(panel,'div','ps-module-hints ps-group-hints');
+      append(box,'strong','','Sammelsensor vorbereiten');
+      for(const proposal of offered){
+        const {caption,kind,unit}=proposal;
+        fromModule(box,caption,kind,JSON.stringify([kind,unit]),{proposal});
+      }
+    }
+    fromModule(panel,'Sammelsensoren & Helfer',['presence','lux'].includes(id)?id:null,'helpers');
+  }
   if(ref&&reloadZone)edit?.onHelpers?.(helpersOpen);
   function helperEditor(parent,row,rule){
     const value=view.helpers.get(row),limit=zone.limits?.get(row);
@@ -1163,7 +1196,8 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
         if(r.managed&&edit?.canEdit(r.program))make(hint,'Helfer auswählen',b=>edit.open(r.program,b));
       }else if(status==='offer'&&ref&&reloadZone){
         append(hint,'small','ps-z-meta',field.title+' ist fest eingestellt. Kein passender Zahlenhelfer in der Zone gemeldet.');
-        make(hint,field.title+' als Helfer vorbereiten',()=>helpersOpen(field.role));
+        fromModule(hint,field.title+' als Helfer vorbereiten',field.role,
+          JSON.stringify([r.id,r.revision,field.role]),{rule:r,path:box});
       }else append(hint,'small','ps-z-meta',field.title+' · Helferbezug offen');
     }
     if(!r.managed&&parameters.length)append(box,'small','ps-z-meta','Bestehende HA-Regel · Ein neuer Helfer ändert diese Regel nicht.');
@@ -1220,11 +1254,11 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
       make(bar,r.managed&&edit?.canEdit(r.program)?'Anpassen und simulieren':r.program.hasGraph?'Regelpfad ansehen':r.refs.length?'Regelbezüge ansehen':'Eintrag ansehen',b=>goRule(r.id,b));
     }
   }
-  function manage(initialKind,carry){
+  function manage(initialKind,carry,entry){
     if(draft)edit?.offerDraft?.(panel,draft);
     tagSuggestions();
     const helper=ref&&reloadZone?bindZoneHelpers({panel,zone,view,ref,current,
-      refresh:created=>reloadZone(carry?.(created)),visit,initialKind}):null;
+      refresh:created=>reloadZone(carry?.(created)),visit,initialKind,entry}):null;
     if(actions?.openHints)make(panel,'Weitere Gerätezuordnungen prüfen',()=>actions.openHints(current,zone.title));
     append(panel,'p','','HA-Label · '+zone.scope.tag+'  ·  Präsenzmelder · '+zone.scope.anchor);
     append(panel,'p','ps-z-meta','Die Mitglieder kommen aus den HA-Labels. Für mehrere Zonen dasselbe Gerät mit jedem passenden Zonenlabel kennzeichnen. Danach „Zonen aktualisieren“ wählen.');
@@ -1365,7 +1399,9 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
     if(requested)void load();
     else{status.textContent='Für '+zone.title+' bei Bedarf neu laden.';again.textContent='Öffnen';}
   }
-  function draw(id,move=false,connection=null,initialKind=null,carry=null){
+  function draw(id,move=false,connection=null,initialKind=null,carry=null,entry=null){
+    helperOrigins.clear();
+    ruleFilter=connection;
     const filter=connection?.entry.row;
     if(!buttons.has(id)&&id!=='learn'&&!(ref&&id==='dashboards'))id=defaultTab();
     if(move){quick?.(false);section(links.has(id)?id:'detail');}
@@ -1381,7 +1417,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
     scope.id='ps-module-context';
     let editor;
     if(['homekit','communication','dashboards'].includes(id))servicePanel(id,panel,move);
-    else if(id==='manage')editor=manage(initialKind,carry);
+    else if(id==='manage')editor=manage(initialKind,carry,entry);
     else if(id==='rules')rulesView(connection);
     else if(id==='time'){
       append(panel,'p','ps-z-meta','Zeitfenster verwenden die Ortszeit von Home Assistant. Sie gelten im jeweiligen Regelzweig.');
@@ -1404,7 +1440,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
       if(id==='presence')append(panel,'p','',signalText(view.presence)+' · '+zone.scope.anchor);
       showModuleHints(id);
       if(ref&&reloadZone&&['presence','lux','light','climate','mood'].includes(id))
-        make(panel,'Sammelsensoren & Helfer',()=>helpersOpen(['presence','lux'].includes(id)?id:null));
+        moduleHelpers(id);
       if(id==='mood'&&plan.musicRules.length)
         append(panel,'p','ps-z-meta','SoundCloud · In '+plan.musicRules.length+(plan.musicRules.length===1?' Automation vorgesehen.':' Automationen vorgesehen.')+' Die aktuelle Wiedergabe steht beim Player.');
       if(id==='mood'&&plan.lights.length&&ref&&reloadZone){
@@ -1455,7 +1491,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
       }
     }
     paint();if(move)visit(h);
-    if(move&&initialKind)editor?.focus();
+    if(move&&(initialKind||entry))editor?.focus();
   }
   section(preferences.section??'house');
   draw(preferences.module);

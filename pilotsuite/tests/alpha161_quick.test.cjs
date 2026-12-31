@@ -752,3 +752,110 @@ test('Workshop · module overview separates proposed rule, timer and lux tags fr
     assert.deepEqual(calls,[]);
   }
 });
+
+// Module entry points use the existing HA helper editor. Visiting or returning
+// must never request a preview, create a helper or write an automation.
+const editor173={request:()=>assert.fail('unexpected request'),refresh:()=>assert.fail('unexpected refresh')};
+const sensor173=(id,device_class,unit_of_measurement,state='0',label='a')=>
+  ['sensor.'+id,[label],state,{device_class,unit_of_measurement,friendly_name:'Gleich'}];
+const pick173=(root,text)=>walk(root).find(n=>n.tag==='button'&&n.textContent===text);
+const field173=(root,name)=>walk(root).find(n=>n.name===name);
+const checked173=root=>walk(root).filter(n=>n.name==='sources'&&n.checked).map(n=>n.value).sort();
+
+test('Sammelsensor · direkte Modulauswahl trennt Einheiten, Teilmengen und Zonen. Rückkehr ohne Vorschau',async()=>{
+  const extra=[];
+  for(const id of ['a','b']){
+    extra.push(sensor173('temp'+id,'temperature','°C','21'),sensor173('fahr'+id,'temperature','°F','68'),
+      sensor173('h'+id,'humidity','%'),sensor173('l'+id,'illuminance','lx'),
+      ['binary_sensor.p'+id,['a'],'off',{device_class:'motion'}]);
+  }
+  extra.push(sensor173('foreign','temperature','°C','23','b'),sensor173('old','temperature','°C','unavailable'));
+  const {host,panel,calls,doc,retire}=await mount({...editor173,extra});
+  for(const [module,title,kind,unit,prefix,back] of [
+    ['climate','Temperatur','temperature','°C','sensor.temp','Raumklima'],
+    ['climate','Temperatur','temperature','°F','sensor.fahr','Raumklima'],
+    ['climate','Luftfeuchte','humidity','%','sensor.h','Raumklima'],
+    ['lux','Helligkeit','lux','lx','sensor.l','Helligkeit'],
+    ['presence','Präsenz','presence',null,'binary_sensor.p','Anwesenheit']
+  ]){
+    walk(host).find(n=>n.dataset.module===module).onclick();
+    const label=title+(unit?' ('+unit+')':'')+' · 2 Quellen';
+    const trigger=pick173(panel,label);
+    assert.ok(trigger,label);
+    trigger.onclick();
+    assert.equal(panel.dataset.active,'manage');
+    assert.equal(field173(panel,'kind').value,kind);
+    assert.deepEqual(checked173(panel),[prefix+'a',prefix+'b']);
+    assert.equal(doc.focus.name,unit?'method':'kind');
+    assert.equal(pick173(panel,'Vorschau prüfen').disabled,!!unit);
+    assert.equal(pick173(panel,'In HA anlegen').disabled,true);
+    const returnButton=pick173(panel,'Zurück zu '+back);
+    returnButton.onclick();
+    assert.equal(panel.dataset.active,module);
+    assert.equal(doc.focus,pick173(panel,label));
+    assert.notEqual(doc.focus,trigger);
+    assert.equal(doc.focus.isConnected,true);
+    if(!unit){retire();doc.focus.onclick();assert.equal(panel.dataset.active,module);}
+  }
+  assert.deepEqual(calls,[]);
+});
+
+test('Sammelsensor · kein Ersatzangebot bei bestehender Gruppe oder bei veränderter Quelle',async()=>{
+  const extra=[sensor173('l1','illuminance','lx'),sensor173('l2','illuminance','lx','38')];
+  const label='Helligkeit (lx) · 2 Quellen';
+  const {panel,host,zone}=await mount({...editor173,extra,module:'lux'});
+  const stale=pick173(panel,label);
+  assert.ok(stale);
+  zone.aggregates.set({}, {kind:'lux',reported:2,total:2});
+  stale.onclick();
+  assert.deepEqual(checked173(panel),[]);
+  assert.equal(pick173(panel,'Vorschau prüfen')?.disabled??true,true);
+  walk(host).find(n=>n.dataset.module==='lux').onclick();
+  assert.equal(pick173(panel,label),undefined);
+  assert.ok(pick173(panel,'Sammelsensoren & Helfer'));
+});
+
+test('Regelpfad · fester Wert der richtigen gleichnamigen Regel inklusive 0 bleibt ein ungespeicherter Vorschlag',async()=>{
+  const ids=['automation.early','automation.late'],programs={};
+  for(const [i,id] of ids.entries()){
+    programs[id]={revision:(i?'b':'a').repeat(64),managed:false,partial:false,steps:[
+      {kind:'trigger',label:'state',entity:'binary_sensor.a',references:['binary_sensor.a'],declared:{role:'duration',value:i?0:7}},
+      {kind:'action',label:'light.turn_on',entity:'light.one',references:['light.one'],declared:{role:'brightness',value:62}}
+    ],edges:[[0,1]]};
+  }
+  const {panel,doc,calls,host}=await mount({...editor173,module:'rules',
+    extra:ids.map(id=>[id,['a'],'off',{friendly_name:'Abend'}]),snapshot:()=>({programs})});
+  const line=id=>walk(panel).find(n=>n.dataset.rule===id);
+  const open=id=>{const path=cls(line(id),'ps-path');path.open=true;pick173(path,'Dauer als Helfer vorbereiten').onclick();};
+  for(const [i,value] of [[1,0],[0,7]]){
+    open(ids[i]);
+    assert.equal(field173(panel,'kind').value,'duration');
+    assert.equal(field173(panel,'value').value,String(value));
+    assert.equal(field173(panel,'value'),doc.focus);
+    assert.ok(walk(panel).some(n=>n.textContent?.includes(ids[i])&&n.textContent.includes(value+' min')));
+    assert.equal(pick173(panel,'In HA anlegen').disabled,true);
+    field173(panel,'value').value='15';field173(panel,'value').oninput();
+    pick173(panel,'Zurück zum Regelpfad').onclick();
+    assert.equal(panel.dataset.active,'rules');
+    assert.equal(cls(line(ids[i]),'ps-path').open,true);
+    assert.equal(doc.focus,pick173(line(ids[i]),'Dauer als Helfer vorbereiten'));
+    assert.ok(!cls(line(ids[1-i]),'ps-path').open);
+    assert.equal(line(ids[i]).dataset.state,'off');
+  }
+  walk(host).find(n=>n.dataset.module==='presence').onclick();
+  open(ids[0]);
+  assert.equal(field173(panel,'value').value,'7');
+  pick173(panel,'Zurück zum Regelpfad').onclick();
+  assert.equal(panel.dataset.active,'presence');
+  assert.equal(doc.focus,pick173(line(ids[0]),'Dauer als Helfer vorbereiten'));
+  walk(host).find(n=>n.dataset.module==='light').onclick();
+  const single=()=>walk(panel).find(n=>n.dataset.directMember&&cls(n,'ps-z-name').title==='light.one');
+  const wires=()=>pick173(single(),'Verbindungen · 2');
+  wires().onclick();
+  open(ids[1]);
+  pick173(panel,'Zurück zum Regelpfad').onclick();
+  assert.equal(doc.focus,pick173(line(ids[1]),'Dauer als Helfer vorbereiten'));
+  pick173(panel,'Zurück zu Licht & Schalter').onclick();
+  assert.equal(doc.focus,wires());
+  assert.deepEqual(calls,[]);
+});

@@ -271,6 +271,24 @@ test('Direkter Einstieg wählt nur den Typ. Fokus bleibt beim Aufrufer bis zum b
   }
 });
 
+test('Raumreferenz zählt nur einmal. Eine neu gemeldete Gruppe sperrt die alte Vorschau sichtbar',async()=>{
+  const area={temperature_entity_id:'sensor.t1',humidity_entity_id:null};
+  const f=await fixture({area});
+  const before=f.zone.input.scopeAliasInput.areaMeasurements.declaration;
+  offer(f,'°C').onclick();
+  assert.deepEqual(picked(f),['sensor.t1','sensor.t2']);
+  f.change('method','mean');await f.check();
+  assert.deepEqual(f.calls[0][1].sources.sort(),['sensor.t1','sensor.t2']);
+  assert.equal(f.button('In HA anlegen').disabled,false);
+  f.zone.aggregates.set({}, {kind:'temperature',total:2,reported:2});
+  await f.create();
+  assert.equal(f.calls.length,1);
+  assert.equal(f.button('In HA anlegen').disabled,true);
+  assert.match(f.panel.textContent,/veraltet/);
+  assert.equal(f.zone.input.scopeAliasInput.areaMeasurements.declaration,before);
+  assert.equal(before.temperature_entity_id,'sensor.t1');
+});
+
 test('Bei neuer Gruppeninformation und nach Zonenwechsel greift keine alte Vorbelegung oder Übernahme',async()=>{
   const f=await fixture();const suggest=offer(f,'Helligkeit');suggest.onclick();
   f.change('method','min');await f.check();
