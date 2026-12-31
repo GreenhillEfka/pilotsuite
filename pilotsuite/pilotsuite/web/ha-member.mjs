@@ -140,9 +140,15 @@ export function homeKitModule(host,destination,local){
   const panel=add(host,'section','ps-homekit');
   panel.setAttribute('aria-label','HomeKit');
   const valid=homeKitDestination(destination);
-  add(panel,'p','ps-z-meta',valid
-    ?(destination.configurable?'':'Nur Anzeige. ')+'Die Liste bestätigt weder Freigabe noch Kopplung.'
-    :'Für diese Zone ist kein eindeutiges HomeKit-Ziel bekannt.');
+  const notes=[];
+  if(valid){
+    const check=destination.version_check;
+    if(!destination.configurable||check==='mismatch')notes.push('Nur Anzeige.');
+    if(check==='mismatch')notes.push('Die Auswahl ist für die installierte Home-Assistant-Version nicht geprüft.');
+    else if(check==='unknown')notes.push('Versionsprüfung nicht belegt. Die Bearbeitung hängt von Home Assistant ab.');
+    notes.push('Die Liste bestätigt weder Freigabe noch Kopplung.');
+  }else notes.push('Für diese Zone ist kein eindeutiges HomeKit-Ziel bekannt.');
+  add(panel,'p','ps-z-meta',notes.join(' '));
   const actions=add(panel,'div','ps-z-actions');
   const link=(title,path)=>{
     const a=add(actions,'a','',title);

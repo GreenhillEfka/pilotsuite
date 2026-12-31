@@ -159,9 +159,11 @@ def channel(key):
         if link.recv().get("type") != "auth_required":
             raise Problem("app_handshake")
         ws.send(json.dumps({"type":"auth", "access_token":key}))
-        reply = link.recv().get("type")
+        welcome = link.recv()
+        reply = welcome.get("type")
         if reply != "auth_ok":
             raise Problem("app_rejected" if reply == "auth_invalid" else "app_handshake")
+        link.core_version = welcome.get("ha_version")
         yield link
 
 
@@ -448,7 +450,29 @@ def _view_cards(view):
                 stack.append(card)
 
 
-def zone_destinations(config, anchor, anchors):
+_NO_VERSION_CHECK = object()
+
+
+def _selection_version(offer, seen, core_version):
+    """Compare only a contract for this exact card. No claim about save or pairing."""
+    contract = offer.get("approved_source_contract")
+    if not isinstance(contract, dict) or contract.get("entry_id") != offer["entry_id"]:
+        return "unknown"
+    rows = contract.get("pool")
+    if not isinstance(rows, list) or len(rows) != len(seen):
+        return "unknown"
+    if not all(isinstance(row, dict) and isinstance(row.get("entity_id"), str) for row in rows):
+        return "unknown"
+    if {row["entity_id"] for row in rows} != seen:
+        return "unknown"
+    expected = contract.get("core_version")
+    if not all(isinstance(v, str) and re.fullmatch(r"20[0-9]{2}\.(?:[1-9]|1[0-2])\.(?:0|[1-9][0-9]{0,3})", v)
+               for v in (expected, core_version)):
+        return "unknown"
+    return "match" if expected == core_version else "mismatch"
+
+
+def zone_destinations(config, anchor, anchors, *, core_version=_NO_VERSION_CHECK):
     """Project a unique existing dashboard destination, not a pairing or exposure."""
     views = config.get("views") if isinstance(config, dict) else None
     if (not isinstance(views, list) or not isinstance(anchors, (set, frozenset))
@@ -504,7 +528,11 @@ def zone_destinations(config, anchor, anchors):
         pool.append({"entity_id": eid, "label": label})
     if seen & anchors != {anchor}:
         return {}
-    return {"view": path, "topics": topics, "pool": pool, "configurable": offer["allow_save"]}
+    result = {"view": path, "topics": topics, "pool": pool, "configurable": offer["allow_save"]}
+    if core_version is not _NO_VERSION_CHECK:
+        check = _selection_version(offer, seen, core_version)
+        result.update(version_check=check, configurable=offer["allow_save"] and check == "match")
+    return result
 
 
 # These are built-in destinations, never caller supplied paths, scripts or view URLs.
@@ -1277,6 +1305,21 @@ def zone_programs(link, marker, managed=lambda _: False, *, source=None, observe
     motion = {eid for _, eid in members if eid.startswith("binary_sensor.")}
     lights = {eid for _, eid in members if eid.startswith("light.")}
     eligible = motion | lights | helpers.keys()
+    tags_by_member = {}
+    for tag, member in members:
+        tags_by_member.setdefault(member, set()).add(tag)
+    light_tags = {tag for tag, member in members if member in lights}
+
+    def needs_source(eid, matched):
+        # Untagged rules may only name their light in the stored blueprint.
+        # Tagged ones can only contribute if both endpoints share their own tag.
+        tags = {tag for ref in matched & motion for tag in tags_by_member[ref]}
+        if eid not in ids:
+            return not tags.isdisjoint(light_tags)
+        labels = possible[eid][2]
+        return any(tag in tags and labels in ([], [tag])
+                   for ref in matched & lights for tag in tags_by_member[ref])
+
     candidates, reads = {}, 0
     # Existing zone programs get priority within the same count and deadline.
     ordered = sorted(ids) + sorted(possible.keys() - ids.keys())
@@ -1311,7 +1354,7 @@ def zone_programs(link, marker, managed=lambda _: False, *, source=None, observe
                 blueprints[eid] = cfg
             else:
                 read_issue = True
-        elif source and not motion.isdisjoint(matched) and re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", uid):
+        elif source and needs_source(eid, matched) and re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", uid):
             candidates[eid] = uid, matched
     config_reads = reads
     timed_out = config_reads != len(admitted)
@@ -1672,8 +1715,9 @@ class InstalledApp(ha.HomeAssistant):
             paths = [row.get("url_path") for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
             out["dashboards"] = [s for s in _DASHBOARDS if paths.count(s) == 1]
         else:
+            version = getattr(link, "core_version", None) if data["mode"] == "homekit" else _NO_VERSION_CHECK
             out["destination"] = zone_destinations(_dashboard(link, "habitus-zonen"), anchor,
-                                                   set(layout.service_anchors.values()))
+                                                   set(layout.service_anchors.values()), core_version=version)
             if data["mode"] == "communication":
                 out.update(_communication(link))
         link.human(user)

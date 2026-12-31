@@ -61,6 +61,36 @@ class HelperHints(unittest.TestCase):
                 self.assertNotIn("private-", str(view))
                 self.assertNotIn("do not expose", str(view))
 
+    def test_skip_stored_lookup_when_assigned_rule_cannot_match_its_zone(self):
+        for labels, light_tags in [([TAG, "aux"], [TAG]), ([TAG], ["other"])]:
+            with self.subTest(rule=labels, light=light_tags):
+                f = Workshop(True)
+                f.rows["areas"][0]["labels"].append("other")
+                add(f.rows, "binary_sensor.anchor_b", 10, ["other", MARKER], device_class="occupancy")
+                add(f.rows, "light.other", 11, [TAG])
+                f.registry[RULE]["labels"] = labels
+                f.registry[LIGHT]["labels"] = light_tags
+                view = f.hints()
+                self.assertIn(RULE, view["programs"])
+                self.assertEqual(view["helper_hints"], [])
+                self.assertEqual(f.calls, [])
+
+    def test_unassigned_motion_needs_some_eligible_light_in_its_zone(self):
+        f = Workshop()
+        f.rows["areas"][0]["labels"].append("other")
+        add(f.rows, "binary_sensor.anchor_b", 10, ["other", MARKER], device_class="occupancy")
+        add(f.rows, "binary_sensor.motion_b", 11, ["other"], device_class="motion")
+        f.registry[LIGHT]["labels"] = ["other"]
+        view = f.hints()
+        self.assertEqual(f.asked, [RULE])
+        self.assertEqual(view["automation_hints"], [])
+        self.assertEqual(f.calls, [])
+        # A shared lamp can support a hint even if the expanded steps omit it.
+        f.registry[LIGHT]["labels"].append(TAG)
+        f.cfg["actions"].pop(0)
+        self.assertEqual(f.hints()["automation_hints"][0]["entity_id"], RULE)
+        self.assertEqual([uid for uid, _ in f.calls], ["rule-1"])
+
     def test_either_light_selector_and_inline_definition_still_need_expanded_refs(self):
         for key in ("gruppe", "lichter"):
             f = Workshop(True)
