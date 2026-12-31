@@ -35,6 +35,7 @@ class Client:
         self.history = []
 
     def __enter__(self):
+        self.config_replies = []
         self.pending = dict(type="auth_required")
         return self
 
@@ -42,6 +43,8 @@ class Client:
         pass
 
     def recv(self, **kw):
+        if self.config_replies:
+            return json.dumps(self.config_replies.pop(0))
         if self.pending is None:
             raise TimeoutError
         return json.dumps(self.pending)
@@ -61,7 +64,7 @@ class Client:
                 return
         if kind == "automation/config":
             cfg = self.rules.get(m["entity_id"])
-            self.pending = dict(type="result", success=cfg is not None, id=m["id"], result={"config":cfg})
+            self.config_replies.append(dict(type="result", success=cfg is not None, id=m["id"], result={"config":cfg}))
             return
         if kind == "config/entity_registry/get_entries":
             values = {r["entity_id"]:dict(r) for r in self.home["entities"] if r["entity_id"] in m["entity_ids"]}

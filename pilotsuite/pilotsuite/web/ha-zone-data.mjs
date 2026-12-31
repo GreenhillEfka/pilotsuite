@@ -436,7 +436,7 @@ function nativePrograms(scope,input,programs,aggregates,unreportedLux){
 }
 
 
-export function prepareHaZones({labels,entities,areas,devices,states,programs,automation_hints,helper_hints,sensor_groups,discovery_areas:relations,incomplete=false},snapshot_id,marker='habitus_zone'){
+export function prepareHaZones({labels,entities,areas,devices,states,programs,automation_hints,helper_hints,hints_incomplete,sensor_groups,discovery_areas:relations,incomplete=false},snapshot_id,marker='habitus_zone'){
   if(!text(snapshot_id)||!text(marker))throw new Error('HA_CONTEXT_MISSING');
   const labelIndex=index(labels,'label_id'),stateIndex=index(states,'entity_id');
   const areaIndex=index(areas,'area_id'),deviceIndex=index(devices,'id');
@@ -554,7 +554,8 @@ export function prepareHaZones({labels,entities,areas,devices,states,programs,au
     const hints=tagHints(scope,entity_metadata,automation_hints);
     const native=nativePrograms(scope,input,programs,aggregates,unreportedLux);
     const helperHints=helperTagHints(scope,entity_metadata,hints,native,helper_hints);
-    zones.push({name,scope,input,incomplete,deviceLinks,parts,limits,idleMinutes,aggregates,cardReadings,platforms,sounds,unreportedLux,discovery_areas,hints,helperHints,programs:native});
+    zones.push({name,scope,input,incomplete,deviceLinks,parts,limits,idleMinutes,aggregates,cardReadings,platforms,sounds,unreportedLux,discovery_areas,
+      hints,helperHints,hintsIncomplete:hints_incomplete===true,programs:native});
   }
   for(const z of zones)z.title=zones.some(other=>other!==z&&other.name===z.name)?z.name+' · '+z.scope.tag:z.name;
   return {zones,reason:zones.length?null:'no_matching_zones',incomplete,excluded:anchors.length-zones.length};

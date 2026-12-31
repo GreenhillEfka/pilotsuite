@@ -29,7 +29,8 @@ export function modulePlan(zone,view){
   const lightRules=view.rules.filter(r=>r.refs.some(m=>m.domain==='light'));
   const moodRules=view.rules.filter(r=>r.refs.some(m=>['scene','media_player','script'].includes(m.domain)));
   // A local planning entry point is not evidence that no other HA rule exists.
-  const gap=lights.length>0&&zone.incomplete===false&&!view.rules.length&&!zone.hints?.length&&!zone.helperHints?.length;
+  const gap=lights.length>0&&zone.incomplete===false&&!zone.hintsIncomplete&&
+    !view.rules.length&&!zone.hints?.length&&!zone.helperHints?.length;
   const role=id=>view.rules.filter(r=>r.program?.moduleRoles?.includes(id));
   const reviews=new Map();
   for(const rule of lightRules){
@@ -603,6 +604,8 @@ export function showZoneControls({house,host,chooser,zones,zone,facts,selected,l
       link(box,'Label in HA prüfen · '+id,'/config/entities?more-info-entity-id='+encodeURIComponent(id)+'&more-info-view=settings');
   }
   function tagSuggestions(filter){
+    if(zone.hintsIncomplete)append(panel,'p','ps-z-item',
+      'Labelprüfung unvollständig. Weitere Regeln oder Helfer könnten passen. Prüfe vor dem Anlegen den Bestand in HA oder wähle „Zonen aktualisieren“.');
     const visible=new Set();
     for(const hint of zone.hints??[]){
       const refs=[...hint.motion,...hint.lights];
@@ -803,7 +806,7 @@ export function showZoneControls({house,host,chooser,zones,zone,facts,selected,l
     if(edit)make(bar,'Regel entwerfen & simulieren',b=>edit.open(null,b));
     if(filter)make(bar,'Alle Regeln',()=>draw('rules',true));
     const list=filter?view.rules.filter(r=>r.refs.includes(filter)):view.rules;
-    if(!list.length)append(panel,'p','',filter?'Kein eindeutig verknüpfter Regelpfad für diese Entität.':
+    if(!list.length&&!zone.hintsIncomplete)append(panel,'p','',filter?'Kein eindeutig verknüpfter Regelpfad für diese Entität.':
       openTags?'Die vorgeschlagenen Zuordnungen sind noch offen.':zone.incomplete?'Regelbestand unvollständig.':'Keine Automation in dieser Zone zugeordnet.');
     renderRules(list);
   }

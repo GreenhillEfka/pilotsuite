@@ -116,6 +116,25 @@ class Link:
             raise Problem("action_error" if kind == "call_service" else "read_unavailable")
         return msg.get("result")
 
+    def automation_configs(self, entities, deadline):
+        """Read one small group on the snapshot socket, keyed by HA request ID."""
+        pending, replies = {}, {}
+        for eid in entities:
+            if now() >= deadline:
+                break
+            self.seq += 1
+            pending[self.seq] = eid
+            self.socket.send(json.dumps(dict(id=self.seq, type="automation/config", entity_id=eid)))
+        # Drain even if the deadline passed in flight. The next inventory uses
+        # this same socket. A failed result only affects its own automation.
+        while pending:
+            msg = self.recv()
+            seq = msg.get("id")
+            if type(seq) is not int or seq not in pending or msg.get("type") != "result":
+                raise Problem("ha_unavailable")
+            replies[pending.pop(seq)] = msg.get("result") if msg.get("success") is True else None
+        return replies
+
     def human(self, user, *, owner=False):
         records = self.ask("config/auth/list")
         matches = [u for u in records if isinstance(u, dict) and u.get("id") == user]
@@ -1139,7 +1158,30 @@ def _expanded_refs(cfg, eligible):
                 pending.extend((v, literal) for v in item)
         elif literal and isinstance(item, str) and item in eligible:
             refs.add(item)
-    return set()
+    return None  # traversal was truncated, so absence of a reference is unknown
+
+
+def _rule_reads(link, entities, deadline):
+    """Preserve admission order across transports and out-of-order replies."""
+    batch = getattr(link, "automation_configs", None)
+    if callable(batch):
+        for start in range(0, len(entities), 8):
+            group = entities[start:start+8]
+            replies = batch(group, deadline)
+            for eid in group:
+                if eid not in replies:
+                    return
+                yield eid, replies[eid]
+        return
+    for eid in entities:
+        if now() >= deadline:
+            return
+        try:
+            yield eid, link.ask("automation/config", entity_id=eid)
+        except Problem as exc:
+            if str(exc) != "read_unavailable":
+                raise
+            yield eid, None
 
 
 def zone_programs(link, marker, managed=lambda _: False, *, source=None, observe=None):
@@ -1169,36 +1211,39 @@ def zone_programs(link, marker, managed=lambda _: False, *, source=None, observe
     eligible = motion | lights | helpers.keys()
     candidates, reads = {}, 0
     # Existing zone programs get priority within the same count and deadline.
-    for eid in (sorted(ids) + sorted(possible.keys() - ids.keys()))[:256]:
-        uid = (ids[eid] if eid in ids else possible[eid])[1]
-        if now() >= deadline:
-            break
-        if not isinstance(uid,str) or not uid:
-            continue
-        try:
-            reads += 1
-            result = link.ask("automation/config",entity_id=eid)
-        except Problem as exc:
-            if str(exc) != "read_unavailable":
-                raise
-            continue
+    ordered = sorted(ids) + sorted(possible.keys() - ids.keys())
+    uids = {eid: (ids[eid] if eid in ids else possible[eid])[1] for eid in ordered[:256]}
+    admitted = [eid for eid, uid in uids.items() if isinstance(uid, str) and uid]
+    incomplete = len(admitted) != len(ordered)
+    for eid, result in _rule_reads(link, admitted, deadline):
+        reads += 1
+        uid = uids[eid]
         cfg = result.get("config") if isinstance(result,dict) else None
-        if isinstance(cfg,dict) and cfg.get("id")==uid:
-            if eid in ids:
-                configs[eid] = cfg
-            if eid not in possible:
-                continue
-            matched = _expanded_refs(cfg, eligible)
-            # Already assigned programs need no extra source read unless the
-            # loaded definition references an eligible helper or lux sensor.
-            if eid in ids and (motion.isdisjoint(matched) or lights.isdisjoint(matched)
-                               or matched.isdisjoint(helpers)):
-                continue
-            expanded[eid] = matched
-            if "use_blueprint" in cfg:
+        if not isinstance(cfg, dict) or cfg.get("id") != uid:
+            incomplete = True
+            continue
+        if eid in ids:
+            configs[eid] = cfg
+        if eid not in possible:
+            continue
+        matched = _expanded_refs(cfg, eligible)
+        if matched is None:
+            incomplete = True
+            continue
+        # Already assigned programs need no extra source read unless the
+        # loaded definition references an eligible helper or lux sensor.
+        if eid in ids and (motion.isdisjoint(matched) or lights.isdisjoint(matched)
+                           or matched.isdisjoint(helpers)):
+            continue
+        expanded[eid] = matched
+        if "use_blueprint" in cfg:
+            if isinstance(cfg["use_blueprint"], dict):
                 review[eid] = cfg
-            elif source and not motion.isdisjoint(matched) and re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", uid):
-                candidates[eid] = uid, matched
+            else:
+                incomplete = True
+        elif source and not motion.isdisjoint(matched) and re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", uid):
+            candidates[eid] = uid, matched
+    incomplete |= reads != len(admitted)
     # Core's automation/config returns the expanded steps. Only ask for a
     # matching stored definition, within the original time and read budgets.
     # Preserve unassigned rule discovery before optional tagged helper hints.
@@ -1206,22 +1251,28 @@ def zone_programs(link, marker, managed=lambda _: False, *, source=None, observe
         uid, matched = candidates[eid]
         remaining = deadline - now()
         if reads >= 256 or remaining <= .05:
+            incomplete = True
             break
         reads += 1
         try:
             stored = source(uid, min(2, remaining))
+            if stored is None:  # no stored blueprint
+                continue
             if not isinstance(stored, dict) or stored.get("id") != uid:
+                incomplete = True
                 continue
             block = stored.get("use_blueprint")
             inputs = block.get("input") if isinstance(block, dict) else None
             if isinstance(inputs, dict) and _blueprint_ids(inputs, "bewegung", "binary_sensor") <= matched:
                 review[eid] = stored
         except (Problem, HTTPException, OSError, TypeError, ValueError, RecursionError):
+            incomplete = True
             continue
     if configs or review:
         raw = fetch({eid: ids[eid][1] for eid in configs})
         view = ha.narrow(raw,marker)
     current = bindings(raw,view)
+    view["hints_incomplete"] = incomplete
     view["automation_hints"], view["helper_hints"] = [], []
     if review:
         latest, confirmed = _hint_scope(raw, view, marker)
