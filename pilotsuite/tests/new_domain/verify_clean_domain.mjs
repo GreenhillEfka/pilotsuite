@@ -1478,8 +1478,8 @@ const pins = [
   ],
   [
     "../../DOCS.md",
-    29164,
-    "db56680366a6bc52f14e10278c27c4291d8e82529a42604cf04051020c00af55"
+    29292,
+    "b982b08829490f6215aae1f0c6cb7ad58f976dca90c9fbe71c669f50fa5e765e"
   ],
   [
     "./ha-zone-data.test.mjs",
@@ -1518,8 +1518,8 @@ const pins = [
   ],
   [
     "../../../CHANGELOG.md",
-    146682,
-    "05e4f09a4dab33b648872c39bfec36546f05849d28ede45630608ba36e9bb0c4"
+    146878,
+    "4e384c05ad5438b3ad7bbbe3b659023a1fd9a1449df523bc82c3e9160df8590a"
   ],
   [
     "../../../CURRENT_STATE.md",
@@ -1548,8 +1548,8 @@ const pins = [
   ],
   [
     "../../CHANGELOG.md",
-    145977,
-    "0e3a26e9fdefba60bdeec17be749cf56bc34e7b80b3a78691ead9f89d219a271"
+    146173,
+    "78cf6d96b2f7adb396a0a8010fd40c4db6c639d24687306fd943bccf8e440468"
   ],
   [
     "../../README.md",

@@ -765,10 +765,20 @@ byId('zone-form').addEventListener('submit', async event => {
 });
 
 byId("refresh").addEventListener("click", refresh);
-load().catch((error) => {
-  byId("error").textContent = error.message;
-  byId("error").hidden = false;
-});
+function loadInitialView() {
+  load().catch((error) => {
+    byId("error").textContent = error.message;
+    byId("error").hidden = false;
+  });
+}
+// In the structural workspace the deferred navigation script comes last.
+// Starting selection earlier can make its one initial navigation look like
+// an attempt to leave an unfinished edit. Keep the edit guard unchanged.
+if (structureOnly && document.readyState !== 'complete') {
+  document.addEventListener('DOMContentLoaded', loadInitialView, {once:true});
+} else {
+  loadInitialView();
+}
 
 // Refresh the display without forcing additional HA snapshots.
 setInterval(() => {
