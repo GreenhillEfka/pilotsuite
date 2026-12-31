@@ -436,8 +436,20 @@ function nativePrograms(scope,input,programs,aggregates,unreportedLux){
 }
 
 
-export function prepareHaZones({labels,entities,areas,devices,states,programs,automation_hints,helper_hints,hints_incomplete,sensor_groups,discovery_areas:relations,incomplete=false},snapshot_id,marker='habitus_zone'){
+// One shared read budget covers the house. It cannot establish a zone's rule count.
+function checkedHintLimits(report){
+  if(!report||typeof report!=='object'||Array.isArray(report))return null;
+  if(!['count','time','read'].every(k=>Object.hasOwn(report,k)&&typeof report[k]==='boolean')||
+     !['config_reads','source_reads'].every(k=>Object.hasOwn(report,k)&&Number.isSafeInteger(report[k])&&report[k]>=0))return null;
+  const {count,time,read,config_reads,source_reads}=report;
+  const total=config_reads+source_reads;
+  if(total>256||(count&&total!==256)||!(count||time||read))return null;
+  return Object.freeze({count,time,read,config_reads,source_reads});
+}
+
+export function prepareHaZones({labels,entities,areas,devices,states,programs,automation_hints,helper_hints,hints_incomplete,hint_limits,sensor_groups,discovery_areas:relations,incomplete=false},snapshot_id,marker='habitus_zone'){
   if(!text(snapshot_id)||!text(marker))throw new Error('HA_CONTEXT_MISSING');
+  const hintLimits=hints_incomplete===true?checkedHintLimits(hint_limits):null;
   const labelIndex=index(labels,'label_id'),stateIndex=index(states,'entity_id');
   const areaIndex=index(areas,'area_id'),deviceIndex=index(devices,'id');
   const registry=index(entities,'entity_id'),validId=id=>typeof id==='string'&&/^[0-9a-f]{32}$/.test(id);
@@ -555,7 +567,7 @@ export function prepareHaZones({labels,entities,areas,devices,states,programs,au
     const native=nativePrograms(scope,input,programs,aggregates,unreportedLux);
     const helperHints=helperTagHints(scope,entity_metadata,hints,native,helper_hints);
     zones.push({name,scope,input,incomplete,deviceLinks,parts,limits,idleMinutes,aggregates,cardReadings,platforms,sounds,unreportedLux,discovery_areas,
-      hints,helperHints,hintsIncomplete:hints_incomplete===true,programs:native});
+      hints,helperHints,hintsIncomplete:hints_incomplete===true,hintLimits,programs:native});
   }
   for(const z of zones)z.title=zones.some(other=>other!==z&&other.name===z.name)?z.name+' · '+z.scope.tag:z.name;
   return {zones,reason:zones.length?null:'no_matching_zones',incomplete,excluded:anchors.length-zones.length};

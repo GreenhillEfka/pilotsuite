@@ -604,8 +604,18 @@ export function showZoneControls({house,host,chooser,zones,zone,facts,selected,l
       link(box,'Label in HA prüfen · '+id,'/config/entities?more-info-entity-id='+encodeURIComponent(id)+'&more-info-view=settings');
   }
   function tagSuggestions(filter){
-    if(zone.hintsIncomplete)append(panel,'p','ps-z-item',
-      'Labelprüfung unvollständig. Weitere Regeln oder Helfer könnten passen. Prüfe vor dem Anlegen den Bestand in HA oder wähle „Zonen aktualisieren“.');
+    if(zone.hintsIncomplete){
+      const message=['Hausweite Labelprüfung unvollständig.'],limits=zone.hintLimits;
+      if(limits){
+        if(limits.count)message.push('Abrufgrenze erreicht.');
+        if(limits.time)message.push('Zeitgrenze erreicht.');
+        if(limits.read)message.push('Einige Daten waren nicht auswertbar.');
+        message.push('Abrufe für Regelkonfigurationen ('+limits.config_reads+') und gespeicherte Definitionen ('+limits.source_reads+').');
+      }
+      if(openTags)message.push('Angezeigte Vorschläge bleiben gültig.');
+      message.push('Weitere Zuordnungen sind möglich.');
+      append(panel,'p','ps-z-item',message.join(' '));
+    }
     const visible=new Set();
     for(const hint of zone.hints??[]){
       const refs=[...hint.motion,...hint.lights];
