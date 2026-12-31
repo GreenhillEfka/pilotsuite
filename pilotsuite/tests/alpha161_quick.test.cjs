@@ -33,7 +33,7 @@ function documentForZone(){
 }
 
 async function mount({module='light',preferences={section:'detail',module,defaults:new Map()},
-  tag='a',total,request,refresh,ready=true,extra=[],base=true,hints,helperHints,snapshot}={}){
+  tag='a',total,endScript,showMember,reviewLabels,request,refresh,ready=true,extra=[],base=true,hints,helperHints,snapshot}={}){
   const {prepareHaZones}=await import(web+'ha-zone-data.mjs');
   const {showZoneControls,zoneFacts}=await import(web+'ha-zone-controls.mjs');
   const labels=['habitus_zone','a','b'].map(label_id=>({label_id,name:label_id}));
@@ -63,14 +63,81 @@ async function mount({module='light',preferences={section:'detail',module,defaul
   if(hints)zone.hints=hints;
   if(helperHints)zone.helperHints=helperHints;
   if(total)zone.totalLight=total(zones.flatMap(z=>z.input.deviceContent.entity_metadata));
+  if(endScript)zone.endScript=endScript(zones.flatMap(z=>z.input.deviceContent.entity_metadata));
   let active=true;
   const actions={openQuick:(row,current,origin,name,data)=>calls.push([row.entity_id,name,data])};
-  showZoneControls({host,zones,zone,ref:request?'scope-a':null,serviceRequest:request,refresh,preferences,selected:true,current:()=>active,labels:new Map(),facts,
+  showZoneControls({host,showMember,reviewLabels,zones,zone,ref:request?'scope-a':null,serviceRequest:request,refresh,preferences,selected:true,current:()=>active,labels:new Map(),facts,
     brain:doc.createElement('div'),format:v=>v.state,actions:ready?actions:null,
     visit:el=>{doc.focus=el;return true;}});
   return {host,doc,zone,calls,preferences,retire:()=>{active=false;},toggle:cls(host,'ps-quick-toggle'),
     strip:cls(host,'ps-zone-quick'),list:cls(host,'ps-quick-list'),panel:cls(host,'ps-z-panel')};
 }
+
+test('Zone end opens only the confirmed local script card, with the exact return origin and no action',async()=>{
+  const shown=[],extra=[
+    ['script.evening',['a'],'off',{friendly_name:'Abend'}],
+    ['script.zone_end',['a'],'off',{friendly_name:'Zone beenden'}],
+    ['script.other',['b'],'off',{friendly_name:'Abend'}]];
+  const {host,zone,calls,retire}=await mount({extra,showMember:(id,origin)=>shown.push([id,origin]),
+    snapshot:entities=>{
+      const script=entities.find(e=>e.entity_id==='script.evening');
+      return {zone_ends:[{zone_id:'ha-zone-'+entities[0].id,label_id:'a',
+        member_id:'registry:'+script.id,entity_id:script.entity_id}]};
+    }});
+  const header=cls(host,'ps-zone-command'),links=walk(header).filter(n=>n.dataset.zoneEndMember);
+  assert.equal(links.length,1);
+  const [link]=links;
+  assert.equal(link.textContent,'Zonenabschluss ansehen');
+  assert.equal(link.type,'button');
+  assert.equal(link.dataset.zoneEndMember,zone.endScript.member_id);
+  assert.match(link.title,/script\.evening/);
+  assert.deepEqual(shown,[]);
+  link.onclick();
+  assert.equal(shown.length,1);
+  assert.equal(shown[0][0],zone.endScript.member_id);
+  assert.equal(shown[0][1],link);
+  retire();link.onclick();
+  assert.equal(shown.length,1);
+  assert.deepEqual(calls,[]);
+});
+
+test('Unconfirmed zone end keeps existing local scripts distinct, with no role inferred from names',async()=>{
+  const extra=[
+    ['script.zone_end',['a'],'off',{friendly_name:'Zone beenden'}],
+    ['script.also',['a'],'unknown',{friendly_name:'Zone beenden'}],
+    ['script.remote',['b'],'off',{friendly_name:'Zone beenden'}]];
+  for(const kind of ['single','ambiguous','foreign','copied','scene']){
+    const shown=[];
+    const {host,zone,calls,retire}=await mount({extra:kind==='single'?extra.slice(0,1):extra,
+      showMember:(id,origin)=>shown.push([id,origin]),endScript:rows=>{
+        if(kind==='foreign')return rows.find(r=>r.entity_id==='script.remote');
+        if(kind==='copied')return {...rows.find(r=>r.entity_id==='script.zone_end')};
+        if(kind==='scene')return rows.find(r=>r.domain==='scene');
+        return null;
+      }});
+    const header=cls(host,'ps-zone-command');
+    assert.ok(!walk(header).some(n=>n.dataset.zoneEndMember));
+    const list=walk(header).find(n=>n.dataset.zoneScripts!==undefined);
+    assert.equal(list?.tag,'details');
+    const local=zone.input.deviceContent.entity_metadata.filter(r=>r.domain==='script');
+    const links=walk(list).filter(n=>n.dataset.zoneScriptMember);
+    assert.equal(list.querySelector('summary').textContent,'Skripte · '+local.length);
+    assert.deepEqual(links.map(n=>n.dataset.zoneScriptMember),local.map(r=>r.member_id));
+    assert.deepEqual(shown,[]);
+    links.forEach((link,i)=>{
+      assert.match(link.textContent,/^Ansehen · /);
+      assert.ok(link.textContent.includes(local[i].entity_id));
+      link.onclick();
+      assert.equal(shown[i][0],local[i].member_id);
+      assert.equal(shown[i][1],link);
+    });
+    retire();links[0].onclick();
+    assert.equal(shown.length,local.length);
+    assert.deepEqual(calls,[]);
+  }
+  const {host}=await mount({showMember:()=>assert.fail()});
+  assert.ok(!walk(host).some(n=>n.dataset.zoneScripts!==undefined||n.dataset.zoneEndMember));
+});
 
 test('Tag hints lead to the exact settings in HA and never write from the list',async()=>{
   const rule='automation.workshop';
@@ -145,6 +212,39 @@ test('House-wide label check · reasons combine, numbers describe requests only 
     assert.equal(warning.includes('Einige Daten waren nicht auswertbar.'),read);
     assert.ok(warning.includes('Abrufe für Regelkonfigurationen ('+config_reads+') und gespeicherte Definitionen ('+source_reads+').'));
     assert.doesNotMatch(warning,/aktualisieren|neu laden|\d+ Regeln|\d+ Automationen/i);
+    assert.deepEqual(calls,[]);
+  }
+});
+
+test('Only a timed-out label scan offers one explicit, bounded review in the current zone',async()=>{
+  const base={count:false,time:true,read:false,config_reads:201,source_reads:3};
+  for(const module of ['manage','rules'])for(const [overrides,canReview] of [
+    [{},true],[{read:true},true],[{time:false,read:true},false],[{count:true,source_reads:55},false],
+    [{source_reads:55},false],[{extended:true},false],[{extended:1},false],[{source_reads:-2},false]]){
+    let clicks=0;
+    const {panel,calls,retire}=await mount({module,reviewLabels:()=>clicks++,
+      snapshot:()=>({hints_incomplete:true,hint_limits:{...base,...overrides}})});
+    const buttons=walk(panel).filter(n=>n.tag==='button'&&n.textContent==='Labelprüfung vertiefen');
+    assert.equal(buttons.length,Number(canReview));
+    assert.equal(clicks,0);
+    if(canReview){
+      buttons[0].onclick();
+      assert.equal(clicks,1);
+      assert.equal(buttons[0].disabled,true);
+      retire();buttons[0].onclick();
+      assert.equal(clicks,1);
+    }
+    assert.deepEqual(calls,[]);
+  }
+});
+
+test('An extended review with no limit hit reports the actual counts without inferring coverage',async()=>{
+  const hint_limits={count:false,time:false,read:false,config_reads:201,source_reads:28,extended:true};
+  for(const module of ['manage','rules']){
+    const {panel,calls}=await mount({module,reviewLabels:()=>assert.fail(),
+      snapshot:()=>({hint_limits,hints_incomplete:false})});
+    assert.ok(walk(panel).some(n=>/Vertiefte Labelprüfung.*201.*28/.test(n.textContent)));
+    assert.ok(!walk(panel).some(n=>/unvollständig|Labelprüfung vertiefen/.test(n.textContent)));
     assert.deepEqual(calls,[]);
   }
 });

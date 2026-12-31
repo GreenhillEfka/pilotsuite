@@ -48,9 +48,10 @@ const messages=new Map([
 ]);
 // Ephemeral tab-local selection. Never persisted, never an identity or credential.
 let windowKey;
-export async function post(path, signal){
+export async function post(path, signal, review=false){
   if(path!=='./snapshot'&&path!=='./disconnect')throw new Error('invalid_request');
   const headers={'X-PilotSuite-View':'zones'};
+  if(path==='./snapshot'&&review===true)headers['X-PilotSuite-Label-Review']='extended';
   if(path==='./snapshot'&&globalThis.crypto?.getRandomValues){
     windowKey??=Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');
     headers['X-PilotSuite-Window']=windowKey;
@@ -576,6 +577,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
             form.requestSubmit();
         };
         const activity=showZoneControls({moodPanel,chooser:picker.closest?.('label'),openOriginal:original,ref:result.layout_ref,refresh:load,devices,house:out.result.appView.houseState,host:doc.getElementById?.('ps-zones'),zones,zone,facts,
+          reviewLabels:()=>{if(current())void read(false,null,null,zone.scope);},
           selected:!!chosen,current,labels,index:profile.index,preferences,goBrain,goRule:open,edit:editorLink,actions,format:reportText,visit,
           brain:root.querySelector('.ps-brain-3d'),firstMember:[...cards].find(([,card])=>card)?.[0],
           showMember:(member,b)=>revealMember(root,member,b),
@@ -812,7 +814,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
     if(live)void tick();else schedule();
   }
   function load(){return read(false);}
-  async function read(automatic,prior=null,transition=null){
+  async function read(automatic,prior=null,transition=null,review=null){
     if(stopped||disconnecting||doc.hidden||!root.isConnected)return;
     if(transition){
       // Keep the old image, never its ability to issue another command.
@@ -827,7 +829,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
       notify('Neue Zonendaten werden gelesen …');
     }else{
       paused=false;parked=null;clear();interacted=false;
-      status.textContent='Home Assistant wird gelesen …';
+      status.textContent=review?'Home Assistant wird neu gelesen · Labelprüfung bis zu 25 Sekunden …':'Home Assistant wird gelesen …';
     }
     const local=active=new AbortController(),n=++seq;
     const current=()=>active===local&&!stopped&&!doc.hidden&&root.isConnected;
@@ -849,7 +851,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
         }
         if(!data)received=performance.now();
       }
-      if(!data)data=await collectHaZones(path=>request(path,local.signal),current,new Date().toISOString()+' · '+n);
+      if(!data)data=await collectHaZones(path=>review?request(path,local.signal,true):request(path,local.signal),current,new Date().toISOString()+' · '+n);
       if(!current())return;
       if(local.signal.aborted||(automatic&&!streamReady(data.events)))throw Error('ha_unavailable');
       if(transition){
@@ -871,6 +873,11 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
       }
       display(data,received);
       if(current()&&data.zones.length){
+        if(review&&selected===review.zone_id&&data.zones.some(({scope:s})=>
+            s.zone_id===selected&&s.anchor===review.anchor&&s.tag===review.tag)){
+          const report=doc.getElementById('ps-zones')?.querySelector('[data-label-report]');
+          if(report&&doc.activeElement===doc.body)visit(report);
+        }
         visibleView=data;watch(data,local,current);return true;
       }
     }catch(error){

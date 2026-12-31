@@ -664,3 +664,23 @@ test('Tagged blueprint inputs keep only same-zone literal references, never an e
   cfg.revision=null;
   assert.deepEqual(item(prepare(data).zones[0]).references,[]);
 });
+
+test('a zone end opens only the exact local script row, never a matching name or another zone',()=>{
+  const f=fixture(),id='a'.repeat(32),entity_id='script.example';
+  f.entities.push({entity_id,id,labels:['a'],hidden_by:null,disabled_by:null});
+  f.states.push({entity_id,state:'off',attributes:{friendly_name:'Szene am Abend'}});
+  const [a,b]=prepare(f).zones;
+  const role={zone_id:a.scope.zone_id,label_id:'a',member_id:'registry:'+id,entity_id};
+  for(const invalid of [[],[role,role],[{...role,member_id:'registry:'+'b'.repeat(32)}],
+    [{...role,zone_id:b.scope.zone_id}],[{...role,label_id:'b'}],[{...role,entity_id:'light.common'}]]){
+    f.zone_ends=invalid;
+    assert.ok(prepare(f).zones.every(zone=>zone.endScript==null));
+  }
+  f.zone_ends=[role];
+  const [active,other]=prepare(f).zones;
+  assert.ok(active.endScript);
+  assert.equal(active.endScript,active.input.deviceContent.entity_metadata.find(row=>row.entity_id===entity_id));
+  assert.equal(other.endScript,null);
+  f.entities.at(-1).labels.push('b');
+  assert.ok(prepare(f).zones.every(zone=>zone.endScript==null));
+});

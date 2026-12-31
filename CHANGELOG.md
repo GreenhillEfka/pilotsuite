@@ -4,6 +4,12 @@
 
 Weitere Änderungen nach dieser Fassung folgen hier.
 
+## [0.1.0-alpha.166] - 2026-12-31
+
+- Im 3D-Segment der Zone sind einzelne Entitäten und Helfer auch neben Gerätegruppen aufklappbar.
+- Ein eindeutig zugeordnetes Abschlussskript lässt sich im Zonenkopf ansehen. Bei offener Zuordnung zeigt der Kopf die vorhandenen Skripte. Das Öffnen führt kein Skript aus.
+- Bei einer Zeitgrenze lässt sich die hausweite Labelprüfung einmal mit mehr Zeit starten. Die Grenze von 256 Abrufen bleibt bestehen.
+
 ## [0.1.0-alpha.165] - 2026-12-31
 
 - Die Zonensteuerung bündelt Licht, vorhandene Schalthelfer, Geräte, Automationen und Verwaltung. Die Übersicht zeigt pro Zone die Anzahl der Geräte und Automationen.

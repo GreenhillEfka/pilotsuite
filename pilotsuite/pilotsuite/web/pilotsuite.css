@@ -1005,6 +1005,16 @@ html[data-brain-atlas] .ps-presentation-root__brain{grid-row:1;grid-template-col
 #ps-zones .ps-zone-command .ps-tag-open{flex-basis:auto;border-style:dashed}
 .ps-segment-directory,.ps-segment-set{display:grid;min-width:0;gap:.4rem}
 .ps-segment-directory:empty{display:none}
+.ps-zone-command .ps-zone-scripts{margin-top:.6rem;min-width:0}
+.ps-zone-scripts>summary{min-height:44px;cursor:pointer;padding:.65rem .3rem;font-weight:600}
+.ps-zone-scripts>summary:focus-visible,#ps-zones [data-label-report]:focus{outline:3px solid var(--ps-accent);outline-offset:2px}
+#ps-zones .ps-zone-scripts .ps-z-actions button{max-width:100%;min-height:44px;white-space:normal;overflow-wrap:anywhere}
+.ps-segment-loose{min-width:0}
+.ps-segment-loose>summary{cursor:pointer;min-height:44px;border:1px solid #679497;border-radius:.55rem;padding:.65rem .7rem;color:#eaf6ff;background:#173547;font-weight:600}
+.ps-segment-loose[open]>summary{margin-bottom:.35rem}
+.ps-segment-loose>summary:hover{background:#275766}
+.ps-segment-loose>summary:focus-visible{outline:3px solid #93f0e2;outline-offset:3px}
+
 .ps-segment-set>strong{font-size:.9rem}
 .ps-segment-choices{display:flex;flex-wrap:wrap;gap:.32rem;overflow:auto;max-height:8.7rem;padding:.28rem;min-width:0}
 #ps-zones .ps-segment-choices button{min-height:44px;flex:1 1 10rem;text-align:start;padding:.4rem .55rem;
