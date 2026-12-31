@@ -3,7 +3,7 @@ import {cameraView} from './ha-camera.mjs';
 import {profileFor} from './ha-profile.mjs';
 import {bindInsights} from './ha-insights.mjs';
 import {bindRules,windowStarts,windowRuns} from './ha-rules.mjs';
-import {brainShapeKeys,brainVolumeSlot,connectBrainRules} from './brain-scene-renderer.mjs';
+import {brainShapeKeys,brainVolumeSlot,connectBrainRules,captureBrainView,restoreBrainView} from './brain-scene-renderer.mjs';
 import {exchange} from './ha-actions.mjs';
 import {cardLabels,memberTools,readMeasurement,selectedMeasurement} from './ha-member.mjs';
 import {collectHaZones,zoneDeviceGroups} from './ha-zone-data.mjs';
@@ -390,45 +390,62 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
         const own=byKey(root,'[data-zone-id]','data-zone-id',zone_id);
         const target=card||(own&&byKey(own,'[data-native-id]','data-native-id',row.entity_id));
         if(!target?.isConnected)return null;
-        return {key:JSON.stringify([zone_id,tag,anchor,row.entity_id,row.member_id]),
+        return {key:JSON.stringify([zone_id,tag,anchor,row.entity_id,row.member_id,rows.find(r=>r.member_id===row.member_id)?.device_id??null]),
           selection:result.layout_ref&&{ref:result.layout_ref,zone_id,label_id:tag,member_id:row.member_id,entity_id:row.entity_id},
-          resume:({brain,part,attach})=>{
-            if(!current())return;
+          // A direct intent consumes its read reference. Renew the model without
+          // blanking the current zone, then rebind only this exact local member.
+          refreshDevice:async origin=>{
+            if(!current()||!origin?.isConnected)return null;
+            const transition={origin};
+            return await read(false,null,transition)?transition.view:null;
+          },
+          resume:({brain,part,attach,view})=>{
+            if(!current()||!view)return;
             const zoneHost=doc.getElementById('ps-zones');
             const local=byKey(zoneHost,'[data-direct-member]','data-direct-member',row.member_id);
+            const land=b=>{
+              if(!current()||!b?.isConnected)return;
+              attach(b);
+              if(!view.focus||doc.activeElement&&doc.activeElement!==doc.body&&doc.activeElement!==doc.documentElement&&doc.activeElement!==b)return;
+              for(let el=b.parentElement;el;el=el.parentElement)if(el.tagName==='DETAILS')el.open=true;
+              if(!b.matches('button,input,select,summary,a[href],canvas[tabindex]'))b.tabIndex=-1;
+              b.focus({preventScroll:true});
+              if(doc.activeElement===b&&Number.isFinite(view.y)){
+                const top=b.getBoundingClientRect().top;
+                if(Number.isFinite(top))doc.defaultView.scrollBy({top:top-view.y,behavior:'instant'});
+              }
+            };
             const fallback=()=>{
               const device=local?.closest?.('.ps-zone-device');
               if(device)device.open=true;
               const b=(part&&local?.querySelector('[data-direct-part="'+part+'"]'))||
-              local?.querySelector('.ps-z-name')||target;attach(b);visit(b);};
+              local?.querySelector('.ps-z-name')||target;land(b);};
             const panel=root.querySelector('.ps-anatomical');
-            if(part==='segment'&&panel){
-              const dock=zoneHost?.querySelector('.ps-zone-segment');
-              const ready=()=>{
-                const select=dock?.querySelector('select');
-                if(!current()||!select||![...select.options].some(o=>o.value===row.member_id))return fallback();
-                select.value=row.member_id;select.dispatchEvent(new doc.defaultView.Event('change'));
-                const b=dock.querySelector('[data-direct-part]')??select;attach(b);visit(b);
-              };
-              if(panel.dataset.brainHeld!==undefined)return fallback();
-              if(!dock?.querySelector('select'))panel.addEventListener('ps-atlas-ready',ready,{once:true});
-              else ready();
-              return;
-            }
-            if(!brain||!panel||panel.dataset.brainHeld!==undefined)return fallback();
-            const placed=brainLayout?.zones.find(z=>z.scope.zone_id===zone_id);
-            const region=placed&&byKey(panel,'[data-shape-id]','data-shape-id',placed.geometry.shape_id);
-            if(!region)return fallback();
-            const ready=()=>{
-              if(!current()||!region.isConnected)return;
-              region.click();
-              const point=byKey(panel,'[data-brain-member]','data-brain-member',row.member_id);
-              if(!point)return fallback();
-              point.click();
-              const primary=panel.querySelector('[data-brain-quick]');
-              const focus=primary&&!primary.hidden?primary:point;attach(focus);visit(focus);
+            restoreDisclosures(zoneHost,view.expansion);
+            const settle=()=>{
+              if(!current())return;
+              const saved=view.brain;
+              const restored=panel&&saved&&restoreBrainView(panel,saved);
+              if(restored&&view.docked)dockZone?.(true);
+              if(part==='segment'&&restored&&saved.segmentMember===row.member_id){
+                const dock=zoneHost?.querySelector('.ps-zone-segment');
+                const pick=dock?.querySelector('select');
+                if(pick?.value===row.member_id)return land(dock.querySelector('[data-direct-part]')??pick);
+              }
+              if(brain&&!part&&restored&&saved.member_id===row.member_id){
+                const b=panel.querySelector('[data-brain-quick]');
+                if(b&&!b.hidden)return land(b);
+              }
+              fallback();
             };
-            if(region.disabled)panel.addEventListener('ps-atlas-ready',ready,{once:true});else ready();
+            if(view.brain&&panel&&!panel.dataset.geometry&&panel.dataset.brainHeld===undefined){
+              // The verified atlas is cached. Restore after the new GPU buffers
+              // are ready, without dispatching selection or service events.
+              let done=false;
+              const finish=()=>{if(!done){done=true;settle();}};
+              panel.addEventListener('ps-atlas-ready',finish,{once:true});
+              doc.defaultView.setTimeout(finish,1500);
+            }else settle();
           },
           shape:card?.querySelector('.ps-return-link [data-return-shape]')?.dataset.returnShape,
           visit:shape=>{
@@ -746,9 +763,14 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
     if(live)void tick();else schedule();
   }
   function load(){return read(false);}
-  async function read(automatic,prior=null){
+  async function read(automatic,prior=null,transition=null){
     if(stopped||disconnecting||doc.hidden||!root.isConnected)return;
-    if(automatic){
+    if(transition){
+      // Keep the old image, never its ability to issue another command.
+      // No temporary loading screen, picker reset or navigation.
+      paused=false;parked=null;interacted=true;
+      visibleView=null;active?.abort();
+    }else if(automatic){
       // A new server snapshot retires the old layout reference. Retire its
       // callbacks immediately, but do not replace the visible DOM mid-edit.
       refreshStarts?.([],0);
@@ -781,7 +803,16 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
       if(!data)data=await collectHaZones(path=>request(path,local.signal),current,new Date().toISOString()+' · '+n);
       if(!current())return;
       if(local.signal.aborted||(automatic&&!streamReady(data.events)))throw Error('ha_unavailable');
-      if(automatic){
+      if(transition){
+        const {origin}=transition;
+        const board=doc.getElementById('ps-zones');
+        const panel=root.querySelector('.ps-anatomical');
+        const focus=origin.isConnected&&(doc.activeElement===origin||doc.activeElement===doc.body||origin.contains(doc.activeElement));
+        const brain=captureBrainView(panel);
+        transition.view={focus,y:origin.isConnected?origin.getBoundingClientRect().top:null,brain,
+          docked:!!(panel&&board&&panel.contains(board)),expansion:zoneDisclosures(board)};
+        clearView();
+      }else if(automatic){
         if(!quiet()){
           actions?.releaseZone();
           notify('Ansicht pausiert. Bitte „Zonen aktualisieren“ wählen.');
@@ -845,6 +876,28 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
   return {ready:load(),refresh:load,stop(){stopped=true;parked=null;life.abort();clear();}};
 }
 
+// Preserve only disclosure state, never values, service intents or HA data.
+// Match shared devices by their local membership, including anonymous sets.
+function zoneDisclosures(board){
+  const out=new Map();
+  for(const el of board?.querySelectorAll('details.ps-zone-device,details.ps-entity-information')??[]){
+    const key=disclosureKey(el);
+    if(key)out.set(key,out.has(key)?null:el.open);
+  }
+  return out;
+}
+function disclosureKey(el){
+  const member=el.closest('[data-direct-member]')?.dataset.directMember;
+  if(member)return JSON.stringify(['entity',member]);
+  const ids=[...el.querySelectorAll('[data-direct-member]')].map(e=>e.dataset.directMember).sort();
+  if(ids.length)return JSON.stringify(['device',el.dataset.zoneDevice??null,...ids]);
+}
+function restoreDisclosures(board,open){
+  for(const el of board?.querySelectorAll('details.ps-zone-device,details.ps-entity-information')??[]){
+    const key=disclosureKey(el),flag=key&&open?.get(key);
+    if(typeof flag==='boolean')el.open=flag;
+  }
+}
 function byKey(root,selector,key,value){
   return Array.from(root.querySelectorAll?.(selector)??[]).find(e=>e.getAttribute(key)===value);
 }

@@ -335,9 +335,13 @@ export function startActions(doc,request=exchange,refresh=null){
       if(answer?.status!=='completed'||!origin.isConnected||!refresh)return;
       const from=doc.activeElement;
       if(from!==origin&&from!==doc.body&&!origin.contains(from))return;
-      const mounted=await refresh();
+      const message=pending.textContent;
+      if(source.refreshDevice)pending.textContent=guide.name+' · Befehl bestätigt. Zustand wird aktualisiert …';
+      const view=source.refreshDevice?await source.refreshDevice(origin):null;
+      pending.textContent=message;
+      const mounted=source.refreshDevice?!!view:await refresh();
       const next=mounted&&locate?.(row);
-      if(next?.key===source.key&&!doc.hidden)next.resume?.({brain,part,attach});
+      if(next?.key===source.key&&!doc.hidden)next.resume?.({brain,part,attach,view});
     }catch(error){
       if(current())pending.textContent=guide.name+' · '+(messages.has(error.message)?failure(error):outcome(null));
     }finally{

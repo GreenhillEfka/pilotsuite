@@ -55,7 +55,7 @@ Die App liest zusätzliche Namen für bereits zugeordnete Entitäten in einer ge
 
 Unter **Verbindungen** siehst du die Werte der in der Zone verknüpften Zahlenhelfer und den separat gemeldeten Timerzustand. Auch 0 Minuten sind ein gültiger Helferwert. Die konfigurierte Regeldauer kann davon abweichen. Steht beim Timer „nicht verfügbar“, bleibt sein Ende offen.
 
-Im eingebetteten Zonenhirn kannst du die Ansicht mit der Maus drehen und nach dem Fokussieren mit dem Mausrad vergrößern. Die Schaltflächen erlauben die Bedienung ohne Ziehen. Die Kamera im großen Brain bleibt unabhängig. Unter **Verbindungen** und beim Regelpfad im Brain führen eindeutig zugeordnete Ziele direkt zur Auswahl. Die Auswahl allein schaltet kein Gerät.
+Im eingebetteten Zonenhirn kannst du die Ansicht mit der Maus drehen und nach dem Fokussieren mit dem Mausrad vergrößern. Die Schaltflächen erlauben die Bedienung ohne Ziehen. Die Kamera im großen Brain bleibt unabhängig. Unter **Verbindungen** und beim Regelpfad im Brain führen eindeutig zugeordnete Ziele direkt zur Auswahl. Die Auswahl allein schaltet kein Gerät. Nach einem direkten Schaltbefehl bleibt die Zone während des Datenabrufs sichtbar. Bei unveränderter Zuordnung kehrst du zur selben Stelle und zum bisherigen Blickwinkel zurück.
 
 Das Brain verteilt die sichtbaren Regionen auf die zugeordneten Habituszonen. Jede Region behält ihre eigene Farbe. Das graue Grundmodell ist keine zusätzliche Zone. Bei einem neuen HA-Start hellt die Region kurz auf. Der goldene Rand am Namen bleibt auch bei reduzierter Bewegung sichtbar.
 

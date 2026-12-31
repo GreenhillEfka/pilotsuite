@@ -243,8 +243,8 @@ const pins = [
   ],
   [
     "../../pilotsuite/web/brain-scene-renderer.mjs",
-    90197,
-    "97a66e0b4311314b1a5bae484c01a5b12cc5a47211fb606daa15a0503f616a65"
+    93899,
+    "76f2e6fae78829180ebb740368da790b1358a3238b3802b1f65720d456e1dd73"
   ],
   [
     "./semantic-brain-mesh.test.mjs",
@@ -1458,8 +1458,8 @@ const pins = [
   ],
   [
     "../../pilotsuite/web/ha-presentation.mjs",
-    61503,
-    "c4405036c7276fce30deeacc447ade3b22e745ea6010391784f8e9bf2c3751db"
+    64331,
+    "1d36ba70b4c14b5fe394e5c2ef5f8bb53b126651573f4917c5bb5450059f882e"
   ],
   [
     "../../pilotsuite/web/connected.html",
@@ -1478,8 +1478,8 @@ const pins = [
   ],
   [
     "../../DOCS.md",
-    26040,
-    "3b1651197b4c4efa1d15b605364e93ee2edd17eecfc42a0c4863f6f3c4f86125"
+    26221,
+    "034f6324ec1dd73d3a22f9541eca72fe3062b7d828db4a617d64d7ad5cdefc47"
   ],
   [
     "./ha-zone-data.test.mjs",
@@ -1548,8 +1548,8 @@ const pins = [
   ],
   [
     "../../CHANGELOG.md",
-    144356,
-    "1c220abbb40810b16ee91982cbdedf87851c9a5906599207a1b60c330db7a192"
+    144539,
+    "de7f5fe4ef7d3b582c431c5ffe1114d5bae8606bbe125cf4af5a69ceaef5b035"
   ],
   [
     "../../README.md",
@@ -1803,8 +1803,8 @@ const pins = [
   ],
   [
     "../../pilotsuite/web/ha-actions.mjs",
-    20133,
-    "cecbe0acc5dd83e67dc4cfdec8385e0f5421599c6bcacbd304c7710343a5484d"
+    20438,
+    "32cdfe689fe4974b6aecb6b0ed733a96a550deaae23798a25efa3d38c5432f76"
   ],
   [
     "../../pilotsuite/web/ha-rules.mjs",
@@ -1818,8 +1818,8 @@ const pins = [
   ],
   [
     "./ha-actions.test.mjs",
-    15716,
-    "37788bf4690dc93c20ed8c304c85dc5dfd3ee6ed2537a4d6b4e64b93dc2d2ed7"
+    17246,
+    "8cd737042142acefd67aab378f629a11fadb9ebd8532c10d3ef3ff2967a2eace"
   ],
   [
     "../../../scripts/direct_app_journey.cjs",
@@ -1838,8 +1838,8 @@ const pins = [
   ],
   [
     "../../pilotsuite/web/brain-orbit.mjs",
-    5410,
-    "3a03290380c788449f029c0037d7c695cbfea13b23ce612b635c2ff5a20d6a84"
+    5968,
+    "b2deb5e05928f7c7b54c111ec5970bcd9b915182599ca15be3caa33276339b9b"
   ],
   [
     "../../pilotsuite/web/start.js",

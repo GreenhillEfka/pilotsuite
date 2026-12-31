@@ -311,3 +311,32 @@ test('scenes keep the explicit preview even if launched in the segment',async()=
   assert.deepEqual(calls.map(c=>c[0]),['catalog','preview']);
   assert.equal(el('confirm').hidden,false);
 });
+
+test('direct updates retain the confirmed view only for the same member binding and send no second command',async()=>{
+  for(const key of ['device-a','replacement']){
+    let fresh=false,blanked=0,resumed=0,rebinds=0;
+    const {app,el,calls,doc}=fixture(null,()=>{++blanked;});
+    const host=doc.createElement('div');host.isConnected=true;
+    const origin=Object.assign(el('lamp'),{parentElement:host,closest:()=>null,dataset:{directPart:'lamp'},
+      setAttribute(k,v){this[k]=v;},removeAttribute(k){delete this[k];}});
+    const selection={ref:'view',zone_id:'z',label_id:'tag',entity_id:'light.a',member_id:'registry:1'};
+    const view={focus:true,y:723};
+    app.membership(()=>null,()=>fresh?{key,resume:info=>{
+      ++resumed;assert.equal(info.view,view);assert.equal(info.part,'lamp');
+    }}:{key:'device-a',selection,refreshDevice:async button=>{
+      ++rebinds;
+      assert.equal(button,origin);
+      assert.equal(doc.activeElement,origin);
+      assert.match(host.children[0].textContent,/Zustand wird aktualisiert/);
+      assert.equal(origin['aria-busy'],'true');
+      fresh=true;
+      return view;
+    }});
+    await app.openQuick(north,()=>true,origin,'light.turn_on',{}, {name:'Nord',title:'Einschalten',state:'off'});
+    assert.deepEqual(calls.map(([path])=>path),['execute']);
+    assert.equal(blanked,0);assert.equal(rebinds,1);
+    assert.equal(resumed,key==='device-a'?1:0);
+    assert.equal(origin['aria-busy'],undefined);
+    assert.match(host.children[0].textContent,/abgeschlossen/);
+  }
+});

@@ -109,7 +109,18 @@ export function orbitTools({document,canvas,host,listen,render,usable,level}){
     if(!Number.isFinite(dy)||dy===0)return;
     e.preventDefault();turn(0,0,Math.exp(-Math.max(-200,Math.min(200,dy))*.002),valid(e)?e:null);
   });
+  // A camera handoff is not a gesture. Validate both cameras before applying
+  // either one, without crossing levels or scheduling a render here.
+  const canRestore=view=>!pointers.size&&!!view&&
+    ['yaw','pitch','zoom'].every(key=>Number.isFinite(Object.getOwnPropertyDescriptor(view,key)?.value))&&
+    Math.abs(view.pitch)<=1.26&&view.zoom>=.7&&view.zoom<=3.75;
   return {get zoom(){return zoom;},get dragging(){return pointers.size>0;},
+    capture:()=>({yaw,pitch,zoom}),canRestore,
+    restore(view){
+      if(!canRestore(view))return false;
+      yaw=view.yaw;pitch=view.pitch;setZoom(view.zoom);
+      return true;
+    },
     // Either finger can release first. Only a fresh primary press arms a tap.
     consume(){return suppress;},
     center(){const previous=zoom;setZoom(1);rebase();return previous;},
