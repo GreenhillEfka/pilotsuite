@@ -1823,8 +1823,8 @@ const pins = [
   ],
   [
     "../../../scripts/direct_app_journey.cjs",
-    13241,
-    "21a2c560cb91bf20e7b56f535c99e0cbcc98a855bee618c0ee25fa9a16c38891"
+    13269,
+    "dba5559ea873ee1c6d5cca693a2c10daa59fad778ec2074a052b720cc57594cc"
   ],
   [
     "../../../scripts/direct_installed_core.py",
