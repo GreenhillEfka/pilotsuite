@@ -534,7 +534,7 @@ export async function collectHaZones(request,current,snapshot_id){
   const view=prepareHaZones(result.rows,snapshot_id,result.marker);
   return {...view,slots:result.slots,layout_ref:result.layout_ref,
     layout_overflow:result.layout_overflow,layout_unavailable:result.layout_unavailable===true,
-    events:result.events,eligible:result.eligible,starts:result.starts};
+    events:result.events,eligible:result.eligible,starts:result.starts,running:result.running};
 }
 
 export function tagHints(scope,members,items){

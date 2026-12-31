@@ -4,7 +4,7 @@ const test=require('node:test');
 const assert=require('node:assert/strict');
 const marker='habitus_zone';
 
-async function fixture(t){
+async function fixture(t,scoped=false){
   const {startHaPresentation}=await import('../pilotsuite/web/ha-presentation.mjs');
   const {makeStockPresentationDocument}=await import('./new_domain/independent-selected-stock-apprequests.test.mjs');
   const {default:{plan}}=await import('../pilotsuite/web/native-habitus-layout.js');
@@ -22,15 +22,15 @@ async function fixture(t){
     getElementById:id=>id==='ps-live'?live:null,
     querySelector:selector=>selector.includes('details[open]')?doc.openDetail:null,
     addEventListener:events.addEventListener.bind(events)});
-  const f={root,doc,win,picker,live,status,timers,reads:0,polls:0,resets:0,version:'v1',
+  const f={root,doc,win,picker,live,status,timers,reads:0,polls:0,resets:0,version:scoped?'a'.repeat(64):'v1',structure:scoped?'d'.repeat(64):undefined,
     fire:name=>events.dispatchEvent(new Event(name)),
     tick(){
       assert.equal(timers.size,1);
       const [[id,fn]]=timers;timers.delete(id);return fn();
     }};
-  const summary=()=>({revision:f.version,connected:true,count:f.polls,gap:false});
+  const summary=()=>({revision:f.version,structure:f.structure,connected:true,count:f.polls,gap:false});
   t.mock.method(globalThis,'fetch',async(path,init)=>{
-    assert.equal(path,'./events');assert.equal(init.method,'POST');assert.equal(init.body,'{}');
+    assert.equal(path,'./events');assert.equal(init.method,'POST');f.lastBody=JSON.parse(init.body);if(!scoped)assert.equal(init.body,'{}');
     ++f.polls;f.pollSignal=init.signal;
     if(f.awaitPoll)await f.awaitPoll;
     return {ok:!f.error,json:async()=>f.error?{status:f.error}:
@@ -41,7 +41,7 @@ async function fixture(t){
     const label='Raum '+f.reads;
     f.readSignal=signal;
     if(f.awaitRead)await f.awaitRead;
-    return {status:'supplied',marker,events:f.omit?undefined:{...summary(),connected:!f.offline},rows:{
+    return {status:'supplied',layout_ref:scoped?'p'.repeat(24):undefined,marker,events:f.omit?undefined:{...summary(),connected:!f.offline},rows:{
       labels:[{label_id:marker},{label_id:'a',name:label}],areas:[],devices:[],
       entities:[{entity_id:'binary_sensor.a',id:'1'.repeat(32),labels:[marker,'a'],hidden_by:null,disabled_by:null},
         {entity_id:'light.a',id:'2'.repeat(32),labels:['a'],hidden_by:null,disabled_by:null}],
@@ -131,3 +131,31 @@ test('a fresh one-off snapshot without a connected, revisioned stream starts no 
   f.omit=false;f.offline=true;await f.app.refresh();assert.equal(f.timers.size,0);
   assert.match(f.root.textContent,/Raum 3/);assert.match(f.live.textContent,/unterbrochen|pausiert|nicht verbunden/i);
 });
+
+// Existing Ingress-scoped /events validates the last display ref while all old DOM and commands are gone.
+for(const mode of ['same','changed','structure','expired','denied','manual','late']){
+  test('visible again: current layout revalidation '+mode,async t=>{
+    const f=await fixture(t,true);
+    const gate=Promise.withResolvers();
+    f.awaitPoll=gate.promise;
+    f.doc.hidden=true;f.fire('visibilitychange');
+    assert.equal(f.root.textContent,'');assert.equal(f.timers.size,0);
+    if(mode==='changed')f.version='b'.repeat(64);
+    if(mode==='structure')f.structure='c'.repeat(64);
+    if(mode==='denied')f.error='admin_required';
+    if(mode==='expired')f.error='selection_expired';
+    f.doc.hidden=false;f.fire('visibilitychange');
+    assert.equal(f.reads,1);assert.equal(f.polls,1);assert.equal(f.root.textContent,'');
+    assert.deepEqual(f.lastBody,{ref:'p'.repeat(24)});
+    if(mode==='manual')await f.app.refresh();
+    if(mode==='late'){f.doc.hidden=true;f.fire('visibilitychange');}
+    gate.resolve();await new Promise(r=>setImmediate(r));
+    if(mode==='denied'||mode==='late'){
+      assert.equal(f.root.textContent,'');assert.equal(f.timers.size,0);assert.equal(f.reads,1);
+      return;
+    }
+    const reads=mode==='same'?1:2;
+    assert.equal(f.reads,reads);assert.ok(f.root.textContent.includes('Raum '+reads));
+    assert.equal(f.timers.size,1);
+  });
+}

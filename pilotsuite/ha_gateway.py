@@ -146,6 +146,19 @@ def channel(key):
         yield link
 
 
+def _current_runs(eid, uid, state):
+    """Only HA's own current count. Zero also clears an uncertain report."""
+    if (not isinstance(state, dict) or state.get("entity_id") != eid
+            or state.get("state") not in ("on", "off")):
+        return 0
+    attrs = state.get("attributes")
+    if (not isinstance(attrs, dict) or attrs.get("id") != uid
+            or any(attrs.get(k, False) is not False for k in ("restored", "assumed_state"))):
+        return 0
+    value = attrs.get("current")
+    return value if type(value) is int and 0 < value <= 9007199254740991 else 0
+
+
 class Events:
     """One bounded summary, no queue of household payloads and no event-triggered writes."""
     STRUCTURE = frozenset((
@@ -166,6 +179,7 @@ class Events:
         self._revision = self._structure = 0
         self._members = None
         self._rules, self._starts = {}, {}
+        self._running, self._sampling = {}, {}
 
     def _cursor(self):
         return digest([self._instance, self._structure, self._signal])
@@ -192,6 +206,8 @@ class Events:
             self._members = None
             self._rules.clear()
             self._starts.clear()
+            self._running.clear()
+            self._sampling.clear()
             self._wake()
 
     def stamp(self):
@@ -248,14 +264,52 @@ class Events:
                                        started_ms=int(stamp*1000),age_ms=int(age*1000)))
             return result
 
-    def bind(self, structure, entities, rules=None):
+    @contextmanager
+    def sampling(self, owner):
+        # One temporary window per existing serialized snapshot reader.
+        with self.lock:
+            self._sampling[owner] = updates = {}
+        try:
+            yield updates
+        finally:
+            with self.lock:
+                self._sampling.pop(owner, None)
+
+    def observe_counts(self, owner, rules):
+        with self.lock:
+            if owner in self._sampling:
+                self._sampling[owner].update((eid, (uid, None)) for eid, uid in rules.items())
+
+    def _count_changed(self, eid, state):
+        # Capture even a zero while the last get_states is in flight. Scope
+        # and definition are rechecked before a sampled count can be shown.
+        for updates in self._sampling.values():
+            if eid in updates:
+                uid, _ = updates[eid]
+                updates[eid] = uid, _current_runs(eid, uid, state)
+        key = self._rules.get(eid)
+        if key:
+            value = _current_runs(eid, key[0], state)
+            if value != self._running.get(eid, 0):
+                self._running[eid] = value
+                self._wake()
+
+    def running(self, admitted, structure=None):
+        with self.lock:
+            if not self.connected or (structure is not None and structure != self._structure):
+                return []
+            return [dict(entity_id=eid, revision=self._rules[eid][1], current=value)
+                    for eid, value in self._running.items()
+                    if value and admitted.get(eid) == self._rules[eid][:2]]
+
+    def bind(self, structure, entities, rules=None, *, counts=None, updates=None):
         # InstalledApp has one marker and one Core view. Never collect IDs from
         # event payloads, and never let a stale read replace a newer filter.
         admitted = frozenset(row["entity_id"] for row in entities)
         with self.lock:
             if self._structure == structure:
                 self._members = admitted
-                bound = {}
+                bound, running = {}, {}
                 for eid, key in (rules or {}).items():
                     if eid not in admitted:
                         continue
@@ -265,6 +319,10 @@ class Events:
                     else:
                         bound[eid] = (*key, time())
                         self._starts.pop(eid, None)
+                    if counts is not None:
+                        uid, value = (updates or {}).get(eid, (None, None))
+                        running[eid] = value if uid == key[0] and value is not None else counts.get(eid, 0)
+                self._running = running
                 self._rules = bound
                 self._starts = {k:v for k,v in self._starts.items() if k in bound}
             return self.connected, self.gap
@@ -300,8 +358,11 @@ class Events:
                     # registry change. Removal also changes state-backed scope.
                     if data.get("old_state", False) is None or data.get("new_state", False) is None:
                         self._invalidate()
-                    elif self._members is None or eid in self._members:
-                        self._revision += 1
+                    else:
+                        if self._members is None or eid in self._members:
+                            self._revision += 1
+                        if eid.startswith("automation."):
+                            self._count_changed(eid, data.get("new_state"))
 
     def lost(self):
         with self.lock:
@@ -913,9 +974,15 @@ def _expanded_refs(cfg, eligible):
     return set()
 
 
-def zone_programs(link, marker, managed=lambda _: False, *, source=None):
+def zone_programs(link, marker, managed=lambda _: False, *, source=None, observe=None):
     """Bound the read to admitted registry entries. Recheck identity after reading configs."""
-    fetch = lambda: ha.read_view(lambda _, kind, **kw: link.ask(kind, **kw), None)
+    def fetch(rules=None):
+        def read(_, kind, **kw):
+            if rules and observe and kind == "get_states":
+                observe(rules)
+            return link.ask(kind, **kw)
+        return ha.read_view(read, None)
+
     raw = fetch()
     view = ha.narrow(raw,marker)
 
@@ -984,7 +1051,7 @@ def zone_programs(link, marker, managed=lambda _: False, *, source=None):
         except (Problem, HTTPException, OSError, TypeError, ValueError, RecursionError):
             continue
     if configs or review:
-        raw = fetch()
+        raw = fetch({eid: ids[eid][1] for eid in configs})
         view = ha.narrow(raw,marker)
     current = bindings(raw,view)
     view["automation_hints"], view["helper_hints"] = [], []
@@ -1049,6 +1116,9 @@ def zone_programs(link, marker, managed=lambda _: False, *, source=None):
     view["_bindings"] = ha_insights.bindings(raw,view,marker)
     view["_program_keys"] = {eid:(ids[eid][1],programs[eid]["revision"]) for eid in configs
                               if eid in programs and ids[eid][0]}
+    keys = view["_program_keys"]
+    view["_running_counts"] = {eid: _current_runs(eid, keys[eid][0], state)
+                               for state in raw["states"] if (eid := state["entity_id"]) in keys}
     return view
 
 
@@ -1108,7 +1178,8 @@ class InstalledApp(ha.HomeAssistant):
         # identity or a permission. Only the server-issued reference can be read.
         if len(windows) > 1 or (windows and not re.fullmatch(r"[a-f0-9]{32}", windows[0])):
             raise Problem("invalid_request")
-        with self._lock(user):
+        owner = self._lock(user)
+        with owner, self.events.sampling(owner) as updates:
             events, structure = self.events.stamp()
             readers = self._readers.setdefault(user, {})
             slot = (scope, windows[0] if windows else None)
@@ -1124,8 +1195,11 @@ class InstalledApp(ha.HomeAssistant):
             result["eligible"] = [k for k,v in layout.insights.items() if v[2] in ("motion","light")]
             readers[slot] = (layout, structure)
             layout.program_keys = result["rows"].pop("_program_keys", {})
-            connected, gap = self.events.bind(structure, result["rows"]["entities"],layout.program_keys)
+            counts = result["rows"].pop("_running_counts", {})
+            connected, gap = self.events.bind(structure, result["rows"]["entities"], layout.program_keys,
+                                              counts=counts, updates=updates)
             result["starts"] = self.events.starts(layout.program_keys)
+            result["running"] = self.events.running(layout.program_keys, structure)
             # Report the stream at completion, but keep the pre-read revision so
             # the next poll sees in-flight changes. A late first ACK covers only
             # part of this snapshot, not an outage in the new stream itself.
@@ -1159,6 +1233,7 @@ class InstalledApp(ha.HomeAssistant):
         with channel(self.key) as link:
             link.human(user)
             rows = zone_programs(link, self.marker, self.rules.managed,
+                                 observe=lambda rules: self.events.observe_counts(self._lock(user), rules),
                                  source=lambda uid, timeout: blueprint_source(self.key, uid, timeout))
             link.human(user)
             return rows
@@ -1378,7 +1453,8 @@ class InstalledApp(ha.HomeAssistant):
             elif path == "/events" and set(data)=={"ref"}:
                 layout = self._reader(user,scope,data["ref"])
                 out = dict(status="events",events=self.events.summary(),
-                           starts=self.events.starts(layout.program_keys))
+                           starts=self.events.starts(layout.program_keys),
+                           running=self.events.running(layout.program_keys))
                 if waited is not None:
                     out["waited_ms"] = waited
                 self._reader(user,scope,data["ref"])

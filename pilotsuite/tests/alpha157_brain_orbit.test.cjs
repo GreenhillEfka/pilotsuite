@@ -186,3 +186,103 @@ test('wheel preserves fractional trackpad steps, line/page units, page scroll an
   assert.equal(wheel(-120),false);
   assert.equal(frames(),4);
 });
+
+// Mount the real segment, inspect its GPU frame and pick its drawn marker.
+// Use the packaged atlas and the inert GL protocol fixture, without a browser.
+for(const grouped of [false,true])test(grouped?
+  'wheel over a physical device enters its entities and zooming out collapses them without actuation':
+  'embedded zone camera turns and continuously zooms without moving the main or mini camera',async t=>{
+  const {renderBrainScene3D,connectBrainRules}=await import('../pilotsuite/web/brain-scene-renderer.mjs');
+  const {BRAIN_DESIGN_MESH}=await import('../pilotsuite/web/brain-semantic-mesh.mjs');
+  const {makeBrainGLProtocolFixture}=await import('./new_domain/brain-scene-renderer.test.mjs');
+  const gl=makeBrainGLProtocolFixture(assert);
+  const scope={zone_id:'z',snapshot_id:'s',revision:1},membership={id:'m',basis:['direct']};
+  const geometry=BRAIN_DESIGN_MESH.slots[0].geometry;
+  const scene={schema:'pilotsuite.passive-brain-scene/1',snapshot_id:'s',
+    members:[{id:'m',snapshot_id:'s',memberships:[{...scope,basis:membership.basis}]}],
+    zones:[{scope,zone:{...scope,memberships:[membership]},geometry,geometry_status:'supplied',
+      placements:[{member_id:'m',membership,position_status:'supplied',position:geometry.center}]}]};
+  t.mock.method(globalThis,'fetch',async url=>{
+    const file=require('node:path').basename(url.pathname);
+    assert.match(file,/^brain-anatomy-(?:indices-v1\.bin|vertices-v1\.bin|segments-v1\.json)$/);
+    return new Response(require('node:fs').readFileSync(require('node:path').join(__dirname,'../pilotsuite/web/app-panel',file)));
+  });
+  const doc={documentElement:{dataset:{brainAtlas:'anatomy-v1'}},
+    defaultView:{Event,requestAnimationFrame:f=>{f();return 1;},cancelAnimationFrame(){}},
+    createElement:()=>new Element()};
+  class Element extends EventTarget{
+    children=[];style={setProperty(){}};dataset={};attrs={};value='';
+    get lastElementChild(){return this.children.at(-1);}
+    append(...items){for(const i of items){i.parentElement=this;this.children.push(i);}}
+    replaceChildren(...items){this.children=[];this.append(...items);}
+    remove(){this.parentElement.children=this.parentElement.children.filter(i=>i!==this);}
+    removeAttribute(k){delete this.attrs[k];}
+    setAttribute(k,v){this.attrs[k]=v;}
+    getBoundingClientRect(){return {width:320,height:230,left:21,top:15};}
+    getContext(type){
+      if(type==='webgl')return gl;
+      return {clearRect(){},drawImage:source=>{this.matrix=source.matrix??gl.matrices.at(-1);},
+        beginPath(){},arc:(x,y)=>{this.point={clientX:21+x*320/this.width,clientY:15+y*230/this.height};},
+        fill(){},stroke(){}};
+    }
+    emit(type,args){return this.dispatchEvent(Object.assign(new Event(type,{cancelable:true}),args));}
+    focus(){doc.activeElement=this;this.emit('focus');}
+  }
+  const out=renderBrainScene3D(doc,scene,{selectedScope:scope,reducedMotion:true,formatMember:()=> 'Lux'});
+  t.after(()=>out.dispose());
+  const host=new Element(),walk=n=>[n,...n.children.flatMap(walk)],find=(n,cls)=>walk(n).find(e=>e.className===cls);
+  const row={member_id:'m',snapshot_id:'s',entity_id:'sensor.test',domain:'sensor',status:'0 lx',
+    device_id:grouped?'dev':null};
+  const devices=grouped?[{device_id:'dev',label:'Lampe',members:[row]}]:[];
+  connectBrainRules(out.element,null,new Map(),new Map([['m',row]]),null,new Map(),null,{host,devices});
+  await new Promise(resolve=>out.element.addEventListener('ps-atlas-ready',resolve,{once:true}));
+  const mirror=find(host,'ps-segment-view'),select=find(host,'ps-segment-select');
+  const main=find(out.element,'ps-brain-3d__canvas'),mini=find(out.element,'ps-mini__view');
+  const home=mirror.matrix,wide=gl.matrices.at(-1);
+  assert.ok(home&&mirror.point);
+  assert.equal(mirror.tabIndex,0);
+  assert.notEqual(mirror.attrs['aria-hidden'],'true');
+  assert.equal(mirror.emit('wheel',{deltaY:-.5}),true);
+  const mouse={pointerId:1,isPrimary:true,pointerType:'mouse',button:0,clientX:60,clientY:100};
+  mirror.emit('pointerdown',mouse);
+  assert.equal(doc.activeElement,mirror);
+  mirror.emit('pointermove',{...mouse,clientX:100});
+  mirror.emit('pointerup',{...mouse,clientX:100});
+  if(grouped){
+    const rotatedPose=mirror.matrix;
+    assert.equal(host.dataset.level,'zone');
+    assert.equal(mirror.emit('wheel',{...mirror.point,deltaY:-45}),false);
+    assert.equal(host.dataset.selectedDevice,'dev');
+    assert.equal(host.dataset.level,'device');
+    assert.equal(select.value,'');
+    assert.notDeepEqual(mirror.matrix,home);
+    assert.deepEqual(gl.matrices.at(-1),wide);
+    mirror.emit('keydown',{key:'-'});
+    assert.equal(host.dataset.level,'zone');
+    assert.equal(host.dataset.selectedDevice,undefined);
+    assert.equal(select.value,'');
+    assert.deepEqual(mirror.matrix,rotatedPose);
+    return;
+  }
+  const rotated=mirror.matrix;
+  assert.notDeepEqual(rotated,home);
+  mirror.emit('click',mirror.point);
+  assert.equal(select.value,'');
+  assert.equal(mirror.emit('wheel',{deltaY:-.5,ctrlKey:true}),true);
+  assert.deepEqual(mirror.matrix,rotated);
+  assert.equal(mirror.emit('wheel',{deltaY:-.5}),false);
+  assert.notDeepEqual(mirror.matrix,rotated);
+  assert.deepEqual(gl.matrices.at(-1),wide);
+  assert.deepEqual(mini.matrix,home);
+  const point={...mouse,...mirror.point};
+  mirror.emit('pointerdown',point);mirror.emit('pointerup',point);mirror.emit('click',point);
+  assert.equal(select.value,'m');
+  const detail=mirror.matrix;
+  main.emit('keydown',{key:'ArrowRight'});
+  assert.deepEqual(mirror.matrix,detail);
+  assert.notDeepEqual(mini.matrix,home);
+  assert.notDeepEqual(gl.matrices.at(-1),wide);
+  mirror.emit('keydown',{key:'Home'});
+  assert.deepEqual(mirror.matrix,home);
+  assert.equal(select.value,'m');
+});

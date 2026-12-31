@@ -1,8 +1,8 @@
 # PilotSuite für Home Assistant
 
-> Dokumentation für PilotSuite 0.1.0-alpha.159.
+> Dokumentation für PilotSuite 0.1.0-alpha.160.
 
-- Release: `0.1.0-alpha.159`
+- Release: `0.1.0-alpha.160`
 
 ## Öffnen
 
@@ -14,7 +14,7 @@ Der vorherige Eintrag für die Adresse bleibt beim Update zulässig und wird ign
 
 ### Vom Haus zum Gerät
 
-Über **Haus** siehst du die Hausübersicht. Öffne **Habituszonen**, tippe auf eine Zone und wähle ein Modul. Im Menü markiert ein seitlicher Strich den aktuellen Bereich. Über **Zum Inhalt** erreichst du mit der Tastatur die zugehörige Überschrift. Unter **Verwalten** bestimmst du das Startmodul für die aktuelle Sitzung. HA bleibt für die Zonenlabels zuständig. Ein mehrfach zugeordnetes Gerät ist in jeder seiner Zonen sichtbar.
+**Habituszonen** öffnet die Hausübersicht mit allen Zonen. Wähle oben eine Region im Brain, eine Kachel darunter oder eine Zone im Dropdown unter dem Menüpunkt. Alle drei Wege öffnen dieselbe Zone mit ihren Modulen und ihrem steuerbaren Brain-Segment. Falls die 3D-Ansicht fehlt, bleiben Dropdown und Kacheln verfügbar. Mit dem Pfeil daneben öffnest du die bereits ausgewählte Zone. Auf schmalen Bildschirmen steht die Auswahl neben **Menü**. **Alle Habituszonen** führt zurück zur selben Kachel. Im Menü markiert ein seitlicher Strich den aktuellen Bereich. Über **Zum Inhalt** erreichst du mit der Tastatur die zugehörige Überschrift. Unter **Verwalten** bestimmst du das Startmodul für die aktuelle Sitzung. HA bleibt für die Zonenlabels zuständig. Ein mehrfach zugeordnetes Gerät ist in jeder seiner Zonen sichtbar.
 
 **Einschalten**, **Ausschalten**, **Pause** und **Fortsetzen** senden für ein unterstütztes Einzelgerät sofort den angezeigten Befehl. Helligkeit und Lautstärke sendest du über **Helligkeit einstellen** oder **Lautstärke einstellen**. Das gilt auch im Brain. Das Öffnen eines Geräts schaltet nichts. Bei einer Szene unter **Stimmung** prüfst du die Vorschau und bestätigst gesondert. Eine HA-Rückmeldung kann der tatsächlichen Gerätewirkung vorausgehen. Die persönliche Stimmungsauswahl startet keine Szene und keine Musik.
 
@@ -55,6 +55,12 @@ Die App liest zusätzliche Namen für bereits zugeordnete Entitäten in einer ge
 
 Unter **Verbindungen** siehst du die Werte der in der Zone verknüpften Zahlenhelfer und den separat gemeldeten Timerzustand. Auch 0 Minuten sind ein gültiger Helferwert. Die konfigurierte Regeldauer kann davon abweichen. Steht beim Timer „nicht verfügbar“, bleibt sein Ende offen.
 
+Im eingebetteten Zonenhirn kannst du die Ansicht mit der Maus drehen und nach dem Fokussieren mit dem Mausrad vergrößern. Die Schaltflächen erlauben die Bedienung ohne Ziehen. Die Kamera im großen Brain bleibt unabhängig. Unter **Verbindungen** und beim Regelpfad im Brain führen eindeutig zugeordnete Ziele direkt zur Auswahl. Die Auswahl allein schaltet kein Gerät.
+
+Das Brain verteilt die sichtbaren Regionen auf die zugeordneten Habituszonen. Jede Region behält ihre eigene Farbe. Das graue Grundmodell ist keine zusätzliche Zone. Bei einem neuen HA-Start hellt die Region kurz auf. Der goldene Rand am Namen bleibt auch bei reduzierter Bewegung sichtbar.
+
+Blau markiert eine Automation, für die Home Assistant gerade mindestens einen laufenden Durchlauf meldet. Der Hinweis kann schon beim Öffnen sichtbar sein. Fehlt diese Meldung, bleibt offen, ob die Automation noch läuft. Wenn der Tab verborgen ist, pausiert die Ansicht. Bei einer Rückkehr innerhalb von 90 Sekunden prüft PilotSuite zunächst den bisherigen Datenstand und lädt ihn bei Bedarf neu.
+
 Im **Brain** zeigen türkise Regelpunkte eine aktivierte Regel. Helle gestrichelte Linien zeigen historische Bezüge. Türkis gepunktete Linien kennzeichnen eine aktuell belegte Beziehung. Gold am Regelpfad markiert einen gemeldeten HA-Start. Die tatsächliche Gerätewirkung bleibt offen, bis eine entsprechende Meldung vorliegt.
 
 Violett kennzeichnet die Simulation. Bei deckungsgleichen Pfeilen bleibt der Regelpfad sichtbar und du liest die Vorschau als Text. Der Text bleibt auch beim Filtern der Modellpunkte erhalten. Zeitbedingungen und Wartezeiten ohne eigenen Ort stehen im Text des Regelpfads.
@@ -81,9 +87,9 @@ Im Regelpfad kennzeichnen **Wenn**, **Dann**, **Sonst** und nummerierte Variante
 
 Wähle im Menü **Brain**, tippe eine Region und dann einen Gerätepunkt an. Im Mini-Brain findest du je nach Gerät beispielsweise **Einschalten** oder **Ausschalten**. Der beschriftete Geräteknopf schaltet direkt. **Original in HA** öffnet die native Ansicht. Über **Zur Habituszone** erreichst du die klassische Steuerung. Eine bearbeitbare eigene Regel öffnest du dort mit **Anpassen und simulieren**. Eine deaktivierte Bestandsregel bleibt sichtbar.
 
-1. Beim Öffnen erhalten eindeutig zugeordnete Habituszonen automatisch eine freie Region für dein Konto. Für weitere Zonen teilt PilotSuite die Grundformen im selben Gehirn auf. Jede zugeordnete Zone hat eine eigene Region. Vorhandene Zuordnungen bleiben erhalten, die Grenzen können sich verschieben. Mit **Brain anordnen** kannst du jede Position ändern. Mit **Ohne Form** entfernst du eine bisher belegte Zone aus dem Modell. Die Zone selbst und ihre Geräte bleiben in HA erhalten.
+1. Beim Öffnen erhalten eindeutig zugeordnete Habituszonen automatisch eine freie Region für dein Konto. Für weitere Zonen teilt PilotSuite die Grundformen im selben Gehirn auf. Jede zugeordnete Zone hat genau eine Region und eine eigene Farbe. Auch bei gleichzeitigen Starts bleibt die Grundfarbe im Puls sichtbar. Freie Flächen gehen an benachbarte Regionen. Vorhandene Zuordnungen bleiben erhalten, die Grenzen können sich verschieben. Mit **Brain anordnen** kannst du jede Position ändern. Mit **Ohne Form** entfernst du eine bisher belegte Zone aus dem Modell. Die Zone selbst und ihre Geräte bleiben in HA erhalten.
 2. **Brain** öffnet die räumliche Ansicht. In der Gesamtansicht siehst du die Namen der zugeordneten Zonen und ihre konfigurierten Regelbezüge. Die Richtung der einzelnen Schritte erkennst du im Segment. Ziehen oder Pfeiltasten drehen das Modell. Das Mausrad im fokussierten Modell, zwei Finger oder Plus und Minus ändern den Zoom. Beim Hineinzoomen verschwinden die Regionsnamen. Auch ohne WebGL bleibt die Zonenliste verfügbar.
-3. Wähle eine Region, um ihre Habituszone zu öffnen. Namen und Symbole erleichtern die Auswahl. Im Brain-Segment der Zone kannst du ein Gerät über einen Punkt oder die Liste wählen. Erst eine ausdrückliche Bedienung sendet einen Befehl. **Zurück zur Auswahl**, **Zur Zonenansicht** und **Zur Gesamtansicht** führen schrittweise zurück. Farben und Positionen sind symbolisch. Die Quellenangabe zum Modell steht unter dem Brain.
+3. Wähle eine Region, um ihre Habituszone zu öffnen. Im drehbaren 3D-Segment steht zunächst ein Punkt für jedes Gerät. Einzelne Helfer und Sensoren ohne Gerät bleiben sichtbar. Große Punkte markieren Licht, Medienplayer oder zugeordnete Aktionsziele. Wähle ein Gerät oder zoome mit dem Mausrad über seinem Punkt hinein. Jetzt siehst du die einzelnen Entitäten. Zoome heraus oder wähle **Alle Geräte** für die Rückkehr. Die Punkte verteilen sich räumlich innerhalb der Region. Ihre Anordnung bleibt beim Aktualisieren derselben Zone stabil. Namen und Symbole erleichtern die Auswahl. Im Brain-Segment der Zone kannst du ein Gerät über einen Punkt oder die Liste wählen. Erst eine ausdrückliche Bedienung sendet einen Befehl. **Zurück zur Auswahl**, **Zur Zonenansicht** und **Zur Gesamtansicht** führen schrittweise zurück. Farben und Positionen sind symbolisch. Die Quellenangabe zum Modell steht unter dem Brain.
 
 4. Bei mehr als 24 Punkten zeigt die App zunächst die erkannten **Regelbezüge**, sofern vorhanden. **Alle** zeigt die ganze Zone. Du kannst nach Gerätetyp, Namen, Alias oder Entität filtern. Der Filter gilt für Punkte und Liste. Die Zugehörigkeit zu HA bleibt unverändert.
 5. Über **Regel öffnen** gelangst du zum Regelpfad oder zum Entwurf einer eigenen Regel. Gold zeigt für bis zu 20 Sekunden einen von HA gemeldeten Automationsstart. Der Start kann auch manuell erfolgt sein. Nur bei einer eindeutig zugeordneten linearen eigenen Regel leuchtet der zugehörige Pfad mit. Das bestätigt keine Ausführung des Zielgeräts. Bei Unterbrechungen oder einem Wechsel der Definition kann die Anzeige entfallen.

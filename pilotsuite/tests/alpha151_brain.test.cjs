@@ -178,3 +178,21 @@ test('only editable definitions offer the simulator, keeping the previous lux se
     assert.equal(item.recipe.lux,lux);
   }
 });
+
+test('current HA runs require positive counts and exact revisions, never a new start',async()=>{
+  const {windowRuns,windowStarts}=await rules();
+  const id='automation.timer',revision='a'.repeat(64);
+  const local={row:{domain:'automation',entity_id:id},hasGraph:true,revision};
+  const item={entity_id:id,revision,current:2};
+  for(const p of [local,{...local,hasGraph:false,revision:null,startRevision:revision}]){
+    assert.equal(windowRuns([p],[item],0).get(id).current,2);
+    assert.equal(windowStarts([p],[item],0).size,0);
+    assert.equal(windowRuns([p],[item,item],0).size,0);
+    for(const bad of [{revision:'b'.repeat(64)},{entity_id:id+'0'},...[0,null,true,'1',NaN,-1,1.1,2**53].map(current=>({current}))])
+      assert.equal(windowRuns([p],[{...item,...bad}],0).size,0);
+    assert.equal(windowRuns([p],[item],35000).size,0);
+    assert.equal(windowRuns([p],[item],-1).size,0);
+    assert.equal(windowRuns([p],null,0).size,0);
+  }
+  assert.equal(windowRuns([{...local,row:{domain:'scene',entity_id:id}}],[item],0).size,0);
+});

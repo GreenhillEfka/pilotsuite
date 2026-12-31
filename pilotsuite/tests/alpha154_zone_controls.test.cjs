@@ -317,7 +317,7 @@ test('Überlagerte Brain-Vorschau behält gerichtete Pfade und ihren eigenen Tex
   assert.deepEqual(run({edges:[path],reached:false}).calls.map(x=>x[0]),['lines','points']);
 });
 
-test('Genau ein aktueller Menüpunkt für Haus, Zonenwahl, Modul und Brain',async()=>{
+test('Ein Einstieg für Habituszonen, die gewählte Zone öffnet separat ohne zweites Raster',async()=>{
   const {showZoneControls,zoneFacts,zones}=await fixture();
   const zone=zones[0],navItems=[],nodes=[];
   const doc={getElementById:id=>id==='ps-navigation'?nav:null,createElement:tag=>{
@@ -329,31 +329,82 @@ test('Genau ein aktueller Menüpunkt für Haus, Zonenwahl, Modul und Brain',asyn
       querySelector(selector){return this.children.find(x=>x.tag===selector);}};
     nodes.push(row);return row;
   }};
-  const nav=doc.createElement('nav'),host=doc.createElement('section');
+  const nav=doc.createElement('nav'),host=doc.createElement('section'),chooser=doc.createElement('label');
   const current=()=>navItems.filter(b=>b.getAttribute('aria-current')==='page').map(b=>b.textContent);
   const click=name=>navItems.find(b=>b.textContent===name).onclick();
   const preferences={section:'house',module:'presence',defaults:new Map()};
+  const brain=doc.createElement('section'),canvas=doc.createElement('canvas');
+  canvas.tabIndex=0;
+  let resets=0;
+  const home={click(){resets++;brain.dataset.level='full';}};
+  brain.querySelector=selector=>selector==='canvas'?canvas:selector==='[data-brain-home]'?home:null;
   let focused;
-  showZoneControls({host,zones,zone,preferences,selected:true,current:()=>true,labels:new Map(),
+  const activity=showZoneControls({host,zones,zone,preferences,chooser,brain,selected:true,current:()=>true,labels:new Map(),
     facts:new Map(zones.map(z=>[z,{...zoneFacts(z),groups:{...zoneFacts(z).groups,presence:[],mood:[]},rules:[]}])),
     visit:node=>{focused=node;return true;},goBrain:()=>true});
-  assert.equal(navItems.length,6);
-  assert.deepEqual(current(),['Haus']);
+  assert.deepEqual(navItems.filter(b=>b.tag==='button').map(b=>b.textContent),['Habituszonen','Brain','Automationen','Szenen','Lernen & Styx']);
+  assert.deepEqual(current(),['Habituszonen']);
+  assert.equal(navItems[1].children[0],chooser);
+  assert.equal(navItems[1].children[1].getAttribute('aria-label'),'Zone öffnen · '+zone.title);
   const skip=nodes.find(x=>x.className==='ps-skip-content');
   const summary=nodes.find(x=>x.className==='ps-z-house');
   const grid=nodes.find(x=>x.className==='ps-z-grid');
-  for(const name of ['Habituszonen','Haus','Habituszonen']){
-    click(name);
-    assert.deepEqual(current(),[name]);
-    assert.equal(focused.textContent,name);
-    assert.equal(summary.hidden,name!=='Haus');
+  const detail=nodes.find(x=>x.className==='ps-zone-detail');
+  const back=nodes.find(x=>x.className==='ps-z-back');
+  const overview=()=>{
+    assert.deepEqual(current(),['Habituszonen']);
+    assert.equal(summary.hidden,false);
     assert.equal(grid.hidden,false);
-    focused=null;skip.onclick();assert.equal(focused.textContent,name);
-  }
-  for(const name of ['Szenen','Automationen','Lernen & Styx','Brain']){
-    click(name);assert.deepEqual(current(),[name]);assert.ok(grid.hidden);
-  }
-  nodes.find(x=>x.className==='ps-z-back').onclick();
+    assert.equal(detail.hidden,true);
+    assert.equal(back.hidden,true);
+    assert.equal(grid.children.length,zones.length);
+    assert.equal(nodes.filter(x=>x.className==='ps-z-grid').length,1);
+  };
+  overview();
+  skip.onclick();assert.equal(focused.textContent,'Habituszonen');
+  navItems[1].children[1].onclick();assert.equal(focused.id,'ps-zone-title');
+  back.onclick();overview();
+  grid.children[0].onclick();
+  assert.equal(grid.hidden,true);
+  assert.equal(summary.hidden,true);
+  assert.equal(detail.hidden,false);
+  assert.equal(back.hidden,false);
+  assert.equal(focused.id,'ps-zone-title');
   assert.deepEqual(current(),['Habituszonen']);
+  back.onclick();overview();assert.equal(focused,grid.children[0]);
+  click('Habituszonen');overview();
+  assert.equal(focused.textContent,'Habituszonen');
+  for(const name of ['Szenen','Automationen','Lernen & Styx','Brain']){
+    click(name);assert.deepEqual(current(),[name]);assert.ok(grid.hidden);assert.ok(!detail.hidden);
+  }
+  brain.dataset.level='device';
+  click('Brain');
+  assert.equal(brain.dataset.level,'full');
+  assert.equal(resets,1);
+  assert.equal(focused,canvas);
+  const panel=nodes.find(x=>x.className==='ps-z-panel'),mounted=panel.children[0];
+  activity.classic();
+  assert.equal(preferences.section,'detail');
+  assert.deepEqual(current(),['Habituszonen']);
+  assert.equal(focused.id,'ps-zone-title');
+  assert.equal(panel.children[0],mounted);
+  skip.onclick();assert.equal(focused.id,'ps-zone-title');
+  nodes.find(x=>x.className==='ps-z-back').onclick();
+  overview();
   assert.equal(focused.dataset.zone,zone.scope.zone_id);
+});
+
+test('step links are exact local members for that rule, revision, step and zone',async()=>{
+ const {zones,zoneFacts,stepLinks}=await fixture(true),[a,b]=zones;
+ const rule=zoneFacts(a).rules[0],step=rule.program.graph.nodes[2];
+ const rows=(z,r=rule,node=step.node_id)=>stepLinks(z,r,node).map(s=>s.entity_id);
+ assert.deepEqual(rows(a),['input_number.minutes_0','timer.after_0']);
+ assert.deepEqual(rows(a,rule,'n0'),[]); // no navigation for a synthetic presence anchor
+ assert.deepEqual(rows(a,rule,'n1'),['light.shared']);
+ assert.deepEqual(rows(b),[]);
+ assert.deepEqual(rows(a,{...rule,revision:'e'.repeat(64)}),[]);
+ assert.deepEqual(rows(a,rule,'n99'),[]);
+ assert.deepEqual(rows(a,{...rule,refs:[...rule.refs,...rule.refs]}),[]);
+ const changed={...a,scope:{...a.scope,snapshot_id:'new'}};
+ assert.deepEqual(rows(changed),[]);
 });

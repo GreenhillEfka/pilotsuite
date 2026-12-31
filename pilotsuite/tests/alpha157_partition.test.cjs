@@ -2,7 +2,7 @@
 const test=require('node:test');
 const assert=require('node:assert/strict');
 const fs=require('node:fs'),path=require('node:path');
-let atlas,partitionAtlas,corticalHit,regionMarkers;
+let atlas,partitionAtlas,occupiedAtlas,corticalHit,regionMarkers;
 test.before(async t=>{
   // The actual packaged geometry and its production pin check, no network.
   t.mock.method(globalThis,'fetch',async url=>{
@@ -11,7 +11,7 @@ test.before(async t=>{
     return new Response(fs.readFileSync(path.join(__dirname,'../pilotsuite/web/app-panel',file)));
   });
   const api=await import('../pilotsuite/web/brain-atlas.mjs');
-  ({partitionAtlas,corticalHit,regionMarkers}=api);
+  ({partitionAtlas,occupiedAtlas,corticalHit,regionMarkers}=api);
   atlas=await api.anatomicalRegions();
 });
 const axes=[0,1,2],close=(a,b)=>assert.ok(Math.abs(a-b)<2e-6,`${a} vs ${b}`);
@@ -127,4 +127,62 @@ test('two exterior hits in one house view select different siblings on the same 
     assert.equal(corticalHit(atlas,frame,x,.2),base);
     assert.equal(corticalHit(divided,frame,x,.2),expected);
   }
+});
+
+test('the overview has one region per bound zone, preserving neutral anatomy and each triangle once',()=>{
+  const keys=atlas.filter(r=>r.shape).map(r=>r.shape);
+  for(const ids of [[keys[2]],[keys[9],keys[6]],keys.slice(1,8),keys.slice(1),keys,[...keys,keys[0]+'~1'],
+      [keys[0],keys[0]+'~1',keys[3]+'~2',keys[10]]]){
+    const rows=occupiedAtlas(atlas,ids),slots=rows.filter(r=>r.shape);
+    assert.deepEqual(slots.map(r=>r.shape).sort(),[...ids].sort());
+    assert.equal(new Set(slots.map(r=>r.color)).size,ids.length);
+    assert.deepEqual(rows.filter(r=>!r.shape),atlas.filter(r=>!r.shape));
+    assert.deepEqual(rows,occupiedAtlas(atlas,ids.toReversed()));
+    const raw=partitionAtlas(atlas,ids);
+    assert.equal(rows.reduce((n,r)=>n+r.data.length,0),raw.reduce((n,r)=>n+r.data.length,0));
+    for(const row of slots){
+      assert.equal(row.color,raw.find(r=>r.shape===row.shape).color);
+      assert.equal((row.surfaceLength??row.data.length)%18,0);
+      assert.ok(row.extent.every(x=>Number.isFinite(x)&&x>0));
+      for(let i=0;i<row.data.length;i+=6)for(let k=0;k<3;k++)
+        assert.ok(Math.abs(row.data[i+k]-row.center[k])<=row.extent[k]/2+2e-6);
+    }
+  }
+  assert.equal(occupiedAtlas(atlas,[]).filter(r=>r.shape).length,0);
+});
+test('clicks on formerly empty cortex, mini surface and device markers use the identical surviving zone',()=>{
+  const base=atlas[0].shape,rows=occupiedAtlas(atlas,[base]),slot=rows.find(r=>r.shape===base);
+  const frame={eye:[0,0,5],forward:[0,0,-1],right:[1,0,0],up:[0,1,0],near:.01,far:12,tanX:.4,tanY:.4};
+  for(const x of [-.15,.4]){
+    assert.notEqual(corticalHit(atlas,frame,x,.2),base);
+    assert.equal(corticalHit(rows,frame,x,.2),base);
+  }
+  assert.equal(regionMarkers(slot,[{member_id:'a'},{member_id:'b'}],()=>null).length,2);
+});
+
+test('simultaneous activity brightens rather than replacing zone hues, with no colour carryover',async()=>{
+  const {regionTint}=await import('../pilotsuite/web/brain-scene-renderer.mjs');
+  const keys=atlas.filter(r=>r.shape).map(r=>r.shape);
+  const rows=occupiedAtlas(atlas,[...keys,keys[0]+'~1',keys[0]+'~2']).filter(r=>r.shape);
+  const active=rows.map(({rgb})=>regionTint(rgb,400));
+  assert.equal(new Set(active.map(rgb=>rgb.map(v=>Math.round(v*255)).join())).size,rows.length);
+  for(const [i,row] of rows.entries()){
+    assert.strictEqual(regionTint(row.rgb,0),row.rgb);
+    assert.deepEqual(regionTint(row.rgb,800),row.rgb);
+    assert.ok(active[i].some((x,k)=>x>row.rgb[k]));
+    assert.deepEqual(active[i].map((x,k)=>[x,k]).sort((a,b)=>a[0]-b[0]).map(r=>r[1]),
+      row.rgb.map((x,k)=>[x,k]).sort((a,b)=>a[0]-b[0]).map(r=>r[1]));
+  }
+});
+
+test('three far-side zones share the visible hemisphere on first opening',()=>{
+  const keys=['L-front-lower','L-front-upper','C-crown'].map(s=>'ps-brain-13-v1:'+s);
+  const rows=occupiedAtlas(atlas,keys);
+  const frame={eye:[0,0,5],forward:[0,0,-1],right:[1,0,0],up:[0,1,0],near:.01,far:12,tanX:.4,tanY:.4};
+  const hits=new Set();
+  for(let i=-6;i<=6;i++)for(let j=-4;j<=4;j++){
+    const hit=corticalHit(rows,frame,i/10,j/10);
+    if(hit)hits.add(hit);
+  }
+  assert.deepEqual([...hits].sort(),keys.sort());
 });

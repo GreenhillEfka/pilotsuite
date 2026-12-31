@@ -11,6 +11,9 @@ const regions={'L-front-upper':1,'L-mid-upper':3,'L-rear-upper':4,
   'L-front-lower':2,'L-mid-lower':5,'L-rear-lower':0,
   'R-front-upper':8,'R-mid-upper':9,'R-rear-upper':12,
   'R-front-lower':10,'R-mid-lower':11,'R-rear-lower':7,'C-crown':6};
+// Stable, contrasting base hues. Sibling colours still derive from the slot.
+const swatches=['#259fe9','#09bc91','#994def','#e8c92e','#6e82d3','#ff7b32','#df3859',
+  '#bf6ced','#87d135','#3467f4','#1bd1cc','#fb58b4','#efa22b'];
 let cache;
 async function asset([name,size,hash]){
   // Local HTTP WebKit supports native Fetch integrity but lacks SubtleCrypto.
@@ -40,6 +43,7 @@ export async function anatomicalRegions(){
   return JSON.parse(new TextDecoder().decode(s)).map(({id,color,start,count,center,extent})=>{
     const key=shapes.find(k=>regions[k]===id);
     const shape=key?'ps-brain-13-v1:'+key:null;
+    if(shape)color=swatches[id]??color;
     const rgb=[1,3,5].map(i=>parseInt(color.slice(i,i+2),16)/255);
     const data=new Float32Array(count*6);
     for(let i=0;i<count;i++){
@@ -79,6 +83,55 @@ export function partitionAtlas(rows,shapeIds){
       return {...part,shape,color,rgb:code.map(c=>c/255)};
     });
   });
+}
+
+// Keep the signed layout keys, even when a zone has been removed. Grow each
+// occupied volume across spare cortical pieces using the nearest original
+// centres. Array order is the fixed anatomical order, never the label order.
+// The unlabelled brain stem is an occluder, not a zone or a click target.
+export function occupiedAtlas(rows,shapeIds){
+  const parts=partitionAtlas(rows,shapeIds),ids=new Set(shapeIds);
+  const owners=new Map(),free=[],neutral=[];
+  for(const part of parts){
+    if(!part.shape)neutral.push(part);
+    else if(ids.has(part.shape))owners.set(part,[part]);
+    else free.push(part);
+  }
+  if(!owners.size)return neutral;
+  if(!free.length)return parts;
+  // With only a few zones, all original slots can face away from the
+  // viewer. Share spare pieces on each side before extending a colour
+  // twice there. Always compare against the original seed, avoiding floods.
+  const side=r=>r.center[2]>=0;
+  while(free.length){
+    let best=Infinity,at=-1,target;
+    for(const [seed,group] of owners)for(let i=0;i<free.length;i++){
+      const a=seed.center,b=free[i].center;
+      const occupied=group.filter(r=>side(r)===side(free[i])).length;
+      const d=(a[0]-b[0])**2+(a[1]-b[1])**2+.15*(a[2]-b[2])**2+occupied*10;
+      if(d<best){best=d;at=i;target=group;}
+    }
+    target.push(free.splice(at,1)[0]);
+  }
+  return [...owners].map(([owner,members])=>{
+    if(members.length===1)return owner;
+    const min=[Infinity,Infinity,Infinity],max=min.map(x=>-x);
+    const data=new Float32Array(members.reduce((n,r)=>n+r.data.length,0));
+    // Only the occupied seed can have a cut face. Keep its caps last so
+    // regionMarkers still samples exterior triangles exclusively.
+    let surfaceLength=0;
+    for(const r of members){
+      const size=r.surfaceLength??r.data.length;
+      data.set(r.data.subarray(0,size),surfaceLength);
+      surfaceLength+=size;
+      for(let k=0;k<3;k++){
+        min[k]=Math.min(min[k],r.center[k]-r.extent[k]/2);
+        max[k]=Math.max(max[k],r.center[k]+r.extent[k]/2);
+      }
+    }
+    if(owner.surfaceLength!==undefined)data.set(owner.data.subarray(owner.surfaceLength),surfaceLength);
+    return {...owner,data,surfaceLength,center:min.map((n,k)=>(n+max[k])/2),extent:min.map((n,k)=>max[k]-n)};
+  }).concat(neutral);
 }
 
 // Cut between Float32 vertex coordinates, near quantiles on the longest axis.
@@ -281,4 +334,114 @@ export function regionMarkers(region,positions,deviceFor){
     const visit=anchor.used++;
     return {...p,position:visit?sample(anchor.i,visit):anchor.position};
   });
+}
+
+// The renderer caches these positions for the lifetime of a binding.
+// Bin projected triangles once for each ray direction, including cut faces.
+// A line can pass through several folds or separate solids. Only odd/even
+// pairs are interior intervals; an incomplete or grazing line is unusable.
+function volumeLines({data:a,center,extent}){
+  const n=a.length>18000?16:6;
+  const cell=(x,k)=>Math.max(0,Math.min(n-1,Math.floor(((x-center[k])/extent[k]+.5)*n)));
+  const bins=[0,1,2].map(k=>{
+    const x=(k+1)%3,y=(k+2)%3,grid=Array.from({length:n*n},()=>[]);
+    for(let i=0;i<a.length;i+=18){
+      const l=cell(Math.min(a[i+x],a[i+6+x],a[i+12+x]),x),r=cell(Math.max(a[i+x],a[i+6+x],a[i+12+x]),x);
+      const b=cell(Math.min(a[i+y],a[i+6+y],a[i+12+y]),y),t=cell(Math.max(a[i+y],a[i+6+y],a[i+12+y]),y);
+      for(let u=l;u<=r;u++)for(let v=b;v<=t;v++)grid[u*n+v].push(i);
+    }
+    return grid;
+  });
+  return (p,k)=>{
+    const x=(k+1)%3,y=(k+2)%3,z=[];
+    for(const i of bins[k][cell(p[x],x)*n+cell(p[y],y)]){
+      const u=a[i+6+x]-a[i+x],v=a[i+6+y]-a[i+y],s=a[i+12+x]-a[i+x],t=a[i+12+y]-a[i+y];
+      const det=u*t-v*s;
+      if(Math.abs(det)<1e-14)continue;
+      const dx=p[x]-a[i+x],dy=p[y]-a[i+y],m=(dx*t-dy*s)/det,h=(dy*u-dx*v)/det;
+      if(m<0||h<0||m+h>1)continue;
+      if(Math.min(m,h,1-m-h)<1e-9)return [];
+      z.push(a[i+k]+m*(a[i+6+k]-a[i+k])+h*(a[i+12+k]-a[i+k]));
+    }
+    return z.length%2?[]:z.sort((a,b)=>a-b);
+  };
+}
+
+// A visual seed uses durable identities only. No snapshot, name, rule state,
+// array order or wall clock enters the distribution.
+function markerRandom(key){
+  let x=2166136261;
+  for(let i=0;i<key.length;i++)x=Math.imul(x^key.charCodeAt(i),16777619);
+  return ()=>{
+    x=x+0x9e3779b9|0;
+    let v=Math.imul(x^(x>>>16),0x21f0aaad);
+    v=Math.imul(v^(v>>>15),0x735a2d97);
+    return ((v^(v>>>15))>>>0)/4294967296;
+  };
+}
+
+export function volumeMarkers(region,positions,deviceFor,zoneId){
+  if(!positions.length)return [];
+  const {data,shape,extent}=region;
+  const count=(region.surfaceLength??data.length)/18;
+  const line=count&&extent?.every(v=>v>0)?volumeLines(region):null;
+  const anchors=new Map(),placed=new Map(),used=new Set(),pending=[];
+  const ordered=[...positions].sort((a,b)=>a.member_id<b.member_id?-1:a.member_id>b.member_id?1:0);
+  // Check all three axes at GPU precision. This also rejects a phantom
+  // interval between open sheets instead of silently filling the gap.
+  function clearance(p){
+    let margin=Infinity;
+    for(let k=0;k<3;k++){
+      const z=line(p,k),j=z.findIndex(v=>v>p[k]);
+      if(j<1||j%2===0)return 0;
+      margin=Math.min(margin,z[j]-p[k],p[k]-z[j-1]);
+    }
+    return margin;
+  }
+  function anchor(random){
+    if(!line)return null;
+    let best=null;
+    for(let t=0;t<16;t++){
+      // Sample a real skin triangle to find even very thin or isolated pieces.
+      const i=Math.floor(random()*count)*18,k=t%3;
+      const m=Math.sqrt(random()),h=random()*m;
+      const p=[0,1,2].map(d=>Math.fround((1-m)*data[i+d]+(m-h)*data[i+6+d]+h*data[i+12+d]));
+      const z=line(p,k);
+      if(!z.length)continue;
+      let j=0;
+      for(let l=1;l<z.length;l++)if(Math.abs(z[l]-p[k])<Math.abs(z[j]-p[k]))j=l;
+      p[k]=Math.fround(z[j]+(.16+.68*random())*(z[j^1]-z[j]));
+      const margin=clearance(p);
+      if(margin>(best?.margin??1e-7))best={p,margin};
+      if(margin>.02*Math.min(...extent))break;
+    }
+    return best;
+  }
+  for(const item of ordered){
+    const id=item.member_id,device=deviceFor?.(item);
+    const grouped=typeof device==='string'&&device!==''&&device.trim()===device;
+    const key=JSON.stringify([zoneId,shape,grouped?'device':'member',grouped?device:id]);
+    if(!anchors.has(key))anchors.set(key,anchor(markerRandom(key)));
+    const spot=anchors.get(key);
+    if(!spot){pending.push(item);continue;}
+    let position=spot.p;
+    // Float32 can collapse neighbouring markers in a thin cut. Resolve
+    // collisions in member-ID order, independently of the rendered order.
+    if(grouped||used.has(position.join())){
+      const random=markerRandom(JSON.stringify([key,id]));
+      let radius=Math.min(.035*Math.max(...extent),spot.margin*.8);
+      for(let t=0;t<12;t++){
+        const p=spot.p.map(v=>Math.fround(v+(random()-.5)*radius));
+        if(used.has(p.join()))continue;
+        if(clearance(p)>1e-8){position=p;break;}
+        radius*=.5;
+      }
+    }
+    if(used.has(position.join())){pending.push(item);continue;}
+    used.add(position.join());
+    placed.set(id,position);
+  }
+  // With no demonstrable interior, keep the exact local skin and identities.
+  if(pending.length)for(const p of regionMarkers(region,pending,deviceFor))placed.set(p.member_id,p.position);
+  return positions.map(p=>({...p,position:placed.get(p.member_id)}));
 }

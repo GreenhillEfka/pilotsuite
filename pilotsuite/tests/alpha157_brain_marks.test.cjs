@@ -125,3 +125,25 @@ test('focus, hover and tap share the description, back clears the detail',async 
   assert.equal(root.dataset.level,'full');assert.equal(tip.hidden,true);
   assert.equal(find('ps-brain-key').textContent,'Bad');
 });
+
+test('only local light, media and explicit action targets receive larger points, including grouped devices',async()=>{
+  const {brainKeyMembers,brainDeviceLayer,brainCameraFrame,pickBrainMember,brainIconPositions}=await renderer();
+  const members=new Map(['sensor','light','media_player','script','switch','sensor','light'].map((domain,i)=>
+    ['m'+i,{member_id:'m'+i,snapshot_id:i===6?'old':'s',domain}]));
+  const important=brainKeyMembers(members,'s',[members.get('m3'),{...members.get('m4'),snapshot_id:'old'}]);
+  assert.deepEqual([...important].sort(),['m1','m2','m3']);
+  const group={device_id:'d'};
+  const devices=new Map([['m0',group],['m1',group]]);
+  const points=[...members.keys()].map((id,i)=>point(id,[i*.12,0,0]));
+  const grouped=brainDeviceLayer(points,devices,null,null,important);
+  assert.deepEqual(grouped.markers.map(m=>m.member_id),['m0','m2','m3','m4','m5','m6']);
+  assert.ok(grouped.large.has('m0'));
+  assert.ok(!brainDeviceLayer(points,devices,null,new Set(['m0']),important).large.has('m0'));
+  const child=brainDeviceLayer(points,devices,group,null,important);
+  assert.deepEqual([...child.large],['m1']);
+  const frame=brainCameraFrame(pose,1,[0,0,1]);
+  const p=points.slice(0,1);
+  assert.equal(pickBrainMember(frame,p,22/320,0,320,320),null);
+  assert.equal(pickBrainMember(frame,p,22/320,0,320,320,grouped.large),p[0]);
+  assert.equal(brainIconPositions(frame,p,320,320,grouped.large)[0].large,true);
+});
