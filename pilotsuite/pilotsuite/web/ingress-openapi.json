@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "PilotSuite · interne Ingress-Referenz",
-    "version": "1.1.0",
+    "version": "1.2.0",
     "description": "Statische Dokumentation der installierten App im aktuellen HA-Ingress. Kein öffentlicher Dienst und kein Testclient. Die Schemata beschreiben Nachrichtenhüllen und wichtige Grenzen. Antworten und fachliche Bedingungen sind auszugsweise erfasst. Lesen, Entwürfe und bewusst ausgelöste Änderungen stehen getrennt unter x-pilotsuite-kind. Angaben zu ref gelten nur für die aktuelle Auswahl aus layout_ref. JSON-Anfragen mit Inhalt benötigen eine feste Länge von 1 bis x-pilotsuite-max-request-bytes und eindeutige Schlüssel. Ein HTTP-Erfolg belegt keine Gerätewirkung. Bei unklarem Ausgang keine automatische Wiederholung."
   },
   "servers": [
@@ -837,7 +837,7 @@
         "summary": "Ereignisstand lesen",
         "x-pilotsuite-kind": "read",
         "x-pilotsuite-try": false,
-        "description": "Leeres JSON-Objekt für die Zusammenfassung. Mit ref zusätzlich Start- und Laufmeldungen. Mit after bis zu 15 Sekunden auf Änderung warten.",
+        "description": "Leeres JSON-Objekt für die Zusammenfassung. Mit ref zusätzlich Start- und Laufmeldungen. Bei neuen Meldungen kann readings die zuletzt bestätigten Licht- und Zahlenhelferwerte der aktuellen Auswahl enthalten. Mit after bis zu 15 Sekunden auf Änderung warten.",
         "x-pilotsuite-max-request-bytes": 16384,
         "parameters": [
           {
@@ -894,6 +894,21 @@
                     },
                     "events": {
                       "type": "object"
+                    },
+                    "readings": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": ["member_id", "entity_id", "device_id", "state", "attributes", "last_updated"],
+                        "properties": {
+                          "member_id": {"type": "string"},
+                          "entity_id": {"type": "string"},
+                          "device_id": {"type": ["string", "null"]},
+                          "state": {"type": "string"},
+                          "attributes": {"type": "object"},
+                          "last_updated": {"type": "string", "format": "date-time"}
+                        }
+                      }
                     }
                   }
                 }

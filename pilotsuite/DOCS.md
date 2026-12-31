@@ -1,8 +1,8 @@
 # PilotSuite für Home Assistant
 
-> Dokumentation für PilotSuite 0.1.0-alpha.169.
+> Dokumentation für PilotSuite 0.1.0-alpha.170.
 
-- Release: `0.1.0-alpha.169`
+- Release: `0.1.0-alpha.170`
 
 ## Eine Zone steuern
 
@@ -30,7 +30,11 @@ Bei umfangreichen Regellisten bleiben Name und Kennung jeder Regel sichtbar. Üb
 
 Unter **Verbindungen** siehst du die Regelpfade der Zone. **Tageszeit** zeigt ausdrücklich konfigurierte Zeitfenster. Vergleiche bei einem gebundenen Nachlaufhelfer die Varianten um eine oder zwei Minuten mit dem gemeldeten Wert. Das ändert keine Einstellung. Fest eingetragene Werte einer passenden Bestandsregel kannst du getrennt von Helfern prüfen.
 
+**Während du einen Helfer bearbeitest**, bleiben neue Meldungen zu Licht und Zahlenhelfern in der offenen Ansicht sichtbar, sofern die Verbindung und die Zuordnung in HA gültig bleiben. Änderst du beispielsweise einen Nachlauf von 5 auf 15 Minuten und meldet HA inzwischen 7 Minuten, bleibt dein Entwurf von 15 Minuten stehen. Prüfe ihn neu oder wähle **Entwurf verwerfen**, um die 7 Minuten zu übernehmen. Dabei sendet PilotSuite keinen Befehl. Ein fester Wert und ein früherer Lauf bleiben unverändert.
+
 **Hausweite Labelprüfung unvollständig** erscheint unter **Verwalten** und **Verbindungen**, wenn ein Teil der Daten fehlt. Der Hinweis nennt die erreichte Abruf- oder Zeitgrenze und weist getrennt auf nicht auswertbare Daten hin. Jeder Abruf einer Regelkonfiguration und jeder zusätzliche Abruf einer gespeicherten Definition zählt einzeln. Die Grenze von 256 gilt für alle diese Abrufe im Haus zusammen. Eine Regel kann zwei Abrufe benötigen. PilotSuite überspringt das Nachlesen der gespeicherten Vorlage, wenn die Zonenbezüge einen Treffer bereits ausschließen. Bei noch nicht zugeordneten Regeln kann das passende Licht erst in der Vorlage stehen.
+
+Klappe **Nicht auswertbar** auf, um die betroffenen Regel-IDs und den jeweiligen Grund zu sehen. Diese Liste gilt für das ganze Haus. **Nicht geprüft** zählt separat die wegen der Abruf- oder Zeitgrenze offenen Regeln. Ein Hinweis auf eine ungeklärte Regel bleibt von bestätigten Vorschlägen für die Zone getrennt.
 
 Wenn die Zeit abgelaufen ist und noch Abrufe übrig sind, kannst du **Labelprüfung vertiefen** wählen. PilotSuite liest die Zonen neu ein und gibt der Regelprüfung einmal bis zu 25 statt 7 Sekunden. Das Laden des Inventars kann zusätzliche Zeit beanspruchen. Die vertiefte Prüfung ersetzt den vorherigen Stand. Eine verbleibende Grenze oder nicht auswertbare Meldung wird angezeigt. Labels, Helfer und Regeln bleiben unverändert.
 

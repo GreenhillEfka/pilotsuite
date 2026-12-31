@@ -8,19 +8,19 @@ const key=n=>String(n).padStart(32,'0'),zone_id='ha-zone-'+key(1);
 const revision='b'.repeat(64);
 
 async function fixture({state='unavailable',attrs={},localHelper=true,localSensor=true,fixed=false,
-  managed=false,partial=false,helperState='37',blueprint=false,configure=null}={}){
+  managed=false,partial=false,helperState='37',helperAttrs={},blueprint=false,configure=null}={}){
   const {prepareHaZones}=await import('../pilotsuite/web/ha-zone-data.mjs');
   const {zoneFacts,modulePlan,stepLinks}=await import('../pilotsuite/web/ha-zone-controls.mjs');
   const {helperAvailability,ruleChoices}=await import('../pilotsuite/web/ha-rules.mjs');
   const entities=[],states=[],labels=['habitus_zone','a','b'].map(label_id=>({label_id,name:label_id}));
   function add(entity_id,state,attributes={},tags=['a'],extra={}){
     entities.push({entity_id,id:key(entities.length+1),labels:tags,disabled_by:null,hidden_by:null,...extra});
-    states.push({entity_id,state,attributes});
+    states.push({entity_id,state,attributes,last_updated:'2026-12-20T09:59:59Z'});
   }
   add('binary_sensor.anchor','on',{device_class:'occupancy'},['habitus_zone','a']);
   add(group,'on',{},['a'],{value_origin:'group'});
   add(lux,state,{device_class:'illuminance',unit_of_measurement:'lx',...attrs},localSensor?['a']:['b']);
-  if(!fixed)add(helper,helperState,{unit_of_measurement:'lx'},localHelper?['a']:[]);
+  if(!fixed)add(helper,helperState,{unit_of_measurement:'lx',...helperAttrs},localHelper?['a']:[]);
   add(lamp,'off');
   add(player,'paused');
   add(automation,'off');
@@ -72,6 +72,31 @@ test('Existing local threshold binding survives a missing lux report in the same
     assert.equal(plan.gap,false);
     assert.equal(rule.state,'off');
     assert.equal(rule.program.recipe,null);
+  }
+});
+
+test('Live threshold replaces only the helper reading, preserving branch, lux outage, alias and fixed threshold',async()=>{
+  const {acceptReadings}=await reviewApi();
+  const limits={min:0,max:100,step:1,unit_of_measurement:'lx'};
+  for(const state of ['unavailable','unknown']){
+    const {zone,node,rule}=await fixture({state,helperAttrs:limits,attrs:{friendly_name:'Raum 37 lx'},
+      configure({steps,edges}){
+        steps[1].branch=['Dann','Parallel 2'];
+        steps.push({kind:'condition',label:'numeric_state',entity:lux,references:[lux],declared:{role:'threshold',value:35}});
+        edges.push([0,steps.length-1]);
+      }});
+    const initial=node.label,fixed=rule.program.graph.nodes.at(-1),constant=fixed.label;
+    assert.match(initial,/Dann › Parallel 2.*gemeldet 37 lx · Luxmessung.*Raum 37 lx/);
+    assert.match(constant,/35 lx · Luxmessung/);
+    const member=rule.refs.find(row=>row.entity_id===helper);
+    for(const [i,value] of ['42','unavailable','0'].entries()){
+      const updates=acceptReadings([zone],[{member_id:member.member_id,entity_id:helper,device_id:null,state:value,
+        attributes:value==='unavailable'?{}:limits,last_updated:'2026-12-20T10:00:0'+i+'Z'}]);
+      assert.equal(updates.size,1);
+      const next=value==='unavailable'?'Wert offen':value+' lx';
+      assert.equal(node.label,initial.replace('gemeldet 37 lx','gemeldet '+next));
+      assert.equal(fixed.label,constant);
+    }
   }
 });
 

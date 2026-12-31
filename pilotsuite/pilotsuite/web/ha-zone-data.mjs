@@ -248,7 +248,7 @@ export function standardReview(zone,program){
   return {rule_id:graph.rule_id,rule_revision:revision,fixed,bound};
 }
 
-function nativePrograms(scope,input,programs,aggregates,unreportedLux){
+function nativePrograms(scope,input,programs,aggregates,unreportedLux,liveReports){
   const {zone_id,revision,snapshot_id}=scope;
   const zone={zone_id,revision,snapshot_id},module_id='Automationen';
   const moduleScope={...zone,module_id};
@@ -328,6 +328,7 @@ function nativePrograms(scope,input,programs,aggregates,unreportedLux){
           const ids=[];
           const timed=step.kind==='condition'&&step.label==='time';
           const wait=step.kind==='action'&&(step.label==='delay'||step.label==='wait_template');
+          let dynamic=null;
           let label=step.label==='parallel'?'Parallel':step.label;
           if(timed&&(step.after||step.before)){
             const parts=['after','before'].map(k=>/^(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$/.test(step[k])?
@@ -365,7 +366,9 @@ function nativePrograms(scope,input,programs,aggregates,unreportedLux){
               const value=links.get(field.helper)?.stock_member;
               const reading=value?.unit===field.unit&&Number.isFinite(value.numeric)?
                 value.numeric+' '+field.unit:'Wert offen';
-              label+=' · '+field.title+' über '+field.helper+' · gemeldet '+reading;
+              label+=' · '+field.title+' über '+field.helper+' · gemeldet ';
+              dynamic={reading,field,start:label.length};
+              label+=reading;
             }else if(!detail.managed)label+=' · '+field.title+' '+field.value+' '+field.unit;
             else if(field.role==='threshold')label='Helligkeit unter '+field.value+' lx';
             if(field.sourceState)label+=field.sourceState==='unavailable'?' · Luxmessung nicht verfügbar':' · Luxmessung unbekannt';
@@ -376,7 +379,11 @@ function nativePrograms(scope,input,programs,aggregates,unreportedLux){
             // A text-only step keeps its literal kind, with the branch on its incoming edge.
             if((timed||wait)&&!step.references.length&&detail.edges.some(pair=>pair[1]===i))
               stepBranches.set(i,path);
-            else label=path+' · '+label;
+            else{
+              const prefix=path+' · ';
+              if(dynamic)dynamic.start+=prefix.length;
+              label=prefix+label;
+            }
           }
           for(const member of members){
             const name=distinguish?member.label+' ('+member.entity_id+')':member.label;
@@ -387,8 +394,24 @@ function nativePrograms(scope,input,programs,aggregates,unreportedLux){
             label=next;
             ids.push(member.member_id);
           }
-          return {node_id:'n'+i,kind:step.kind,label,member_id:ids.length===1?ids[0]:null,
+          const node={node_id:'n'+i,kind:step.kind,label,member_id:ids.length===1?ids[0]:null,
             ...(ids.length>1?{member_ids:ids}:{})};
+          if(dynamic){
+            // Only the measured part changes. Neither aliases nor other
+            // numbers in a branch are ever searched for or substituted.
+            const {reading,field,start}=dynamic;
+            const binding=liveReports.get(local.get(field.helper)?.member_id);
+            if(binding){
+              const before=label.slice(0,start),after=label.slice(start+reading.length);
+              (binding.captions??=[]).push({rule:native_id,revision:detail.revision,node,
+                update(value){
+                  const text=value.unit===field.unit&&Number.isFinite(value.numeric)?
+                    value.numeric+' '+field.unit:'Wert offen';
+                  node.label=before+text+after;
+                }});
+            }
+          }
+          return node;
         });
         const edges=detail.edges.map(([a,b],i)=>({edge_id:'e'+i,from_node_id:'n'+a,to_node_id:'n'+b,label:stepBranches.get(b)??null}));
         native.native_revision=detail.revision;
@@ -449,9 +472,31 @@ function checkedHintLimits(report,incomplete){
   return Object.freeze({count,time,read,config_reads,source_reads,...(extended?{extended:true}:{})});
 }
 
-export function prepareHaZones({labels,entities,areas,devices,states,programs,automation_hints,helper_hints,hints_incomplete,hint_limits,sensor_groups,zone_ends,discovery_areas:relations,incomplete=false},snapshot_id,marker='habitus_zone'){
+// These are house-wide read diagnostics. They never establish a zone link
+// and cannot make an incomplete lookup eligible for a rule suggestion.
+function checkedDiagnostics(data,limits){
+  if(!limits||!data||typeof data!=='object'||Array.isArray(data))return null;
+  const {issues,skipped_time,skipped_budget}=data;
+  if(![skipped_time,skipped_budget].every(n=>Number.isSafeInteger(n)&&n>=0)||
+     (skipped_time&&!limits.time)||
+     !Array.isArray(issues)||(issues.length&&!limits.read))return null;
+  const reasons=new Map([['identity','Regel-ID unklar'],['config','Konfiguration nicht verfügbar'],
+    ['references','Bezüge nicht auswertbar'],['blueprint','Blueprint nicht auswertbar'],
+    ['source','Gespeicherte Definition nicht lesbar']]);
+  const rows=new Map();
+  for(const issue of issues){
+    const id=issue?.entity_id;
+    if(typeof id!=='string'||!/^automation\.[a-z0-9_]{1,192}$/.test(id)||
+       rows.has(id)||!reasons.has(issue.reason))return null;
+    rows.set(id,reasons.get(issue.reason));
+  }
+  return {rows,skipped_time,skipped_budget};
+}
+
+export function prepareHaZones({labels,entities,areas,devices,states,programs,automation_hints,helper_hints,hints_incomplete,hint_limits,hint_diagnostics,sensor_groups,zone_ends,discovery_areas:relations,incomplete=false},snapshot_id,marker='habitus_zone'){
   if(!text(snapshot_id)||!text(marker))throw new Error('HA_CONTEXT_MISSING');
   const hintLimits=typeof hints_incomplete==='boolean'?checkedHintLimits(hint_limits,hints_incomplete):null;
+  const hintDiagnostics=hints_incomplete===true?checkedDiagnostics(hint_diagnostics,hintLimits):null;
   const labelIndex=index(labels,'label_id'),stateIndex=index(states,'entity_id');
   const areaIndex=index(areas,'area_id'),deviceIndex=index(devices,'id');
   const registry=index(entities,'entity_id'),validId=id=>typeof id==='string'&&/^[0-9a-f]{32}$/.test(id);
@@ -488,6 +533,7 @@ export function prepareHaZones({labels,entities,areas,devices,states,programs,au
       alias:{member_id:'registry:'+a.id,entity_id:anchor}};
     const state=stateIndex.get(anchor),report=observation(snapshot_id,a,state,reading(state));
     if(report)presenceAnchor.record=report;
+    const liveReports=new Map();
     const records=[],entity_metadata=[],reporter_metadata=[],cardReadings=new Map(),platforms=new Map(),sounds=new Map();
     const area=areaIndex.get(areaOf(a));
     // Keep confirmed configuration metadata separate from measured values.
@@ -522,6 +568,10 @@ export function prepareHaZones({labels,entities,areas,devices,states,programs,au
           const minutes=Number(parts[1])*60+Number(parts[2]);
           if(minutes>0)idleMinutes.set(row,minutes);
         }
+      }
+      if((row.domain==='light'||row.domain==='input_number')&&record){
+        liveReports.set(member_id,{link,row,report:records.at(-1),unit:stock_member.unit,
+          stamp:readingStamp(s.last_updated)});
       }
       const card=cardReading(domain(entity_id),stock_member.state,s.attributes);
       if(domain(entity_id)==='sensor'||['binary_sensor','light'].includes(domain(entity_id))&&e.value_origin==='group')platforms.set(member_id,e.value_origin);
@@ -568,18 +618,73 @@ export function prepareHaZones({labels,entities,areas,devices,states,programs,au
     }
     // A suggested label is not a member, a rule path or an executable action.
     const hints=tagHints(scope,entity_metadata,automation_hints);
-    const native=nativePrograms(scope,input,programs,aggregates,unreportedLux);
+    const native=nativePrograms(scope,input,programs,aggregates,unreportedLux,liveReports);
     const helperHints=helperTagHints(scope,entity_metadata,hints,native,helper_hints);
     const ends=Array.isArray(zone_ends)?zone_ends.filter(r=>r?.zone_id===zone_id||r?.label_id===tag):[];
     const end=ends.length===1?ends[0]:null;
     const endScript=end?.zone_id===zone_id&&end.label_id===tag?
       entity_metadata.find(row=>row.domain==='script'&&row.entity_id===end.entity_id&&row.member_id===end.member_id&&
         registry.get(row.entity_id)?.labels.length===1)??null:null;
-    zones.push({name,scope,input,endScript,incomplete,deviceLinks,parts,limits,idleMinutes,aggregates,cardReadings,platforms,sounds,unreportedLux,discovery_areas,
-      hints,helperHints,hintsIncomplete:hints_incomplete===true,hintLimits,programs:native});
+    zones.push({name,scope,input,liveReports,endScript,incomplete,deviceLinks,parts,limits,idleMinutes,aggregates,cardReadings,platforms,sounds,unreportedLux,discovery_areas,
+      hints,helperHints,hintsIncomplete:hints_incomplete===true,hintLimits,hintDiagnostics,programs:native});
   }
   for(const z of zones)z.title=zones.some(other=>other!==z&&other.name===z.name)?z.name+' · '+z.scope.tag:z.name;
   return {zones,reason:zones.length?null:'no_matching_zones',incomplete,excluded:anchors.length-zones.length};
+}
+
+// Preserve HA's microseconds. Two state changes within the same millisecond
+// must not compare equal, including an off/on edge on a shared light.
+function readingStamp(s){
+  if(typeof s!=='string'||!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?(?:Z|[+-]\d\d:\d\d)$/.test(s))return null;
+  const t=Date.parse(s),fraction=s.match(/\.(\d+)/)?.[1]??'';
+  const stamp=t*1000+Number(fraction.padEnd(6,'0').slice(3));
+  return Number.isSafeInteger(stamp)?stamp:null;
+}
+
+// The existing scoped snapshot owns membership and controls. Only update
+// observations on those same objects. No new member or range from an event.
+export function acceptReadings(zones,samples){
+  const changed=new Map();
+  if(!Array.isArray(samples)||!samples.length)return changed;
+  const unique=new Map();
+  for(const sample of samples){
+    const key=sample?.member_id;
+    if(typeof key==='string')unique.set(key,unique.has(key)?null:sample);
+  }
+  for(const [id,s] of unique){
+    const stamp=readingStamp(s?.last_updated);
+    if(stamp===null||typeof s.entity_id!=='string'||!s.attributes||typeof s.attributes!=='object'||Array.isArray(s.attributes))continue;
+    const next=reading(s);
+    if(!next.state)continue;
+    const known=!['unknown','unavailable'].includes(next.state);
+    for(const zone of zones){
+      const binding=zone.liveReports?.get(id);
+      if(!binding||binding.stamp===null||stamp<=binding.stamp)continue;
+      const {link,row,report,unit}=binding;
+      if(row.member_id!==id||row.entity_id!==s.entity_id||row.device_id!==s.device_id||
+         row.snapshot_id!==zone.scope.snapshot_id||zone.deviceLinks.get(link)?.row!==row||
+         link.stock_member.id!==s.entity_id||report.member_id!==id)continue;
+      if(row.domain==='light'){
+        if(known&&!['on','off'].includes(next.state))continue;
+        if(next.state==='on'&&s.attributes.brightness!=null&&next.brightnessPct==null)continue;
+      }else if(row.domain==='input_number'){
+        if(known){
+          const range=zone.limits.get(row);
+          if(!range||next.unit!==unit||!Number.isFinite(next.numeric)||
+            ['min','max','step'].some(key=>range[key]!==s.attributes[key])||
+            next.numeric<range.min||next.numeric>range.max)continue;
+        }
+      }else continue;
+      const value=link.stock_member;
+      for(const k of ['state','brightnessPct','unit','numeric'])delete value[k];
+      Object.assign(value,next);
+      report.record=observation(zone.scope.snapshot_id,row,s,value);
+      for(const caption of binding.captions??[])caption.update(value);
+      binding.stamp=stamp;
+      changed.set(id,next);
+    }
+  }
+  return changed;
 }
 
 // Only group original rows from this zone's current registry join. Keep the

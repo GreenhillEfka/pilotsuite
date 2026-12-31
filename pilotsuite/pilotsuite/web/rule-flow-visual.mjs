@@ -50,7 +50,7 @@ function inspect(graph,scope) {
     for(const node of rule.nodes){
       if(!checkElement(node,rule,evidence)||!id(node.node_id)||nodes.has(node.node_id)||
           !Object.hasOwn(KINDS,node.kind)||!text(node.label))return null;
-      nodes.set(node.node_id,node);
+      nodes.set(node.node_id,{node_id:node.node_id,kind:node.kind,label:node.label,targets:[]});
     }
     for(const edge of rule.edges){
       if(!checkElement(edge,rule,evidence)||!id(edge.edge_id)||edges.has(edge.edge_id)||
@@ -58,7 +58,7 @@ function inspect(graph,scope) {
           (edge.label!==null&&!text(edge.label)))return null;
       edges.add(edge.edge_id);
     }
-    views.push({rule,nodes}); // exact source descriptor objects, local lookup only
+    views.push({rule,nodes}); // source rule and its own display labels
   }
   return views;
 }
@@ -114,10 +114,28 @@ function mark(node,element){
   node.setAttribute('data-current',element.current.state);
   node.setAttribute('data-historical-links',String(element.historical_evidence.length));
 }
+// The caller has matched the rule and revision. Node IDs are local to this
+// article, including while its first disclosure is still pending.
+const articleLabels=new WeakMap();
+export function refreshRuleLabels(article,nodes){
+  const labels=articleLabels.get(article);
+  if(!labels||!(nodes instanceof Map))return;
+  for(const [key,label] of nodes){
+    const node=labels.get(key);
+    if(!node||!text(label)||node.label===label)continue;
+    node.label=label;
+    for(const target of node.targets)target.textContent=label;
+  }
+}
+function caption(document,node,cls){
+  const paragraph=create(document,'p',cls,node.label,STYLE.title);
+  node.targets.push(paragraph);
+  return paragraph;
+}
 function endpoint(document,node,direction){
   const box=create(document,'div','ps-rule-flow__endpoint',undefined,STYLE.endpoint);
   box.append(create(document,'p','ps-rule-flow__endpoint-kind',direction+': '+KINDS[node.kind],STYLE.muted),
-    create(document,'p','ps-rule-flow__endpoint-label',node.label,STYLE.title),
+    caption(document,node,'ps-rule-flow__endpoint-label'),
     create(document,'p','ps-rule-flow__endpoint-id','Knoten-ID: '+node.node_id,STYLE.muted));
   return box;
 }
@@ -154,6 +172,7 @@ export function renderRuleFlowGraph(document,graphProjection,expectedScope){
   for(const {rule,nodes} of views){
     const article=create(document,'article','ps-rule-flow__rule',undefined,STYLE.article);
     article.setAttribute('data-rule-id',rule.rule_id);
+    articleLabels.set(article,nodes);
     article.append(create(document,'h4','ps-rule-flow__rule-label',rule.label,STYLE.title),
       create(document,'p','ps-rule-flow__rule-identity','Regel-ID: '+rule.rule_id+' · Revision: '+String(rule.rule_revision),STYLE.muted));
     if(disclose){
@@ -185,7 +204,7 @@ function appendPath(document,container,rule,nodes){
     const item=create(document,'li','ps-rule-flow__node',undefined,STYLE.card+evidenceBorder(node));
     item.setAttribute('data-node-id',node.node_id);mark(item,node);
     item.append(create(document,'p','ps-rule-flow__node-kind',KINDS[node.kind],STYLE.muted),
-      create(document,'p','ps-rule-flow__node-label',node.label,STYLE.title),
+      caption(document,nodes.get(node.node_id),'ps-rule-flow__node-label'),
       create(document,'p','ps-rule-flow__node-id','Knoten-ID: '+node.node_id,STYLE.muted),status(document,node));
     nodeList.append(item);
   }

@@ -41,7 +41,7 @@ async function mount({module='light',preferences={section:'detail',module,defaul
   function add(entity_id,tags,state,attributes={}){
     const id=(entities.length+1).toString(16).padStart(32,'0');
     entities.push({entity_id,id,labels:tags,hidden_by:null,disabled_by:null});
-    states.push({entity_id,state,attributes});
+    states.push({entity_id,state,last_updated:'2026-12-20T10:00:00Z',attributes});
   }
   for(const z of ['a','b'])add('binary_sensor.'+z,['habitus_zone',z],'off',{device_class:'occupancy'});
   add('switch.aux',['a'],'on');
@@ -66,10 +66,10 @@ async function mount({module='light',preferences={section:'detail',module,defaul
   if(endScript)zone.endScript=endScript(zones.flatMap(z=>z.input.deviceContent.entity_metadata));
   let active=true;
   const actions={openQuick:(row,current,origin,name,data)=>calls.push([row.entity_id,name,data])};
-  showZoneControls({host,showMember,reviewLabels,zones,zone,ref:request?'scope-a':null,serviceRequest:request,refresh,preferences,selected:true,current:()=>active,labels:new Map(),facts,
+  const activity=showZoneControls({host,showMember,reviewLabels,zones,zone,ref:request?'scope-a':null,serviceRequest:request,refresh,preferences,selected:true,current:()=>active,labels:new Map(),facts,
     brain:doc.createElement('div'),format:v=>v.state,actions:ready?actions:null,
     visit:el=>{doc.focus=el;return true;}});
-  return {host,doc,zone,calls,preferences,retire:()=>{active=false;},toggle:cls(host,'ps-quick-toggle'),
+  return {host,doc,zone,calls,preferences,activity,zones,retire:()=>{active=false;},toggle:cls(host,'ps-quick-toggle'),
     strip:cls(host,'ps-zone-quick'),list:cls(host,'ps-quick-list'),panel:cls(host,'ps-z-panel')};
 }
 
@@ -543,4 +543,68 @@ test('Kommunikation trennt das Profil der aktuellen Zone vom gemeinsamen Ziel oh
     assert.deepEqual(calls,[]);
   }
   assert.deepEqual(requests,['a','b','a'].map(tag=>['zone-services','communication',tag]));
+});
+
+test('External HA change updates existing quick card and next intent without replaying a command',async()=>{
+  const {zones,zone,activity,host,list,toggle,calls}=await mount();
+  const {acceptReadings}=await import(web+'ha-zone-data.mjs');
+  const row=zone.input.deviceContent.entity_metadata.find(r=>r.entity_id==='light.two');
+  toggle.onclick();
+  const lamp=cards(list).find(c=>cls(c,'ps-z-name').title==='light.two');
+  const control=part(lamp,'switch');
+  assert.equal(control.textContent,'Einschalten');
+  const report={member_id:row.member_id,entity_id:row.entity_id,device_id:null,state:'on',
+    attributes:{brightness:102},last_updated:'2026-12-20T10:00:07Z'};
+  const changes=acceptReadings(zones,[report]);
+  assert.equal(changes.size,1);
+  activity.readings(changes);
+  assert.equal(part(lamp,'switch'),control);
+  assert.equal(control.textContent,'Ausschalten');
+  assert.equal(cls(lamp,'ps-z-value').textContent,'on');
+  assert.equal(part(lamp,'brightness').value,'40');
+  assert.equal(lamp.dataset.power,'on');
+  assert.deepEqual(calls,[]);
+  control.onclick();
+  assert.deepEqual(calls,[['light.two','light.turn_off',{}]]);
+  activity.readings(acceptReadings(zones,[{...report,last_updated:'2026-12-20T10:00:08Z',state:'unavailable',attributes:{}}]));
+  assert.equal(lamp.dataset.power,'unknown');
+  assert.equal(control.hidden,true);
+  control.onclick();
+  assert.equal(calls.length,1);
+  assert.equal(cards(host).filter(c=>c.dataset.directMember===row.member_id).length,1);
+});
+
+test('Workshop · unread definitions and an unresolved blueprint remain distinct in both views',async()=>{
+  const issue={entity_id:'automation.extra',reason:'blueprint'};
+  for(const module of ['rules','manage'])for(const limited of [true,false]){
+    const hint_limits={count:limited,time:false,read:true,config_reads:201,source_reads:limited?55:9};
+    const hint_diagnostics={issues:[issue],skipped_budget:limited?3:0,skipped_time:0};
+    const {panel,calls}=await mount({module,snapshot:()=>({hint_limits,hint_diagnostics,hints_incomplete:true})});
+    const text=walk(panel).map(n=>n.textContent).join(' ');
+    assert.match(text,/Nicht auswertbar · 1/);
+    assert.match(text,/automation\.extra · Blueprint nicht auswertbar/);
+    if(limited)assert.match(text,/Nicht geprüft · Abrufgrenze · 3/);
+    else assert.doesNotMatch(text,/Nicht geprüft · Abrufgrenze/);
+    assert.deepEqual(calls,[]);
+  }
+});
+test('Label diagnostics do not display raw errors and do not assign a house-wide error to a zone',async()=>{
+  const hint_limits={count:false,time:true,read:true,config_reads:201,source_reads:9};
+  for(const bad of [{entity_id:'automation.hidden',reason:'raw message'},{entity_id:'light.unknown',reason:'source'}]){
+    const hint_diagnostics={issues:[bad],skipped_budget:0,skipped_time:2};
+    const {panel}=await mount({module:'manage',snapshot:()=>({hint_limits,hint_diagnostics,hints_incomplete:true})});
+    const text=walk(panel).map(n=>n.textContent).join(' ');
+    assert.match(text,/Hausweite Labelprüfung unvollständig/);
+    assert.doesNotMatch(text,/raw message|automation\.hidden|light\.unknown/);
+  }
+});
+
+test('A queue longer than 256 and a timeout after 201 reads do not imply exhausted requests',async()=>{
+  const hint_limits={count:false,time:true,read:false,config_reads:201,source_reads:0};
+  const hint_diagnostics={issues:[],skipped_budget:4,skipped_time:55};
+  const {panel}=await mount({module:'manage',snapshot:()=>({hint_limits,hint_diagnostics,hints_incomplete:true})});
+  const text=walk(panel).map(n=>n.textContent).join(' ');
+  assert.match(text,/Nicht geprüft · außerhalb der ersten 256 Regeln · 4/);
+  assert.match(text,/Nicht geprüft · Zeitgrenze · 55/);
+  assert.doesNotMatch(text,/Abrufgrenze erreicht/);
 });

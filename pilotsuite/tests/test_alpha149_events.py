@@ -155,3 +155,187 @@ class EventRevision(unittest.TestCase):
         self.assertNotEqual(lost["revision"], restored["revision"])
         self.assertNotEqual(previous, restored["revision"])
         self.assertNotEqual(gateway.Events().summary()["revision"], gateway.Events().summary()["revision"])
+
+    def add_member(self, eid, rid, value, attrs, *, device=None, labels=None):
+        self.client.home["entities"].append(dict(
+            entity_id=eid, id=rid*32, labels=["Flur"] if labels is None else labels,
+            hidden_by=None, disabled_by=None, device_id=device, platform=eid.partition(".")[0]))
+        if device:
+            self.client.home["devices"].append(dict(id=device))
+        state = dict(entity_id=eid, state=value, attributes=attrs,
+                     last_updated="2026-01-01T10:00:00.000000+01:00")
+        self.client.home["states"].append(state)
+        return state
+
+    def change(self, row, stamp, state, **attrs):
+        new = dict(row, state=state, last_updated=stamp, attributes=attrs)
+        self.send("state_changed", entity_id=row["entity_id"], old_state=row, new_state=new)
+
+    def test_scoped_light_wakes_without_rules_only_new_reports_and_no_extra_read(self):
+        lamp = self.add_member("light.desk", "b", "off", {}, device="dev1")
+        self.client.home["labels"].append({"label_id":"Room"})
+        self.add_member("binary_sensor.room", "d", "off", {"device_class":"occupancy"},
+                        labels=["habitus_zone", "Room"])
+        self.client.home["entities"][-2]["labels"].append("Room")
+        view = self.request("/snapshot")
+        ref, cursor = view["layout_ref"], view["events"]["signal"]
+        self.assertFalse(self.app.layouts[stock.USER].program_keys)
+        self.client.commands.clear()
+        stamp = "2026-01-01T09:00:00.000001Z"
+        self.change(lamp, stamp, "on", brightness=1, friendly_name="omit-me", entity_id=["omit-me"])
+        self.assertNotEqual(cursor, self.events.summary()["signal"])
+        with patch.object(self.events.changed, "wait", side_effect=AssertionError):
+            event = self.request("/events", {"ref":ref, "after":cursor})
+        self.assertEqual(event["readings"], [dict(entity_id="light.desk", member_id="registry:"+"b"*32,
+            device_id="dev1", state="on", last_updated=stamp, attributes={"brightness":1})])
+        self.assertFalse(event["running"] or event["starts"])
+        self.assertNotIn("readings", self.request("/events", {}))
+        self.assertNotIn("omit-me", repr(vars(self.events)))
+        with patch.object(self.events.changed, "wait_for", return_value=False):
+            idle = self.request("/events", {"ref":ref, "after":event["events"]["signal"]})
+        self.assertFalse(idle.get("readings"))
+        self.assertEqual({cmd["type"] for cmd in self.client.commands}, {"config/auth/list"})
+        self.assertEqual(self.client.writes, [])
+
+    def test_latest_helper_only_with_matching_unit_limits_and_time(self):
+        limits = dict(unit_of_measurement="min", min=0, max=60, step=.5)
+        helper = self.add_member("input_number.delay", "c", "5", limits)
+        outsider = self.add_member("light.other", "f", "off", {}, labels=["unrelated"])
+        view = self.request("/snapshot")
+        ref, cursor = view["layout_ref"], view["events"]["signal"]
+        self.change(outsider, "2026-01-01T09:01:00Z", "on", brightness=55)
+        self.change(helper, "2026-01-01T09:00:00Z", "9", **limits)
+        self.change(helper, "2026-01-01T09:03:00", "12", **limits)
+        self.assertEqual(cursor, self.events.summary()["signal"])
+        self.change(helper, "2026-01-01T09:01:00Z", "4", **limits)
+        stamp = "2026-01-01T09:02:00Z"
+        self.change(helper, stamp, "0.0", friendly_name="omit-me", **limits)
+        self.change(helper, "2026-01-01T10:01:59.999999+01:00", "19", **limits)
+        result = self.request("/events", {"ref":ref})
+        self.assertEqual(result["readings"], [dict(entity_id=helper["entity_id"], member_id="registry:"+"c"*32,
+            device_id=None, state="0.0", last_updated=stamp, attributes=limits)])
+        self.assertNotIn("light.other", repr(vars(self.events)))
+        for minute, attrs in enumerate([dict(limits, min=False), dict(limits, unit_of_measurement="s"),
+                dict(limits, step=1), dict(limits, restored=True), dict(limits, assumed_state=True)],3):
+            self.change(helper, f"2026-01-01T09:{minute:02}:00Z", "15", **attrs)
+            self.assertFalse(self.request("/events", {"ref":ref}).get("readings"))
+        self.change(helper, "2026-01-01T09:08:00Z", "unavailable")
+        latest, = self.request("/events", {"ref":ref})["readings"]
+        self.assertEqual((latest["state"], latest["attributes"]), ("unavailable", {}))
+
+    def test_snapshot_baselines_and_same_entity_different_identity(self):
+        lamp = self.add_member("light.desk", "b", "off", {})
+        def fresh(win):
+            return self.request("/snapshot", extra={"X-PilotSuite-Window":win*32})["layout_ref"]
+        def readings(ref):
+            return self.request("/events", {"ref":ref}).get("readings", [])
+        first = fresh("a")
+        stamp = "2026-01-01T09:02:00Z"
+        self.change(lamp, stamp, "on", brightness=0)
+        lamp.update(last_updated=stamp, state="on", attributes={"brightness":0})
+        second = fresh("b")
+        self.assertFalse(readings(second))
+        self.assertEqual(readings(first)[0]["attributes"], {"brightness":0})
+        self.client.home["entities"][-1]["id"] = "e"*32
+        third = fresh("c")
+        self.change(lamp, "2026-01-01T09:03:00Z", "off", brightness=200)
+        self.assertFalse(readings(first) or readings(second))
+        row, = readings(third)
+        self.assertEqual((row["member_id"],row["attributes"]), ("registry:"+"e"*32, {}))
+        self.send("entity_registry_updated", action="update", entity_id=lamp["entity_id"])
+        self.assertEqual(self.request("/events", {"ref":third}), {"status":"selection_expired"})
+        self.assertNotIn("light.desk", repr(vars(self.events)))
+
+    def test_ambiguous_live_reports_cannot_replay_an_old_value(self):
+        lamp = self.add_member("light.desk", "b", "off", {})
+        self.add_member("light.no_clock", "f", "on", {})["last_updated"] = None
+        ref = self.request("/snapshot")["layout_ref"]
+        self.change(lamp, "2026-01-01T09:01:00Z", "on", brightness=3)
+        self.change(lamp, "2026-01-01T09:03:00Z", "on", restored=True)
+        self.change(lamp, "2026-01-01T09:02:00Z", "on", brightness=5)
+        self.change(self.client.home["states"][-1], "2026-01-01T09:03:00Z", "off")
+        self.send("state_changed", entity_id="light.desk", old_state=lamp,
+                  new_state=dict(lamp, entity_id="light.other", last_updated="2026-01-01T09:04:00Z"))
+        self.assertFalse(self.request("/events", {"ref":ref}).get("readings"))
+        self.change(lamp, "2026-01-01T09:05:00Z", "unknown", brightness=200)
+        row, = self.request("/events", {"ref":ref})["readings"]
+        self.assertEqual((row["state"],row["attributes"]), ("unknown", {}))
+        self.events.lost()
+        self.assertEqual(self.request("/events", {"ref":ref}), {"status":"selection_expired"})
+
+    def test_scoped_updates_keep_their_own_cursor_and_skip_unchanged_values(self):
+        desk = self.add_member("light.desk", "b", "off", {})
+        other = self.add_member("light.other", "c", "off", {})
+        a, b = [self.request("/snapshot", extra={"X-PilotSuite-Window":win*32}) for win in "ab"]
+
+        def after(view, cursor):
+            with patch.object(self.events.changed, "wait", side_effect=AssertionError):
+                return self.request("/events", {"ref":view["layout_ref"], "after":cursor})
+
+        cursor = a["events"]["signal"]
+        self.change(desk, "2026-01-01T09:00:01Z", "off", friendly_name="omit-me")
+        self.assertEqual(self.events.summary()["signal"], cursor)
+        self.change(desk, "2026-01-01T09:00:02Z", "on", brightness=60)
+        first = after(a, cursor)
+        self.assertEqual(after(a, cursor)["readings"], first["readings"])
+        self.change(other, "2026-01-01T09:00:03Z", "on", brightness=2)
+        second = after(a, first["events"]["signal"])
+        self.assertEqual([r["entity_id"] for r in second["readings"]], ["light.other"])
+        self.assertEqual({r["entity_id"] for r in after(b, cursor)["readings"]}, {"light.desk", "light.other"})
+        self.change(desk, "2026-01-01T09:00:04Z", "on", brightness=61)
+        self.assertEqual(after(a, second["events"]["signal"])["readings"][0]["attributes"], {"brightness":61})
+        self.assertEqual(len(self.events._readings), 2)
+
+    def test_unchanged_entity_id_cannot_cross_changed_zone_binding(self):
+        lamp = self.add_member("light.desk", "b", "off", {})
+        self.client.home["labels"].append({"label_id":"Room"})
+        self.add_member("binary_sensor.room", "d", "off", {"device_class":"occupancy"},
+                        labels=["habitus_zone", "Room"])
+        old = self.request("/snapshot", extra={"X-PilotSuite-Window":"a"*32})
+        self.client.home["entities"][-2]["labels"] = ["Room"]
+        new = self.request("/snapshot", extra={"X-PilotSuite-Window":"b"*32})
+        self.change(lamp, "2026-01-01T09:00:01Z", "on", brightness=4)
+        self.assertFalse(self.request("/events", {"ref":old["layout_ref"]}).get("readings"))
+        self.assertEqual(self.request("/events", {"ref":new["layout_ref"]})["readings"][0]["attributes"], {"brightness":4})
+
+    def test_invalid_brightness_and_underflow_are_not_numeric_observations(self):
+        lamp = self.add_member("light.desk", "b", "off", {})
+        limits = dict(unit_of_measurement="min", min=0, max=60, step=1)
+        helper = self.add_member("input_number.delay", "c", "5", limits)
+        view = self.request("/snapshot")
+        cursor = view["events"]["signal"]
+        self.change(lamp, "2026-01-01T09:00:01Z", "on", brightness=True)
+        self.change(lamp, "2026-01-01T09:00:02Z", "on", brightness=300)
+        self.change(helper, "2026-01-01T09:00:01Z", "1e-900", **limits)
+        self.assertEqual(self.events.summary()["signal"], cursor)
+        self.assertFalse(self.request("/events", {"ref":view["layout_ref"]}).get("readings"))
+        self.change(lamp, "2026-01-01T09:00:03Z", "on")
+        self.assertEqual(self.request("/events", {"ref":view["layout_ref"]})["readings"][0]["attributes"], {})
+
+    def test_newer_snapshot_same_value_keeps_pending_event_for_first_window(self):
+        lamp = self.add_member("light.desk", "b", "off", {})
+        a = self.request("/snapshot", extra={"X-PilotSuite-Window":"a"*32})
+        stamp = "2026-01-01T09:00:02Z"
+        self.change(lamp, stamp, "on", brightness=60)
+        lamp.update(last_updated="2026-01-01T09:00:03Z", state="on", attributes={"brightness":60})
+        b = self.request("/snapshot", extra={"X-PilotSuite-Window":"b"*32})
+        self.assertFalse(self.request("/events", {"ref":b["layout_ref"]}).get("readings"))
+        out = self.request("/events", {"ref":a["layout_ref"], "after":a["events"]["signal"]})
+        self.assertEqual([r["last_updated"] for r in out.get("readings", [])], [stamp])
+        self.assertEqual(len(self.events._readings), 1)
+
+    def test_second_snapshot_ahead_of_event_never_emits_an_obsolete_or_synthetic_value(self):
+        lamp = self.add_member("light.desk", "b", "off", {})
+        a = self.request("/snapshot", extra={"X-PilotSuite-Window":"a"*32})
+        self.change(lamp, "2026-01-01T09:00:01Z", "on", brightness=60)
+        stamp = "2026-01-01T09:00:03Z"
+        lamp.update(last_updated=stamp, state="on", attributes={"brightness":70})
+        b = self.request("/snapshot", extra={"X-PilotSuite-Window":"b"*32})
+        self.change(lamp, "2026-01-01T09:00:02Z", "on", brightness=62)
+        self.assertFalse(self.request("/events", {"ref":a["layout_ref"]}).get("readings"))
+        cursor = self.events.summary()["signal"]
+        self.change(lamp, stamp, "on", brightness=70)
+        self.assertNotEqual(cursor, self.events.summary()["signal"])
+        out = self.request("/events", {"ref":a["layout_ref"], "after":cursor})
+        self.assertEqual([r["attributes"] for r in out.get("readings", [])], [{"brightness":70}])
+        self.assertFalse(self.request("/events", {"ref":b["layout_ref"]}).get("readings"))

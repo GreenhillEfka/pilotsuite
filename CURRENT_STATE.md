@@ -1,5 +1,9 @@
 # Current state — public baseline and a separate candidate
 
+## 2026-12-31 · Alpha 170
+
+Auf [Alpha 169](https://github.com/GreenhillEfka/pilotsuite/pull/234) folgen Aktualisierungen für Licht und Zahlenhelfer in der geöffneten App, eine Konfliktanzeige für geänderte Helferwerte und eine genauere Erklärung unvollständiger Labelprüfungen. Die Startmarkierung berücksichtigt die Ladezeit des 3D-Modells. Die [Anleitung](pilotsuite/DOCS.md) beschreibt das Verhalten bei offenen Entwürfen. Ein angezeigter Wert bestätigt keine Ausführung einer Regel.
+
 ## 2026-12-31 · Alpha 169
 
 Auf [Alpha 168](https://github.com/GreenhillEfka/pilotsuite/pull/233) folgen die hervorgehobenen Regionen in der Brain-Übersicht, gemeinsame Modul- und Regelbezüge, eine kompaktere Navigation und der Vergleich von Nachlaufwerten. Die [Anleitung](pilotsuite/DOCS.md) beschreibt die optionale Styx-Konfiguration und die interne API. Externe Antworten und Hauswirkungen lassen sich aus einem lokalen Oberflächentest allein nicht ableiten.

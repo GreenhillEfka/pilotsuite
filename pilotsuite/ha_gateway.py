@@ -181,6 +181,82 @@ def _current_runs(eid, uid, state):
     return value if type(value) is int and 0 < value <= 9007199254740991 else 0
 
 
+def _report_time(value):
+    if not isinstance(value, str) or not re.fullmatch(
+            r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?(?:Z|[+-][0-9]{2}:[0-9]{2})", value):
+        return None
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError:
+        return None
+
+
+def _reading_base(layout, rows):
+    """Use only the admitted registry bindings. A shared light still has one report."""
+    devices = {d["id"] for d in rows["devices"]}
+    states = {s["entity_id"]: s for s in rows["states"]}
+    base, zones = {}, {}
+    for zone, tag, _, eid in layout.members:
+        if eid.startswith(("light.", "input_number.")):
+            zones.setdefault(eid, set()).add((zone, tag))
+    for (_, _, member, eid), (device, platform, unit) in layout.members.items():
+        if eid not in zones or eid in base:
+            continue
+        if device is not None and (device not in devices or len(device) > 192):
+            continue
+        state = states.get(eid, {})
+        stamp = _report_time(state.get("last_updated"))
+        if stamp is None:
+            continue
+        limits = None
+        if eid.startswith("input_number."):
+            attrs = state.get("attributes", {})
+            # Only bounds qualified by narrow() can establish the numeric contract.
+            if not all(k in attrs for k in ("min", "max", "step")):
+                continue
+            limits = tuple(attrs[k] for k in ("min", "max", "step"))
+        binding = member, device, platform, unit, limits, frozenset(zones[eid])
+        base[eid] = binding, stamp, _live_reading(eid, binding, state)
+    return base
+
+
+def _live_reading(eid, binding, state):
+    member, device, _, unit, limits, _ = binding
+    value, attrs = state.get("state"), state.get("attributes")
+    if (not isinstance(value, str) or not isinstance(attrs, dict)
+            or any(attrs.get(k, False) is not False for k in ("restored", "assumed_state"))):
+        return None
+    fields = {}
+    if value not in ("unknown", "unavailable"):
+        if limits is None:
+            if value not in ("on", "off"):
+                return None
+            brightness = attrs.get("brightness")
+            if value == "on" and brightness is not None:
+                if type(brightness) is not int or not 0 <= brightness <= 255:
+                    return None
+                fields["brightness"] = brightness
+        else:
+            if (attrs.get("unit_of_measurement") != unit
+                    or any(type(attrs.get(k)) not in (int, float) or attrs[k] != expected
+                           for k, expected in zip(("min", "max", "step"), limits))
+                    or len(value) > 64 or not re.fullmatch(r"[+-]?[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?", value)
+                    or not limits[0] <= float(value) <= limits[1]
+                    or (float(value) == 0 and re.search("[1-9]", value.lower().partition("e")[0]))):
+                return None
+            fields = dict(min=limits[0], max=limits[1], step=limits[2])
+            if unit is not None:
+                fields["unit_of_measurement"] = unit
+    return dict(entity_id=eid, member_id=member, device_id=device, state=value,
+                last_updated=state["last_updated"], attributes=fields)
+
+
+def _same_reading(left, right):
+    # Identity was checked separately. Names and other attributes are not readings.
+    return (left is not None and right is not None and left["state"] == right["state"]
+            and left["attributes"] == right["attributes"])
+
+
 class Events:
     """One bounded summary, no queue of household payloads and no event-triggered writes."""
     STRUCTURE = frozenset((
@@ -202,6 +278,7 @@ class Events:
         self._members = None
         self._rules, self._starts = {}, {}
         self._running, self._sampling = {}, {}
+        self._readings = {}
 
     def _cursor(self):
         return digest([self._instance, self._structure, self._signal])
@@ -230,6 +307,7 @@ class Events:
             self._starts.clear()
             self._running.clear()
             self._sampling.clear()
+            self._readings.clear()
             self._wake()
 
     def stamp(self):
@@ -324,13 +402,76 @@ class Events:
                     for eid, value in self._running.items()
                     if value and admitted.get(eid) == self._rules[eid][:2]]
 
-    def bind(self, structure, entities, rules=None, *, counts=None, updates=None):
+    def _reading_changed(self, eid, state):
+        # Called under the event lock. Never retain the event or an unbound ID.
+        if not self.connected or not isinstance(state, dict) or state.get("entity_id") != eid:
+            return
+        binding, previous, prior, sequence, pending = self._readings[eid]
+        stamp = _report_time(state.get("last_updated"))
+        if stamp is None or stamp <= previous:
+            return
+        report = _live_reading(eid, binding, state)
+        # A different window may already have seen this state in a snapshot.
+        # Only the matching event (or a newer one) can publish it to older windows.
+        if pending and (stamp < pending[0] or stamp == pending[0] and not _same_reading(report, pending[1])):
+            return
+        # A name or unrelated attribute update alone does not wake the UI.
+        # Keep the timestamp even when a newer untrusted report retires an old one.
+        if report is None:
+            sequence = 0
+        elif not _same_reading(report, prior):
+            self._wake()
+            sequence = self._signal
+        self._readings[eid] = binding, stamp, report, sequence, None
+
+    def for_layout(self, layout, after):
+        # Capture cursor, starts and measurements atomically. Only a cursor actually
+        # echoed by this reader suppresses a prior delivery; lost replies can replay.
+        with self.lock:
+            summary = self.summary()
+            out = dict(status="events", events=summary, starts=self.starts(layout.program_keys),
+                       running=self.running(layout.program_keys))
+            cursor, sequence = layout.reading_cursor
+            if after != summary["signal"] and self.connected:
+                lower = sequence if after == cursor else 0
+                changes = []
+                for eid, (binding, stamp, report, seq, _) in self._readings.items():
+                    if report is None or seq <= lower:
+                        continue
+                    base = layout.reading_base.get(eid)
+                    if base and base[0] == binding and stamp > base[1]:
+                        changes.append(report)
+                if changes:
+                    out["readings"] = changes
+            layout.reading_cursor = summary["signal"], self._signal
+            return out
+
+    def bind(self, structure, entities, rules=None, *, counts=None, updates=None, reading_base=None):
         # InstalledApp has one marker and one Core view. Never collect IDs from
         # event payloads, and never let a stale read replace a newer filter.
         admitted = frozenset(row["entity_id"] for row in entities)
         with self.lock:
             if self._structure == structure:
                 self._members = admitted
+                # One slot per admitted light/helper, independent of event volume and tab count.
+                # Preserve newer events in flight only for exactly the same registry binding.
+                readings = {}
+                for eid, (binding, stamp, baseline) in (reading_base or {}).items():
+                    previous = self._readings.get(eid)
+                    if not previous or previous[0] != binding:
+                        readings[eid] = binding, stamp, baseline, 0, None
+                        continue
+                    _, last, prior, seq, pending = previous
+                    if stamp <= (pending[0] if pending else last):
+                        readings[eid] = previous
+                        continue
+                    # A later snapshot is a freshness bound, not an event. Preserve
+                    # the original time and sequence of an unread matching event.
+                    # Retire a conflicting one without publishing the snapshot.
+                    if not _same_reading(prior, baseline):
+                        prior, seq = None, 0
+                    readings[eid] = binding, last, prior, seq, (stamp, baseline)
+                self._readings = readings
                 bound, running = {}, {}
                 for eid, key in (rules or {}).items():
                     if eid not in admitted:
@@ -385,6 +526,8 @@ class Events:
                             self._revision += 1
                         if eid.startswith("automation."):
                             self._count_changed(eid, data.get("new_state"))
+                        elif eid in self._readings:
+                            self._reading_changed(eid, data.get("new_state"))
 
     def lost(self):
         with self.lock:
@@ -1328,13 +1471,13 @@ def zone_programs(link, marker, managed=lambda _: False, *, source=None, observe
     admitted = [eid for eid, uid in uids.items() if isinstance(uid, str) and uid]
     # A global warning may coexist with confirmed suggestions. Report actual
     # reads separately from the number of automations or positive matches.
-    read_issue = len(admitted) != len(uids)
+    issues = dict.fromkeys(uids.keys() - set(admitted), "identity")
     for eid, result in _rule_reads(link, admitted, deadline):
         reads += 1
         uid = uids[eid]
         cfg = result.get("config") if isinstance(result,dict) else None
         if not isinstance(cfg, dict) or cfg.get("id") != uid:
-            read_issue = True
+            issues[eid] = "identity" if isinstance(cfg, dict) else "config"
             continue
         if eid in ids:
             configs[eid] = cfg
@@ -1342,7 +1485,7 @@ def zone_programs(link, marker, managed=lambda _: False, *, source=None, observe
             continue
         matched = _expanded_refs(cfg, eligible)
         if matched is None:
-            read_issue = True
+            issues[eid] = "references"
             continue
         # Already assigned programs need no extra source read unless the
         # loaded definition references an eligible helper or lux sensor.
@@ -1351,15 +1494,18 @@ def zone_programs(link, marker, managed=lambda _: False, *, source=None, observe
             continue
         expanded[eid] = matched
         if "use_blueprint" in cfg:
-            if isinstance(cfg["use_blueprint"], dict):
+            block = cfg["use_blueprint"]
+            if isinstance(block, dict) and isinstance(block.get("input", {}), dict):
                 blueprints[eid] = cfg
             else:
-                read_issue = True
+                issues[eid] = "blueprint"
         elif source and needs_source(eid, matched) and re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", uid):
             candidates[eid] = uid, matched
     config_reads = reads
     timed_out = config_reads != len(admitted)
-    capped = len(ordered) > len(uids) and reads == 256
+    skipped_budget = len(ordered) - len(uids)
+    skipped_time = len(admitted) - config_reads
+    capped = skipped_budget > 0 and reads == 256
 
     def priority(eid):
         # Sort only already admitted lookups. A motion reference alone can
@@ -1371,42 +1517,48 @@ def zone_programs(link, marker, managed=lambda _: False, *, source=None, observe
     # Core's automation/config returns the expanded steps. Only ask for a
     # matching stored definition, within the original time and read budgets.
     # Preserve unassigned rule discovery before optional tagged helper hints.
-    for eid in sorted(candidates, key=priority):
+    for index, eid in enumerate(sorted(candidates, key=priority)):
         uid, matched = candidates[eid]
         remaining = deadline - now()
         if reads >= 256 or remaining <= .05:
             capped |= reads >= 256
             timed_out |= remaining <= .05
+            # A pending source is one unfinished rule. Count it once even if
+            # both limits were reached in the same iteration.
+            if reads >= 256:
+                skipped_budget += len(candidates) - index
+            else:
+                skipped_time += len(candidates) - index
             break
         reads += 1
         try:
             stored = source(uid, min(2, remaining))
-            if stored is None:  # no stored blueprint
-                continue
-            if not isinstance(stored, dict) or stored.get("id") != uid:
-                read_issue = True
-                continue
-            block = stored.get("use_blueprint")
-            inputs = block.get("input") if isinstance(block, dict) else None
-            if isinstance(inputs, dict) and _blueprint_ids(inputs, "bewegung", "binary_sensor") <= matched:
-                blueprints[eid] = stored
         except (Problem, HTTPException, OSError, TypeError, ValueError, RecursionError):
-            read_issue = True
+            issues[eid] = "source"
             continue
+        if stored is None:  # no stored blueprint
+            continue
+        if not isinstance(stored, dict) or stored.get("id") != uid:
+            issues[eid] = "identity" if isinstance(stored, dict) else "source"
+            continue
+        block = stored.get("use_blueprint")
+        if not isinstance(block, dict) or not isinstance(block.get("input", {}), dict):
+            issues[eid] = "blueprint"
+            continue
+        try:
+            if "input" in block and _blueprint_ids(block["input"], "bewegung", "binary_sensor") <= matched:
+                blueprints[eid] = stored
+        except ValueError:
+            issues[eid] = "blueprint"
     if configs or blueprints:
         raw = fetch({eid: ids[eid][1] for eid in configs})
         view = ha.narrow(raw,marker)
     current = bindings(raw,view)
-    incomplete = capped or timed_out or read_issue or len(ordered) != len(uids)
-    view["hints_incomplete"] = incomplete
-    if incomplete or review is True:
-        view["hint_limits"] = dict(count=capped, time=timed_out, read=read_issue,
-                                   config_reads=config_reads, source_reads=reads-config_reads)
-        if review is True:
-            view["hint_limits"]["extended"] = True
     view["automation_hints"], view["helper_hints"] = [], []
-    if blueprints:
+    latest = {}
+    if blueprints or issues.keys() - ids.keys():
         latest, confirmed = _hint_scope(raw, view, marker)
+    if blueprints:
         checked = _helper_scope(raw, view, marker) if helpers else {}
         for eid, cfg in blueprints.items():
             rule = latest.get(eid)
@@ -1415,6 +1567,7 @@ def zone_programs(link, marker, managed=lambda _: False, *, source=None, observe
             try:
                 hint = _automation_hint(eid, cfg, rule, members, confirmed)
             except (TypeError, ValueError, RecursionError):
+                issues[eid] = "blueprint"
                 continue
             if hint is not None:
                 if eid not in ids:
@@ -1429,6 +1582,23 @@ def zone_programs(link, marker, managed=lambda _: False, *, source=None, observe
                         view["helper_hints"].append(dict(zone=hint["zone_id"], automation=eid, role=role, entity_id=key))
                 if eid in ids:
                     inputs_by_rule[eid] = sorted(linked)
+    # Report only fixed categories and still-admitted entity IDs, never
+    # configuration IDs, input contents or text from a source exception.
+    incomplete = bool(issues or skipped_budget or skipped_time)
+    view["hints_incomplete"] = incomplete
+    if incomplete:
+        failed = []
+        for eid in uids:
+            if eid not in issues or not re.fullmatch(r"automation\.[a-z0-9_]{1,192}", eid):
+                continue
+            if (ids[eid] == current.get(eid) if eid in ids else possible[eid] == latest.get(eid)):
+                failed.append(dict(entity_id=eid, reason=issues[eid]))
+        view["hint_diagnostics"] = dict(issues=failed, skipped_budget=skipped_budget, skipped_time=skipped_time)
+    if incomplete or review is True:
+        view["hint_limits"] = dict(count=capped, time=timed_out, read=bool(issues),
+                                   config_reads=config_reads, source_reads=reads-config_reads)
+        if review is True:
+            view["hint_limits"]["extended"] = True
     local = {s["entity_id"] for s in view["states"]}
     programs = {}
     for eid,cfg in configs.items():
@@ -1559,8 +1729,11 @@ class InstalledApp(ha.HomeAssistant):
             readers[slot] = (layout, structure)
             layout.program_keys = result["rows"].pop("_program_keys", {})
             counts = result["rows"].pop("_running_counts", {})
+            base = _reading_base(layout, result["rows"])
+            layout.reading_base = {eid: (binding, stamp) for eid, (binding, stamp, _) in base.items()}
+            layout.reading_cursor = (None, 0)
             connected, gap = self.events.bind(structure, result["rows"]["entities"], layout.program_keys,
-                                              counts=counts, updates=updates)
+                                              counts=counts, updates=updates, reading_base=base)
             result["starts"] = self.events.starts(layout.program_keys)
             result["running"] = self.events.running(layout.program_keys, structure)
             # Report the stream at completion, but keep the pre-read revision so
@@ -1814,7 +1987,7 @@ class InstalledApp(ha.HomeAssistant):
             raise Problem("invalid_request")
         if path == "/styx":
             return self._explain(user, scope, data)
-        waited = None
+        waited = cursor = None
         if path == "/events" and set(data) == {"ref", "after"}:
             cursor = data["after"]
             if not isinstance(cursor, str) or not re.fullmatch(r"[a-f0-9]{64}", cursor):
@@ -1872,9 +2045,7 @@ class InstalledApp(ha.HomeAssistant):
                 out = self._records(link, data["entity_id"])
             elif path == "/events" and set(data)=={"ref"}:
                 layout = self._reader(user,scope,data["ref"])
-                out = dict(status="events",events=self.events.summary(),
-                           starts=self.events.starts(layout.program_keys),
-                           running=self.events.running(layout.program_keys))
+                out = self.events.for_layout(layout, cursor)
                 if waited is not None:
                     out["waited_ms"] = waited
                 self._reader(user,scope,data["ref"])

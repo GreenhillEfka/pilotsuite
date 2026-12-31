@@ -245,7 +245,7 @@ export function zoneDeviceSections(entries,devices){
 // One dimmer for the zone, device card and both Brain views. Native input
 // events paint the target. A completed gesture dispatches one existing action.
 export function attachDimmer(host,row,reading,actions,current,name,part='brightness'){
-  const reported=reading?.brightnessPct;
+  let reported=reading?.brightnessPct;
   if(row?.domain!=='light'||reading?.state!=='on'||!actions?.openQuick||
      !Number.isInteger(reported)||reported<0||reported>100)return null;
   const doc=host.ownerDocument,el=tag=>doc.createElement(tag);
@@ -255,7 +255,7 @@ export function attachDimmer(host,row,reading,actions,current,name,part='brightn
   slider.dataset.directPart=part;
   slider.setAttribute('aria-label','Helligkeit · '+name);
   slider.title='Ziehen und loslassen oder Pfeiltasten verwenden. Escape bricht ab.';
-  const baseline=Math.max(1,reported);
+  let baseline=Math.max(1,reported);
   const keys=['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home','End','PageUp','PageDown'];
   let pointer=null,pressed=false,cancelled=false,timer=null,busy=false;
   const paint=(value,target)=>{
@@ -285,6 +285,20 @@ export function attachDimmer(host,row,reading,actions,current,name,part='brightn
       if(slider.isConnected)reset();
     }
   };
+  slider.dataset.liveDimmer=row.member_id;
+  slider.addEventListener?.('ps-reading',()=>{
+    if(!slider.isConnected||!current())return;
+    const n=reading.brightnessPct;
+    if(reading.state!=='on'||!Number.isInteger(n)){
+      cancel();box.remove();return;
+    }
+    if(n===reported)return;
+    reported=n;baseline=Math.max(1,n);
+    // A delayed key commit or drag begun on a different value must not
+    // undo a newer external adjustment. No change event is synthesized.
+    if(!busy&&(pointer!==null||pressed||timer!==null))cancel();
+    else if(!busy)reset();
+  });
   slider.onpointerdown=e=>{
     if(busy||e.isPrimary===false||(e.button!=null&&e.button!==0)){e.preventDefault();return;}
     clearTimeout(timer);timer=null;cancelled=false;pressed=false;pointer=e.pointerId;
@@ -385,15 +399,29 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
     }
   }
   const time=ts=>new Date(ts).toLocaleTimeString('de-DE');
+  const cardsLive=new WeakMap(),quickLive=new Map(),liveLabels=new WeakMap();
+  const trackCaption=(el,node,tag)=>{
+    if(node)liveLabels.set(el,()=>{
+      el.textContent=stepCaption(node.label);
+      if(tag&&el.textContent!==node.label)el.title=node.label;
+    });
+    el.dataset.liveCaption='';
+  };
   const stats=houseSummary(zones,facts);
   const home=append(host,'section','ps-z-house');
   const houseTitle=append(home,'h2','','Habituszonen');
-  append(home,'strong','',stats.present+' von '+zones.length+
-    (zones.length===1?' Zone':' Zonen')+' belegt · '+stats.lights+(stats.lights===1?' Licht an':' Lichter an'));
-  if(stats.unknown||stats.missing)append(home,'small','',
-    [stats.unknown?'Präsenz offen in '+stats.unknown+(stats.unknown===1?' Zone':' Zonen'):'',stats.missing?'Lichtzustand offen bei '+stats.missing:''].filter(Boolean).join(' · '));
-  if(stats.conflicts)append(home,'small','','Widersprüchliche Lichtmeldungen bei '+stats.conflicts+
-    (stats.conflicts===1?' Licht':' Lichtern'));
+  const totalLabel=append(home,'strong'),uncertain=append(home,'small'),conflict=append(home,'small');
+  function showTotals(stats){
+    totalLabel.textContent=stats.present+' von '+zones.length+
+      (zones.length===1?' Zone':' Zonen')+' belegt · '+stats.lights+(stats.lights===1?' Licht an':' Lichter an');
+    uncertain.hidden=!stats.unknown&&!stats.missing;
+    uncertain.textContent=[stats.unknown?'Präsenz offen in '+stats.unknown+(stats.unknown===1?' Zone':' Zonen'):'',
+      stats.missing?'Lichtzustand offen bei '+stats.missing:''].filter(Boolean).join(' · ');
+    conflict.hidden=!stats.conflicts;
+    conflict.textContent=stats.conflicts?'Widersprüchliche Lichtmeldungen bei '+stats.conflicts+
+      (stats.conflicts===1?' Licht':' Lichtern'):'';
+  }
+  showTotals(stats);
   const top=append(host,'div','ps-zone-heading');
   const back=make(top,'‹ Alle Habituszonen · '+zones.length,overview,'ps-z-back');
   back.setAttribute('aria-controls','ps-zone-grid');
@@ -433,14 +461,14 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
     append(tile,'strong','',z.title);
     append(tile,'span','ps-z-presence',signalText(presence));
     const count=z===zone?devices.length:(grouped?.get(z)??zoneDeviceGroups(z).groups).length;
-    append(tile,'span','ps-z-light-count',(lights.on||lights.off||lights.unknown?'Licht · ':'')+lightsText(lights));
+    const lampCount=append(tile,'span','ps-z-light-count',(lights.on||lights.off||lights.unknown?'Licht · ':'')+lightsText(lights));
     append(tile,'span','ps-z-inventory',count+(count===1?' Gerät':' Geräte')+' · '+
       rules.length+(rules.length===1?' Automation':' Automationen'));
     if(lux||item.groups.lux.length)append(tile,'small','',lux??'Lux prüfen');
     const room=roomSummary(z,house);
     if(room.length)append(tile,'small','',room.join(' · '));
     const badge=append(tile,'span','ps-z-live');badge.hidden=true;
-    allCards.set(z,{tile,badge});
+    allCards.set(z,{tile,badge,lampCount});
   }
   // The workspace owns exactly one set of zone controls. Keep the same
   // nodes (including unsent input and focus targets) when the 3D view opens.
@@ -493,11 +521,13 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
   make(caption,selected?'Im Brain öffnen':'Brain einrichten',enterBrain,'ps-z-brain');
   const readings=append(detail,'div','ps-zone-readings');
   readings.setAttribute('aria-label','Aktuelle Meldungen');readings.setAttribute('role','group');
+  let lightField;
   for(const [kind,text] of [['presence',signalText(view.presence)],['light',lightsText(view.lights)],
     ['lux',view.lux],...roomSummary(zone,house).map(value=>['climate',value])]){
     if(!text)continue;
     const field=append(readings,'span','ps-reading',text);
     field.dataset.signal=kind;
+    if(kind==='light')lightField=field;
     if(kind==='presence')field.dataset.presence=view.presence;
     deviceSymbol?.(field,icon[kind]);
   }
@@ -527,7 +557,8 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
     for(const {row,value,options} of entries){
       const label=append(summary,'span','ps-quick-name',name(row));
       const level=options?.level;
-      append(label,'span','ps-quick-reading',' · '+format(value)+(level==null?'':' · '+Math.round(level*100)+' %'));
+      const note=append(label,'span','ps-quick-reading',' · '+format(value)+(level==null?'':' · '+Math.round(level*100)+' %'));
+      if(row.domain==='light')quickLive.set(row.member_id,()=>{note.textContent=' · '+format(value);});
     }
     const list=append(strip,'div','ps-quick-list'),borrowed=new Map();
     list.id='ps-quick-list';list.hidden=true;
@@ -669,14 +700,37 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
     }
     const state=row.domain==='scene'?'HA-Szene':
       row.domain==='timer'&&!known(value.state)?format(value):zone.cardReadings?.get(row)??format(value);
-    append(card,'span','ps-z-value',state);
+    const readingLabel=append(card,'span','ps-z-value',state);
     const bar=tools(card),intent=quickIntent(entry);
     const direct=(origin,intent,data={})=>actions.openQuick(row,current,origin,intent.action,data,
       {name:name(row),title:intent.title,state:value.state});
-    if(intent&&actions?.openQuick)make(bar,intent.title,b=>direct(b,intent),'ps-z-primary').dataset.directPart='switch';
+    let toggle=null,slider=null;
+    const updateSwitch=()=>{
+      const next=quickIntent(entry);
+      if(!actions?.openQuick)return;
+      if(next&&!toggle){
+        toggle=make(bar,next.title,b=>{
+          const latest=quickIntent(entry);
+          if(latest&&latest.title===b.textContent)direct(b,latest);
+        },'ps-z-primary');
+        toggle.dataset.directPart='switch';
+      }
+      if(toggle){
+        toggle.hidden=!next;
+        if(next)toggle.textContent=next.title;
+      }
+    };
+    if(intent)updateSwitch();
     make(bar,'Gerätekarte',b=>show(row,b)).dataset.cardOrigin='zone';
     if(openOriginal)make(bar,'Original in HA',()=>openOriginal(row.member_id));
-    attachDimmer(card,row,value,actions,current,name(row));
+    slider=attachDimmer(card,row,value,actions,current,name(row));
+    if(row.domain==='light'||row.domain==='input_number')cardsLive.set(card,()=>{
+      readingLabel.textContent=format(value);
+      if(row.domain!=='light')return;
+      card.dataset.power=binary(value.state)??'unknown';
+      updateSwitch();
+      if(!slider?.isConnected)slider=attachDimmer(card,row,value,actions,current,name(row));
+    });
     if(edit&&['light','scene','script'].includes(row.domain))
       make(bar,'Regel entwerfen',b=>edit.open(null,b,row.entity_id));
     if(row.domain==='media_player'&&entry.options?.level!=null&&actions?.openQuick){
@@ -713,6 +767,16 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
       if(zone.hintsIncomplete)message.push('Weitere Zuordnungen sind möglich.');
       const note=append(panel,'p','ps-z-item',message.join(' '));
       note.dataset.labelReport='';
+      const report=zone.hintDiagnostics;
+      if(report){
+        if(report.skipped_budget)append(panel,'p','ps-z-meta',(limits.count?'Nicht geprüft · Abrufgrenze · ':'Nicht geprüft · außerhalb der ersten 256 Regeln · ')+report.skipped_budget);
+        if(report.skipped_time)append(panel,'p','ps-z-meta','Nicht geprüft · Zeitgrenze · '+report.skipped_time);
+        if(report.rows.size){
+          const list=append(panel,'details','ps-entity-information');
+          append(list,'summary','','Nicht auswertbar · '+report.rows.size+' · Hausweite Regeln');
+          for(const [id,reason] of report.rows)append(list,'p','ps-z-meta',id+' · '+reason);
+        }
+      }
       if(limits?.time&&!limits.count&&!limits.extended&&limits.config_reads+limits.source_reads<256&&typeof reviewLabels==='function'){
         const bar=tools(panel);
         make(bar,'Labelprüfung vertiefen',b=>{
@@ -797,7 +861,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
     const steps=graph.nodes.filter(n=>n.kind==='condition'||fields.has(n.node_id));
     if(steps.length){
       const list=append(entry,'ul');
-      for(const node of steps)append(list,'li','',stepCaption(node.label));
+      for(const node of steps)trackCaption(append(list,'li','',stepCaption(node.label)),node);
     }
     let wasOpen;
     const jump=make(tools(entry),'Zum Regelpfad',()=>{
@@ -817,8 +881,19 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
     const value=view.helpers.get(row),limit=zone.limits?.get(row);
     const details=append(parent,'details','ps-helper');
     details.dataset.ruleHelperId=row.entity_id;
-    append(details,'summary','',name(row)+' · '+helperCaption(view,row,format));
-    append(details,'small','ps-z-meta',row.entity_id);
+    const summary=append(details,'summary','',name(row)+' · '+helperCaption(view,row,format));
+    const roles=(rule.program.parameters??[]).filter(p=>p.helper===row.entity_id).map(p=>p.title);
+    append(details,'small','ps-z-meta',roles.length?'Konfiguriert · '+roles.join(', ')+' über '+row.entity_id:row.entity_id);
+    let update;
+    if(row.domain==='input_number'){
+      details.dataset.liveHelper=row.member_id;
+      details.addEventListener?.('ps-reading',event=>{
+        if(!current()||!details.isConnected||event.target!==details)return;
+        const report=event.detail;
+        summary.textContent=name(row)+' · Gemeldet · '+report.text;
+        update?.(report);
+      });
+    }
     const uses=view.rules.filter(r=>r.refs.includes(row));
     if(uses.length>1)append(details,'p','ps-z-meta','Gemeinsamer Helfer in '+uses.length+' Regeln dieser Zone.');
     const minutes=zone.idleMinutes?.get(row);
@@ -832,26 +907,34 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
       append(details,'p','ps-z-meta','Entwurfsvergleich · '+variants.join(' · '));
       append(details,'small','ps-z-meta','Nur zum Vergleich. Start und tatsächliche Laufdauer bleiben offen. Es wird nichts geändert.');
     }
-    if(limit&&Number.isFinite(value?.numeric)&&actions?.openEntity){
-      const label=append(details,'label','ps-z-adjust','Wert in '+(value.unit??'HA')+' · '+limit.min+' bis '+limit.max);
+    if(limit&&value&&actions?.openEntity){
+      // Reopening during an outage can recover only the snapshot's original
+      // unit and limits. A subsequent reading cannot introduce a new range.
+      const unit=zone.liveReports?.get(row.member_id)?.unit??value.unit;
+      const label=append(details,'label','ps-z-adjust','Entwurf · Wert in '+(unit??'HA')+' · '+limit.min+' bis '+limit.max);
       const n=append(label,'input');n.type='number';n.min=String(limit.min);n.max=String(limit.max);n.step=String(limit.step);
-      n.value=String(value.numeric);
-      const example=helperScenario(zone,view,row,choices);
-      if(example?.bindings.some(binding=>binding.rule===rule)){
-        append(details,'strong','','Vorabsimulation · Ist '+example.minutes+' min · Schrittweite '+limit.step+' min');
-        const affected=append(details,'ul','ps-z-meta');
+      n.required=true;
+      const notice=append(details,'small','ps-z-meta');
+      notice.setAttribute('role','status');
+      const simulation=append(details,'div');
+      let actual,dirty=false,conflict=false,version=0;
+      function simulate(example){
+        simulation.replaceChildren();
+        if(!example?.bindings.some(binding=>binding.rule===rule))return;
+        append(simulation,'strong','','Vorabsimulation · Ist '+example.minutes+' min · Schrittweite '+limit.step+' min');
+        const affected=append(simulation,'ul','ps-z-meta');
         for(const {rule,when,entity} of example.bindings){
           const role=when==='left'?'Nachlauf ab Freimeldung':when==='entered'?'Dauer ab Belegtmeldung':'Auslöserdauer · Richtung offen';
           const status=rule.state==='on'?'aktiviert':rule.state==='off'?'deaktiviert':'Status offen';
           append(affected,'li','',name(rule.row)+' · '+rule.id+' · '+role+' · '+entity+' · '+status);
         }
-        append(details,'p','ps-z-meta','Nur Entwurf. Die Meldung müsste beim nächsten passenden Wechsel entsprechend kürzer oder länger anhalten. Lauf und Gerätewirkung bleiben offen.');
-        const bar=tools(details);
+        append(simulation,'p','ps-z-meta','Nur Entwurf. Die Meldung müsste beim nächsten passenden Wechsel entsprechend kürzer oder länger anhalten. Lauf und Gerätewirkung bleiben offen.');
+        const bar=tools(simulation);
         for(const v of example.variants){
           const sign=v.delta<0?'−':'+';
           const caption=sign+Math.abs(v.delta)+' min → '+(v.valid?v.minutes+' min':v.inRange?'Schrittweite passt nicht':'außerhalb des Bereichs');
           const adjust=make(bar,caption,()=>{
-            if(!v.valid)return;
+            if(!v.valid||example.minutes!==actual)return;
             const previous=n.value;
             n.value=String(v.minutes);
             if(!n.checkValidity())n.value=previous;
@@ -861,12 +944,51 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
         }
       }
       const check=make(details,'Helferwert prüfen',b=>{
-        if(!n.checkValidity()||!Number.isFinite(n.valueAsNumber)||n.valueAsNumber===value.numeric)return;
-        actions.openEntity(row,current,b,'input_number.set_value',{value:n.valueAsNumber},
-          {name:name(row),state:value.state,title:'Helfer auf '+n.valueAsNumber+' '+(value.unit??'')+' setzen · kann weitere Regeln betreffen'});
+        if(b.disabled||!canCheck())return;
+        const checked=version;
+        actions.openEntity(row,()=>current()&&details.isConnected&&version===checked,b,'input_number.set_value',{value:n.valueAsNumber},
+          {name:name(row),state:value.state,title:'Helfer auf '+n.valueAsNumber+' '+(unit??'')+' setzen · kann weitere Regeln betreffen'});
       });
-      check.disabled=true;
-      n.oninput=()=>{check.disabled=!n.checkValidity()||!Number.isFinite(n.valueAsNumber)||n.valueAsNumber===value.numeric;};
+      const discard=make(details,'Entwurf verwerfen',()=>{
+        n.value=actual===null?'':String(actual);
+        dirty=conflict=false;
+        sync();
+      });
+      function canCheck(){
+        return actual!==null&&actual===value.numeric&&value.unit===unit&&!conflict&&
+          n.value!==''&&n.checkValidity()&&Number.isFinite(n.valueAsNumber)&&n.valueAsNumber!==actual;
+      }
+      function sync(){
+        version++;
+        n.disabled=actual===null;
+        check.disabled=!canCheck();
+        discard.disabled=!dirty;
+        notice.textContent=actual===null?'Kein gültiger Istwert. Prüfung pausiert.':
+          conflict?'Konflikt · Der Istwert hat sich geändert. Entwurf neu eingeben oder verwerfen.':'';
+      }
+      n.oninput=()=>{
+        if(n.disabled)return;
+        dirty=n.value===''||n.valueAsNumber!==actual;
+        conflict=false;
+        sync();
+      };
+      update=report=>{
+        // The shared HA report is updated before dispatch. Keep an independent
+        // baseline for this editor so a new report cannot overwrite local input.
+        const next=known(report.state)&&report.state.trim()&&Number.isFinite(report.numeric)&&
+          Number(report.state)===report.numeric&&report.numeric===value.numeric&&
+          report.unit===unit&&value.unit===unit&&report.numeric>=limit.min&&report.numeric<=limit.max?
+          report.numeric:null;
+        if(next===actual)return;
+        if(!dirty)n.value=next===null?'':String(next);
+        else if(next!==null&&n.value!==''&&n.valueAsNumber===next)dirty=false;
+        conflict=dirty;
+        actual=next;
+        sync();
+        simulate(actual===null||unit!=='min'?null:helperScenario(zone,view,row,
+          choices.duration.get(row.entity_id)?.value===actual?choices:undefined));
+      };
+      update(value);
     }
     make(details,'Zur Helferkarte',b=>show(row,b));
     if(openOriginal)make(details,'Original in HA',()=>openOriginal(row.member_id));
@@ -912,6 +1034,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
       const caption=stepCaption(node.label);
       const content=append(item,'span','',caption);
       if(caption!==node.label)content.title=node.label;
+      trackCaption(content,node,true);
       const refs=stepLinks(zone,r,node.node_id);
       for(const row of refs){
         const helper=helperRows.includes(row);
@@ -977,7 +1100,11 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
         const sensor=view.groups.lux.find(entry=>entry.row===row)?.value;
         const caption=helperCaption(view,row,format)||(sensor?.unit==='lx'&&
           Number.isFinite(sensor.numeric)&&sensor.numeric>=0?'Gemeldet · '+format(sensor):'');
-        make(links,name(row)+(caption?' · '+caption:''),b=>show(row,b));
+        const wire=make(links,name(row)+(caption?' · '+caption:''),b=>show(row,b));
+        if(row.domain==='input_number'&&view.helpers.has(row)){
+          wire.dataset.liveCaption='';
+          liveLabels.set(wire,()=>{wire.textContent=name(row)+' · '+helperCaption(view,row,format);});
+        }
       }
       if(!r.refs.length&&!r.anchor)append(links,'span','','Keine eindeutigen lokalen Bezüge');
       if(r.partial)append(line,'small','','Bezüge unvollständig');
@@ -1225,6 +1352,28 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
   if(quick&&preferences.quickZone===key&&preferences.section!=='house')quick(true);
   else preferences.quickZone=null;
   const refresh=(starts,currentRuns=new Map())=>{runs=currentRuns;recent.clear();for(const [id,v] of starts)recent.set(id,v);paint();};
+  refresh.readings=changes=>{
+    if(!current()||!changes.size)return;
+    let lamps=false;
+    for(const [z,{lampCount}] of allCards){
+      const item=facts.get(z),counts={on:0,off:0,unknown:0};
+      if(!item.groups.light.some(({row})=>row.domain==='light'&&changes.has(row.member_id)))continue;
+      for(const {row,value} of item.groups.light)if(row.domain==='light')counts[binary(value.state)??'unknown']++;
+      Object.assign(item.lights,counts);
+      lampCount.textContent='Licht · '+lightsText(counts);
+      lamps=true;
+      if(z===zone&&lightField){
+        lightField.textContent=lightsText(counts);
+        deviceSymbol?.(lightField,icon.light);
+      }
+    }
+    if(lamps)showTotals(houseSummary(zones,facts));
+    if([...changes.keys()].some(id=>zone.liveReports?.get(id)?.row.domain==='input_number'))
+      for(const el of panel.querySelectorAll('[data-live-caption]'))liveLabels.get(el)?.();
+    for(const id of changes.keys())quickLive.get(id)?.();
+    for(const card of host.querySelectorAll('[data-direct-member]'))
+      if(changes.has(card.dataset.directMember))cardsLive.get(card)?.();
+  };
   refresh.dock=dock;
   refresh.classic=openDetail;
   refresh.openRegion=id=>{

@@ -4,7 +4,7 @@ const test=require('node:test');
 const assert=require('node:assert/strict');
 const marker='habitus_zone';
 
-async function fixture(t,scoped=false,initialFailure=false){
+async function fixture(t,scoped=false,initialFailure=false,withLight=false){
   const {startHaPresentation}=await import('../pilotsuite/web/ha-presentation.mjs');
   const {makeStockPresentationDocument}=await import('./new_domain/independent-selected-stock-apprequests.test.mjs');
   const {default:{plan}}=await import('../pilotsuite/web/native-habitus-layout.js');
@@ -16,7 +16,7 @@ async function fixture(t,scoped=false,initialFailure=false){
   };
   const root=element('main'),status=element('p'),picker=element('select'),refresh=element('button'),live=element('p');
   let serial=0;
-  win.setTimeout=(fn,ms)=>{assert.equal(ms,12000);timers.set(++serial,fn);return serial;};
+  win.setTimeout=(fn,ms)=>{assert.equal(ms,withLight?0:12000);timers.set(++serial,fn);return serial;};
   win.clearTimeout=id=>timers.delete(id);
   Object.assign(doc,{defaultView:win,activeElement:doc.body,hidden:false,
     getElementById:id=>id==='ps-live'?live:null,
@@ -28,13 +28,13 @@ async function fixture(t,scoped=false,initialFailure=false){
       assert.equal(timers.size,1);
       const [[id,fn]]=timers;timers.delete(id);return fn();
     }};
-  const summary=()=>({revision:f.version,structure:f.structure,connected:true,count:f.polls,gap:false});
+  const summary=()=>({revision:f.version,structure:f.structure,...(withLight?{signal:f.token??"a".repeat(64)}:{}),connected:true,count:f.polls,gap:false});
   t.mock.method(globalThis,'fetch',async(path,init)=>{
     assert.equal(path,'./events');assert.equal(init.method,'POST');f.lastBody=JSON.parse(init.body);if(!scoped)assert.equal(init.body,'{}');
     ++f.polls;f.pollSignal=init.signal;
     if(f.awaitPoll)await f.awaitPoll;
     return {ok:!f.error,json:async()=>f.error?{status:f.error}:
-      {status:'events',events:{...summary(),connected:!f.offline}}};
+      {status:'events',events:{...summary(),connected:!f.offline},...(withLight?{waited_ms:15000,readings:f.readings}:{})}};
   });
   const request=async(path,signal)=>{
     assert.equal(path,'./snapshot');++f.reads;
@@ -47,7 +47,7 @@ async function fixture(t,scoped=false,initialFailure=false){
       entities:[{entity_id:'binary_sensor.a',id:'1'.repeat(32),labels:[marker,'a'],hidden_by:null,disabled_by:null},
         {entity_id:f.light??'light.a',id:'2'.repeat(32),labels:['a'],hidden_by:null,disabled_by:null}],
       states:[{entity_id:'binary_sensor.a',state:'on',attributes:{device_class:'occupancy'}},
-        {entity_id:f.light??'light.a',state:'off',attributes:{friendly_name:'Wand'}}]}};
+        {entity_id:f.light??'light.a',state:'off',attributes:{friendly_name:'Wand'},last_updated:'2026-12-20T10:00:00Z'}]}};
   };
   f.app=startHaPresentation({root,status,picker,refresh,plan,request,
     actions:{releaseZone(){},reset(){f.resets++;}}});
@@ -352,3 +352,23 @@ for(const mode of ['hidden','offline','late','manual']){
     assert.equal(f.polls,1);
   });
 }
+
+test('A quiet poll after a live light change does not reread the house, another revision still can',async t=>{
+  const f=await fixture(t,true,false,true);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(f.polls,1);
+  const page=f.root.children[0];
+  f.version='b'.repeat(64);
+  f.token='e'.repeat(64);
+  f.readings=[{member_id:'registry:'+'2'.repeat(32),entity_id:'light.a',device_id:null,state:'on',
+    attributes:{brightness:102},last_updated:'2026-12-20T10:00:01Z'}];
+  await f.tick();
+  assert.equal(f.reads,1);
+  f.readings=undefined;
+  await f.tick();
+  assert.equal(f.reads,1);
+  assert.equal(f.root.children[0],page);
+  f.version='c'.repeat(64);
+  await f.tick();
+  assert.equal(f.reads,2);
+});
