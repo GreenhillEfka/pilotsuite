@@ -1,5 +1,9 @@
 # Current state — public baseline and a separate candidate
 
+## 2026-12-31 · Alpha 169
+
+Auf [Alpha 168](https://github.com/GreenhillEfka/pilotsuite/pull/233) folgen die hervorgehobenen Regionen in der Brain-Übersicht, gemeinsame Modul- und Regelbezüge, eine kompaktere Navigation und der Vergleich von Nachlaufwerten. Die [Anleitung](pilotsuite/DOCS.md) beschreibt die optionale Styx-Konfiguration und die interne API. Externe Antworten und Hauswirkungen lassen sich aus einem lokalen Oberflächentest allein nicht ableiten.
+
 ## 2026-12-31 · Alpha 168
 
 Auf [Alpha 167](https://github.com/GreenhillEfka/pilotsuite/pull/232) folgen eine durchgehende Zuordnung der Hirnoberfläche, beschriftete Zustände, der direkte HA-Dialog und eine kurzzeitige Rückkehr zur gewählten Zone. Der tatsächliche Livezustand stammt aus Home Assistant. Eine laufende Regel bestätigt keine Gerätewirkung.

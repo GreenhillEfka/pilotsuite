@@ -437,7 +437,10 @@ class ZoneHelpers:
                 _require(_matches(ack["entity_entry"], labelled))
                 _require(_matches(link.ask("config/entity_registry/get", entity_id=eid), labelled))
                 _require(link.human(user, owner=True) is True, "owner_required")
-                return dict(status="helper_created", entity_id=eid, kind=fields["kind"])
+                receipt = dict(status="helper_created", entity_id=eid, kind=fields["kind"])
+                if draft["domain"] == "input_number":
+                    receipt["member_id"] = "registry:" + fresh["id"]
+                return receipt
             except (Problem, *ERRORS):
                 # No automatic retry, adoption, rollback or deletion after a possible write.
                 return {"status": "helper_uncertain"}

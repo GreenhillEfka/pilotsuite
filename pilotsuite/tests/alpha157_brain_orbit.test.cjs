@@ -210,7 +210,7 @@ test('orbit state is local JSON, rejects invalid poses atomically and never repl
 
 // Mount the real segment, inspect its GPU frame and pick its drawn marker.
 // Use the packaged atlas and the inert GL protocol fixture, without a browser.
-async function mount(t,grouped,{snapshot='s',device='dev',reducedMotion=true,status='0 lx',report=snapshot,mixed=false}={}){
+async function mount(t,grouped,{snapshot='s',device='dev',reducedMotion=true,status='0 lx',report=snapshot,mixed=false,overview=false,shared=null}={}){
   const {renderBrainScene3D,connectBrainRules}=await import('../pilotsuite/web/brain-scene-renderer.mjs');
   const {BRAIN_DESIGN_MESH}=await import('../pilotsuite/web/brain-semantic-mesh.mjs');
   const {makeBrainGLProtocolFixture}=await import('./new_domain/brain-scene-renderer.test.mjs');
@@ -258,9 +258,26 @@ async function mount(t,grouped,{snapshot='s',device='dev',reducedMotion=true,sta
     emit(type,args){return this.dispatchEvent(Object.assign(new Event(type,{cancelable:true}),args));}
     focus(){calls.push('focus');doc.activeElement=this;this.emit('focus');}
   }
+  if(overview)doc.defaultView.ResizeObserver=class{
+    constructor(fn){doc.resize=fn;}
+    observe(node){(doc.observed??=[]).push(node);}
+    disconnect(){doc.observed=[];}
+  };
+  if(shared){
+    const members=[];
+    for(const i of [1,2]){
+      const other={...scope,zone_id:'z'+i},geometry=BRAIN_DESIGN_MESH.slots[i].geometry;
+      const link={id:shared.member,basis:['direct']};
+      members.push({...other,basis:link.basis});
+      scene.zones.push({scope:other,zone:{...other,memberships:[link]},geometry,geometry_status:'supplied',
+        placements:[{member_id:link.id,membership:link,position_status:'supplied',position:geometry.center}]});
+    }
+    scene.members.push({id:shared.member,snapshot_id:snapshot,memberships:members});
+  }
   const out=renderBrainScene3D(doc,scene,{selectedScope:scope,reducedMotion,formatMember:()=> 'Lux',
     onIntent:()=>calls.push('intent')});
   t.after(()=>out.dispose());
+  if(overview)out.element.dataset.overview='true';
   const host=new Element(),walk=n=>[n,...n.children.flatMap(walk)],find=(n,cls)=>walk(n).find(e=>e.className===cls);
   const row={member_id:'m',snapshot_id:snapshot,entity_id:'sensor.test',domain:'sensor',status,
     device_id:grouped?device:null};
@@ -269,12 +286,14 @@ async function mount(t,grouped,{snapshot='s',device='dev',reducedMotion=true,sta
   for(const [id,domain,status] of extras)metadata.set(id,{member_id:id,entity_id:domain+'.'+id,
     snapshot_id:id==='prior'?'previous':snapshot,domain,status,device_id:null});
   const rules=mixed?[{id:'automation.rule',member:'rule',state:'off',refs:[]}]:[];
-  connectBrainRules(out.element,null,new Map(),metadata,null,new Map([[scope.zone_id,rules]]),
+  const networks=new Map([[scope.zone_id,rules]]);
+  if(shared)for(const z of scene.zones.slice(1))networks.set(z.scope.zone_id,[shared]);
+  const refresh=connectBrainRules(out.element,null,new Map(),metadata,null,networks,
     ()=>({title:'Quick',invoke:()=>calls.push('command')}),{host,devices});
   await new Promise(resolve=>out.element.addEventListener('ps-atlas-ready',resolve,{once:true}));
   const mirror=find(host,'ps-segment-view'),select=find(host,'ps-segment-select');
   const main=find(out.element,'ps-brain-3d__canvas'),mini=find(out.element,'ps-mini__view');
-  return {mirror,select,main,mini,host,gl,doc,calls,out,walk,find,element:out.element};
+  return {mirror,select,main,mini,host,gl,doc,calls,out,walk,find,element:out.element,refresh,scene};
 }
 
 for(const grouped of [false,true])test(grouped?
@@ -531,4 +550,89 @@ test('device zoom keeps the actual segment in front of both cameras and the visi
   assert.ok(visible(gl.matrices.at(-1))>.8);
   walk(element).find(b=>b.attrs['data-brain-member']==='m').emit('click');
   assert.ok(visible(gl.matrices.at(-1))>.5);
+});
+
+test('Overview skips hidden miniature readback, reveal at unchanged canvas size restores exact segment and zoom',async t=>{
+  const {element,mini,mirror,gl,doc,calls,out}=await mount(t,false,{overview:true});
+  assert.ok(gl.matrices.length,'main brain painted');
+  assert.equal(mini.matrix,undefined);
+  assert.equal(mirror.matrix,undefined);
+  assert.ok(doc.observed.includes(mini));
+  doc.resize();
+  assert.equal(mini.matrix,undefined);
+  delete element.dataset.overview;
+  doc.resize();
+  const home=mirror.matrix;
+  assert.ok(home&&mirror.point);
+  assert.deepEqual(mini.matrix,home);
+  const frames=gl.matrices.length;
+  doc.resize();
+  assert.equal(gl.matrices.length,frames);
+  assert.deepEqual(calls,[]);
+  mirror.emit('keydown',{key:'+'});
+  assert.notDeepEqual(mirror.matrix,home);
+  out.dispose();
+  assert.deepEqual(doc.observed,[]);
+});
+
+for(const overview of [true,false])test('Full Brain lights all and only the zones of a live rule, overview='+overview,async t=>{
+  const id='automation.shared',revision='a'.repeat(64);
+  const shared={id,revision,member:'shared',state:'on',refs:[]};
+  const {element,doc,gl,walk,calls,refresh,scene}=await mount(t,false,{overview,reducedMotion:false,shared});
+  const shapes=scene.zones.map(z=>z.geometry.shape_id);
+  const atlas=await (await import('../pilotsuite/web/brain-atlas.mjs')).forView(shapes);
+  const colors=()=>{
+    const surfaces=gl.draws.filter(d=>d.mode===gl.TRIANGLES).slice(-atlas.length);
+    return shapes.map(key=>surfaces[atlas.findIndex(r=>r.shape===key)].color);
+  };
+  const labels=field=>shapes.map(key=>walk(element).find(n=>n.dataset.regionKey===key).dataset[field]==='true');
+  const none=[false,false,false],both=[false,true,true],base=colors(),empty=new Map();
+  const changes=()=>colors().map((row,i)=>row.some((v,j)=>v>base[i][j]));
+  let now=5000,frame=null,reduce=false;
+  t.mock.method(performance,'now',()=>now);
+  doc.defaultView.matchMedia=()=>({matches:reduce});
+  doc.defaultView.requestAnimationFrame=fn=>{assert.equal(frame,null);frame=fn;return 1;};
+  doc.defaultView.cancelAnimationFrame=()=>{frame=null;};
+  const tick=ms=>{const f=frame;frame=null;now+=ms;f(now);};
+  const start=(started,remaining=19990)=>new Map([[id,{revision,started,remaining}]]);
+  const runs=new Map([[id,{revision,current:2,text:'2 Läufe',remaining:35000}]]);
+  refresh(empty,empty,true);
+  assert.deepEqual(labels('running'),none);assert.deepEqual(colors(),base,'enabled alone is not activity');
+  refresh(start(1),empty,false);
+  assert.equal(frame,null,'a snapshot never animates');
+  assert.deepEqual(labels('started'),both);
+  refresh(empty,runs,true);
+  assert.deepEqual(labels('running'),both);assert.deepEqual(labels('started'),none);
+  assert.deepEqual(changes(),both,'a run brightens its two surfaces without a start');
+  const steady=colors();
+  assert.equal(frame,null);
+  refresh(start(2),runs,true);
+  assert.deepEqual(labels('pulse'),both);
+  assert.ok(colors().every((row,i)=>i===0||row.some((v,j)=>v>steady[i][j])),'immediate flash on both surfaces');
+  tick(300);refresh(start(2),runs,true);tick(950);
+  assert.equal(frame,null);
+  assert.deepEqual(colors(),steady);assert.deepEqual(labels('pulse'),none);
+  assert.deepEqual(labels('started'),both);
+  refresh(empty,empty);
+  refresh(start(2),empty,true);
+  assert.equal(frame,null,'even after a missing row, the same event cannot flash again');
+  refresh(empty,new Map([[id,{revision,current:0}]]),true);
+  assert.deepEqual(labels('running'),none);assert.deepEqual(colors(),base);
+  refresh(start(3,12000),empty,true);
+  assert.equal(frame,null,'late evidence is static');
+  refresh(new Map([[id,{revision:'b'.repeat(64),started:4,remaining:19990}]]),empty,true);
+  assert.deepEqual(labels('started'),none);assert.deepEqual(colors(),base);
+  reduce=true;
+  refresh(start(5),empty,true);
+  assert.deepEqual(labels('started'),both);assert.equal(frame,null);
+  reduce=false;doc.hidden=true;
+  refresh(start(6),empty,true);
+  doc.hidden=false;refresh(start(6),empty,true);
+  assert.equal(frame,null,'return does not animate an old delivery');
+  refresh(start(7),empty,true);
+  assert.deepEqual(changes(),both);assert.deepEqual(labels('running'),none);
+  assert.deepEqual(labels('pulse'),both);
+  refresh(empty,empty);
+  assert.equal(frame,null);assert.deepEqual(colors(),base);assert.deepEqual(labels('pulse'),none);
+  assert.deepEqual(calls,[]);
 });

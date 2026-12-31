@@ -423,3 +423,124 @@ test('Zone command centre exposes local controls and membership before any rule 
   }
   assert.equal(walk(cls((await mount()).host,'ps-zone-command')).some(b=>b.dataset.module==='switches'),false);
 });
+
+async function modulePath(split=false,tag='a',missing=false){
+  const step=(kind,label,entity,fields={})=>({kind,label,entity,references:entity?[entity]:[],...fields});
+  const program=(revision,steps)=>({revision:revision.repeat(64),managed:false,partial:false,
+    steps,edges:steps.slice(1).map((_,i)=>[i,i+1])});
+  const presence=step('trigger','state','binary_sensor.a');
+  const limit=step('condition','numeric_state','sensor.workshop',{
+    references:['input_number.limit','sensor.workshop'],declared:{role:'threshold',helper:'input_number.limit'}});
+  const time=step('condition','time',null,{after:'22:00:00',before:'06:00:00'});
+  const lamp=step('action','light.turn_on','light.one',{declared:{role:'brightness',value:65}});
+  const media=step('action','media_player.select_source','media_player.player',{media_source:'SoundCloud'});
+  const a='automation.lamp',b='automation.audio';
+  const extra=[
+    [a,['a'],'off',{friendly_name:'Abend'}],
+    ['sensor.workshop',['a'],'0',{device_class:'illuminance',unit_of_measurement:'lx'}],
+    ['input_number.limit',['a'],missing?'unavailable':'37',{unit_of_measurement:'lx'}],
+    ['input_number.unbound',['a'],'88',{unit_of_measurement:'lx'}]
+  ];
+  const programs={[a]:program('a',[presence,limit,time,lamp,...(split?[]:[media])])};
+  if(split){
+    extra.push([b,['a'],'on',{friendly_name:'Abend'}]);
+    programs[b]=program('b',[presence,media]);
+  }
+  const page=await mount({module:'rules',tag,extra,snapshot:()=>({programs})});
+  const plan=cls(page.panel,'ps-z-item ps-module-plan');
+  plan.open=true;
+  const rows=walk(plan).filter(n=>n.dataset.moduleRule);
+  const text=el=>walk(el).map(n=>n.textContent).join(' ');
+  return {...page,plan,rows,text};
+}
+
+test('Module plan · one combined rule retains local conditions, exact helper and configured media without an editor',async()=>{
+  const {rows,text,panel,calls}=await modulePath();
+  assert.equal(rows.length,1);
+  const [row]=rows;
+  assert.equal(row.tag,'details');
+  assert.equal(row.dataset.moduleRule,'automation.lamp');
+  assert.equal(row.dataset.moduleRevision,'a'.repeat(64));
+  assert.match(text(row),/Deaktiviert/);
+  assert.match(text(row),/HA-Ortszeit · Ab 22:00:00 · Vor 06:00:00/);
+  assert.match(text(row),/Luxgrenze über input_number\.limit · gemeldet 37 lx/);
+  assert.match(text(row),/Helligkeit 65 %/);
+  assert.match(text(row),/SoundCloud/);
+  assert.doesNotMatch(text(row),/unbound|88 lx/);
+  assert.equal(walk(row).some(n=>n.tag==='input'||n.dataset.ruleHelperId),false);
+  assert.equal(walk(panel).filter(n=>n.dataset.ruleHelperId==='input_number.limit').length,1);
+  assert.deepEqual(calls,[]);
+  const unavailable=await modulePath(false,'a',true);
+  assert.match(unavailable.text(unavailable.rows[0]),/input_number\.limit · gemeldet Wert offen/);
+  assert.deepEqual((await modulePath(false,'b')).rows,[]);
+});
+
+test('Module plan · same names, separate roles and exact path return without a second selection or stale callback',async()=>{
+  const {rows,text,plan,panel,calls,doc,retire}=await modulePath(true);
+  assert.equal(rows.length,2);
+  const light=rows.find(n=>n.dataset.moduleRule==='automation.lamp');
+  const music=rows.find(n=>n.dataset.moduleRule==='automation.audio');
+  assert.match(text(light),/input_number\.limit/);
+  assert.doesNotMatch(text(light),/SoundCloud/);
+  assert.match(text(music),/SoundCloud/);
+  assert.doesNotMatch(text(music),/input_number|Luxgrenze|HA-Ortszeit|65 %/);
+  const jump=walk(music).find(n=>n.tag==='button');
+  assert.equal(jump.type,'button');
+  const path=cls(walk(panel).find(n=>n.dataset.rule==='automation.audio'),'ps-path');
+  music.open=true;
+  jump.onclick();
+  assert.equal(path.open,true);
+  assert.equal(doc.focus,path.querySelector('summary'));
+  const back=walk(path).find(n=>n.tag==='button'&&n.textContent.includes('Zurück'));
+  assert.ok(back&&!back.hidden);
+  back.onclick();
+  assert.equal(doc.focus,jump);
+  assert.equal(plan.open&&music.open,true);
+  assert.equal(back.hidden,true);
+  retire();doc.focus=null;jump.onclick();
+  assert.equal(doc.focus,null);
+  assert.deepEqual(calls,[]);
+});
+
+test('Module plan · changed rule revision or foreign graph scope cannot reopen old module details',async()=>{
+  for(const stale of [p=>p.startRevision='c'.repeat(64),p=>p.graph.scope.snapshot_id='former']){
+    const {host,panel,zone,rows,doc,calls}=await modulePath();
+    const jump=walk(rows[0]).find(n=>n.tag==='button');
+    stale(zone.programs.find(p=>p.row.entity_id==='automation.lamp'));
+    walk(host).find(n=>n.dataset.module==='rules').onclick();
+    assert.equal(walk(panel).filter(n=>n.dataset.moduleRule).length,0);
+    const focus=doc.focus;
+    jump.onclick();
+    assert.equal(doc.focus,focus);
+    assert.deepEqual(calls,[]);
+  }
+});
+
+test('Kommunikation trennt das Profil der aktuellen Zone vom gemeinsamen Ziel ohne zusätzlichen Abruf',async()=>{
+  const requests=[];
+  for(const tag of ['a','b','a']){
+    const request=async(path,body)=>{
+      requests.push([path,body.mode,body.label_id]);
+      const local=tag==='a';
+      return {status:'zone-services',...body,pages:['zonen','nachrichtenstudio'],
+        zone_profile:true,destination:{view:'zone-'+tag,topics:local?['sprache']:['licht']},
+        settings:[{id:'input_select.habituszonen_ansageziel',label:'Ansageziel',value:'Küche'}]};
+    };
+    const {host,zone,panel,calls}=await mount({tag,request});
+    walk(host).find(e=>e.dataset.module==='communication').onclick();
+    await new Promise(ok=>setImmediate(ok));
+    const local=cls(panel,'ps-communication-zone'),house=cls(panel,'ps-communication-house');
+    const words=n=>walk(n).map(x=>x.textContent).join(' ');
+    assert.ok(local&&house);
+    assert.ok(words(local).includes(zone.title));
+    assert.doesNotMatch(words(local),/Gemeinsames Zonenprofil|Küche/);
+    const links=n=>walk(n).filter(item=>item.tag==='a').map(item=>item.attrs.href);
+    assert.deepEqual(links(local),tag==='a'?['/habitus-zonen/zone-a#sprache']:[]);
+    if(tag==='b')assert.match(words(local),/Kein eindeutiges Sprachprofil/);
+    assert.match(words(house),/Gemeinsames Zonenprofil.*Ansageziel.*Küche/);
+    assert.ok(links(house).includes('/dashboard-sprachausgabe/zonen#habituszonen-profil'));
+    assert.equal(links(panel).length,tag==='a'?4:3);
+    assert.deepEqual(calls,[]);
+  }
+  assert.deepEqual(requests,['a','b','a'].map(tag=>['zone-services','communication',tag]));
+});

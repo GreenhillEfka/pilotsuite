@@ -264,6 +264,8 @@ export function bindZoneHelpers({panel,zone,view,ref,current,refresh,visit,initi
       add(options,'p',scene?'Wähle 1 bis 32 Lampen. Die Vorschau liest ihre aktuellen Zustände für eine Vorlage im HA-Szeneneditor. Keine Lampe wird geschaltet.':
         method?'Wähle 2 bis 128 Quellen mit derselben Einheit.':
         'Wähle 2 bis 128 Melder. Mindestens ein aktiver Melder genügt für Präsenz.','ps-z-meta');
+      if(scene&&[...local.keys()].some(row=>row.domain==='light'&&grouped(zone,row)))
+        add(options,'small','Lichtgruppen sind für die Vorlage ausgenommen. Wähle die einzelnen Lampen.');
       for(const [row,value] of local){
         if(grouped(zone,row)||!suitable(spec,row,value))continue;
         const label=add(add(options,'div','','ps-z-actions'),'label');
@@ -273,7 +275,7 @@ export function bindZoneHelpers({panel,zone,view,ref,current,refresh,visit,initi
         el.onchange=reset;sources.push({el,row,id:row.entity_id,unit:method?value.unit:null});
       }
       if(sources.filter(s=>!s.el.disabled).length<(scene?1:2))
-        add(options,'p',scene?'Keine Lampen mit Ein- oder Aus-Meldung in dieser Zone.':'Weniger als zwei geeignete Quellen gemeldet.');
+        add(options,'p',scene?'Keine geeigneten Einzellampen mit Ein- oder Aus-Meldung in dieser Zone.':'Weniger als zwei geeignete Quellen gemeldet.');
     }
     reset();
   }
@@ -370,7 +372,7 @@ export function bindZoneHelpers({panel,zone,view,ref,current,refresh,visit,initi
     if(result?.status==='helper_created'&&result.kind===kind.value&&typeof id==='string'&&
        /^[a-z0-9_]+\.[a-z0-9_]+$/.test(id)&&id.startsWith(spec.domain+'.')&&
        !zone.input.deviceContent.entity_metadata.some(r=>r.entity_id===id)&&id!==zone.scope.anchor){
-      note.textContent='In Home Assistant angelegt · '+id;refresh();return;
+      note.textContent='In Home Assistant angelegt · '+id;refresh(result);return;
     }
     note.textContent='Anlage nicht bestätigt. Bitte zuerst die Helfer in Home Assistant prüfen. Keine automatische Wiederholung.';
   };

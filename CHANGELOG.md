@@ -4,6 +4,14 @@
 
 Weitere Änderungen nach dieser Fassung folgen hier.
 
+## [0.1.0-alpha.169] - 2026-12-31
+
+- Ein neuer HA-Automationsstart hebt in der Brain-Übersicht alle zugehörigen Regionen kurz in Gold hervor. Bei reduzierter Bewegung bleibt der Hinweis ruhig. Laufende Automationen erscheinen separat.
+- Die Zonenansicht gruppiert zusammengehörige Module, Regelpfade und Helfer. Bei passender Bindung vergleicht Habitus den gemeldeten Nachlauf mit einer oder zwei Minuten mehr und weniger. Der Vergleich ändert keinen Helfer.
+- Nach dem Anlegen eines Zahlenhelfers lässt sich ein passender Regelentwurf im selben Fenster fortsetzen. Die Auswahl bleibt bei dir. Lichtgruppen sind vom Vorschlag für eine Einzellichtszene ausgeschlossen.
+- Die Navigation und der Bereich **Nachrichten & Sprache** sind kompakter. Die Übersicht baut zunächst nur die benötigten Gerätedetails auf. Läuft eine Ansicht beim Ereignisabgleich ab, versucht PilotSuite einmal, den aktuellen Stand neu zu lesen.
+- Unter **Styx** bleiben lokale Antworten der Standard. Optional sind Hermes Agent, ein lokaler Ollama-Server und Ollama Cloud mit ausdrücklich gewähltem Ausweichziel verfügbar. Die interne App-Schnittstelle ist als OpenAPI-Dokument abrufbar.
+
 ## [0.1.0-alpha.168] - 2026-12-31
 
 - Im Brain füllen die vorhandenen Zonen die sichtbare Oberfläche aus. Beim Gerätezoom bleiben Teilregion und zugehörige Entitäten erkennbar. Die Aufteilung wird bei unveränderter Belegung wiederverwendet.

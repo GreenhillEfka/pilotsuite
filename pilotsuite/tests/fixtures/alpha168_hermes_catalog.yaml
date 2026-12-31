@@ -1,0 +1,22 @@
+# Alpha 168 shipped defaults and label excerpts for offline legacy tests only.
+# No installed options, secrets or runtime imports.
+options:
+  zone_marker: "habitus_zone"
+  styx_hermes_catalog_url: "https://homeassistant.local:8443"
+  styx_hermes_catalog_key: ""
+  styx_hermes_catalog_ca: ""
+  styx_hermes_manual_enabled: false
+  styx_hermes_manual_profile: ""
+schema:
+  styx_hermes_catalog_key: password?
+labels:
+  de:
+    styx_hermes_catalog_key:
+      name: "Altbestand · Hermes (lokal) · API-Passwort"
+    styx_assist_hermes_key:
+      name: "Altbestand · Erweitert · Hermes Assist (separat): Schlüssel"
+  en:
+    styx_hermes_catalog_key:
+      name: "Legacy · Hermes (local) · API password"
+    styx_assist_hermes_key:
+      name: "Legacy · Advanced · Hermes Assist (separate): key"

@@ -404,7 +404,7 @@ class HomeAssistant:
                 platform = entity.pop("platform", None)
                 # Publish only a recognized derivation type, never registry
                 # internals, related IDs, or assumptions about other sensors.
-                if entity["entity_id"].startswith("binary_sensor.") and platform == "group":
+                if entity["entity_id"].startswith(("binary_sensor.", "light.")) and platform == "group":
                     entity["value_origin"] = platform
                 if (entity["entity_id"].startswith("sensor.")
                         and platform in ("template", "integration", "utility_meter",

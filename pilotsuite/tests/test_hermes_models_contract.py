@@ -1,17 +1,87 @@
 from pathlib import Path
-from unittest import IsolatedAsyncioTestCase
+from unittest import IsolatedAsyncioTestCase, TestCase
 
 import yaml
 from unittest.mock import AsyncMock
 from pilotsuite.core.hermes_models_contract import DEFAULT_HERMES_BASE, catalog_options_status, probe_models
 
 
+APP = Path(__file__).resolve().parents[1]
+LEGACY = APP / "tests/fixtures/alpha168_hermes_catalog.yaml"
+
+
+class StyxAppSchemaTests(TestCase):
+    def setUp(self):
+        self.config = yaml.safe_load((APP / "config.yaml").read_text(encoding="utf-8"))
+
+    def test_only_current_options_and_local_defaults(self):
+        self.assertEqual(self.config["options"], {
+            "zone_marker": "habitus_zone",
+            "styx_chat_provider": "bundled",
+            "styx_chat_fallback": "none",
+        })
+        self.assertEqual(self.config["schema"], {
+            "zone_marker": "str",
+            "styx_chat_provider": "list(bundled|hermes|ollama_local|ollama_cloud)",
+            "styx_chat_fallback": "list(none|bundled|ollama_local|ollama_cloud)",
+            "styx_hermes_api_key": "password?",
+            "styx_hermes_model": "str?",
+            "styx_hermes_ca": "str?",
+            "styx_ollama_origin": "str?",
+            "styx_ollama_model": "str?",
+            "styx_ollama_api_key": "password?",
+            "styx_ollama_cloud_model": "str?",
+            "styx_ollama_cloud_key": "password?",
+        })
+        self.assertEqual(self.config["backup_exclude"], [
+            "styx-provider-secrets", "styx-provider-secrets/*",
+            "pilotsuite-connections", "pilotsuite-connections/*",
+        ])
+
+    def test_upgrade_preserves_only_the_shared_marker(self):
+        # Supervisor merges persisted values over new defaults and skips
+        # fields outside the new schema (apps/app.py and apps/options.py).
+        previous = yaml.safe_load(LEGACY.read_text(encoding="utf-8"))["options"]
+        previous.update(zone_marker="fixture_custom_marker", styx_hermes_manual_enabled=True,
+                        styx_hermes_catalog_key="fixture-old-key", styx_hermes_manual_profile="old",
+                        styx_assist_provider="hermes_inference", styx_assist_hermes_key="fixture-assist",
+                        styx_litellm_key="fixture-litellm", ha_url="https://old.invalid")
+        schema = self.config["schema"]
+        self.assertEqual(previous.keys() & schema.keys(), {"zone_marker"})
+        merged = self.config["options"] | previous
+        active = {k: v for k, v in merged.items() if k in schema}
+        self.assertEqual(active, {"zone_marker": "fixture_custom_marker",
+                                  "styx_chat_provider": "bundled", "styx_chat_fallback": "none"})
+        self.assertEqual(catalog_options_status(active), "not_configured")
+        active["styx_hermes_api_key"] = "fixture-only-not-secret-1234"
+        self.assertEqual(catalog_options_status(active), "not_configured")
+
+    def test_translations_follow_schema_and_explain_where_messages_go(self):
+        for lang, password, tools, confirmation in (("de", "Passwort", "Werkzeuge", "bestätig"),
+                                                      ("en", "password", "tools", "confirm")):
+            with self.subTest(lang=lang):
+                labels = yaml.safe_load((APP / "translations" / f"{lang}.yaml").read_text(
+                    encoding="utf-8"))["configuration"]
+                self.assertEqual(set(labels), set(self.config["schema"]))
+                self.assertEqual(len({row["name"].strip() for row in labels.values()}), len(labels))
+                self.assertTrue(all(row["name"].strip() and row["description"].strip()
+                                    for row in labels.values()))
+                self.assertIn(password, labels["styx_hermes_api_key"]["name"])
+                self.assertIn(DEFAULT_HERMES_BASE, labels["styx_hermes_api_key"]["description"])
+                self.assertIn(tools, labels["styx_chat_provider"]["description"])
+                self.assertIn("hermes-agent", labels["styx_hermes_model"]["description"])
+                self.assertIn("PEM", labels["styx_hermes_ca"]["description"])
+                self.assertIn("HTTPS", labels["styx_ollama_origin"]["description"])
+                self.assertIn("https://ollama.com", labels["styx_ollama_cloud_model"]["description"])
+                for key in ("styx_chat_provider", "styx_chat_fallback"):
+                    self.assertIn(confirmation, labels[key]["description"].lower())
+
+
 class HermesModelsTests(IsolatedAsyncioTestCase):
     key = 'fixture-only-not-secret-1234'
 
     def test_visible_empty_supervisor_option_is_not_a_credential(self):
-        app = Path(__file__).resolve().parents[1]
-        config = yaml.safe_load((app / "config.yaml").read_text(encoding="utf-8"))
+        config = yaml.safe_load(LEGACY.read_text(encoding="utf-8"))
         options = config["options"]
         self.assertEqual(options["styx_hermes_catalog_url"], DEFAULT_HERMES_BASE)
         self.assertEqual(options["styx_hermes_catalog_key"], "")
@@ -20,7 +90,7 @@ class HermesModelsTests(IsolatedAsyncioTestCase):
         self.assertEqual(catalog_options_status(options), "not_configured")
         self.assertIs(options["styx_hermes_manual_enabled"], False)
         for lang in ("de", "en"):
-            labels = yaml.safe_load((app / "translations" / f"{lang}.yaml").read_text(encoding="utf-8"))["configuration"]
+            labels = config["labels"][lang]
             self.assertNotEqual(labels["styx_hermes_catalog_key"]["name"], labels["styx_assist_hermes_key"]["name"])
             self.assertIn("Passwort" if lang == "de" else "password", labels["styx_hermes_catalog_key"]["name"])
 

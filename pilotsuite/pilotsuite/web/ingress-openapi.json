@@ -1,0 +1,1897 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "PilotSuite · interne Ingress-Referenz",
+    "version": "1.1.0",
+    "description": "Statische Dokumentation der installierten App im aktuellen HA-Ingress. Kein öffentlicher Dienst und kein Testclient. Die Schemata beschreiben Nachrichtenhüllen und wichtige Grenzen. Antworten und fachliche Bedingungen sind auszugsweise erfasst. Lesen, Entwürfe und bewusst ausgelöste Änderungen stehen getrennt unter x-pilotsuite-kind. Angaben zu ref gelten nur für die aktuelle Auswahl aus layout_ref. JSON-Anfragen mit Inhalt benötigen eine feste Länge von 1 bis x-pilotsuite-max-request-bytes und eindeutige Schlüssel. Ein HTTP-Erfolg belegt keine Gerätewirkung. Bei unklarem Ausgang keine automatische Wiederholung."
+  },
+  "servers": [
+    {
+      "url": "./"
+    }
+  ],
+  "paths": {
+    "/healthz": {
+      "get": {
+        "operationId": "health",
+        "summary": "Prozessstatus",
+        "x-pilotsuite-kind": "read",
+        "x-pilotsuite-try": false,
+        "responses": {
+          "200": {
+            "description": "Keine Aussage zur Verfügbarkeit der HA-Daten.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "process",
+                    "data_readiness",
+                    "version"
+                  ],
+                  "properties": {
+                    "process": {
+                      "const": "ok"
+                    },
+                    "data_readiness": {
+                      "const": "unknown"
+                    },
+                    "version": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "head": {
+        "operationId": "healthHead",
+        "summary": "Prozessstatus ohne Inhalt",
+        "x-pilotsuite-kind": "read",
+        "x-pilotsuite-try": false,
+        "responses": {
+          "200": {
+            "description": "Nur Kopfzeilen."
+          }
+        }
+      }
+    },
+    "/readyz": {
+      "get": {
+        "operationId": "readiness",
+        "summary": "Startbereitschaft und statische Dateien",
+        "x-pilotsuite-kind": "read",
+        "x-pilotsuite-try": false,
+        "responses": {
+          "200": {
+            "description": "Keine Aussage zur Verfügbarkeit der HA-Daten.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "process_ready",
+                    "static_assets_ready",
+                    "data_readiness",
+                    "version"
+                  ],
+                  "properties": {
+                    "process_ready": {
+                      "const": true
+                    },
+                    "static_assets_ready": {
+                      "const": true
+                    },
+                    "data_readiness": {
+                      "const": "unknown"
+                    },
+                    "version": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "head": {
+        "operationId": "readinessHead",
+        "summary": "Startbereitschaft und statische Dateien ohne Inhalt",
+        "x-pilotsuite-kind": "read",
+        "x-pilotsuite-try": false,
+        "responses": {
+          "200": {
+            "description": "Nur Kopfzeilen."
+          }
+        }
+      }
+    },
+    "/snapshot": {
+      "post": {
+        "operationId": "snapshot",
+        "summary": "Zonen und Zuordnungen einlesen",
+        "x-pilotsuite-kind": "read",
+        "x-pilotsuite-try": false,
+        "description": "Leerer POST. Das gemeinsame Budget der Regelprüfung umfasst bis zu 256 Lesezugriffe in 7 Sekunden, bei manueller Vertiefung in 25 Sekunden. Das ist keine garantierte Anzahl von Regeln.",
+        "x-pilotsuite-max-request-bytes": 0,
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/View"
+          },
+          {
+            "name": "X-PilotSuite-Window",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "description": "Optionaler Bezug zum jeweiligen App-Fenster, höchstens einmal."
+          },
+          {
+            "name": "X-PilotSuite-Label-Review",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "const": "extended"
+            },
+            "description": "Nur bei ausdrücklich gewünschter Vertiefung, höchstens einmal."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "JSON-Ergebnis gemäß status.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "status",
+                    "marker",
+                    "rows",
+                    "layout_ref",
+                    "slots",
+                    "events",
+                    "eligible"
+                  ],
+                  "properties": {
+                    "status": {
+                      "const": "supplied"
+                    },
+                    "marker": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "rows": {
+                      "type": "object"
+                    },
+                    "layout_ref": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "slots": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Slot"
+                      },
+                      "maxItems": 1024
+                    },
+                    "events": {
+                      "type": "object"
+                    },
+                    "eligible": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "styx_route": {
+                      "type": "object",
+                      "properties": {
+                        "primary": {
+                          "enum": [
+                            "bundled",
+                            "hermes",
+                            "ollama_local",
+                            "ollama_cloud",
+                            "invalid"
+                          ]
+                        },
+                        "fallback": {
+                          "enum": [
+                            "none",
+                            "bundled",
+                            "ollama_local",
+                            "ollama_cloud",
+                            "invalid"
+                          ]
+                        },
+                        "ready": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "primary",
+                        "fallback",
+                        "ready"
+                      ],
+                      "additionalProperties": false
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "$ref": "#/components/responses/Rejected"
+          }
+        }
+      }
+    },
+    "/layout": {
+      "post": {
+        "operationId": "layout",
+        "summary": "Brain-Zuordnung speichern",
+        "x-pilotsuite-kind": "confirmed-write",
+        "x-pilotsuite-try": false,
+        "description": "Bewusstes Speichern der lokalen Darstellung. Keine Änderung an HA. Bis zu 1024 Zonen bei automatischer Aufteilung, sonst begrenzt durch die verfügbaren Formen.",
+        "x-pilotsuite-max-request-bytes": 524288,
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/View"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "ref",
+                  "slots"
+                ],
+                "properties": {
+                  "ref": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "slots": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/Slot"
+                    },
+                    "maxItems": 1024
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "JSON-Ergebnis gemäß status.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "status",
+                    "layout_ref",
+                    "slots"
+                  ],
+                  "properties": {
+                    "status": {
+                      "const": "saved"
+                    },
+                    "layout_ref": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "slots": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Slot"
+                      },
+                      "maxItems": 1024
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "$ref": "#/components/responses/Rejected"
+          }
+        }
+      }
+    },
+    "/original": {
+      "post": {
+        "operationId": "original",
+        "summary": "Originalkarte der ausgewählten Entität",
+        "x-pilotsuite-kind": "read",
+        "x-pilotsuite-try": false,
+        "description": "Dieselben fünf Felder jeweils einmal. JSON bestätigt die Entitäts-ID. Nur das Formular leitet den Browser weiter.",
+        "x-pilotsuite-max-request-bytes": 16384,
+        "parameters": [
+          {
+            "name": "X-PilotSuite-View",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "const": "zones"
+            },
+            "description": "Bei JSON erforderlich, beim Formular nicht erforderlich."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Member"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/Member"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "JSON-Ergebnis gemäß status.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "status",
+                    "entity_id"
+                  ],
+                  "properties": {
+                    "status": {
+                      "const": "verified"
+                    },
+                    "entity_id": {
+                      "type": "string",
+                      "pattern": "^[a-z0-9_]+\\.[a-z0-9_]+$"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "303": {
+            "description": "Nur Formular. Weiterleitung zur HA-Originalkarte oder bei Fehler zur abgelaufenen Auswahl. Kein Antwortinhalt.",
+            "headers": {
+              "Location": {
+                "required": true,
+                "schema": {
+                  "type": "string",
+                  "format": "uri-reference"
+                }
+              }
+            }
+          },
+          "409": {
+            "$ref": "#/components/responses/Rejected"
+          }
+        }
+      }
+    },
+    "/history": {
+      "post": {
+        "operationId": "history",
+        "summary": "Messverlauf eines Zonenmitglieds",
+        "x-pilotsuite-kind": "read",
+        "x-pilotsuite-try": false,
+        "description": "Zwei Stunden, bis zu 1500 Messzeilen. Fehlende Werte sind keine Nullwerte.",
+        "x-pilotsuite-max-request-bytes": 16384,
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/View"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Member"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "JSON-Ergebnis gemäß status.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "status",
+                    "entity_id",
+                    "unit",
+                    "window",
+                    "samples"
+                  ],
+                  "properties": {
+                    "status": {
+                      "const": "history"
+                    },
+                    "entity_id": {
+                      "type": "string",
+                      "pattern": "^[a-z0-9_]+\\.[a-z0-9_]+$"
+                    },
+                    "unit": {
+                      "type": "string"
+                    },
+                    "window": {
+                      "$ref": "#/components/schemas/Window"
+                    },
+                    "samples": {
+                      "type": "array",
+                      "items": {
+                        "type": "object"
+                      },
+                      "maxItems": 1500
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "$ref": "#/components/responses/Rejected"
+          }
+        }
+      }
+    },
+    "/records": {
+      "post": {
+        "operationId": "records",
+        "summary": "Zustandsverlauf einer Entität",
+        "x-pilotsuite-kind": "read",
+        "x-pilotsuite-try": false,
+        "description": "Zwei Stunden, höchstens die letzten 500 Zeilen. Die Vollständigkeit bleibt offen.",
+        "x-pilotsuite-max-request-bytes": 16384,
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/View"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "entity_id"
+                ],
+                "properties": {
+                  "entity_id": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9_]+\\.[a-z0-9_]+$"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "JSON-Ergebnis gemäß status.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "status",
+                    "entity_id",
+                    "window",
+                    "rows",
+                    "limited",
+                    "coverage"
+                  ],
+                  "properties": {
+                    "status": {
+                      "const": "records"
+                    },
+                    "entity_id": {
+                      "type": "string",
+                      "pattern": "^[a-z0-9_]+\\.[a-z0-9_]+$"
+                    },
+                    "window": {
+                      "$ref": "#/components/schemas/Window"
+                    },
+                    "rows": {
+                      "type": "array",
+                      "items": {
+                        "type": "object"
+                      },
+                      "maxItems": 500
+                    },
+                    "limited": {
+                      "type": "boolean"
+                    },
+                    "coverage": {
+                      "const": "unknown"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "$ref": "#/components/responses/Rejected"
+          }
+        }
+      }
+    },
+    "/camera-still": {
+      "post": {
+        "operationId": "cameraStill",
+        "summary": "Standbild abrufen",
+        "x-pilotsuite-kind": "read",
+        "x-pilotsuite-try": false,
+        "description": "JPEG oder PNG bis 2 MiB vor Base64-Kodierung. received_ms ist der Empfangszeitpunkt.",
+        "x-pilotsuite-max-request-bytes": 16384,
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/View"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Member"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "JSON-Ergebnis gemäß status.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "status",
+                    "entity_id",
+                    "type",
+                    "received_ms",
+                    "image"
+                  ],
+                  "properties": {
+                    "status": {
+                      "const": "still"
+                    },
+                    "entity_id": {
+                      "type": "string",
+                      "pattern": "^[a-z0-9_]+\\.[a-z0-9_]+$"
+                    },
+                    "type": {
+                      "enum": [
+                        "image/jpeg",
+                        "image/png"
+                      ]
+                    },
+                    "received_ms": {
+                      "type": "integer"
+                    },
+                    "image": {
+                      "type": "string",
+                      "contentEncoding": "base64"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "$ref": "#/components/responses/Rejected"
+          }
+        }
+      }
+    },
+    "/camera-live": {
+      "post": {
+        "operationId": "cameraLive",
+        "summary": "Liveansicht anfordern",
+        "x-pilotsuite-kind": "read",
+        "x-pilotsuite-try": false,
+        "description": "Nur im bewusst geöffneten Detail. Fordert einen HA-Stream an und liefert einen Verweis als JSON.",
+        "x-pilotsuite-max-request-bytes": 16384,
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/View"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Member"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "JSON-Ergebnis gemäß status.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "status",
+                    "entity_id",
+                    "path"
+                  ],
+                  "properties": {
+                    "status": {
+                      "const": "live"
+                    },
+                    "entity_id": {
+                      "type": "string",
+                      "pattern": "^[a-z0-9_]+\\.[a-z0-9_]+$"
+                    },
+                    "path": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "$ref": "#/components/responses/Rejected"
+          }
+        }
+      }
+    },
+    "/zone-services": {
+      "post": {
+        "operationId": "zoneServices",
+        "summary": "Ziele und Profile der gewählten Zone",
+        "x-pilotsuite-kind": "read",
+        "x-pilotsuite-try": false,
+        "description": "Je nach Modus HomeKit-Ziel, Kommunikationsprofil oder vorhandene Dashboard-Verweise. Keine Kopplung und kein Versand.",
+        "x-pilotsuite-max-request-bytes": 16384,
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/View"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "ref",
+                  "zone_id",
+                  "label_id",
+                  "mode"
+                ],
+                "properties": {
+                  "ref": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "zone_id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "label_id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "mode": {
+                    "enum": [
+                      "homekit",
+                      "communication",
+                      "dashboards"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "JSON-Ergebnis gemäß status.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "status",
+                    "ref",
+                    "zone_id",
+                    "label_id",
+                    "mode"
+                  ],
+                  "properties": {
+                    "status": {
+                      "const": "zone-services"
+                    },
+                    "ref": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "zone_id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "label_id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "mode": {
+                      "enum": [
+                        "homekit",
+                        "communication",
+                        "dashboards"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "$ref": "#/components/responses/Rejected"
+          }
+        }
+      }
+    },
+    "/catalog": {
+      "post": {
+        "operationId": "catalog",
+        "summary": "Entitäten und verfügbare Aktionen anzeigen",
+        "x-pilotsuite-kind": "read",
+        "x-pilotsuite-try": false,
+        "description": "Leeres JSON-Objekt. Der Katalog beschreibt den Bestand ohne Ausführung.",
+        "x-pilotsuite-max-request-bytes": 16384,
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/View"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {}
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "JSON-Ergebnis gemäß status.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "status",
+                    "entities",
+                    "actions",
+                    "events"
+                  ],
+                  "properties": {
+                    "status": {
+                      "const": "catalog"
+                    },
+                    "entities": {
+                      "type": "object"
+                    },
+                    "actions": {
+                      "type": "object"
+                    },
+                    "events": {
+                      "type": "object"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "$ref": "#/components/responses/Rejected"
+          }
+        }
+      }
+    },
+    "/events": {
+      "post": {
+        "operationId": "events",
+        "summary": "Ereignisstand lesen",
+        "x-pilotsuite-kind": "read",
+        "x-pilotsuite-try": false,
+        "description": "Leeres JSON-Objekt für die Zusammenfassung. Mit ref zusätzlich Start- und Laufmeldungen. Mit after bis zu 15 Sekunden auf Änderung warten.",
+        "x-pilotsuite-max-request-bytes": 16384,
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/View"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {}
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "ref"
+                    ],
+                    "properties": {
+                      "ref": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "after": {
+                        "type": "string",
+                        "pattern": "^[a-f0-9]{64}$"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "JSON-Ergebnis gemäß status.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "status",
+                    "events"
+                  ],
+                  "properties": {
+                    "status": {
+                      "const": "events"
+                    },
+                    "events": {
+                      "type": "object"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "$ref": "#/components/responses/Rejected"
+          }
+        }
+      }
+    },
+    "/insights": {
+      "post": {
+        "operationId": "insights",
+        "summary": "Bewegung oder Habitus auswerten",
+        "x-pilotsuite-kind": "read",
+        "x-pilotsuite-try": false,
+        "description": "motion vergleicht sechs Stunden aus mindestens zwei Zonen. habitus betrachtet 15 Minuten für ein Licht mit eindeutiger Präsenzreferenz. Die Auswertung belegt keine Ursache.",
+        "x-pilotsuite-max-request-bytes": 16384,
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/View"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "ref",
+                  "mode",
+                  "members"
+                ],
+                "properties": {
+                  "ref": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "mode": {
+                    "enum": [
+                      "motion",
+                      "habitus"
+                    ]
+                  },
+                  "members": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "maxItems": 32,
+                    "minItems": 1,
+                    "uniqueItems": true
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "JSON-Ergebnis gemäß status.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "status",
+                    "mode",
+                    "start_us",
+                    "end_us",
+                    "coverage",
+                    "complete"
+                  ],
+                  "properties": {
+                    "status": {
+                      "const": "insights"
+                    },
+                    "mode": {
+                      "enum": [
+                        "motion",
+                        "habitus"
+                      ]
+                    },
+                    "start_us": {
+                      "type": "integer"
+                    },
+                    "end_us": {
+                      "type": "integer"
+                    },
+                    "coverage": {
+                      "enum": [
+                        "limited",
+                        "gaps"
+                      ]
+                    },
+                    "complete": {
+                      "const": false
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "$ref": "#/components/responses/Rejected"
+          }
+        }
+      }
+    },
+    "/styx": {
+      "post": {
+        "operationId": "styx",
+        "summary": "Frage zum Zonenbezug erläutern",
+        "x-pilotsuite-kind": "confirmed-message",
+        "x-pilotsuite-try": false,
+        "description": "Frage und sichtbarer Zonenbeleg. Die App-Konfiguration legt Primär- und Ausweichziel fest. Nur das integrierte Modell ohne Ausweichziel akzeptiert den einfachen Aufruf. Andere Wege verlangen eine zur aktuellen Auswahl passende Bestätigung je Frage. Hermes ist ein Agent mit eigenen Fähigkeiten. Das Ergebnis wird in PilotSuite ausschließlich als Text ausgegeben. Bei unklarem Agentenergebnis keine Wiederholung.",
+        "x-pilotsuite-max-request-bytes": 16384,
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/View"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "ref",
+                  "zone_id",
+                  "label_id",
+                  "question",
+                  "facts"
+                ],
+                "properties": {
+                  "ref": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "zone_id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "label_id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "question": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 600,
+                    "pattern": "\\S"
+                  },
+                  "facts": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 3000,
+                    "pattern": "\\S"
+                  },
+                  "route": {
+                    "type": "object",
+                    "properties": {
+                      "primary": {
+                        "enum": [
+                          "bundled",
+                          "hermes",
+                          "ollama_local",
+                          "ollama_cloud"
+                        ]
+                      },
+                      "fallback": {
+                        "enum": [
+                          "none",
+                          "bundled",
+                          "ollama_local",
+                          "ollama_cloud"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "primary",
+                      "fallback"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "confirmed": {
+                    "const": true
+                  }
+                },
+                "dependentRequired": {
+                  "route": [
+                    "confirmed"
+                  ],
+                  "confirmed": [
+                    "route"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "JSON-Ergebnis gemäß status.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "status",
+                    "answer"
+                  ],
+                  "properties": {
+                    "status": {
+                      "const": "explained"
+                    },
+                    "answer": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "provider": {
+                      "enum": [
+                        "bundled",
+                        "hermes",
+                        "ollama_local",
+                        "ollama_cloud"
+                      ]
+                    },
+                    "fallback_used": {
+                      "type": "boolean"
+                    }
+                  },
+                  "dependentRequired": {
+                    "provider": [
+                      "fallback_used"
+                    ],
+                    "fallback_used": [
+                      "provider"
+                    ]
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "$ref": "#/components/responses/Rejected"
+          }
+        }
+      }
+    },
+    "/preview": {
+      "post": {
+        "operationId": "preview",
+        "summary": "Aktion vorprüfen",
+        "x-pilotsuite-kind": "draft",
+        "x-pilotsuite-try": false,
+        "description": "Erstellt eine Vorschau mit einem höchstens 60 Sekunden gültigen Ticket. Keine Ausführung.",
+        "x-pilotsuite-max-request-bytes": 16384,
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/View"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Action"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "JSON-Ergebnis gemäß status.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "status",
+                    "ticket",
+                    "action"
+                  ],
+                  "properties": {
+                    "status": {
+                      "const": "preview"
+                    },
+                    "ticket": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "action": {
+                      "$ref": "#/components/schemas/Action"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "$ref": "#/components/responses/Rejected"
+          }
+        }
+      }
+    },
+    "/execute": {
+      "post": {
+        "operationId": "execute",
+        "summary": "Bewusst gewählte Aktion ausführen",
+        "x-pilotsuite-kind": "confirmed-write",
+        "x-pilotsuite-try": false,
+        "description": "Bestätigte Vorschau mit Ticket und identischer Aktion oder direkte Einzelbedienung aus Zone bzw. Brain mit aktuellem Zustand und passendem Ziel. Nur ein gesonderter beobachteter Zustand kann die Anzeige aktualisieren.",
+        "x-pilotsuite-max-request-bytes": 16384,
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/View"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "ticket",
+                      "action"
+                    ],
+                    "properties": {
+                      "ticket": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "action": {
+                        "$ref": "#/components/schemas/Action"
+                      }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "direct",
+                      "action",
+                      "state"
+                    ],
+                    "properties": {
+                      "direct": {
+                        "$ref": "#/components/schemas/Member"
+                      },
+                      "action": {
+                        "$ref": "#/components/schemas/Action"
+                      },
+                      "state": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "JSON-Ergebnis gemäß status.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "status"
+                  ],
+                  "properties": {
+                    "status": {
+                      "enum": [
+                        "completed",
+                        "uncertain",
+                        "action_error"
+                      ]
+                    },
+                    "observed": {
+                      "type": "object"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "$ref": "#/components/responses/Rejected"
+          }
+        }
+      }
+    },
+    "/rule-preview": {
+      "post": {
+        "operationId": "rulePreview",
+        "summary": "Regel entwerfen",
+        "x-pilotsuite-kind": "draft",
+        "x-pilotsuite-try": false,
+        "description": "Zonenregel mit Nachlauf in Minuten. lux und below werden zusammen angegeben oder sind beide null. Für Zeitfenster gelten unterschiedliche HA-Ortszeiten in HH:MM. Ein optionaler Bearbeitungsbezug enthält ID und Revision. Das Ticket gilt höchstens 120 Sekunden.",
+        "x-pilotsuite-max-request-bytes": 16384,
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/View"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RuleDraft"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "JSON-Ergebnis gemäß status.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "status",
+                    "ticket"
+                  ],
+                  "properties": {
+                    "status": {
+                      "const": "rule_preview"
+                    },
+                    "ticket": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "$ref": "#/components/responses/Rejected"
+          }
+        }
+      }
+    },
+    "/rule-create": {
+      "post": {
+        "operationId": "ruleCreate",
+        "summary": "Regel nach Bestätigung speichern",
+        "x-pilotsuite-kind": "confirmed-write",
+        "x-pilotsuite-try": false,
+        "description": "Nur passend zum vorherigen Entwurf. Nach dem Anlegen kann die Bestätigung der Zuordnung ausstehen.",
+        "x-pilotsuite-max-request-bytes": 16384,
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/View"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/Ticket"
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "ticket",
+                      "edit"
+                    ],
+                    "properties": {
+                      "ticket": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "edit": {
+                        "const": true
+                      }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "ticket",
+                      "recreate"
+                    ],
+                    "properties": {
+                      "ticket": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "recreate": {
+                        "const": true
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "JSON-Ergebnis gemäß status.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "status"
+                  ],
+                  "properties": {
+                    "status": {
+                      "enum": [
+                        "rule_created",
+                        "rule_updated",
+                        "rule_saved_unverified",
+                        "rule_uncertain"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "$ref": "#/components/responses/Rejected"
+          }
+        }
+      }
+    },
+    "/helper-preview": {
+      "post": {
+        "operationId": "helperPreview",
+        "summary": "Gruppe, Helfer oder Szene vorbereiten",
+        "x-pilotsuite-kind": "draft",
+        "x-pilotsuite-try": false,
+        "description": "Gruppen benötigen 2–128 Quellen und value=null. Präsenz nutzt any, Messwerte min, max, mean oder median. Für Einzelhelfer sind sources leer und method=null. Timer 1–1440 min, Nachlauf 0–1440 min, Lichtgrenze 1–200000 lx, Helligkeit 1–100 %. Für Szenen 1–32 Lichter, method und value jeweils null. Szenen erfordern den HA-Editor und liefern kein Ticket. Sonstige Tickets gelten höchstens 120 Sekunden.",
+        "x-pilotsuite-max-request-bytes": 16384,
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/View"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HelperDraft"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "JSON-Ergebnis gemäß status.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "required": [
+                        "status",
+                        "ticket"
+                      ],
+                      "properties": {
+                        "status": {
+                          "const": "helper_preview"
+                        },
+                        "ticket": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      }
+                    },
+                    {
+                      "type": "object",
+                      "required": [
+                        "status"
+                      ],
+                      "properties": {
+                        "status": {
+                          "const": "scene_editor_required"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "$ref": "#/components/responses/Rejected"
+          }
+        }
+      }
+    },
+    "/helper-create": {
+      "post": {
+        "operationId": "helperCreate",
+        "summary": "Gruppe oder Helfer nach Bestätigung anlegen",
+        "x-pilotsuite-kind": "confirmed-write",
+        "x-pilotsuite-try": false,
+        "description": "Nur mit passendem Vorschau-Ticket. Keine Szenenerstellung.",
+        "x-pilotsuite-max-request-bytes": 16384,
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/View"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Ticket"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "JSON-Ergebnis gemäß status.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "status"
+                  ],
+                  "properties": {
+                    "status": {
+                      "enum": [
+                        "helper_created",
+                        "helper_uncertain"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "$ref": "#/components/responses/Rejected"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "parameters": {
+      "View": {
+        "name": "X-PilotSuite-View",
+        "in": "header",
+        "required": true,
+        "schema": {
+          "const": "zones"
+        },
+        "description": "Ansicht der installierten App."
+      }
+    },
+    "responses": {
+      "Rejected": {
+        "description": "JSON-Fehler, etwa bei veralteter Auswahl oder nicht verfügbaren Daten. Der Formularweg von /original verwendet 303.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "status"
+              ],
+              "properties": {
+                "status": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "schemas": {
+      "Member": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "ref",
+          "zone_id",
+          "label_id",
+          "member_id",
+          "entity_id"
+        ],
+        "properties": {
+          "ref": {
+            "type": "string",
+            "minLength": 1
+          },
+          "zone_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "label_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "member_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "entity_id": {
+            "type": "string",
+            "pattern": "^[a-z0-9_]+\\.[a-z0-9_]+$"
+          }
+        }
+      },
+      "Slot": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "zone_id",
+          "label_id",
+          "shape_id"
+        ],
+        "properties": {
+          "zone_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "label_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "shape_id": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "Window": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "start_us",
+          "end_us"
+        ],
+        "properties": {
+          "start_us": {
+            "type": "integer"
+          },
+          "end_us": {
+            "type": "integer"
+          }
+        }
+      },
+      "Action": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "action",
+          "target",
+          "data"
+        ],
+        "properties": {
+          "action": {
+            "type": "string",
+            "minLength": 1
+          },
+          "target": {
+            "type": "object"
+          },
+          "data": {
+            "type": "object"
+          }
+        }
+      },
+      "Ticket": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "ticket"
+        ],
+        "properties": {
+          "ticket": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "RuleDraft": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "ref",
+          "zone_id",
+          "label_id",
+          "when",
+          "target",
+          "action",
+          "minutes",
+          "lux",
+          "below"
+        ],
+        "properties": {
+          "ref": {
+            "type": "string",
+            "minLength": 1
+          },
+          "zone_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "label_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "when": {
+            "enum": [
+              "entered",
+              "left"
+            ]
+          },
+          "target": {
+            "type": "string",
+            "pattern": "^[a-z0-9_]+\\.[a-z0-9_]+$"
+          },
+          "action": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minutes": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1440
+          },
+          "lux": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "below": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "maximum": 200000
+          },
+          "edit": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "entity_id",
+              "revision"
+            ],
+            "properties": {
+              "entity_id": {
+                "type": "string",
+                "pattern": "^[a-z0-9_]+\\.[a-z0-9_]+$"
+              },
+              "revision": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              }
+            }
+          },
+          "helpers": {
+            "type": "object",
+            "minProperties": 1,
+            "additionalProperties": {
+              "type": "string",
+              "pattern": "^[a-z0-9_]+\\.[a-z0-9_]+$"
+            },
+            "propertyNames": {
+              "enum": [
+                "duration",
+                "threshold",
+                "brightness"
+              ]
+            }
+          },
+          "time_window": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "after",
+              "before"
+            ],
+            "properties": {
+              "after": {
+                "type": "string",
+                "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$"
+              },
+              "before": {
+                "type": "string",
+                "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$"
+              }
+            }
+          },
+          "music_script": {
+            "type": "string",
+            "pattern": "^[a-z0-9_]+\\.[a-z0-9_]+$"
+          },
+          "presence_source": {
+            "type": "string",
+            "pattern": "^[a-z0-9_]+\\.[a-z0-9_]+$"
+          }
+        }
+      },
+      "HelperDraft": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "ref",
+          "zone_id",
+          "label_id",
+          "kind",
+          "sources",
+          "method",
+          "value"
+        ],
+        "properties": {
+          "ref": {
+            "type": "string",
+            "minLength": 1
+          },
+          "zone_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "label_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "kind": {
+            "enum": [
+              "presence",
+              "lux",
+              "temperature",
+              "humidity",
+              "scene",
+              "timer",
+              "duration",
+              "threshold",
+              "brightness"
+            ]
+          },
+          "sources": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z0-9_]+\\.[a-z0-9_]+$"
+            },
+            "maxItems": 128,
+            "uniqueItems": true
+          },
+          "method": {
+            "enum": [
+              "any",
+              "min",
+              "max",
+              "mean",
+              "median",
+              null
+            ]
+          },
+          "value": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        }
+      }
+    }
+  }
+}

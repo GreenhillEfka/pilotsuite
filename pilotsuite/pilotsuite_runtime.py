@@ -13,7 +13,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import NamedTuple
 
-VERSION = "0.1.0-alpha.168"
+VERSION = "0.1.0-alpha.169"
 PORT = 8099
 SUPERVISOR_PEER = "172.30.32.2"
 ASSET_ROOT = Path(__file__).parent / "web"
@@ -33,6 +33,7 @@ ASSET_FILES = (
     "brain-semantic-mesh.mjs",
     "house-overview-renderer.mjs",
     "house-state-overview.mjs",
+    "ingress-openapi.json",
     "index.html",
     "connected.html",
     "connection-failed.html",

@@ -96,7 +96,7 @@ function el(root,tag,text='',cls=''){
 
 // Only HA's declared dashboard pages are destinations. All metadata stays text.
 const communicationPages=[
-  ['nachrichtenstudio','Nachrichtenstudio','Nachricht für mehrere Kanäle vorbereiten'],
+  ['nachrichtenstudio','Nachrichtenstudio','Nachricht vorbereiten'],
   ['rueckmeldungen','Rückmeldungen','Versand im Journal nachsehen'],
   ['profile','Sprachprofile','Profile für die Sprachausgabe ansehen'],
   ['zonen','Habituszonen','Ausgabe nach Zone ansehen'],
@@ -107,27 +107,26 @@ const communicationPages=[
   ['rueckmeldungen-hilfe','Hilfe zu Rückmeldungen']
 ];
 
-export function communicationDesk(host,data){
+export function communicationDesk(host,data,addSharedProfile){
   host.replaceChildren();
-  const box=el(host,'section','','ps-communication');
-  el(box,'h2','Nachrichten und Sprachausgabe');
+  const box=el(host,'div','','ps-communication');
   const pages=new Set(Array.isArray(data?.pages)?data.pages:[]);
   const links=communicationPages.filter(([page])=>pages.has(page));
-  if(pages.has('nachrichtenstudio'))
-    el(box,'p','Im Nachrichtenstudio von Home Assistant prüfst du Kanäle und Ablauf vor der Freigabe. Auch ein bestätigter Versand belegt keine Zustellung.');
-  el(box,'small',links.length?'Die Links öffnen Home Assistant in einem neuen Tab.':'Keine Seiten für die Sprachausgabe gemeldet.');
-  let primary,more;
-  for(const [page,label,hint] of links){
-    if(hint)primary??=el(box,'div','','ps-communication-primary');
-    else more??=el(box,'div','','ps-communication-links');
-    const a=el(hint?primary:more,'a',hint?'':label);
-    a.setAttribute('href','/dashboard-sprachausgabe/'+page);
-    a.setAttribute('target','_blank');
-    a.setAttribute('rel','noopener noreferrer');
-    a.setAttribute('referrerpolicy','no-referrer');
-    if(hint){
-      el(a,'strong',label);
-      el(a,'span',hint);
+  if(!links.length)el(box,'small','Keine Seiten für die Sprachausgabe gemeldet.');
+  else if(!addSharedProfile)el(box,'small','Die Links öffnen Home Assistant in einem neuen Tab.');
+  function destinations(parent,items,cls='ps-communication-primary'){
+    const group=el(parent,'div','',cls);
+    for(const [page,label,hint] of items){
+      const a=el(group,'a',hint?'':label);
+      a.setAttribute('href','/dashboard-sprachausgabe/'+page);
+      a.setAttribute('target','_blank');
+      a.setAttribute('rel','noopener noreferrer');
+      a.setAttribute('referrerpolicy','no-referrer');
+      if(hint){
+        el(a,'strong',label);
+        el(a,'span',hint);
+      }
+      if(page==='nachrichtenstudio')a.className='ps-communication-compose';
     }
   }
 
@@ -143,18 +142,39 @@ export function communicationDesk(host,data){
         valid?String(value)+suffix:'Keine Meldung');
     }
   }
-  let options;
-  for(const [title,rows] of [['Kanäle',entries(data?.channels)],['Sprecher',entries(data?.speakers)]]){
-    if(!rows.length)continue;
-    options??=el(box,'div','','ps-communication-options');
-    const group=el(options,'details');
-    el(group,'summary',title+' · '+rows.length);
-    list(group,rows);
+  const messages=links.filter(([page])=>page==='nachrichtenstudio'||page==='rueckmeldungen');
+  const catalogs=[['Kanäle',entries(data?.channels)],['Sprecher',entries(data?.speakers)]]
+    .filter(([,rows])=>rows.length);
+  if(messages.length||catalogs.length){
+    const studio=el(box,'section','','ps-communication-studio');
+    el(studio,'h4','Nachrichten');
+    if(messages.length)destinations(studio,messages);
+    if(pages.has('nachrichtenstudio'))
+      el(studio,'p','Absender hier nicht angegeben. Ziel, Kanäle und Ablauf prüfst du vor der Freigabe im Studio. Auch ein bestätigter Versand belegt keine Zustellung.');
+    if(catalogs.length){
+      const options=el(studio,'div','','ps-communication-options');
+      for(const [title,rows] of catalogs){
+        const group=el(options,'details');
+        el(group,'summary',title+' · '+rows.length);
+        list(group,rows);
+      }
+    }
   }
+  const profiles=links.filter(([page])=>page==='profile'||page==='zonen');
   const settings=entries(data?.settings);
-  if(settings.length){
-    el(box,'h3','Zonenübergreifende Einstellungen');
-    list(box,settings,true);
+  if(profiles.length||settings.length){
+    const house=el(box,'section','','ps-communication-house');
+    const header=el(house,'div','','ps-communication-heading');
+    el(header,'h4','Zonenübergreifende Einstellungen');
+    if(data.zone_profile===true&&pages.has('zonen'))addSharedProfile?.(header);
+    if(profiles.length)destinations(house,profiles);
+    if(settings.length)list(house,settings,true);
+  }
+  const other=links.filter(([,,hint])=>!hint);
+  if(other.length){
+    const more=el(box,'details','','ps-communication-more');
+    el(more,'summary','Weitere HA-Seiten · '+other.length);
+    destinations(more,other,'ps-communication-links');
   }
 }
 

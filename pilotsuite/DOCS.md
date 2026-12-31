@@ -1,8 +1,8 @@
 # PilotSuite für Home Assistant
 
-> Dokumentation für PilotSuite 0.1.0-alpha.168.
+> Dokumentation für PilotSuite 0.1.0-alpha.169.
 
-- Release: `0.1.0-alpha.168`
+- Release: `0.1.0-alpha.169`
 
 ## Eine Zone steuern
 
@@ -169,4 +169,32 @@ Im allgemeinen HA-Aktionsformular führt **Vorschau prüfen** noch nichts aus. E
 
 ## Styx
 
-Öffne **Styx** in der ausgewählten Zone. Prüfe den sichtbaren Kontext. Ein ausdrücklich geöffneter Messverlauf ergänzt den aktuellen Wert um den letzten aufgezeichneten Messpunkt. Die beiden Zeitangaben beziehen sich jeweils auf die zugehörige Meldung. Bei einem Habitus-Vergleich siehst du die gemeinsame Ausgangsbasis, soweit bekannt, und bis zu drei gemeldete Lücken mit Uhrzeit. Der Hinweis auf ausgeblendete ältere Meldungen bezieht sich auf den Umfang des Ausschnitts. Bei „Auswahl gekürzt“ wurden ganze Belegzeilen ausgelassen. Erst **Styx fragen** sendet diese Auswahl und deine Frage an das im Paket enthaltene lokale Modell. Es erhält keinen HA-Zugang und führt keine Aktion aus. Antworten sind Einschätzungen. Ein Wechsel der Zone verwirft den bisherigen Kontext.
+Öffne **Styx** in der ausgewählten Zone. Prüfe den sichtbaren Kontext. Ein ausdrücklich geöffneter Messverlauf ergänzt den aktuellen Wert um den letzten aufgezeichneten Messpunkt. Die beiden Zeitangaben beziehen sich jeweils auf die zugehörige Meldung. Bei einem Habitus-Vergleich siehst du die gemeinsame Ausgangsbasis, soweit bekannt, und bis zu drei gemeldete Lücken mit Uhrzeit. Der Hinweis auf ausgeblendete ältere Meldungen bezieht sich auf den Umfang des Ausschnitts. Bei „Auswahl gekürzt“ wurden ganze Belegzeilen ausgelassen. Erst **Styx fragen** sendet die gezeigte Auswahl und deine Frage. Antworten sind Einschätzungen. Bei einem Zonenwechsel wird der bisherige Kontext verworfen.
+
+### Anbieter in der HA-App-Konfiguration wählen
+
+1. Öffne in Home Assistant **Einstellungen → Apps → PilotSuite → Konfiguration**. Mit `bundled` und `none` läuft Styx weiter mit dem mitgelieferten Modell ohne externen Dienst. Das Zonenkennzeichen bleibt unverändert.
+2. Wähle bei Bedarf einen anderen Anbieter. Trage Schlüssel ausschließlich in die dazugehörigen Passwortfelder der App ein. Speichere und starte die App neu. Veraltete Angaben aus früheren Verbindungen werden nicht automatisch als Zugang für einen anderen Dienst übernommen.
+3. Öffne **Lernen & Styx** in deiner Zone. Prüfe Empfänger, mögliches Ausweichziel und sichtbare Hausdaten vor jeder Frage. Ändert sich die Auswahl oder der Fragetext, gilt die Bestätigung nicht mehr. Die Antwort nennt den tatsächlich verwendeten Dienst.
+
+| Anbieter | Was du dafür brauchst |
+|---|---|
+| `hermes` | Beim vorhandenen [Hermes-Add-on](https://github.com/WolframRavenwolf/hermes-ha-addon/blob/v1.3.19/README.md) muss die API aktiv sein. Nutze das API-Passwort des Add-ons, das den Zugriff auf `https://homeassistant.local:8443` erlaubt. Der API-Aufruf benötigt keinen Benutzernamen. Die Modell-ID ist standardmäßig `hermes-agent`. Bei eigener Zertifizierungsstelle gehört das öffentliche CA-Zertifikat ins CA-Feld. Die Zertifikatsprüfung bleibt aktiv. |
+| `ollama_local` | Serveradresse im privaten Netz, z. B. `http://ollama.local:11434`, und ein dort installiertes lokales Modell mit genauem Namen. Bei einem API-Schlüssel ist HTTPS erforderlich. Prüfe am Server selbst, dass das Modell lokal läuft. |
+| `ollama_cloud` | Modellname und eigener Cloud-Schlüssel für [Ollama Cloud](https://docs.ollama.com/cloud). Die bestätigte Frage und der sichtbare Kontext können das Haus verlassen. |
+
+**Hermes kann eigene Werkzeuge ausführen.** Prüfe die Konfiguration deines Agenten vor dem Verbinden. PilotSuite fordert eine Erklärung an und behandelt die Antwort als Text. Bei unbestätigter Verarbeitung durch den Agenten prüfe dessen Verlauf, bevor du erneut fragst. PilotSuite wiederholt eine solche Anfrage nicht automatisch.
+
+Als Ausweichziel kannst du das mitgelieferte Modell oder einen anderen eingerichteten Ollama-Dienst wählen. Verwende je Dienst eigene Schlüssel. Ohne Ausweichziel bleibt es bei dem gewählten Anbieter. Eine Konfiguration allein bestätigt noch keine Verbindung.
+
+### Regeln, Module und Ereignisse
+
+**Module verbinden** führt vom Modul zu den zugehörigen Regeln. Achte auf den Unterschied zwischen einer in der Regel fest eingetragenen Dauer, dem gemeldeten Zahlenhelfer und dem Timerzustand. Bei eindeutiger Zuordnung zeigt der Nachlaufvergleich unter **Habitus** die zulässigen Varianten um eine und zwei Minuten. Sie sind hypothetisch. Bei einer unklaren Grundlage bleibt die Wertung offen.
+
+Möchtest du beim Entwerfen einer Regel einen fehlenden Zahlenhelfer ergänzen, prüfe und bestätige seine Anlage einzeln. Mit **Entwurf fortsetzen** kannst du danach im selben Fenster zur passenden Zone zurückkehren. Wähle den neuen Helfer ausdrücklich aus. Eine neue Regel braucht weiterhin die eigene Bestätigung. Die bloße Rückkehr schaltet kein Gerät.
+
+In der Gesamtansicht leuchten bei einem frischen, bestätigten Start alle zugehörigen Regionen kurz golden auf. Blau steht für aktuell gemeldete Ausführungen. Bei einer Unterbrechung zählt eine frühere Meldung nicht als neuer Start. Ist die bisherige Ansicht abgelaufen, liest PilotSuite die Zuordnung einmal neu ein. Bei wiederholtem Abbruch nutze **Zonen aktualisieren**. Keine Aktion wird erneut ausgelöst.
+
+### Interne REST-Schnittstelle
+
+Unter **Weitere HA-Ansichten** erhältst du über **PilotSuite · API-Referenz (JSON)** die OpenAPI-Beschreibung der im App-Fenster verwendeten Schnittstelle. Sie läuft über den bestehenden HA-Ingress. Es gibt keinen zusätzlichen offenen Port und keinen eigenen allgemeinen PilotSuite-Schlüssel für externe Clients. Die Anbieterschlüssel für Styx dienen nur dem jeweiligen Modelldienst.
