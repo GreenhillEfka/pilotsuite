@@ -386,3 +386,50 @@ test('device-only and zone views restore without inventing a selected member or 
   assert.equal(restoreBrainView(stale.element,{...device,segment:null,segmentDevice:null}),false);
   assert.deepEqual(captureBrainView(stale.element),initial);
 });
+
+test('Segment shows the local physical device before selecting a rule and only its entities on entry',async t=>{
+  const {host,walk,calls,select,doc,find}=await mount(t,true);
+  const device=()=>walk(host).find(b=>b.dataset.segmentDevice==='dev');
+  const entity=()=>walk(host).find(b=>b.dataset.segmentMember==='m');
+  assert.match(device()?.textContent??'',/Lampe/);
+  assert.equal(entity(),undefined);
+  device().onclick();
+  assert.equal(host.dataset.level,'device');
+  assert.equal(doc.activeElement,select);
+  assert.match(entity().textContent,/sensor.test/);
+  entity().onclick();
+  assert.equal(host.dataset.level,'member');
+  assert.equal(entity().attrs['aria-pressed'],'true');
+  find(host,'ps-segment-up').emit('click');
+  assert.equal(host.dataset.level,'zone');
+  assert.ok(device());
+  assert.equal(entity(),undefined);
+  assert.equal(calls.includes('command'),false);
+});
+
+test('Returning to the overview exposes region names only at the settled camera position',async t=>{
+  const {element,doc,find,walk}=await mount(t,true,{reducedMotion:false});
+  const pending=new Map(),win=doc.defaultView;
+  let token=0;
+  win.matchMedia=()=>({matches:false});
+  win.requestAnimationFrame=fn=>{pending.set(++token,fn);return token;};
+  win.cancelAnimationFrame=id=>pending.delete(id);
+  const tick=now=>{
+    const frame=[...pending.values()];
+    pending.clear();
+    for(const fn of frame)fn(now);
+  };
+  const names=()=>walk(element).filter(e=>e.className==='ps-brain-key').map(e=>e.dataset.regionKey);
+  const initial=names();
+  assert.equal(initial.length,1);
+  walk(element).find(b=>b.attrs['data-shape-id']).emit('click');
+  for(let n=0;n<6;n++)tick(n*100);
+  assert.deepEqual(names(),[]);
+  find(element,'ps-brain-3d__controls').children[0].emit('click');
+  for(let n=0;n<4;n++){
+    tick(1000+n*100);
+    assert.deepEqual(names(),[],'no interchangeable region keys mid-flight');
+  }
+  tick(1400);
+  assert.deepEqual(names(),initial);
+});

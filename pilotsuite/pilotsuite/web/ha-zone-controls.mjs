@@ -2,7 +2,7 @@
 // No registry requests, inferred membership or independent state cache.
 import {catalogMatch,communicationDesk} from './ha-profile.mjs';
 import {homeKitModule} from './ha-member.mjs';
-import {standardReview} from './ha-zone-data.mjs';
+import {standardReview,zoneDeviceGroups} from './ha-zone-data.mjs';
 import {exchange} from './ha-actions.mjs';
 import {bindZoneHelpers,zoneSections} from './ha-zone-helpers.mjs';
 import {ruleHelperChoices,helperAvailability} from './ha-rules.mjs';
@@ -402,8 +402,11 @@ export function showZoneControls({house,host,chooser,zones,zone,facts,selected,l
     if(z===zone)tile.setAttribute('aria-current','true');
     append(tile,'strong','',z.title);
     append(tile,'span','ps-z-presence',signalText(presence));
-    append(tile,'span','',lightsText(lights));
-    append(tile,'small','', [lux??(item.groups.lux.length?'Lux prüfen':''), rules.length+(rules.length===1?' Regel':' Regeln')].filter(Boolean).join(' · '));
+    const count=z===zone?devices.length:zoneDeviceGroups(z).groups.length;
+    append(tile,'span','ps-z-light-count','Licht · '+lightsText(lights));
+    append(tile,'span','ps-z-inventory',count+(count===1?' Gerät':' Geräte')+' · '+
+      rules.length+(rules.length===1?' Automation':' Automationen'));
+    if(lux||item.groups.lux.length)append(tile,'small','',lux??'Lux prüfen');
     const room=roomSummary(z,house);
     if(room.length)append(tile,'small','',room.join(' · '));
     const badge=append(tile,'span','ps-z-live');badge.hidden=true;
@@ -459,6 +462,14 @@ export function showZoneControls({house,host,chooser,zones,zone,facts,selected,l
   detail.setAttribute('aria-labelledby',title.id);
   make(caption,selected?'Im Brain öffnen':'Brain einrichten',enterBrain,'ps-z-brain');
   append(detail,'p','ps-z-meta',[signalText(view.presence),lightsText(view.lights),view.lux,...roomSummary(zone,house)].filter(Boolean).join('  ·  '));
+  const command=append(detail,'section','ps-zone-command');
+  command.setAttribute('aria-labelledby','ps-zone-command-heading');
+  const heading=append(command,'h3','','Zonensteuerung');
+  heading.id='ps-zone-command-heading';
+  const primary=append(command,'div','ps-z-tabs');
+  // Explicit local switch helpers retain their HA identity. A switch is
+  // never treated as a master for the zone or for matching names.
+  const switches=view.groups.light.filter(e=>e.row.domain==='input_boolean');
   // Borrow the actual module card while open. A member must have only one
   // direct control and one focus/receipt destination in the zone workspace.
   function quickStrip(){
@@ -470,7 +481,7 @@ export function showZoneControls({house,host,chooser,zones,zone,facts,selected,l
       (quickIntent(e)||e.options?.level!=null));
     if(player)entries.push(player);
     if(!entries.length)return;
-    const strip=append(detail,'section','ps-zone-quick');
+    const strip=append(command,'section','ps-zone-quick');
     strip.setAttribute('aria-label','Schnellbedienung');
     const toggle=make(strip,'Schnellbedienung',()=>expand(list.hidden),'ps-quick-toggle');
     const summary=append(strip,'div','ps-quick-summary');
@@ -530,6 +541,7 @@ export function showZoneControls({house,host,chooser,zones,zone,facts,selected,l
       b.dataset.aggregate=a.kind;
     }
   }
+  append(detail,'h3','ps-z-options-title','Weitere Module');
   const options=append(detail,'div','ps-z-tabs');
   const buttons=new Map();
   const names={light:'Licht & Schalter',presence:'Anwesenheit',lux:'Helligkeit',time:'Tageszeit',mood:'Stimmung & Musik',climate:'Raumklima',rules:'Verbindungen',more:'Geräte',manage:'Verwalten'};
@@ -537,13 +549,25 @@ export function showZoneControls({house,host,chooser,zones,zone,facts,selected,l
     names.homekit='HomeKit';
     names.communication='Nachrichten & Sprache';
   }
+  if(switches.length)names.switches='Schalthelfer';
+  const primaryLabels=new Map([['light','Licht & Schalter'],['switches','Schalthelfer'],['more','Geräte'],
+    ['rules','Automationen'],['manage','Verwalten']]);
+  const counts={more:devices.length,rules:view.rules.length,switches:switches.length};
   const defaultTab=()=>storage.get(key)??(view.groups.light.length?'light':view.rules.length?'rules':'presence');
-  for(const [id,label] of Object.entries(names)){
-    const b=make(options,label,()=>draw(id,true));
+  for(const id of new Set([...primaryLabels.keys(),...Object.keys(names)])){
+    if(!names[id])continue;
+    const label=primaryLabels.get(id)??names[id];
+    const b=make(primaryLabels.has(id)?primary:options,label,()=>draw(id,true));
+    if(Object.hasOwn(counts,id)){
+      b.dataset.count=String(counts[id]);
+      append(b,'span','ps-z-quantity',String(counts[id]));
+    }
+    if(id==='rules')b.title='Zugeordnete Automationen und Verbindungen prüfen';
+    if(id==='manage')b.title='Zuordnungen, Sammelsensoren und Helfer verwalten';
     b.dataset.module=id;buttons.set(id,b);
   }
   const plan=modulePlan(zone,view),openTags=(zone.hints?.length??0)+(zone.helperHints?.length??0);
-  if(openTags)make(detail,'Zuordnung prüfen · '+openTags,()=>draw('rules',true),'ps-tag-open');
+  if(openTags)make(primary,'Zuordnung prüfen · '+openTags,()=>draw('rules',true),'ps-tag-open');
   const panel=append(detail,'div','ps-z-panel');
   const open=(id,field)=>{
     const target=doc.getElementById(id);
@@ -1004,7 +1028,7 @@ export function showZoneControls({house,host,chooser,zones,zone,facts,selected,l
       if(available('ps-styx'))make(bar,'Styx zur Zone fragen',()=>open('ps-styx','textarea'));
     }
     else{
-      const group=id==='more'?Object.values(view.groups).flat():view.groups[id];
+      const group=id==='more'?Object.values(view.groups).flat():id==='switches'?switches:view.groups[id];
       if(id==='presence')append(panel,'p','',signalText(view.presence)+' · '+zone.scope.anchor);
       if(ref&&reloadZone&&['presence','lux','light','climate','mood'].includes(id))
         make(panel,'Sammelsensoren & Helfer',()=>helpersOpen(['presence','lux'].includes(id)?id:null));

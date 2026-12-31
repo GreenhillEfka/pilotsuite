@@ -135,6 +135,7 @@ export function editLayout(doc,editor,view,current,save,apply){
   fields.textContent='';note.textContent='';submit.disabled=false;suggest.disabled=false;
   const choices=new Set(brainShapeKeys.slice(0,Math.max(BRAIN_DESIGN_MESH.slots.length,view.zones.length)));
   for(const row of view.slots??[])if(brainVolumeSlot(row?.shape_id))choices.add(row.shape_id);
+  if(Array.isArray(view.layout_reserved))for(const key of view.layout_reserved)choices.delete(key);
   const assign=(select,key)=>{
     if(key&&choices.size>64&&select.children.length<=2){
       select.textContent='';option(select,'Ohne Form','');option(select,slotName(key),key);
@@ -176,8 +177,13 @@ export function editLayout(doc,editor,view,current,save,apply){
     if(!current())return;
     const used=new Set(controls.map(c=>c.select.value));
     const free=[...choices].filter(key=>!used.has(key));
-    for(const {select} of controls)if(!select.value&&free.length)assign(select,free.shift());
-    note.textContent='Vorschlag zur Prüfung. Erst beim Speichern wird er übernommen.';
+    const pending=controls.filter(c=>!c.select.value);
+    const count=Math.min(pending.length,free.length);
+    for(let i=0;i<count;i++)assign(pending[i].select,free[i]);
+    note.textContent=!pending.length?'Alle Zonen sind bereits zugeordnet.':
+      !count?'Keine freie Region verfügbar.':
+      'Vorschlag zur Prüfung. Erst beim Speichern wird er übernommen.'+
+      (count<pending.length?' Für weitere Zonen ist keine freie Region verfügbar.':'');
   };
   const disable=value=>{
     submit.disabled=suggest.disabled=value;

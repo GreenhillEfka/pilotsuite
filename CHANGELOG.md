@@ -4,6 +4,12 @@
 
 Weitere Änderungen nach dieser Fassung folgen hier.
 
+## [0.1.0-alpha.165] - 2026-12-31
+
+- Die Zonensteuerung bündelt Licht, vorhandene Schalthelfer, Geräte, Automationen und Verwaltung. Die Übersicht zeigt pro Zone die Anzahl der Geräte und Automationen.
+- Im Gehirn stehen Gerätenamen und zugeordnete Automationen direkt am Segment. Der Gerätezugang funktioniert auch ohne Regelwahl. Das große Brain startet mit allen Punkten und entzerrt dicht liegende Symbole.
+- Die Regionsauswahl respektiert die reservierten Plätze vorübergehend fehlender Zonen.
+
 ## [0.1.0-alpha.164] - 2026-12-31
 
 - Bei knappem Abrufbudget prüft PilotSuite zuerst die gespeicherten Definitionen zu fehlenden Zonenlabels mit passenden Melder-, Licht- und Helferbezügen. Die Prüfung stützt sich weiter auf den aktuellen HA-Bestand.

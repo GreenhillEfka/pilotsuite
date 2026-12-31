@@ -988,3 +988,31 @@ html[data-brain-atlas] .ps-presentation-root__brain{grid-row:1;grid-template-col
 .ps-communication-settings dd{font-size:1.12rem;font-weight:680;margin-block:.16rem 0}
 .ps-review-settings{display:flex;flex-wrap:wrap;gap:.45rem;margin-block:.6rem;overflow-wrap:anywhere}
 .ps-review-settings span{border-radius:.5rem;padding:.38rem .63rem;background:var(--ps-accent-soft);color:var(--ps-accent);font-weight:600}
+
+
+/* One zone workspace, with its own status, local controls and 3D selection. */
+#ps-zones .ps-z-tile{grid-template-columns:minmax(0,1fr) auto;gap:.22rem .45rem}
+#ps-zones .ps-z-tile>:not(.ps-z-presence){grid-column:1/-1}
+#ps-zones .ps-z-tile .ps-z-presence{grid-row:2;grid-column:1/-1}
+.ps-z-tile .ps-z-inventory{font-weight:620;line-height:1.35}
+.ps-z-tile .ps-z-light-count{font-variant-numeric:tabular-nums}
+.ps-zone-command{padding:.75rem;border-radius:.9rem;background:var(--ps-panel);border:1px solid var(--ps-line);margin-block:.7rem}
+#ps-zones .ps-zone-command h3{margin:0 0 .55rem}
+#ps-zones .ps-zone-command .ps-z-tabs button{flex:1 1 8rem;min-height:44px}
+.ps-zone-command .ps-zone-quick{padding:.55rem 0 0;border:0;border-top:1px solid var(--ps-line);border-radius:0;margin:.6rem 0 0}
+.ps-z-quantity{display:inline-block;font-variant-numeric:tabular-nums;margin-inline-start:.35rem;min-width:1.35rem;
+ padding:.04rem .25rem;border-radius:.48rem;background:var(--ps-alt);color:var(--ps-text);font-size:.84rem}
+#ps-zones .ps-zone-command .ps-tag-open{flex-basis:auto;border-style:dashed}
+.ps-segment-directory,.ps-segment-set{display:grid;min-width:0;gap:.4rem}
+.ps-segment-directory:empty{display:none}
+.ps-segment-set>strong{font-size:.9rem}
+.ps-segment-choices{display:flex;flex-wrap:wrap;gap:.32rem;overflow:auto;max-height:8.7rem;padding:.28rem;min-width:0}
+#ps-zones .ps-segment-choices button{min-height:44px;flex:1 1 10rem;text-align:start;padding:.4rem .55rem;
+ font-size:.9rem;line-height:1.3;background:#18384b;color:#effeff;border-color:#528193;border-radius:.62rem}
+#ps-zones .ps-segment-choices button[data-segment-rule]{background:#20324a;border-color:#838cae}
+#ps-zones .ps-segment-choices button:is(:hover,[aria-pressed=true]){background:#275766;border-color:#93f0e2}
+.ps-anatomical .ps-brain-3d__members [data-brain-device]{border-color:#6fd6c9;font-weight:650}
+@media (max-width:560px){
+ #ps-zones .ps-zone-command{padding:.55rem}
+ #ps-zones .ps-zone-command .ps-z-tabs button{flex-basis:44%}
+}

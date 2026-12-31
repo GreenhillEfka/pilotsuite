@@ -1,8 +1,14 @@
 # PilotSuite für Home Assistant
 
-> Dokumentation für PilotSuite 0.1.0-alpha.164.
+> Dokumentation für PilotSuite 0.1.0-alpha.165.
 
-- Release: `0.1.0-alpha.164`
+- Release: `0.1.0-alpha.165`
+
+## Eine Zone steuern
+
+Wähle unter **Habituszonen** eine Karte oder direkt den Namen auf dem Gehirn. Unter **Zonensteuerung** öffnest du Licht und Schalter, Geräte, Automationen oder die Verwaltung. **Schalthelfer** erscheint bei zugeordneten Ein/Aus-Helfern. Jeder Schalter bedient nur das angegebene Ziel.
+
+Das 3D-Segment zeigt die Geräte der Zone auch ohne ausgewählte Automation. Wähle den Gerätenamen und dann eine Entität. **Alle Geräte** bringt dich zurück. Die Automationen stehen separat. **Im Brain öffnen** startet mit allen Punkten. Über **Regelbezüge** kannst du die Auswahl eingrenzen. Bei dicht belegten Stellen helfen die Namensliste und der Zoom.
 
 ## Regelpfade in großen Zonen
 

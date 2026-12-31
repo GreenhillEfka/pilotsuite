@@ -95,6 +95,8 @@ class Layout:
                              for (z, t), identity in anchors if identity in names])
         if self.automatic:
             result["layout_overflow"] = []  # Older readers expect this field.
+            # Absent zones retain their positions. Expose only the shape keys.
+            result["layout_reserved"] = sorted(self.saved.keys() - {row["shape_id"] for row in result["slots"]})
             if self.record is None:
                 result["layout_unavailable"] = True
         return result

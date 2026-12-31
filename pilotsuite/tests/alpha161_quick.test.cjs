@@ -291,3 +291,32 @@ test('Expired service selection offers the existing zone refresh exactly once',a
   assert.ok(refresh);refresh.onclick();
   assert.equal(reads,1);assert.equal(refreshes,1);
 });
+
+test('Zone command centre exposes local controls and membership before any rule selection',async()=>{
+  for(const tag of ['a','b','a']){
+    const {host,panel,calls,preferences,retire}=await mount({tag,extra:[
+      ['input_boolean.automatic',['a'],'off'],['input_boolean.other',['b'],'on']
+    ]});
+    const area=cls(host,'ps-zone-command');
+    assert.ok(area);
+    const select=id=>walk(area).find(n=>n.dataset.module===id);
+    for(const id of ['more','rules','manage','light','switches']){
+      assert.equal(walk(host).filter(n=>n.dataset.module===id).length,1);
+      assert.ok(select(id));
+    }
+    assert.equal(select('rules').dataset.count,'0');
+    select('switches').onclick();
+    const local=tag==='a'?'input_boolean.automatic':'input_boolean.other';
+    assert.deepEqual(names(panel),[local]);
+    assert.equal(part(panel,'switch').textContent,tag==='a'?'Einschalten':'Ausschalten');
+    select('rules').onclick();
+    assert.equal(preferences.module,'rules');
+    select('more').onclick();
+    assert.ok(names(panel).includes(local));
+    assert.deepEqual(calls,[]);
+    retire();
+    select('light').onclick();
+    assert.equal(preferences.module,'more');
+  }
+  assert.equal(walk(cls((await mount()).host,'ps-zone-command')).some(b=>b.dataset.module==='switches'),false);
+});
