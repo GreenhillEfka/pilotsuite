@@ -205,3 +205,15 @@ test('running links have constant pixel contrast width across aspect ratios and 
     }
   }
 });
+
+test('brain player captions match the current member, including pause or missing evidence',async()=>{
+  const {brainPointInfo}=await renderer();
+  const {reportText}=await import('../pilotsuite/web/ha-presentation.mjs');
+  const details=new Map();
+  for(const [member_id,state,caption] of [['p','playing','Wiedergabe'],['q','paused','Pausiert'],['r','unknown','Unbekannt']]){
+    const status=reportText({domain:'media_player',state});
+    details.set(member_id,{member_id,status,snapshot_id:'now',domain:'media_player'});
+    assert.equal(brainPointInfo(member_id,null,details,'now').caption,caption);
+    assert.equal(brainPointInfo(member_id,null,details,'later').caption,'');
+  }
+});
