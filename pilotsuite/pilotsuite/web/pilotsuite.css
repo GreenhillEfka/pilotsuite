@@ -763,6 +763,8 @@ html[data-brain-atlas] .ps-presentation-root__brain{grid-row:1;grid-template-col
 .ps-z-list{grid-template-columns:repeat(auto-fit,minmax(min(100%,18rem),1fr));margin-top:.7rem;align-items:start}
 .ps-z-item,.ps-z-rule{padding:.8rem;border:1px solid var(--ps-line);border-radius:.85rem;background:var(--ps-panel);min-width:0}
 #ps-zones .ps-z-name{display:block;font-weight:700;border:0;text-decoration:underline;text-underline-offset:.2em;padding:.35rem 0}
+#ps-zones .ps-z-item>small.ps-z-meta,#ps-zones .ps-entity-information>small.ps-z-meta{
+  display:block;margin:.2rem 0;overflow-wrap:anywhere;line-height:1.45}
 .ps-z-value{display:block;color:var(--ps-text);font-size:1rem;margin-bottom:.75rem;font-variant-numeric:tabular-nums}
 .ps-z-actions button{font-size:.88rem!important}
 .ps-z-adjust{display:grid;gap:.35rem;font-size:.95rem;margin:.5rem 0}

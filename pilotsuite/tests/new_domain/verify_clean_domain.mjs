@@ -283,8 +283,8 @@ const pins = [
   ],
   [
     "../../pilotsuite/web/pilotsuite.css",
-    61186,
-    "ca7ec9123fa2b5ea7bdaadcb822d2775546de39e75425df9c6405b237d2832f3"
+    61345,
+    "1c235f4e489865ee85aa122082f3d809c63ed90271b755539223386152692ea1"
   ],
   [
     "./passive-presentation-entry.test.mjs",
@@ -1453,8 +1453,8 @@ const pins = [
   ],
   [
     "../../pilotsuite/web/ha-zone-data.mjs",
-    39637,
-    "20c9b1d588880cd6d889e77423f44b310008296882bb1eaac243dcff0159ab03"
+    40021,
+    "6e49d0caaa8260af8066d83a9eb9cd6e71e55ff040b03850055129004208dbba"
   ],
   [
     "../../pilotsuite/web/ha-presentation.mjs",
@@ -1968,8 +1968,8 @@ const pins = [
   ],
   [
     "../../pilotsuite/web/ha-zone-controls.mjs",
-    60240,
-    "eba486a99acb388a62303aff2c51242d773a7f72eefeb471f0416594e231d9fa"
+    60242,
+    "088e4e10d41b9e56eb63dc236e1842bc35c5195194980770d2ffa48307cea4ca"
   ],
   [
     "../../ha_zone_helpers.py",

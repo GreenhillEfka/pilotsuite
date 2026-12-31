@@ -84,7 +84,7 @@ export function helperCaption(facts,row,format){
 }
 
 // Compare the threshold at an existing duration trigger, never a timer deadline.
-// Only editor recipes retain a proven transition direction. Names do not supply one.
+// Direction comes from a verified recipe or an explicit source transition.
 export function helperScenario(zone,view,row,choices=ruleHelperChoices(zone)){
   const value=view.helpers.get(row),limit=zone.limits?.get(row);
   const minutes=choices.duration.get(row.entity_id)?.value;
@@ -108,7 +108,7 @@ export function helperScenario(zone,view,row,choices=ruleHelperChoices(zone)){
     const trigger=graph.nodes.find(n=>n.node_id===field.node&&n.kind==='trigger');
     if(!source||!Array.isArray(trigger?.member_ids)||trigger.member_ids.length!==2||
        !trigger.member_ids.includes(source.member_id)||!trigger.member_ids.includes(row.member_id))continue;
-    bindings.push({rule,when:recipe?.when??null,entity:field.entity});
+    bindings.push({rule,when:recipe?.when??field.when??null,entity:field.entity});
   }
   if(!bindings.length)return null;
   // Respect both the duration contract (whole minutes) and HA's grid relative to min.

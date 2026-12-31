@@ -351,6 +351,14 @@ function nativePrograms(scope,input,programs,aggregates,unreportedLux){
           if(field){
             // Preserve explicit configuration across missing readings. Keep a
             // constant display-only and do not unlock helper edits on this path.
+            if(detail.managed===false&&field.role==='duration'&&field.helper){
+              const direction=step.from==='on'&&step.to==='off'?'left':
+                step.from==='off'&&step.to==='on'?'entered':null;
+              if(direction){
+                field.when=direction;
+                label=direction==='left'?'Ein → Aus':'Aus → Ein';
+              }
+            }
             if(!field.sourceState||field.helper)parameters.push(field);
             if(field.sourceState&&field.helper)partial=true;
             if(field.helper){
