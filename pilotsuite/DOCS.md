@@ -1,8 +1,14 @@
 # PilotSuite für Home Assistant
 
-> Dokumentation für PilotSuite 0.1.0-alpha.161.
+> Dokumentation für PilotSuite 0.1.0-alpha.162.
 
-- Release: `0.1.0-alpha.161`
+- Release: `0.1.0-alpha.162`
+
+## Regelpfade in großen Zonen
+
+Unter **Verbindungen** öffnet **Regelpfad ansehen** direkt die gewählte Regel mit ihren Schritten und Beziehungen. **Zurück zur Regel** bringt dich zum Eintrag in der Zone. Vom Brain aus führt der Rückweg wieder zum Brain.
+
+Bei umfangreichen Regellisten bleiben Name und Kennung jeder Regel sichtbar. Über die Zeile mit der Zahl der Schritte und Verbindungen klappst du einen oder mehrere Pfade zum Vergleichen auf. PilotSuite nutzt dafür die bereits geladenen Daten. Das Öffnen löst keine Automation aus.
 
 ## Schnellzugriff und Konfiguration
 
@@ -30,7 +36,7 @@ Der vorherige Eintrag für die Adresse bleibt beim Update zulässig und wird ign
 
 **Einschalten**, **Ausschalten**, **Pause** und **Fortsetzen** senden für ein unterstütztes Einzelgerät sofort den angezeigten Befehl. Für eingeschaltete, dimmbare Lichter zeigt der Regler beim Ziehen den Zielwert. Loslassen übernimmt ihn direkt in der Zone, der Gerätekarte und im Brain. Pfeiltasten ändern die Helligkeit in Einerschritten. Escape bricht eine laufende Eingabe ab. Zum Ausschalten dient der eigene Schalter. Für die Lautstärke wählst du **Lautstärke einstellen**. Das Öffnen eines Geräts schaltet nichts. Bei einer Szene unter **Stimmung** prüfst du die Vorschau und bestätigst gesondert. Eine HA-Rückmeldung kann der tatsächlichen Gerätewirkung vorausgehen. Die persönliche Stimmungsauswahl startet keine Szene und keine Musik.
 
-**Verbindungen** zeigt auch deaktivierte Automationen. Gestrichelte Linien im Brain markieren eingerichtete Bezüge. Gold kennzeichnet einen gemeldeten Regelstart für höchstens 20 Sekunden. Ein Start belegt weder den ausgeführten Zweig noch die Gerätewirkung. Wähle **Verwalten** und **Weitere Gerätezuordnungen prüfen**, um Vorschläge anhand desselben Geräts oder eines markierten HA-Bereichs zu sehen. Wenn eine bestehende Blueprint-Regel die Zone, ihren Melder und ihr Licht nennt, kann PilotSuite ein fehlendes Zonenlabel vorschlagen. Der Hinweis bestätigt keine Gerätezuordnung. Prüfe das Label in HA. Die App ändert dabei keine Tags und legt keine Automation an. Die Suche ist begrenzt. Ausbleibende Vorschläge belegen keine Lücke.
+**Verbindungen** zeigt auch deaktivierte Automationen. In der Brain-Übersicht siehst du die eingerichteten Regelbezüge. Im Segment stehen grau gestrichelte Linien für konfigurierte Verbindungen und helle Striche für historische Zuordnungen. Gold kennzeichnet einen gemeldeten Regelstart für höchstens 20 Sekunden. Ein Start belegt weder den ausgeführten Zweig noch die Gerätewirkung. Wähle **Verwalten** und **Weitere Gerätezuordnungen prüfen**, um Vorschläge anhand desselben Geräts oder eines markierten HA-Bereichs zu sehen. Wenn eine bestehende Blueprint-Regel die Zone, ihren Melder und ihr Licht nennt, kann PilotSuite ein fehlendes Zonenlabel vorschlagen. Der Hinweis bestätigt keine Gerätezuordnung. Prüfe das Label in HA. Die App ändert dabei keine Tags und legt keine Automation an. Die Suche ist begrenzt. Ausbleibende Vorschläge belegen keine Lücke.
 
 ### Von der Präsenz zur passenden Aktion
 

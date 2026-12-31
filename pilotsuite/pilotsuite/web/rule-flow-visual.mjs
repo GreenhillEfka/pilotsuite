@@ -145,39 +145,65 @@ export function renderRuleFlowGraph(document,graphProjection,expectedScope){
     section.append(create(document,'p','ps-rule-flow__neutral','Keine konfigurierte Regelstruktur vorgelegt.',STYLE.muted));
     return section;
   }
+  // The graph producer freezes the full projection. Small graphs and
+  // caller-owned mutable data are rendered synchronously as before.
+  const disclose=views.length>1&&views.reduce((n,{rule})=>n+rule.nodes.length+rule.edges.length,0)>96&&
+    views.every(({rule})=>Object.isFrozen(rule)&&Object.isFrozen(rule.nodes)&&Object.isFrozen(rule.edges)&&
+      [...rule.nodes,...rule.edges].every(row=>Object.isFrozen(row)&&Object.isFrozen(row.current)&&
+        Object.isFrozen(row.historical_evidence)));
   for(const {rule,nodes} of views){
     const article=create(document,'article','ps-rule-flow__rule',undefined,STYLE.article);
     article.setAttribute('data-rule-id',rule.rule_id);
     article.append(create(document,'h4','ps-rule-flow__rule-label',rule.label,STYLE.title),
       create(document,'p','ps-rule-flow__rule-identity','Regel-ID: '+rule.rule_id+' · Revision: '+String(rule.rule_revision),STYLE.muted));
-    const nodeList=create(document,'ul','ps-rule-flow__nodes',undefined,STYLE.grid);
-    nodeList.setAttribute('aria-label','Konfigurierte Regelknoten');
-    for(const node of rule.nodes){
-      const item=create(document,'li','ps-rule-flow__node',undefined,STYLE.card+evidenceBorder(node));
-      item.setAttribute('data-node-id',node.node_id);mark(item,node);
-      item.append(create(document,'p','ps-rule-flow__node-kind',KINDS[node.kind],STYLE.muted),
-        create(document,'p','ps-rule-flow__node-label',node.label,STYLE.title),
-        create(document,'p','ps-rule-flow__node-id','Knoten-ID: '+node.node_id,STYLE.muted),status(document,node));
-      nodeList.append(item);
-    }
-    article.append(create(document,'h5','ps-rule-flow__subheading','Knoten',STYLE.title),nodeList);
-    const edgeList=create(document,'ul','ps-rule-flow__edges',undefined,STYLE.list);
-    edgeList.setAttribute('aria-label','Konfigurierte gerichtete Regelbeziehungen');
-    for(const edge of rule.edges){
-      const item=create(document,'li','ps-rule-flow__edge',undefined,STYLE.edge+evidenceBorder(edge));
-      item.setAttribute('data-edge-id',edge.edge_id);
-      item.setAttribute('data-from-node-id',edge.from_node_id);
-      item.setAttribute('data-to-node-id',edge.to_node_id);mark(item,edge);
-      const directed=create(document,'div','ps-rule-flow__directed',undefined,STYLE.flow);
-      const arrow=create(document,'p','ps-rule-flow__arrow','→',STYLE.arrow+(edge.current.state==='active_evidenced'?';color:#138c80':''));
-      arrow.setAttribute('aria-hidden','true'); // direction is explicit visible endpoint text
-      directed.append(endpoint(document,nodes.get(edge.from_node_id),'Von'),arrow,endpoint(document,nodes.get(edge.to_node_id),'Nach'));
-      item.append(directed);
-      if(edge.label!==null)item.append(create(document,'p','ps-rule-flow__edge-label',edge.label,STYLE.title));
-      item.append(status(document,edge));edgeList.append(item);
-    }
-    article.append(create(document,'h5','ps-rule-flow__subheading','Gerichtete Beziehungen',STYLE.title),edgeList);
+    if(disclose){
+      const path=create(document,'details','ps-rule-flow__path');
+      const caption=rule.nodes.length+(rule.nodes.length===1?' Schritt':' Schritte')+' · '+
+        rule.edges.length+(rule.edges.length===1?' Verbindung':' Verbindungen');
+      const summary=create(document,'summary','ps-rule-flow__summary',caption);
+      summary.setAttribute('aria-label',caption+' · '+rule.label+' · '+rule.rule_id);
+      path.append(summary);
+      // Read the same validated snapshot, never a later selection. One native
+      // toggle handles keyboard, touch and direct jumps from the module/Brain.
+      const fill=()=>{
+        if(!path.open||!path.isConnected)return;
+        path.removeEventListener('toggle',fill);
+        appendPath(document,path,rule,nodes);
+      };
+      path.addEventListener('toggle',fill);
+      article.append(path);
+    }else appendPath(document,article,rule,nodes);
     section.append(article);
   }
   return section;
+}
+
+function appendPath(document,container,rule,nodes){
+  const nodeList=create(document,'ul','ps-rule-flow__nodes',undefined,STYLE.grid);
+  nodeList.setAttribute('aria-label','Konfigurierte Regelknoten');
+  for(const node of rule.nodes){
+    const item=create(document,'li','ps-rule-flow__node',undefined,STYLE.card+evidenceBorder(node));
+    item.setAttribute('data-node-id',node.node_id);mark(item,node);
+    item.append(create(document,'p','ps-rule-flow__node-kind',KINDS[node.kind],STYLE.muted),
+      create(document,'p','ps-rule-flow__node-label',node.label,STYLE.title),
+      create(document,'p','ps-rule-flow__node-id','Knoten-ID: '+node.node_id,STYLE.muted),status(document,node));
+    nodeList.append(item);
+  }
+  container.append(create(document,'h5','ps-rule-flow__subheading','Knoten',STYLE.title),nodeList);
+  const edgeList=create(document,'ul','ps-rule-flow__edges',undefined,STYLE.list);
+  edgeList.setAttribute('aria-label','Konfigurierte gerichtete Regelbeziehungen');
+  for(const edge of rule.edges){
+    const item=create(document,'li','ps-rule-flow__edge',undefined,STYLE.edge+evidenceBorder(edge));
+    item.setAttribute('data-edge-id',edge.edge_id);
+    item.setAttribute('data-from-node-id',edge.from_node_id);
+    item.setAttribute('data-to-node-id',edge.to_node_id);mark(item,edge);
+    const directed=create(document,'div','ps-rule-flow__directed',undefined,STYLE.flow);
+    const arrow=create(document,'p','ps-rule-flow__arrow','→',STYLE.arrow+(edge.current.state==='active_evidenced'?';color:#138c80':''));
+    arrow.setAttribute('aria-hidden','true'); // direction is explicit visible endpoint text
+    directed.append(endpoint(document,nodes.get(edge.from_node_id),'Von'),arrow,endpoint(document,nodes.get(edge.to_node_id),'Nach'));
+    item.append(directed);
+    if(edge.label!==null)item.append(create(document,'p','ps-rule-flow__edge-label',edge.label,STYLE.title));
+    item.append(status(document,edge));edgeList.append(item);
+  }
+  container.append(create(document,'h5','ps-rule-flow__subheading','Gerichtete Beziehungen',STYLE.title),edgeList);
 }

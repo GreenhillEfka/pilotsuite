@@ -1,5 +1,11 @@
 # Current state — public baseline and a separate candidate
 
+## 2026-12-31 · Alpha 162
+
+[Alpha 161](https://github.com/GreenhillEfka/pilotsuite/pull/224) ist die veröffentlichte Ausgangsbasis auf [main 670fac84](https://github.com/GreenhillEfka/pilotsuite/commit/670fac841b7e2bd249858370bce59980d1810dc1). Die [Anleitung](pilotsuite/DOCS.md) beschreibt Schnellbedienung, Verbindungen und die Übergabe an die vorhandenen HomeKit- und Nachrichtenansichten.
+
+Alpha 162 verkleinert die erste Darstellung umfangreicher Regelpfade. Alle Regeln werden sofort geprüft. Ihre Kennungen und Titel bleiben sichtbar. Die ausgewählte Regel lässt sich aus Zone und Brain direkt öffnen. Die Darstellung verwendet den aktuellen Datenstand der ausgewählten Zone. Die Änderung betrifft weder den Datenabruf noch die Ausführung von Regeln. Isolierte Browserprüfungen und die tatsächliche Ladezeit der installierten App sind getrennte Nachweise. Der aktuelle Prüfstand gehört in den jeweiligen Pull Request.
+
 ## 2026-12-30 · Alpha 149
 
 Ausgangspunkt ist [Alpha 148](https://github.com/GreenhillEfka/pilotsuite/pull/211) auf `8f5097e7738315bf10bdb41c319b82d8c605958f`. Die Änderung betrifft die bestehende HA-App. Die [Bedienung](pilotsuite/DOCS.md) und der [Komponentenabgleich](docs/APP_149_COVERAGE.md) beschreiben den ausgelieferten Pfad und seine Grenzen. Die Prüfung im echten HA-Ingress auf dem Zielgerät bleibt von den isolierten App- und Browsertests getrennt. Es wird kein zusätzlicher Installationsweg eröffnet.

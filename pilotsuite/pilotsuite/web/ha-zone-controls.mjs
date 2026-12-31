@@ -360,7 +360,7 @@ export function showZoneControls({house,host,chooser,zones,zone,facts,selected,l
   const houseTitle=append(home,'h2','','Habituszonen');
   append(home,'strong','',stats.present+' von '+zones.length+' Zonen belegt · '+stats.lights+' Lichter an');
   if(stats.unknown||stats.missing)append(home,'small','',
-    [stats.unknown?'Präsenz offen in '+stats.unknown+' Zonen':'',stats.missing?'Lichtzustand offen bei '+stats.missing:''].filter(Boolean).join(' · '));
+    [stats.unknown?'Präsenz offen in '+stats.unknown+(stats.unknown===1?' Zone':' Zonen'):'',stats.missing?'Lichtzustand offen bei '+stats.missing:''].filter(Boolean).join(' · '));
   if(stats.conflicts)append(home,'small','','Widersprüchliche Lichtmeldungen bei '+stats.conflicts+
     (stats.conflicts===1?' Licht':' Lichtern'));
   const top=append(host,'div','ps-zone-heading');
@@ -402,7 +402,7 @@ export function showZoneControls({house,host,chooser,zones,zone,facts,selected,l
     append(tile,'strong','',z.title);
     append(tile,'span','ps-z-presence',signalText(presence));
     append(tile,'span','',lightsText(lights));
-    append(tile,'small','', [lux??(item.groups.lux.length?'Lux prüfen':''), rules.length+' Regeln'].filter(Boolean).join(' · '));
+    append(tile,'small','', [lux??(item.groups.lux.length?'Lux prüfen':''), rules.length+(rules.length===1?' Regel':' Regeln')].filter(Boolean).join(' · '));
     const room=roomSummary(z,house);
     if(room.length)append(tile,'small','',room.join(' · '));
     const badge=append(tile,'span','ps-z-live');badge.hidden=true;
@@ -637,7 +637,7 @@ export function showZoneControls({house,host,chooser,zones,zone,facts,selected,l
   }
   function moduleLinks(){
     const box=append(panel,'details','ps-z-item ps-module-plan');
-    append(box,'summary','','Module verbinden · '+plan.lightRules.length+' Regeln mit Lichtbezug');
+    append(box,'summary','','Module verbinden · '+plan.lightRules.length+(plan.lightRules.length===1?' Regel':' Regeln')+' mit Lichtbezug');
     append(box,'small','ps-z-meta','Planung für '+zone.title+' · Die eingerichteten Pfade stehen bei den einzelnen Regeln.');
     const steps=append(box,'ol');
     const groups=[...(zone.aggregates?.values()??[])].filter(x=>x.kind==='presence');
