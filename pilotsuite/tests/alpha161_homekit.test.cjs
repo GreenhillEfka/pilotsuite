@@ -1,0 +1,89 @@
+const test=require('node:test');
+const assert=require('node:assert/strict');
+const member=import('../pilotsuite/web/ha-member.mjs');
+const settings='/config/integrations/integration/homekit';
+
+function sample(){
+  return {view:'demo-1_a',topics:['homekit','sprache','kopplung'],configurable:true,pool:[
+    {entity_id:'binary_sensor.example',label:'Bewegung'},
+    {entity_id:'light.first',label:'Licht'},
+    {entity_id:'light.second',label:'Licht'}
+  ]};
+}
+
+// Only local DOM elements. No real document, navigation or HA session.
+async function render(destination,local){
+  const doc={createElement(tag){
+    return {tag,ownerDocument:doc,children:[],text:'',
+      setAttribute(k,v){this[k]=v;},
+      append(...nodes){for(const node of nodes){node.parentElement=this;this.children.push(node);}},
+      get isConnected(){return this===doc.host||!!this.parentElement?.isConnected;},
+      get textContent(){return [this.text,...this.children.map(n=>n.textContent)].join(' ');},
+      set textContent(value){this.text=String(value);this.children=[];}
+    };
+  }};
+  const host=doc.host=doc.createElement('div');
+  (await member).homeKitModule(host,destination,local);
+  const all=node=>[node,...node.children.flatMap(all)];
+  const elements=tag=>all(host).filter(n=>n.tag===tag);
+  return {host,elements,links:elements('a').map(a=>a.href)};
+}
+
+test('HomeKit bietet nur die bestätigten festen Ziele im neuen Tab und die allgemeine HA-Verwaltung',async()=>{
+  for(const topics of [['homekit'],['kopplung'],['homekit','sprache','kopplung']]){
+    const d={...sample(),topics},before=structuredClone(d);
+    const {elements,links}=await render(d);
+    const expected=topics.filter(t=>t!=='sprache').map(t=>'/habitus-zonen/demo-1_a#'+t);
+    assert.deepEqual(links,[...expected,settings]);
+    for(const a of elements('a')){
+      assert.equal(a.target,'_blank');assert.equal(a.rel,'noopener noreferrer');
+      assert.equal(a.referrerPolicy,'no-referrer');
+      assert.match(a['aria-label'],/neuer Tab/);
+    }
+    assert.deepEqual(d,before);
+  }
+});
+
+test('Nur Anzeige und aufklappbare Kandidaten ohne Freigabe- oder Kopplungsbehauptung',async()=>{
+  const {elements,host}=await render({...sample(),configurable:false});
+  assert.match(host.textContent,/Nur Anzeige/);
+  assert.match(host.textContent,/weder Freigabe noch Kopplung/);
+  assert.equal(elements('details').length,1);assert(!elements('details')[0].open);
+  assert.match(elements('summary')[0].textContent,/Kandidaten.*3/);
+  assert.equal(elements('li').length,3);assert.equal(elements('button').length,0);
+  assert.equal(elements('form').length,0);
+});
+
+test('Gleiche Titel bleiben getrennt. Nur lokale Entitäten führen zum Detail mit ihrem Ursprung',async()=>{
+  const calls=[],local=new Map([['light.first',origin=>calls.push(origin)],
+    ['light.second',false],['light.other',()=>assert.fail('kein Kandidat')]]);
+  const {elements}=await render(sample(),local);
+  const [button]=elements('button');
+  assert.equal(elements('button').length,1);assert.equal(button.type,'button');
+  assert.match(button.textContent,/Licht.*light\.first/);
+  assert.match(elements('li')[2].textContent,/Licht.*light\.second/);
+  assert.deepEqual(calls,[]);button.onclick();assert.equal(calls.length,1);assert.equal(calls[0],button);
+  local.delete('light.first');button.onclick();assert.equal(calls.length,1);
+});
+
+test('Beschriftungen sind Text und können weder Ziel noch fremden Detailweg liefern',async()=>{
+  const d=sample();d.pool[0].label='<a href="other">Anzeige</a>';
+  const {elements,links}=await render(d,new Map([['light.other',()=>assert.fail()]]));
+  assert.equal(elements('button').length,0);assert.equal(links.length,3);
+  assert.match(elements('li')[0].textContent,/<a href="other">/);
+});
+
+test('Unklare oder ungültige Projektion bietet nur die native Brückenverwaltung',async()=>{
+  const d=sample();
+  const inputs=[null,{},[],{...d,configurable:'true'},{...d,topics:[]},{...d,topics:['sprache']},
+    {...d,topics:['homekit','other']},{...d,topics:'homekit'},{...d,pool:null},{...d,pool:[]},
+    {...d,pool:[...d.pool,d.pool[1]]},{...d,pool:[...d.pool,{entity_id:'sensor.invalid',label:''}]},
+    ...['../a','a/b','a?x','a%20b','a#kopplung','//example','a\n',1].map(view=>({...d,view})),
+    ...['camera.demo','lock.demo','light/other','light.','light.X',null].map(entity_id=>(
+      {...d,pool:[...d.pool,{entity_id,label:'Fremd'}]}))];
+  for(const input of inputs){
+    const {links,elements,host}=await render(input,new Map([['light.first',()=>assert.fail()]]));
+    assert.deepEqual(links,[settings]);assert.equal(elements('details').length,0);
+    assert.equal(elements('button').length,0);assert.doesNotMatch(host.textContent,/Licht|Bewegung/);
+  }
+});

@@ -141,6 +141,9 @@ test('Für die Vorlage gilt die frisch bestätigte Meldung. Keine Hochrechnung a
 test('Manuelle Übergabe markiert nur das Textfeld. Veraltete Ansicht und abgelehnte Vorschau geben nichts frei',async()=>{
   const f=await fixture();f.tick('light.simple');await f.check();
   const field=f.output(),events=[];
+  const editor=nodes(f.panel).find(el=>el.tag==='a'&&el.href==='/config/scene/edit/new');
+  assert.equal(editor.target,'_blank');
+  assert.equal(editor.rel,'noopener noreferrer');
   field.focus=()=>events.push('focus');field.select=()=>events.push('select');
   const select=f.button('Vorlage auswählen');
   select.onclick();assert.deepEqual(events,['focus','select']);assert.equal(f.calls.length,1);

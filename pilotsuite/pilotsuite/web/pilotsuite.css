@@ -868,6 +868,8 @@ html[data-brain-atlas] .ps-presentation-root__brain{grid-row:1;grid-template-col
 .ps-segment-view:active{cursor:grabbing}
 #ps-zones .ps-segment-view:focus,#ps-zones .ps-segment-tools :focus-visible{outline:3px solid #93f0e2;outline-offset:3px}
 .ps-segment-tools{display:grid;grid-template-columns:minmax(0,1fr);gap:.55rem;min-width:0;overflow-wrap:anywhere}
+/* Keep the selected device and the return focus clear of the viewport edge. */
+#ps-zones .ps-zone-segment .ps-z-actions button{scroll-margin-top:min(22vh,9rem)}
 .ps-segment-tools .ps-orbit{justify-content:flex-start;gap:.4rem;min-width:0}
 #ps-zones .ps-segment-tools .ps-orbit button{min-width:44px;min-height:44px;padding:.3rem .55rem;text-align:center;
  background:#1f354b;color:#f1fcff;border-color:#679497}
@@ -942,3 +944,45 @@ html[data-brain-atlas] .ps-presentation-root__brain{grid-row:1;grid-template-col
 .ps-module-plan li,.ps-helper-hint li{margin:.3rem 0}
 .ps-helper-hint{border-inline-start:4px solid var(--ps-accent)}
 .ps-z-panel textarea,#ps-rules input[type=time]{width:100%;min-width:0;max-width:100%;box-sizing:border-box}
+
+/* Existing controls can move here without a second input or a second dispatch. */
+.ps-zone-quick{padding:.64rem;border:1px solid var(--ps-line);border-radius:1rem;margin-block:.6rem;
+  background:var(--ps-panel);display:flex;align-items:center;gap:.45rem;flex-wrap:wrap}
+#ps-zones .ps-quick-toggle{color:var(--ps-accent);background:var(--ps-accent-soft);font-weight:680}
+.ps-quick-summary:not([hidden]){display:flex;align-items:center;flex-wrap:wrap;gap:.35rem 1rem;flex:1 1 16rem}
+.ps-quick-name{font-size:.92rem;font-weight:650;overflow-wrap:anywhere}
+.ps-quick-reading{font-weight:500;color:var(--ps-muted);font-variant-numeric:tabular-nums}
+.ps-quick-list:not([hidden]),.ps-communication-primary,.ps-service-pages,.ps-communication-settings,.ps-communication-options{
+ display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,15.5rem),1fr));gap:.6rem;
+ min-width:0;width:100%;margin-block:.45rem}
+.ps-quick-item{min-width:0}
+.ps-quick-item .ps-z-item{height:100%;background:var(--ps-alt)}
+#ps-zones .ps-quick-item .ps-z-actions button{padding:.38rem .55rem}
+#ps-zones .ps-quick-here{color:var(--ps-muted);border-style:dashed}
+.ps-service{overflow-wrap:anywhere}
+.ps-service-body{margin-block:.6rem}
+:is(.ps-service-body a,.ps-handoff),.ps-service summary{
+  color:var(--ps-accent);min-height:44px;padding:.65rem .8rem;font-weight:630;line-height:1.45;cursor:pointer}
+:is(.ps-service-body a,.ps-handoff){display:inline-flex;align-items:center;text-decoration:underline;text-underline-offset:.2em;
+ border:1px solid var(--ps-line);background:var(--ps-panel);border-radius:.7rem;max-width:100%}
+:is(.ps-service-body a,.ps-handoff):hover,.ps-service summary:hover{background:var(--ps-accent-soft)}
+:is(.ps-service-body a,.ps-handoff):focus-visible,.ps-service summary:focus-visible{outline:3px solid var(--ps-accent);outline-offset:2px}
+.ps-tag-hint .ps-handoff,.ps-helper-hint .ps-handoff{display:flex;width:fit-content;margin:.25rem 0;overflow-wrap:anywhere}
+.ps-service-body>.ps-handoff{margin:0 .4rem .42rem 0}
+.ps-communication h2{margin-block:1.2rem .4rem;font-size:1.18rem}
+.ps-communication p,.ps-communication dd{margin:0 0 .45rem}
+.ps-communication small,.ps-communication-primary span,.ps-communication dt{color:var(--ps-muted);font-weight:460;font-size:.88rem}
+.ps-communication-links{display:flex;flex-wrap:wrap;gap:.4rem;font-size:.92rem;margin-block:.7rem}
+.ps-communication-primary a{display:grid;align-content:start;text-decoration:none}
+.ps-communication-primary strong{text-decoration:underline;text-underline-offset:.2em}
+.ps-communication-options details,.ps-homekit-pool,.ps-communication-settings div{background:var(--ps-panel);
+ border:1px solid var(--ps-line);border-radius:.72rem;overflow:hidden}
+.ps-communication-options dl,.ps-homekit-pool ul{margin:.5rem .9rem;padding:0}
+.ps-homekit-pool{margin-block:1rem}
+.ps-homekit-pool ul{list-style:none;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,13rem),1fr));gap:.4rem}
+.ps-homekit-pool li{display:flex;align-items:center;min-width:0}
+.ps-homekit-pool button{min-width:0;width:100%}
+.ps-communication-settings div{padding:.75rem .8rem}
+.ps-communication-settings dd{font-size:1.12rem;font-weight:680;margin-block:.16rem 0}
+.ps-review-settings{display:flex;flex-wrap:wrap;gap:.45rem;margin-block:.6rem;overflow-wrap:anywhere}
+.ps-review-settings span{border-radius:.5rem;padding:.38rem .63rem;background:var(--ps-accent-soft);color:var(--ps-accent);font-weight:600}

@@ -4,6 +4,13 @@
 
 Weitere Änderungen nach dieser Fassung folgen hier.
 
+## [0.1.0-alpha.161] - 2026-12-31
+
+- Die Schnellbedienung in jeder geeigneten Zone nutzt die vorhandenen Licht- und Medienkarten. Beim Schließen kehren sie an ihre Plätze zurück.
+- **HomeKit** zeigt die zugehörigen Kandidaten und führt zur vorhandenen Auswahl und Kopplung in Home Assistant. Die tatsächliche Freigabe bleibt dort verwaltet.
+- **Nachrichten & Sprache** führt zur Sprachausgabe der gewählten Zone, zum gemeinsamen Profil, zum Nachrichtenstudio und zu Rückmeldungen. **Weitere HA-Ansichten** zeigt vorhandene Fachbereiche.
+- Die Nachlaufvorschau erscheint nur an einer belegten Dauerbindung. Im Regelpfad bleibt eine bekannte Luxgrenze beim Ausfall der Messstelle sichtbar.
+
 ## [0.1.0-alpha.160] - 2026-12-31
 
 - **Habituszonen** bündelt Hausstatus und Zonenauswahl. Das Dropdown im Seitenmenü wechselt direkt die Zone. Ein Klick auf die Hirnregion oder die Kachel öffnet dieselbe Zone. Der Rückweg führt zur selben Kachel.

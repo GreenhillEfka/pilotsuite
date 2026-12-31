@@ -59,7 +59,7 @@ test('Exakte Abstände ab Ist, Grenzen und native Schrittweite ohne Klemmen oder
   }
 });
 
-function render({zone,view,showZoneControls},id=helper){
+function render({zone,view,showZoneControls},id=helper,index=0){
   const doc={getElementById:()=>null,createElement:tag=>({
     tag,dataset:{},ownerDocument:doc,children:[],textContent:'',isConnected:true,
     replaceChildren(){this.children=[];},append(el){this.children.push(el);},setAttribute(key,v){this[key]=v;},
@@ -71,11 +71,19 @@ function render({zone,view,showZoneControls},id=helper){
     preferences:{defaults:new Map(),module:'rules'},current:()=>active,format:v=>v.state+' '+v.unit,
     actions:{openEntity:(...args)=>calls.push(args)}});
   const all=n=>[n,...n.children.flatMap(all)];
-  const editor=all(host).find(n=>n.dataset.ruleHelperId===id);
+  const editor=all(host).filter(n=>n.dataset.ruleHelperId===id)[index];
   const nodes=all(editor);
   return {calls,nodes,input:nodes.find(n=>n.tag==='input'),
     button:label=>nodes.find(n=>n.tag==='button'&&n.textContent===label),expire:()=>{active=false;}};
 }
+
+test('Bloße Erwähnung zeigt den Helfer, aber keine Vorabsimulation für die fremde Regel',async()=>{
+  const f=await fixture(),ui=render(f,helper,3);
+  assert.match(ui.nodes.map(n=>n.textContent).join(' '),/input_number\.minutes/);
+  assert.doesNotMatch(ui.nodes.map(n=>n.textContent).join(' '),/Vorabsimulation/);
+  assert.equal(ui.button('+1 min → 6 min'),undefined);
+  assert.deepEqual(ui.calls,[]);
+});
 
 test('Varianten setzen ausschließlich das bestehende lokale Feld. Prüfen bleibt ein eigener bewusster Schritt',async()=>{
   const f=await fixture(),ui=render(f),text=ui.nodes.map(n=>n.textContent).join(' ');

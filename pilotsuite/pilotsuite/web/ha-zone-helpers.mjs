@@ -330,6 +330,9 @@ export function bindZoneHelpers({panel,zone,view,ref,current,refresh,visit,initi
         field.readOnly=true;field.cols=14;field.rows=8;field.value=template;
         const copy=add(summary,'button','Vorlage auswählen');copy.type='button';
         copy.onclick=()=>{if(active()&&field.isConnected){field.focus();field.select();}};
+        const editor=add(summary,'a','Neue Szene in HA öffnen ↗','ps-handoff');
+        editor.setAttribute('href','/config/scene/edit/new');editor.setAttribute('target','_blank');
+        editor.setAttribute('rel','noopener noreferrer');editor.setAttribute('referrerpolicy','no-referrer');
         add(summary,'p','Wähle in Home Assistant Einstellungen → Automationen & Szenen → Szenen → Szene erstellen. Wenn der YAML-Editor verfügbar ist, kopiere die Vorlage dorthin. Prüfe die Werte und speichere sie als neue Szene.');
         note.textContent='Nur Vorschau. Die Szene ist nicht gespeichert oder aktiviert. Kein Zonenlabel wurde geändert.';
         preview.hidden=false;visit(summary);return;
