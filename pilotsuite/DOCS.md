@@ -1,8 +1,14 @@
 # PilotSuite für Home Assistant
 
-> Dokumentation für PilotSuite 0.1.0-alpha.172.
+> Dokumentation für PilotSuite 0.1.0-alpha.173.
 
-- Release: `0.1.0-alpha.172`
+- Release: `0.1.0-alpha.173`
+
+## Sammelsensoren und Zahlenhelfer vorbereiten
+
+Öffne in der Zone **Anwesenheit**, **Helligkeit** oder **Raumklima**. Wähle unter **Sammelsensor vorbereiten** die passende Messgröße und Einheit. Prüfe die markierten Quellen und bei Messwerten die Berechnungsmethode. Eine Raumreferenz zählt nicht zusätzlich. Bei veränderten Quellen öffne den Vorschlag erneut.
+
+Im Regelpfad kannst du einen Helfer für einen festen Wert vorbereiten. Bei mehreren Angaben wählst du den Anfangswert selbst. **Zurück zum Regelpfad** verlässt die Vorbereitung ohne Anlage. Erst nach Vorschau und ausdrücklicher Bestätigung wird ein Helfer angelegt. Eine vorhandene Automation bleibt dabei unverändert.
 
 ## Eine Zone steuern
 
