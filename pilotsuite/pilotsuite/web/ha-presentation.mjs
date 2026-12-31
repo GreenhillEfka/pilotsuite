@@ -23,7 +23,7 @@ export function reportText(member){
 
 export function simulationMessage(sample,rule,destination,labels){
   const name=row=>labels.get(row.member_id)??row.label;
-  return name(rule)+' · '+sample.message+' '+sample.data.action+' · '+name(destination)+'.';
+  return name(rule)+' · '+sample.message+' '+sample.data.action+' · '+name(destination)+(sample.data.music_script?' · parallel '+sample.data.music_script:'')+'.';
 }
 const messages=new Map([
   ['configuration','Die App-Konfiguration konnte nicht geladen werden. Prüfe das Zonenkennzeichen.'],
@@ -602,7 +602,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
           endStarts();
           if(!current())return;
           const valid=windowStarts([...programs.values()],result.starts,performance.now()-observed);
-          for(const [key,row] of valid)row.linear=!!rules.get(key)?.recipe;
+          for(const [key,row] of valid)row.linear=!!rules.get(key)?.recipe&&!rules.get(key).recipe.music_script;
           for(const [id,{detail,status}] of presentations){
             const start=valid.get(id);
             status.hidden=!start;

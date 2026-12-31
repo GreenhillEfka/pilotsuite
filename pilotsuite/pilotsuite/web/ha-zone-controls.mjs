@@ -20,6 +20,15 @@ function group(row){
   if(['climate','fan','humidifier'].includes(d)||d==='sensor'&&['temperature','humidity'].includes(row.device_class))return 'climate';
   return 'more';
 }
+export function modulePlan(zone,view){
+  const lights=view.groups.light.filter(e=>e.row.domain==='light');
+  const scenes=view.groups.mood.filter(e=>e.row.domain==='scene');
+  const lightRules=view.rules.filter(r=>r.refs.some(m=>m.domain==='light'));
+  const moodRules=view.rules.filter(r=>r.refs.some(m=>['scene','media_player','script'].includes(m.domain)));
+  // A local planning entry point is not evidence that no other HA rule exists.
+  const gap=lights.length>0&&zone.incomplete===false&&!view.rules.length&&!zone.hints?.length&&!zone.helperHints?.length;
+  return {lights,scenes,lightRules,moodRules,gap};
+}
 export function zoneFacts(zone){
   const {scope,input}=zone,{presenceAnchor,preparation}=input.scopeAliasInput;
   const anchor=presenceAnchor?.record;
@@ -63,6 +72,44 @@ export function helperCaption(facts,row,format){
   const timer=row.domain==='timer';
   const state=timer&&known(value.state)?(facts.timerReadings?.get(row)??format(value)):format(value);
   return (timer?'Timer':'Gemeldet')+' · '+state;
+}
+
+// Compare the threshold at an existing duration trigger, never a timer deadline.
+// Only editor recipes retain a proven transition direction. Names do not supply one.
+export function helperScenario(zone,view,row,choices=ruleHelperChoices(zone)){
+  const value=view.helpers.get(row),limit=zone.limits?.get(row);
+  const minutes=choices.duration.get(row.entity_id)?.value;
+  if(!limit||!Number.isSafeInteger(minutes)||value?.unit!=='min'||value.numeric!==minutes||
+     row.snapshot_id!==zone.scope.snapshot_id||!zone.input.deviceContent.entity_metadata.includes(row))return null;
+  const link=zone.input.scopeAliasInput.preparation.registry_member_links.find(l=>
+    l.member_id===row.member_id&&l.entity_id===row.entity_id);
+  if(link?.stock_member!==value)return null;
+  const {min,max,step}=limit;
+  if(![min,max,step].every(Number.isFinite)||min>=max||step<=0||minutes<min||minutes>max)return null;
+  const bindings=[];
+  for(const rule of view.rules){
+    if(rule.partial||!rule.refs.includes(row)||helperAvailability(zone,'duration',rule,choices)!=='bound')continue;
+    const {graph,parameters,recipe}=rule.program;
+    if(!['zone_id','revision','snapshot_id'].every(k=>graph.scope?.[k]===zone.scope[k]))continue;
+    const fields=parameters.filter(f=>f.role==='duration'&&f.unit==='min'&&f.helper===row.entity_id);
+    if(fields.length!==1||recipe&&recipe.helpers?.duration!==row.entity_id)continue;
+    const [field]=fields;
+    const source=field.entity===zone.scope.anchor?zone.input.scopeAliasInput.presenceAnchor.alias:
+      rule.refs.find(m=>m.entity_id===field.entity);
+    const trigger=graph.nodes.find(n=>n.node_id===field.node&&n.kind==='trigger');
+    if(!source||!Array.isArray(trigger?.member_ids)||trigger.member_ids.length!==2||
+       !trigger.member_ids.includes(source.member_id)||!trigger.member_ids.includes(row.member_id))continue;
+    bindings.push({rule,when:recipe?.when??null,entity:field.entity});
+  }
+  if(!bindings.length)return null;
+  // Respect both the duration contract (whole minutes) and HA's grid relative to min.
+  const variants=[-2,-1,1,2].map(delta=>{
+    const n=minutes+delta,steps=(n-min)/step,nearest=Math.round(steps);
+    const inRange=n>=0&&n<=1440&&n>=min&&n<=max;
+    const valid=inRange&&Number.isSafeInteger(nearest)&&Math.abs(steps-nearest)<=Number.EPSILON*Math.max(1,steps)*4;
+    return {delta,minutes:n,valid,inRange};
+  });
+  return {minutes,bindings,variants};
 }
 
 export function quickIntent({row,value,options}){
@@ -282,7 +329,8 @@ export function showZoneControls({house,host,zones,zone,facts,selected,labels,in
     const b=make(options,label,()=>draw(id,true));
     b.dataset.module=id;buttons.set(id,b);
   }
-  if(zone.hints?.length)make(detail,'Zuordnung prüfen · '+zone.hints.length,()=>draw('rules',true),'ps-tag-open');
+  const plan=modulePlan(zone,view),openTags=(zone.hints?.length??0)+(zone.helperHints?.length??0);
+  if(openTags)make(detail,'Zuordnung prüfen · '+openTags,()=>draw('rules',true),'ps-tag-open');
   const panel=append(detail,'div','ps-z-panel');
   const open=(id,field)=>{
     const target=doc.getElementById(id);
@@ -344,9 +392,11 @@ export function showZoneControls({house,host,zones,zone,facts,selected,labels,in
     if(links.length)make(bar,'Verbindungen · '+links.length,()=>draw('rules',true,row));
   }
   function tagSuggestions(filter){
+    const visible=new Set();
     for(const hint of zone.hints??[]){
       const refs=[...hint.motion,...hint.lights];
       if(filter&&!refs.some(ref=>ref.member_id===filter.member_id))continue;
+      visible.add(hint.entity_id);
       const card=append(panel,'article','ps-z-item ps-tag-hint');
       append(card,'strong','','Bestehende Regel kennzeichnen?');
       append(card,'span','',hint.entity_id+' · '+(hint.state==='on'?'Aktiviert':'Deaktiviert'));
@@ -354,11 +404,47 @@ export function showZoneControls({house,host,zones,zone,facts,selected,labels,in
       append(card,'small','ps-z-meta',refs.map(r=>labels.get(r.member_id)??r.entity_id).join(' · '));
       append(card,'small','ps-z-meta','Nur Vorschlag. Es wurde keine Regel angelegt und kein Label geändert.');
     }
+    const roles={nachlauf:'Nachlauftimer',lux_grenze_entitaet:'Luxgrenze',lux:'Helligkeitssensor'};
+    const byRule=new Map();
+    for(const hint of zone.helperHints??[]){
+      if(filter&&!visible.has(hint.automation)&&!view.rules.some(r=>r.id===hint.automation&&r.refs.includes(filter)))continue;
+      if(!byRule.has(hint.automation))byRule.set(hint.automation,[]);
+      byRule.get(hint.automation).push(hint);
+    }
+    for(const [id,hints] of byRule){
+      const card=append(panel,'article','ps-z-item ps-helper-hint');
+      append(card,'strong','','Vorhandene Quellen kennzeichnen?');
+      append(card,'p','','Die Automation '+id+' nennt diese noch nicht zugeordneten Entitäten.');
+      const list=append(card,'ul');
+      for(const h of hints)append(list,'li','',roles[h.role]+' · '+h.entity_id);
+      append(card,'small','ps-z-meta','Prüfe in HA bei der jeweiligen Entität das Label „'+zone.title+'“. Anschließend Zonen aktualisieren. Die genannten Quellen bestehen bereits.');
+    }
+  }
+  function moduleLinks(){
+    const box=append(panel,'details','ps-z-item ps-module-plan');
+    append(box,'summary','','Module verbinden · '+plan.lightRules.length+' Regeln mit Lichtbezug');
+    append(box,'small','ps-z-meta','Planung für '+zone.title+' · Die eingerichteten Pfade stehen bei den einzelnen Regeln.');
+    const steps=append(box,'ol');
+    const groups=[...(zone.aggregates?.values()??[])].filter(x=>x.kind==='presence');
+    append(steps,'li','','Anwesenheit · '+zone.scope.anchor+(groups.length?' · '+groups.length+' Sammelsensor(en)':''));
+    append(steps,'li','',view.groups.lux.length?'Helligkeit · '+view.groups.lux.length+' Messstellen · Luxgrenze optional':'Kein zugeordneter Luxsensor · Licht ohne Luxbedingung planen');
+    append(steps,'li','','Tageszeit · optionales Zeitfenster nach der Wartezeit');
+    append(steps,'li','','Licht · '+plan.lights.length+' Ziele · '+plan.scenes.length+' Szenen · '+plan.moodRules.length+' Regeln mit Medien-, Skript- oder Szenenbezug');
+    const bar=tools(box);
+    if(openTags)append(box,'p','','Zuerst die vorgeschlagenen Zuordnungen prüfen. Vorhandene Quellen weiterverwenden.');
+    else if(plan.gap&&edit){
+      append(box,'p','','Keine direkt verknüpfte Regel. Prüfe vor dem Anlegen auch weitere HA-Regeln für das Ziel.');
+      make(bar,'Lichtregel bei Präsenz vorbereiten',b=>edit.open(null,b,plan.lights.length===1?plan.lights[0].row.entity_id:null));
+    }else if(view.rules.length)append(box,'p','','Prüfe zuerst die vorhandenen Regeln und ihre Helfer. Auch deaktivierte Regeln bleiben erhalten.');
+    if(reloadZone&&ref){
+      make(bar,'Quellen & Helfer verwalten',()=>draw('manage',true));
+      if(plan.lights.length)make(bar,'Lichtszene vorbereiten',()=>helpersOpen('scene'));
+    }
   }
   const choices=ruleHelperChoices(zone);
   const helpersOpen=role=>draw('manage',true,null,role);
   if(ref&&reloadZone)edit?.onHelpers?.(helpersOpen);
-  function helperEditor(parent,row){
+  function helperEditor(parent,row,rule){
     const value=view.helpers.get(row),limit=zone.limits?.get(row);
     const details=append(parent,'details','ps-helper');
     details.dataset.ruleHelperId=row.entity_id;
@@ -366,10 +452,45 @@ export function showZoneControls({house,host,zones,zone,facts,selected,labels,in
     append(details,'small','ps-z-meta',row.entity_id);
     const uses=view.rules.filter(r=>r.refs.includes(row));
     if(uses.length>1)append(details,'p','ps-z-meta','Gemeinsamer Helfer in '+uses.length+' Regeln dieser Zone.');
+    const minutes=zone.idleMinutes?.get(row);
+    const scope=rule.program.graph?.scope;
+    if(row.domain==='timer'&&value?.state==='idle'&&Number.isSafeInteger(minutes)&&minutes>0&&
+       row.snapshot_id===zone.scope.snapshot_id&&rule.refs.includes(row)&&rule.program.references.includes(row)&&
+       ['zone_id','revision','snapshot_id'].every(k=>scope?.[k]===zone.scope[k])){
+      append(details,'strong','','Gemeldete Timer-Dauer im Ruhezustand · '+minutes+' min');
+      const variants=[-2,-1,1,2].filter(d=>minutes+d>0).map(d=>
+        (d<0?'−':'+')+Math.abs(d)+' min → '+(minutes+d)+' min');
+      append(details,'p','ps-z-meta','Entwurfsvergleich · '+variants.join(' · '));
+      append(details,'small','ps-z-meta','Nur zum Vergleich. Start und tatsächliche Laufdauer bleiben offen. Es wird nichts geändert.');
+    }
     if(limit&&Number.isFinite(value?.numeric)&&actions?.openEntity){
       const label=append(details,'label','ps-z-adjust','Wert in '+(value.unit??'HA')+' · '+limit.min+' bis '+limit.max);
       const n=append(label,'input');n.type='number';n.min=String(limit.min);n.max=String(limit.max);n.step=String(limit.step);
       n.value=String(value.numeric);
+      const example=helperScenario(zone,view,row,choices);
+      if(example){
+        append(details,'strong','','Vorabsimulation · Ist '+example.minutes+' min · Schrittweite '+limit.step+' min');
+        const affected=append(details,'ul','ps-z-meta');
+        for(const {rule,when,entity} of example.bindings){
+          const role=when==='left'?'Nachlauf ab Freimeldung':when==='entered'?'Dauer ab Belegtmeldung':'Auslöserdauer · Richtung offen';
+          const status=rule.state==='on'?'aktiviert':rule.state==='off'?'deaktiviert':'Status offen';
+          append(affected,'li','',name(rule.row)+' · '+rule.id+' · '+role+' · '+entity+' · '+status);
+        }
+        append(details,'p','ps-z-meta','Nur Entwurf. Die Meldung müsste beim nächsten passenden Wechsel entsprechend kürzer oder länger anhalten. Lauf und Gerätewirkung bleiben offen.');
+        const bar=tools(details);
+        for(const v of example.variants){
+          const sign=v.delta<0?'−':'+';
+          const caption=sign+Math.abs(v.delta)+' min → '+(v.valid?v.minutes+' min':v.inRange?'Schrittweite passt nicht':'außerhalb des Bereichs');
+          const adjust=make(bar,caption,()=>{
+            if(!v.valid)return;
+            const previous=n.value;
+            n.value=String(v.minutes);
+            if(!n.checkValidity())n.value=previous;
+            n.oninput();
+          });
+          adjust.disabled=!v.valid;
+        }
+      }
       const check=make(details,'Helferwert prüfen',b=>{
         if(!n.checkValidity()||!Number.isFinite(n.valueAsNumber)||n.valueAsNumber===value.numeric)return;
         actions.openEntity(row,current,b,'input_number.set_value',{value:n.valueAsNumber},
@@ -383,10 +504,18 @@ export function showZoneControls({house,host,zones,zone,facts,selected,labels,in
   }
   function rulePath(line,r){
     const {graph,parameters}=r.program;
-    if(!graph||graph.rule_id!==r.id||graph.rule_revision!==r.revision)return;
+    const helperRows=r.refs.filter(row=>view.helpers.has(row));
+    if(!graph){
+      if(r.program.hasGraph===false&&r.program.startRevision&&helperRows.length){
+        const box=append(line,'details','ps-path');
+        append(box,'summary','',helperRows.length+' Helfer · Regelpfad nicht verfügbar');
+        for(const row of helperRows)helperEditor(box,row,r);
+      }
+      return;
+    }
+    if(graph.rule_id!==r.id||graph.rule_revision!==r.revision)return;
     const box=append(line,'details','ps-path');
     const order=new Map(graph.nodes.map((node,i)=>[node.node_id,i+1]));
-    const helperRows=r.refs.filter(row=>view.helpers.has(row));
     const kinds={trigger:'Auslöser',condition:'Bedingung',action:'Aktion'};
     const steps=graph.nodes.map(n=>kinds[n.kind]);
     const caption=[...new Set(steps)].join(' · ');
@@ -406,7 +535,7 @@ export function showZoneControls({house,host,zones,zone,facts,selected,labels,in
         arrow.dataset.edgeId=edge.edge_id;
       }
     }
-    for(const row of helperRows)helperEditor(box,row);
+    for(const row of helperRows)helperEditor(box,row,r);
     const seen=new Set();
     for(const field of parameters){
       if(field.helper||seen.has(field.role))continue;
@@ -426,12 +555,14 @@ export function showZoneControls({house,host,zones,zone,facts,selected,labels,in
   }
   function rulesView(filter){
     tagSuggestions(filter);
+    if(!filter)moduleLinks();
     append(panel,'p','ps-z-meta','Gestrichelt zeigt eingerichtete Bezüge. Gold markiert einen gemeldeten HA-Start für bis zu 20 Sekunden. Ablauf und Gerätewirkung bleiben offen.');
     const bar=tools(panel);
     if(edit)make(bar,'Regel entwerfen & simulieren',b=>edit.open(null,b));
     if(filter)make(bar,'Alle Regeln',()=>draw('rules',true));
     const list=filter?view.rules.filter(r=>r.refs.includes(filter)):view.rules;
-    if(!list.length)append(panel,'p','','Keine Automation in dieser Zone zugeordnet.');
+    if(!list.length)append(panel,'p','',filter?'Kein eindeutig verknüpfter Regelpfad für diese Entität.':
+      openTags?'Die vorgeschlagenen Zuordnungen sind noch offen.':zone.incomplete?'Regelbestand unvollständig.':'Keine Automation in dieser Zone zugeordnet.');
     renderRules(list);
   }
   function renderRules(list){
@@ -440,23 +571,28 @@ export function showZoneControls({house,host,zones,zone,facts,selected,labels,in
       const text=r.state==='on'?'Aktiviert':r.state==='off'?'Deaktiviert':'Status offen';
       append(line,'small','ps-z-kind',(r.managed?'PilotSuite':'Home Assistant')+' · '+text);
       make(line,name(r.row),b=>goRule(r.id,b),'ps-z-name');
+      const facets={presence:'Präsenz',timer:'Timer',time:'Tageszeit',lux:'Helligkeit',light:'Licht',scene:'Szene',script:'Skript',media_player:'Medien',soundcloud:'SoundCloud'};
+      const roles=r.program.moduleRoles??[];
+      if(roles.length)append(line,'small','ps-z-meta','Regelbezüge · '+roles.map(k=>facets[k]).join(' · '));
       const stamp=append(line,'strong','ps-z-live');badges.set(r,{line,stamp});
       rulePath(line,r);
       const links=append(line,'div','ps-z-wires');
       if(r.anchor)append(links,'span','','Zonenpräsenz');
       for(const row of r.refs){
-        const helper=helperCaption(view,row,format);
-        make(links,name(row)+(helper?' · '+helper:''),b=>show(row,b));
+        const sensor=view.groups.lux.find(entry=>entry.row===row)?.value;
+        const caption=helperCaption(view,row,format)||(sensor?.unit==='lx'&&
+          Number.isFinite(sensor.numeric)&&sensor.numeric>=0?'Gemeldet · '+format(sensor):'');
+        make(links,name(row)+(caption?' · '+caption:''),b=>show(row,b));
       }
       if(!r.refs.length&&!r.anchor)append(links,'span','','Keine eindeutigen lokalen Bezüge');
       if(r.partial)append(line,'small','','Bezüge unvollständig');
       const bar=tools(line);
-      make(bar,r.managed&&edit?.canEdit(r.program)?'Anpassen und simulieren':r.revision?'Regelpfad ansehen':'Eintrag ansehen',b=>goRule(r.id,b));
+      make(bar,r.managed&&edit?.canEdit(r.program)?'Anpassen und simulieren':r.program.hasGraph?'Regelpfad ansehen':r.refs.length?'Regelbezüge ansehen':'Eintrag ansehen',b=>goRule(r.id,b));
     }
   }
   function manage(initialKind){
-    const helper=ref&&reloadZone?bindZoneHelpers({panel,zone,view,ref,current,refresh:reloadZone,visit,initialKind}):null;
     tagSuggestions();
+    const helper=ref&&reloadZone?bindZoneHelpers({panel,zone,view,ref,current,refresh:reloadZone,visit,initialKind}):null;
     if(actions?.openHints)make(panel,'Weitere Gerätezuordnungen prüfen',()=>actions.openHints(current,zone.title));
     append(panel,'p','','HA-Label · '+zone.scope.tag+'  ·  Präsenzmelder · '+zone.scope.anchor);
     append(panel,'p','ps-z-meta','Die Mitglieder kommen aus den HA-Labels. Für mehrere Zonen dasselbe Gerät mit jedem passenden Zonenlabel kennzeichnen. Danach „Zonen aktualisieren“ wählen.');
@@ -536,6 +672,12 @@ export function showZoneControls({house,host,zones,zone,facts,selected,labels,in
       if(id==='presence')append(panel,'p','',signalText(view.presence)+' · '+zone.scope.anchor);
       if(ref&&reloadZone&&['presence','lux','light','climate','mood'].includes(id))
         make(panel,'Sammelsensoren & Helfer',()=>draw('manage',true));
+      if(id==='mood'&&plan.lights.length&&ref&&reloadZone){
+        if(!plan.scenes.length&&!zone.incomplete)append(panel,'small','ps-z-meta','Keine Szene direkt zugeordnet. Prüfe vorhandene Szenen und Labels oder erstelle eine Vorlage aus den Lichtwerten.');
+        make(panel,'Lichtszene vorbereiten',()=>helpersOpen('scene'));
+      }
+      if(id==='mood'&&edit&&plan.lights.length&&view.groups.more.some(e=>e.row.domain==='script'))
+        make(panel,'Licht mit Skript planen',b=>edit.open(null,b,plan.lights.length===1?plan.lights[0].row.entity_id:null));
       if(id==='mood'&&moodPanel){
         moodPanel.place(panel);
         append(panel,'small','ps-z-meta','Deine Auswahl gilt für diese Zonenansicht bis zur nächsten Aktualisierung.');
@@ -569,7 +711,8 @@ export function showZoneControls({house,host,zones,zone,facts,selected,labels,in
       }
       if(id!=='more'){
         const members=new Set(group.map(x=>x.row));
-        const affected=view.rules.filter(r=>id==='presence'&&r.anchor||r.refs.some(row=>members.has(row)));
+        const affected=view.rules.filter(r=>id==='presence'&&(r.anchor||r.program.moduleRoles?.includes('presence'))||
+          id==='mood'&&plan.moodRules.includes(r)||r.refs.some(row=>members.has(row)));
         if(affected.length){
           append(panel,'h4','','Zugehörige Automationen · '+affected.length);
           renderRules(affected);

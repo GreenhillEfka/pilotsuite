@@ -33,7 +33,23 @@ def _helper_template(role, eid):
             "' and not state_attr(h, 'restored') and not state_attr(h, 'assumed_state') else 'unknown' }}")
 
 
-def _steps(anchor, when, target, action, minutes, lux, below, helpers):
+def _valid_options(options, when, action):
+    if "time_window" in options:
+        window = options["time_window"]
+        if (not isinstance(window, dict) or set(window) != {"after", "before"}
+                or window["after"] == window["before"]
+                or not all(isinstance(t, str) and re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", t)
+                           for t in window.values())):
+            return False
+    if "music_script" in options:
+        eid = options["music_script"]
+        if (when != "entered" or action != "light.turn_on"
+                or not isinstance(eid, str) or not re.fullmatch(r"script\.[a-z0-9_]{1,192}", eid)):
+            return False
+    return True
+
+
+def _steps(anchor, when, target, action, minutes, lux, below, helpers, options):
     trigger = {"trigger":"state","entity_id":anchor,
                "from":"off" if when=="entered" else "on","to":"on" if when=="entered" else "off"}
     if "duration" in helpers:
@@ -45,49 +61,79 @@ def _steps(anchor, when, target, action, minutes, lux, below, helpers):
     command = {"action":action,"target":{"entity_id":target}}
     if "brightness" in helpers:
         command["data"] = {"brightness_pct": _helper_template("brightness", helpers["brightness"])}
+    if "time_window" in options:
+        # HA evaluates local [after, before) when the trigger fires, including overnight.
+        window = options["time_window"]
+        conditions.append({"condition":"time", "after":window["after"]+":00", "before":window["before"]+":00"})
+    if "music_script" in options:
+        script = {"action":"script.turn_on","target":{"entity_id":options["music_script"]}}
+        command = {"parallel":[{"sequence":[command]}, {"sequence":[script]}]}
     return {"triggers":[trigger],"conditions":conditions,"actions":[command]}
 
 
-def helper_links(config, local):
+def _declaration(config, local):
     """Recognize the full receipt-backed declaration, never evaluate a template."""
-    if (set(config) != {"id","alias","description","mode","triggers","conditions","actions"}
+    if (not isinstance(config, dict) or set(config) != {"id","alias","description","mode","triggers","conditions","actions"}
             or config["mode"] != "single" or not isinstance(config["id"], str) or not ID.fullmatch(config["id"])
             or not isinstance(config["alias"], str) or not config["alias"].startswith("PilotSuite · ")
             or not isinstance(config["description"], str)
             or not config["description"].startswith("PilotSuite · Bestätigte Zonenregel · ")):
-        return {}
+        return None
     try:
         trigger, = config["triggers"]
         command, = config["actions"]
+        options = {}
+        if "parallel" in command:
+            light, music = command["parallel"]
+            command, = light["sequence"]
+            script, = music["sequence"]
+            options["music_script"] = script["target"]["entity_id"]
+        conditions = config["conditions"]
+        if conditions and conditions[-1].get("condition") == "time":
+            options["time_window"] = {k:conditions[-1][k][:5] for k in ("after", "before")}
+            conditions = conditions[:-1]
         anchor, target, action = trigger["entity_id"], command["target"]["entity_id"], command["action"]
         when = "entered" if trigger["to"] == "on" else "left"
         minutes = trigger.get("for", {}).get("minutes", 0)
-        condition = config["conditions"][0] if config["conditions"] else {}
+        condition = conditions[0] if conditions else {}
         lux, below = condition.get("entity_id"), condition.get("below")
         brightness = command.get("data", {}).get("brightness_pct")
-        if (not anchor.startswith("binary_sensor.") or not target.startswith(TARGETS[action]+".")
+        if (not _valid_options(options, when, action)
+                or ("music_script" in options and options["music_script"] not in local)
+                or not anchor.startswith("binary_sensor.") or not target.startswith(TARGETS[action]+".")
                 or (lux is not None and not lux.startswith("sensor."))
                 or (brightness is not None and action != "light.turn_on")):
-            return {}
+            return None
     except (AttributeError, IndexError, KeyError, TypeError, ValueError):
-        return {}
+        return None
     helpers = {}
     if isinstance(below, str):
         helpers["threshold"] = below
     elif lux is not None and (type(below) is not int or not 1 <= below <= 200000):
-        return {}
+        return None
     if not isinstance(minutes, str) and (type(minutes) is not int or not 0 <= minutes <= 1440):
-        return {}
+        return None
     for role, value in (("duration", minutes), ("brightness", brightness)):
         if isinstance(value, str):
             # Candidate only. Require byte-for-byte template equality below.
             helpers[role] = value.partition("'")[2].partition("'")[0]
-    if (not helpers or any(not NUMBER_ID.fullmatch(eid) for eid in helpers.values())
+    if (any(not NUMBER_ID.fullmatch(eid) for eid in helpers.values())
             or len(set(helpers.values())) != len(helpers)
             or not {anchor, target, *helpers.values()}.issubset(local) or (lux and lux not in local)):
-        return {}
-    expected = _steps(anchor, when, target, action, minutes, lux, below, helpers)
-    return helpers if all(config[k] == v for k, v in expected.items()) else {}
+        return None
+    expected = _steps(anchor, when, target, action, minutes, lux, below, helpers, options)
+    return (helpers, options) if all(config[k] == v for k, v in expected.items()) else None
+
+
+def helper_links(config, local):
+    parts = _declaration(config, local)
+    return parts[0] if parts else {}
+
+
+def rule_options(config, local):
+    """Only for a separately verified managed rule. None means unrecognized."""
+    parts = _declaration(config, local)
+    return parts[1] if parts else None
 
 
 def signature(data):
@@ -133,8 +179,9 @@ def _config_exchange(key, uid, config, timeout):
 
 
 class Rules:
-    def __init__(self, directory):
+    def __init__(self, directory, *, group_summaries=None):
         self.directory = directory
+        self._group_summaries = group_summaries
         self.pending = {}
         self.lock = Lock()
 
@@ -147,13 +194,34 @@ class Rules:
         except (OSError,ValueError):
             return False
 
+    def _presence_group(self, raw, rows, marker, zone, tag, eid, group):
+        # Reuse the same admission and coverage check as the zone view. Keep the
+        # exact roster and identities private to this preview/confirmation pair.
+        if (self._group_summaries is None or group.get("platform") != "group"
+                or not isinstance(group.get("id"), str)):
+            raise Problem("selection_expired")
+        matches = [s for s in self._group_summaries(raw, rows, marker)
+                   if (s["zone_id"], s["label_id"], s["member_id"], s["kind"])
+                   == (zone, tag, "registry:"+group["id"], "presence")]
+        if len(matches) != 1 or matches[0]["reported"] != matches[0]["total"]:
+            raise Problem("selection_expired")
+        state = next(s for s in raw["states"] if s["entity_id"] == eid)
+        if state.get("state") not in ("on", "off"):
+            raise Problem("selection_expired")
+        registry = {r["entity_id"]: r for r in raw["entities"]}
+        return {key: registry[key] for key in [eid, *sorted(state["attributes"]["entity_id"])]}
+
     def prepare(self, app, user, link, fields):
         edit = fields.get("edit")
         if "edit" in fields and (not isinstance(edit,dict) or set(edit)!={"entity_id","revision"}
             or not isinstance(edit["entity_id"],str) or not edit["entity_id"].startswith("automation.")
             or not isinstance(edit["revision"],str) or not re.fullmatch("[a-f0-9]{64}",edit["revision"])):
             raise Problem("invalid_request")
-        if set(fields)-{"edit","helpers"} != {"ref","zone_id","label_id","when","target","action","minutes","lux","below"}:
+        required = {"ref","zone_id","label_id","when","target","action","minutes","lux","below"}
+        presence = fields.get("presence_source")
+        if (set(fields)-{"edit","helpers","time_window","music_script","presence_source"} != required
+                or ("presence_source" in fields and (not isinstance(presence, str)
+                    or not re.fullmatch(r"binary_sensor\.[a-z0-9_]{1,192}", presence)))):
             raise Problem("invalid_request")
         layout = app.layouts.get(user)
         zone,tag = fields["zone_id"],fields["label_id"]
@@ -167,6 +235,10 @@ class Rules:
                 or (lux is not None and (not isinstance(lux,str) or not lux.startswith("sensor.")
                     or type(below) is not int or not 1<=below<=200000))):
             raise Problem("invalid_request")
+        options = {k: fields[k] for k in ("time_window", "music_script") if k in fields}
+        if not _valid_options(options, when, action):
+            raise Problem("invalid_request")
+        music = options.get("music_script")
         helpers = fields.get("helpers", {})
         if ("helpers" in fields and (not isinstance(helpers, dict) or not helpers or not helpers.keys() <= HELPERS.keys()
                 or any(not isinstance(eid, str) or not NUMBER_ID.fullmatch(eid) for eid in helpers.values())
@@ -181,10 +253,13 @@ class Rules:
         local = {r["entity_id"]:r for r in rows["entities"] if tag in r["labels"]}
         states = {s["entity_id"]:s for s in rows["states"]}
         anchor, = [e for e,r in local.items() if app.marker in r["labels"] and "ha-zone-"+r["id"]==zone]
+        group = (self._presence_group(raw, rows, app.marker, zone, tag, presence, local.get(presence, {}))
+                 if presence else {})
+        trigger_entity = presence or anchor
         identities = []
         helper_values = {}
         helper_roles = {eid: role for role, eid in helpers.items()}
-        for eid in [anchor,target]+([lux] if lux else [])+sorted(helper_roles):
+        for eid in [anchor,target,*group]+([lux] if lux else [])+sorted(helper_roles)+([music] if music else []):
             row = local.get(eid)
             if not row or not isinstance(row.get("id"),str):
                 raise Problem("selection_expired")
@@ -201,6 +276,19 @@ class Rules:
                 _, value = reading({"s": states[eid].get("state"), "a": attrs}, "lx")
                 if value is None or value < 0:
                     raise Problem("selection_expired")
+            if eid in group:
+                role = attrs.get("device_class") or row.get("device_class") or row.get("original_device_class")
+                identities.append([eid, group[eid]["unique_id"], group[eid].get("config_entry_id"), role])
+            if eid == music:
+                source = next(r for r in raw["entities"] if r["entity_id"] == eid)
+                unique = source.get("unique_id")
+                if (row.get("platform") != "script" or tag not in source["labels"]
+                        or states[eid].get("state") not in ("on", "off")
+                        or not isinstance(unique, str) or not unique or unique != unique.strip()
+                        or any(r["entity_id"] != eid and r["entity_id"].startswith("script.")
+                               and r.get("unique_id") == unique for r in raw["entities"])):
+                    raise Problem("selection_expired")
+                identities.append([eid, unique, states[eid]["state"], states[eid].get("last_updated")])
             if eid in helper_roles:
                 role = helper_roles[eid]
                 unit, low, high = HELPERS[role]
@@ -225,8 +313,18 @@ class Rules:
                 identities.append([role, eid, unique, unit, state, states[eid].get("last_updated")])
             identities.append([eid,row["id"],row.get("device_id"),row.get("platform"),sorted(row["labels"])])
         domain,service = action.split(".")
-        if not isinstance(link.ask("get_services").get(domain,{}).get(service),dict):
+        services = link.ask("get_services")
+        if (not isinstance(services.get(domain,{}).get(service),dict)
+                or (music and not isinstance(services.get("script",{}).get("turn_on"),dict))):
             raise Problem("unlisted")
+        if music:
+            # The stock script/config response has no revision. Bind its exact
+            # definition privately to this preview, never send its content to the UI.
+            result = link.ask("script/config", entity_id=music)
+            config = result.get("config") if isinstance(result, dict) else None
+            if not isinstance(config, dict) or not isinstance(config.get("sequence"), (dict, list)):
+                raise Problem("selection_expired")
+            identities.append([music, signature(config)])
         uid = "pilotsuite_v1_"+signature([zone,tag,when,target])[:40]
         editing = None
         if edit:
@@ -259,7 +357,7 @@ class Rules:
                 or config_request(app.key,uid) is not None):
             raise Problem("rule_exists")
         name, = [(r.get("name") or tag) for r in rows["labels"] if r["label_id"]==tag]
-        steps = _steps(anchor, when, target, action, minutes, lux, below, helpers)
+        steps = _steps(trigger_entity, when, target, action, minutes, lux, below, helpers, options)
         trigger = steps["triggers"][0]
         label = "Präsenz beginnt" if when=="entered" else "Präsenz endet"
         cfg = {"alias":f"PilotSuite · {name[:60]} · {label} · {target[:70]}",
@@ -268,11 +366,16 @@ class Rules:
         legacy = sorted((eid,row["id"],states[eid].get("state")) for eid,row in local.items()
                         if eid.startswith("automation."))
         if editing:
-            # Keep HA id, trigger direction, anchor, zone and target fixed. A
+            # Keep HA id, trigger direction, source, zone and target fixed. A
             # renamed target, new scene or changed owner needs a new review.
             prev=old.get("triggers",[{}])[0]
-            if (prev.get("entity_id")!=anchor or prev.get("from")!=trigger["from"] or prev.get("to")!=trigger["to"]
-                    or old.get("actions",[{}])[0].get("target")!={"entity_id":target}
+            previous = old["actions"][0]
+            if "parallel" in previous:
+                if _declaration(old, local) is None:
+                    raise Problem("selection_expired")
+                previous = previous["parallel"][0]["sequence"][0]
+            if (prev.get("entity_id")!=trigger_entity or prev.get("from")!=trigger["from"] or prev.get("to")!=trigger["to"]
+                    or previous.get("target")!={"entity_id":target}
                     or old.get("description")!=cfg["description"]):
                 raise Problem("selection_expired")
             cfg["alias"]=old["alias"]

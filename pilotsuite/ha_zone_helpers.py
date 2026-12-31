@@ -114,7 +114,11 @@ def _fields(data):
              "invalid_request")
     kind, sources, method, value = (data[k] for k in ("kind", "sources", "method", "value"))
     _require(isinstance(sources, list), "invalid_request")
-    if kind in GROUPS:
+    if kind == "scene":
+        _require(value is None and method is None and 1 <= len(sources) <= 32
+                 and all(isinstance(e, str) and re.fullmatch(r"light\.[a-z0-9_]{1,192}", e)
+                         for e in sources) and len(set(sources)) == len(sources), "invalid_request")
+    elif kind in GROUPS:
         domain = "binary_sensor" if kind == "presence" else "sensor"
         methods = ("any",) if kind == "presence" else ("min", "max", "mean", "median")
         _require(value is None and method in methods and 2 <= len(sources) <= 128
@@ -124,6 +128,19 @@ def _fields(data):
         _require(kind in VALUES and not sources and method is None and type(value) is int
                  and VALUES[kind][1] <= value <= VALUES[kind][2], "invalid_request")
     return dict(data, sources=sorted(sources))
+
+
+def _scene_light(state, attrs):
+    """State and raw brightness only. Never copy color, effect or stale off attributes."""
+    _require(state in ("on", "off"))
+    if state == "off":
+        return {"state": "off"}
+    level = attrs.get("brightness")
+    if attrs.get("supported_color_modes") == ["onoff"]:
+        _require(level is None and attrs.get("color_mode", "onoff") == "onoff")
+        return {"state": "on"}
+    _require(type(level) is int and 1 <= level <= 255 and attrs.get("color_mode") != "onoff")
+    return {"state": "on", "brightness": level}
 
 
 def _context(app, layout, link, fields):
@@ -145,6 +162,7 @@ def _context(app, layout, link, fields):
     states = {r["entity_id"]: r for r in raw["states"]}
     devices = {r["id"]: r for r in raw["devices"]}
     identities = []
+    lights = {}
     unit = None
     for eid in [anchor, *fields["sources"]]:
         _require(eid in local, "selection_expired")
@@ -163,8 +181,11 @@ def _context(app, layout, link, fields):
             continue
         key = (zone, tag, "registry:"+r["id"], eid)
         _require(key in members and members[key] == layout.members.get(key)
-                 and r["platform"] != "group" and "entity_id" not in attrs
-                 and cls in GROUPS[kind][1], "selection_expired")
+                 and r["platform"] != "group" and "entity_id" not in attrs, "selection_expired")
+        if kind == "scene":
+            lights[eid] = _scene_light(s["state"], attrs)
+            continue
+        _require(cls in GROUPS[kind][1], "selection_expired")
         current = attrs.get("unit_of_measurement")
         _require(current in GROUPS[kind][2] and (unit is None or unit == current))
         unit = current
@@ -175,17 +196,21 @@ def _context(app, layout, link, fields):
             number = float(s["state"])
             _require(isfinite(number) and (kind == "temperature" or number >= 0)
                      and (kind != "humidity" or number <= 100))
-    if kind in GROUPS:
+    if kind == "scene":
+        domain, title = "scene", "Lichtszene"
+    elif kind in GROUPS:
         domain = "binary_sensor" if kind == "presence" else "sensor"
         title = GROUPS[kind][0]
     else:
         domain = "timer" if kind == "timer" else "input_number"
         title, _, _, unit = VALUES[kind]
     # Stable suffix distinguishes subgroups. The displayed name never grants identity.
-    suffix = signature([zone, kind, sorted(i[1] for i in identities[1:])])[:10]
+    suffix = signature([zone, kind, lights or sorted(i[1] for i in identities[1:])])[:10]
     name = f"PilotSuite · {label.strip()} · {title} · {suffix}"
     draft = {k: v for k, v in fields.items() if k != "ref"}
     draft.update(name=name, domain=domain, unit=unit, sources=list(fields["sources"]))
+    if kind == "scene":
+        draft["entities"] = lights
     return draft, signature([draft, identities]), raw
 
 
@@ -205,7 +230,7 @@ def _available(draft, raw, items, *, new=None):
         return " ".join(normalize("NFKC", name).casefold().split()) if isinstance(name, str) else ""
 
     name = canonical(draft["name"])
-    wanted = set(draft["sources"])
+    wanted = set(draft["sources"]) if draft["kind"] in GROUPS else set()
     current = {s["entity_id"]: s["attributes"] for s in raw["states"]}
     groups = set()
     group_entities = {r["entity_id"] for r in raw["entities"] if r.get("platform") in ("group", "min_max")}
@@ -368,7 +393,7 @@ class ZoneHelpers:
 
             def prepare():
                 draft, stamp, raw = _context(app, layout, link, fields)
-                items = _inventory(link, draft)
+                items = {} if draft["kind"] == "scene" else _inventory(link, draft)
                 _available(draft, raw, items)
                 _require(link.human(user, owner=True) is True, "owner_required")
                 current()
@@ -377,6 +402,10 @@ class ZoneHelpers:
             try:
                 current()
                 draft, stamp, before, existing = prepare()
+                if draft["kind"] == "scene":
+                    # HA scene config is an unconditional upsert. Keep the editor draft read-only.
+                    _require(preview, "expired")
+                    return dict(status="scene_editor_required", **draft)
                 if preview:
                     ticket = secrets.token_urlsafe(24)
                     self.pending[user] = (ticket, scope, monotonic()+120, fields, stamp)
