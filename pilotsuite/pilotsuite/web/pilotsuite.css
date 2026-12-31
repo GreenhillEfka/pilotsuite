@@ -767,6 +767,15 @@ html[data-brain-atlas] .ps-presentation-root__brain{grid-row:1;grid-template-col
 .ps-z-actions button{font-size:.88rem!important}
 .ps-z-adjust{display:grid;gap:.35rem;font-size:.95rem;margin:.5rem 0}
 #ps-zones .ps-z-adjust input{width:100%;padding:0;accent-color:var(--ps-accent)}
+.ps-dimmer{width:100%;min-width:0;grid-column:1/-1;flex:1 1 100%;font-variant-numeric:tabular-nums;gap:0}
+.ps-dimmer span{font-weight:600}
+.ps-dimmer[data-adjusting=true] span{color:var(--ps-accent);font-weight:750}
+.ps-dimmer input[type=range],#ps-zones .ps-dimmer input[type=range]{width:100%;min-width:0;min-height:44px;
+  margin:0;padding:0;cursor:pointer;touch-action:pan-y;accent-color:var(--ps-accent);background:transparent;border:0}
+.ps-dimmer input[type=range]:focus-visible{outline:3px solid var(--ps-accent);outline-offset:1px}
+.ps-dimmer input[aria-disabled=true]{cursor:progress;opacity:.72}
+.ps-mini .ps-dimmer,.ps-segment-tools .ps-dimmer{color:#eaf6ff;--ps-accent:#93f0e2}
+.ps-dimmer .ps-device-result{margin:.25rem 0 0}
 .ps-z-rule{margin:.65rem 0;border-inline-start:4px solid var(--ps-accent)}
 .ps-z-rule[data-state=off]{border-inline-start:4px dashed var(--ps-muted)}
 .ps-z-rule[data-state=unknown]{border-inline-start:4px dotted var(--ps-muted)}

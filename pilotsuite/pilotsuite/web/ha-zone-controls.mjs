@@ -206,6 +206,86 @@ export function zoneDeviceSections(entries,devices){
   return sections;
 }
 
+// One dimmer for the zone, device card and both Brain views. Native input
+// events paint the target. A completed gesture dispatches one existing action.
+export function attachDimmer(host,row,reading,actions,current,name,part='brightness'){
+  const reported=reading?.brightnessPct;
+  if(row?.domain!=='light'||reading?.state!=='on'||!actions?.openQuick||
+     !Number.isInteger(reported)||reported<0||reported>100)return null;
+  const doc=host.ownerDocument,el=tag=>doc.createElement(tag);
+  const box=el('div'),label=el('span'),slider=el('input');
+  box.className='ps-z-adjust ps-dimmer';
+  slider.type='range';slider.min='1';slider.max='100';slider.step='1';
+  slider.dataset.directPart=part;
+  slider.setAttribute('aria-label','Helligkeit · '+name);
+  slider.title='Ziehen und loslassen oder Pfeiltasten verwenden. Escape bricht ab.';
+  const baseline=Math.max(1,reported);
+  const keys=['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home','End','PageUp','PageDown'];
+  let pointer=null,pressed=false,cancelled=false,timer=null,busy=false;
+  const paint=(value,target)=>{
+    label.textContent=(target?'Ziel':'Helligkeit')+' · '+value+' %';
+    slider.setAttribute('aria-valuetext',value+' %');
+    box.dataset.adjusting=String(target);
+  };
+  const reset=()=>{
+    slider.value=String(baseline);
+    paint(reported,false);
+  };
+  const cancel=()=>{
+    clearTimeout(timer);timer=null;pressed=false;cancelled=true;reset();
+  };
+  const valid=()=>current()&&slider.isConnected&&!doc.hidden;
+  const commit=async()=>{
+    clearTimeout(timer);timer=null;
+    if(busy||cancelled||pointer!==null||pressed)return;
+    const value=Number(slider.value);
+    if(!valid()||!Number.isInteger(value)||value<1||value>100||value===baseline)return reset();
+    busy=true;slider.setAttribute('aria-disabled','true');
+    try{
+      await actions.openQuick(row,current,slider,'light.turn_on',{brightness_pct:value},
+        {name,title:'Helligkeit auf '+value+' % setzen',state:'on'});
+    }finally{
+      busy=false;slider.removeAttribute('aria-disabled');
+      if(slider.isConnected)reset();
+    }
+  };
+  slider.onpointerdown=e=>{
+    if(busy||e.isPrimary===false||(e.button!=null&&e.button!==0)){e.preventDefault();return;}
+    clearTimeout(timer);timer=null;cancelled=false;pressed=false;pointer=e.pointerId;
+  };
+  slider.onpointercancel=e=>{
+    if(e.pointerId===pointer){pointer=null;cancel();}
+  };
+  slider.onpointerup=e=>{
+    if(e.pointerId!==pointer)return;
+    pointer=null;
+    if(cancelled)reset();
+    else void commit();
+  };
+  slider.onkeydown=e=>{
+    if(e.key==='Escape'){e.preventDefault();if(!busy)cancel();return;}
+    if(!keys.includes(e.key))return;
+    if(busy||pointer!==null){e.preventDefault();return;}
+    clearTimeout(timer);timer=null;cancelled=false;pressed=true;
+  };
+  slider.onkeyup=e=>{
+    if(!pressed||!keys.includes(e.key))return;
+    pressed=false;
+    timer=setTimeout(commit,240);
+  };
+  slider.onblur=()=>{if(!busy&&(pressed||timer!==null||pointer!==null)){pointer=null;cancel();}};
+  slider.oninput=()=>{
+    if(cancelled||!valid())return reset();
+    if(!busy)paint(Number(slider.value),true);
+  };
+  slider.onchange=()=>{
+    if(cancelled)return reset();
+    if(timer===null)void commit();
+  };
+  reset();box.append(label,slider);host.append(box);
+  return slider;
+}
+
 export function showZoneControls({house,host,chooser,zones,zone,facts,selected,labels,index,visit,current,showMember,
   goZone,goBrain,goRule,edit,actions,format,preferences,brain,firstMember,devices=[],openOriginal,moodPanel,ref,refresh:reloadZone}){
   if(!host?.replaceChildren)return;
@@ -432,20 +512,9 @@ export function showZoneControls({house,host,chooser,zones,zone,facts,selected,l
     const direct=(origin,intent,data={})=>actions.openQuick(row,current,origin,intent.action,data,
       {name:name(row),title:intent.title,state:value.state});
     if(intent&&actions?.openQuick)make(bar,intent.title,b=>direct(b,intent),'ps-z-primary').dataset.directPart='switch';
-    make(bar,'Gerätekarte',b=>show(row,b));
+    make(bar,'Gerätekarte',b=>show(row,b)).dataset.cardOrigin='zone';
     if(openOriginal)make(bar,'Original in HA',()=>openOriginal(row.member_id));
-    if(row.domain==='light'&&actions?.openQuick&&value.state==='on'&&Number.isInteger(value.brightnessPct)){
-      const range=append(card,'label','ps-z-adjust');
-      const text=append(range,'span','','Helligkeit · '+value.brightnessPct+' %');
-      const slider=append(range,'input');slider.type='range';slider.min='1';slider.max='100';
-      slider.value=String(Math.max(1,value.brightnessPct));
-      slider.oninput=()=>{text.textContent='Wunsch · '+slider.value+' %';};
-      make(card,'Helligkeit einstellen',b=>{
-        const pct=Number(slider.value);
-        if(Number.isInteger(pct)&&pct>=1&&pct<=100)
-          direct(b,{action:'light.turn_on',title:'Helligkeit auf '+pct+' % setzen'},{brightness_pct:pct});
-      }).dataset.directPart='brightness';
-    }
+    attachDimmer(card,row,value,actions,current,name(row));
     if(edit&&['light','scene','script'].includes(row.domain))
       make(bar,'Regel entwerfen',b=>edit.open(null,b,row.entity_id));
     if(row.domain==='media_player'&&entry.options?.level!=null&&actions?.openQuick){

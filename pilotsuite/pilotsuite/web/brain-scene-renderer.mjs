@@ -693,7 +693,7 @@ export function renderBrainScene3D(document,scene,options={}){
     if(!gl||gl.getContextAttributes?.()?.depth!==true)fail('Kein WebGL Tiefenpuffer.');
     gpu=buildGPU(gl);
   }catch{hold('Brain: tatsächliche 3D-Darstellung nicht verfügbar.');return result;}
-  let surface=element,mini,miniTitle,hover,readout,openCard,miniButton,miniContext,primary,chosenAction;
+  let surface=element,mini,miniTitle,hover,readout,openCard,miniButton,miniContext,primary,chosenAction,levelInput,levelMember;
   let marks;
   if(anatomy){
     element.className+=' ps-anatomical';heading.textContent='Habitus Brain';
@@ -711,7 +711,7 @@ export function renderBrainScene3D(document,scene,options={}){
     mini.width=360;mini.height=300;
     miniContext=mini.getContext('2d');
     miniButton=button(document,'Region erkunden');miniButton.dataset.brainHome='';
-    openCard=button(document,'Zur Gerätekarte');openCard.hidden=true;
+    openCard=button(document,'Zur Gerätekarte');openCard.hidden=true;openCard.dataset.cardOrigin='brain';
     inspector.append(miniTitle,mini,miniButton,openCard);
     element.append(inspector);
   }else element.append(canvas);
@@ -1013,8 +1013,9 @@ export function renderBrainScene3D(document,scene,options={}){
       if(id){
         const action=chosenAction?.(id);
         if(action)control(action.title,(key,b)=>chosenAction?.(key)?.invoke(b)).dataset.directPart='segment';
-        control('Gerätekarte',key=>tools.visit(key));
+        control('Gerätekarte',(key,b)=>tools.visit(key,b)).dataset.cardOrigin='segment';
         control('Original in HA',key=>tools.original(key));
+        action?.dim?.(commands,'segment-brightness',()=>usable()?selected():null);
       }
       if(paint)draw();
     }
@@ -1264,6 +1265,13 @@ export function renderBrainScene3D(document,scene,options={}){
       if(primary){
         const action=focusedMember&&focused===selection&&chosenAction?.(focusedMember.member_id);
         primary.hidden=!action;
+        const id=action?.dim?focusedMember?.member_id:null;
+        if(levelMember!==id){
+          levelInput?.parentElement?.remove();
+          levelMember=id;
+          levelInput=id?action.dim(primary.parentElement,'brain-brightness',
+            ()=>usable()&&focused===selection?focusedMember?.member_id:null):null;
+        }
         primary.textContent=action?action.title+' · '+memberName(focusedMember.member_id):'';
       }
       openCard.textContent=focusedMember?'Gerätekarte · '+memberName(focusedMember.member_id):'';

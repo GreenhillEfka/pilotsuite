@@ -1,4 +1,4 @@
-import {zoneFacts,showZoneControls,quickIntent,stepLinks} from './ha-zone-controls.mjs';
+import {zoneFacts,showZoneControls,quickIntent,stepLinks,attachDimmer} from './ha-zone-controls.mjs';
 import {cameraView} from './ha-camera.mjs';
 import {profileFor} from './ha-profile.mjs';
 import {bindInsights} from './ha-insights.mjs';
@@ -396,7 +396,10 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
           // blanking the current zone, then rebind only this exact local member.
           refreshDevice:async origin=>{
             if(!current()||!origin?.isConnected)return null;
-            const transition={origin};
+            const link=card?.querySelector('.ps-return-link button');
+            const back=link&&{surface:link.dataset.cardOrigin,shape:link.dataset.returnShape,
+              search:link.dataset.searchOrigin===row.member_id?doc.querySelector('#ps-jumps .ps-member-search input')?.value:null};
+            const transition={origin,back};
             return await read(false,null,transition)?transition.view:null;
           },
           resume:({brain,part,attach,view})=>{
@@ -427,10 +430,40 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
               const saved=view.brain;
               const restored=panel&&saved&&restoreBrainView(panel,saved);
               if(restored&&view.docked)dockZone?.(true);
-              if(part==='segment'&&restored&&saved.segmentMember===row.member_id){
+              if(part==='detail-brightness'){
+                const control=card?.querySelector('[data-direct-part="detail-brightness"]');
+                if(control){
+                  // The old button was retired with its snapshot. Link only to a
+                  // current local control, never to a similar display name.
+                  const back=view.back;
+                  if(back){
+                    let opener=null;
+                    if(typeof back.search==='string'){
+                      const search=doc.querySelector('#ps-jumps .ps-member-search');
+                      const field=search?.querySelector('input[type="search"]');
+                      if(field){
+                        search.open=true;field.value=back.search;field.oninput();
+                        opener=byKey(search,'[data-search-member]','data-search-member',row.member_id)??field;
+                      }
+                    }else if(restored&&back.surface==='segment'&&saved.segmentMember===row.member_id){
+                      opener=zoneHost?.querySelector('[data-card-origin="segment"]');
+                    }else if(restored&&back.surface==='brain'&&saved.member_id===row.member_id){
+                      opener=panel.querySelector('[data-card-origin="brain"]');
+                    }
+                    opener??=local?.querySelector(back.surface==='zone'?'[data-card-origin="zone"]':'.ps-z-name');
+                    if(opener)linkMember(root,card,opener,restored?back.shape:null);
+                  }
+                  return land(control);
+                }
+              }
+              if(part==='brain-brightness'&&restored&&saved.member_id===row.member_id){
+                const control=panel.querySelector('[data-direct-part="brain-brightness"]');
+                if(control)return land(control);
+              }
+              if((part==='segment'||part==='segment-brightness')&&restored&&saved.segmentMember===row.member_id){
                 const dock=zoneHost?.querySelector('.ps-zone-segment');
                 const pick=dock?.querySelector('select');
-                if(pick?.value===row.member_id)return land(dock.querySelector('[data-direct-part]')??pick);
+                if(pick?.value===row.member_id)return land(dock.querySelector('[data-direct-part="'+part+'"]')??pick);
               }
               if(brain&&!part&&restored&&saved.member_id===row.member_id){
                 const b=panel.querySelector('[data-brain-quick]');
@@ -569,7 +602,10 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
             const entry=entries.get(member),card=cards.get(member);
             const intent=entry&&quickIntent(entry);
             if(!card?.isConnected||!intent||!actions?.openQuick)return null;
-            return {title:intent.title,invoke:origin=>{
+            return {title:intent.title,
+              dim:(host,part,selected)=>attachDimmer(host,entry.row,entry.value,actions,
+                ()=>current()&&card.isConnected&&selected()===member,labels.get(member)??entry.row.label,part),
+              invoke:origin=>{
               if(!current()||!card.isConnected)return;
               if(entry.row.domain==='scene')linkMember(root,card,origin,chosen.geometry.shape_id);
               actions.openQuick(entry.row,current,origin,intent.action,{},
@@ -581,7 +617,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
                const rule=local.rules.find(x=>x.id===id&&x.revision===revision);
                return stepLinks(zone,rule,nodeId);
              },
-             visit:member=>{if(current())revealMember(root,member,doc.activeElement,chosen?.geometry.shape_id);},
+             visit:(member,origin)=>{if(current())revealMember(root,member,origin??doc.activeElement,chosen?.geometry.shape_id);},
              undock:()=>activity?.dock(false),
              classic:()=>activity?.classic()});
         for(const [id,item] of rules){
@@ -809,7 +845,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
         const panel=root.querySelector('.ps-anatomical');
         const focus=origin.isConnected&&(doc.activeElement===origin||doc.activeElement===doc.body||origin.contains(doc.activeElement));
         const brain=captureBrainView(panel);
-        transition.view={focus,y:origin.isConnected?origin.getBoundingClientRect().top:null,brain,
+        transition.view={focus,y:origin.isConnected?origin.getBoundingClientRect().top:null,brain,back:transition.back,
           docked:!!(panel&&board&&panel.contains(board)),expansion:zoneDisclosures(board)};
         clearView();
       }else if(automatic){
@@ -968,6 +1004,8 @@ function linkMember(root,card,origin,shape=null){
       if(visit(target))b.parentElement.remove();
     });
     if(shape)link.dataset.returnShape=shape;
+    if(origin.dataset?.cardOrigin)link.dataset.cardOrigin=origin.dataset.cardOrigin;
+    else if(origin.closest?.('.ps-brain-3d'))link.dataset.cardOrigin='brain';
     if(origin.dataset?.searchMember)link.dataset.searchOrigin=origin.dataset.searchMember;
     link.parentElement.classList.add('ps-return-link');
   }
@@ -1088,18 +1126,7 @@ function bindZoneNavigation(doc,root,zone,current,actions,history,cards,setup,la
       const state=reading?.state;
       if(state==='on'||state==='off')link(state==='on'?'Ausschalten prüfen':'Einschalten prüfen',
         row.domain+(state==='on'?'.turn_off':'.turn_on'));
-      if(row.domain==='light'&&state==='on'&&Number.isInteger(reading.brightnessPct)){
-        const level=doc.createElement('input'),label=doc.createElement('label');
-        level.type='range';level.min='1';level.max='100';
-        level.value=String(Math.max(1,reading.brightnessPct));
-        const text=doc.createElement('span');
-        const update=()=>{text.textContent='Helligkeitswunsch · '+level.value+' %';};
-        level.oninput=update;update();
-        label.append(text,level);tools.append(label);
-        button(tools,'Helligkeit prüfen',b=>{
-          if(current())actions.openEntity(row,current,b,'light.turn_on',{brightness_pct:Number(level.value)});
-        });
-      }
+      attachDimmer(tools,row,reading,actions,current,labels.get(row.member_id)??row.label,'detail-brightness');
     }
     link('Weitere HA-Aktionen',null);
   }

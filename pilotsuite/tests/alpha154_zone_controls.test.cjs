@@ -408,3 +408,52 @@ test('step links are exact local members for that rule, revision, step and zone'
  const changed={...a,scope:{...a.scope,snapshot_id:'new'}};
  assert.deepEqual(rows(changed),[]);
 });
+
+async function dimControl(start=45){
+ const {attachDimmer}=await import('../pilotsuite/web/ha-zone-controls.mjs');
+ const ownerDocument={hidden:false,createElement:()=>({ownerDocument,dataset:{},style:{setProperty(){}},isConnected:true,children:[],
+   append(...items){this.children.push(...items);},setAttribute(k,v){this[k]=v;},removeAttribute(k){delete this[k];}})};
+ const host=ownerDocument.createElement(),calls=[];
+ const row={entity_id:'light.zone',member_id:'registry:lamp',domain:'light'};
+ let active=true;
+ const actions={openQuick:(r,current,origin,action,data,guide)=>{calls.push([r.entity_id,action,data,guide.state]);}};
+ const slider=attachDimmer(host,row,{state:'on',brightnessPct:start},actions,()=>active,'Lampe');
+ return {slider,host,calls,ownerDocument,retire:()=>{active=false;}};
+}
+test('direct dimmer commits just the final percentage on release and never when mounted',async()=>{
+ const {slider,calls}=await dimControl();
+ assert.equal(slider.min,'1');assert.equal(slider.max,'100');
+ slider.onpointerdown({pointerId:5});
+ for(const value of ['46','62','83']){slider.value=value;slider.oninput();}
+ assert.equal(slider['aria-valuetext'],'83 %');
+ assert.equal(calls.length,0);
+ slider.onpointerup({pointerId:5});slider.onchange();
+ assert.deepEqual(calls,[['light.zone','light.turn_on',{brightness_pct:83},'on']]);
+});
+test('dimmer keeps an interrupted gesture, stale card, hidden view, and unchanged or invalid value inert',async()=>{
+ for(const exit of ['escape','cancel','blur','hidden','removed','expired','same','invalid']){
+   const {slider,calls,ownerDocument,retire}=await dimControl();
+   slider.onpointerdown({pointerId:1});
+   slider.value=exit==='same'?'45':exit==='invalid'?'123':'71';slider.oninput();
+   if(exit==='cancel')slider.onpointercancel({pointerId:1});
+   if(exit==='escape')slider.onkeydown({key:'Escape',preventDefault(){}});
+   if(exit==='blur')slider.onblur();
+   if(exit==='hidden')ownerDocument.hidden=true;
+   if(exit==='removed')slider.isConnected=false;
+   if(exit==='expired')retire();
+   slider.onpointerup({pointerId:1});slider.onchange();
+   assert.deepEqual(calls,[],exit);
+ }
+});
+test('keyboard dimmer combines repeats and refuses to cross zones during the quiet period',async()=>{
+ for(const leave of [true,false]){
+   const {slider,calls,retire}=await dimControl();
+   for(const v of ['46','47','48']){
+     slider.onkeydown({key:'ArrowRight'});slider.value=v;slider.oninput();slider.onchange();slider.onkeyup({key:'ArrowRight'});
+   }
+   if(leave)retire();
+   assert.deepEqual(calls,[]);
+   await new Promise(resolve=>setTimeout(resolve,300));
+   assert.deepEqual(calls,leave?[]:[['light.zone','light.turn_on',{brightness_pct:48},'on']]);
+ }
+});
