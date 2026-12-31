@@ -2,11 +2,13 @@
 const test=require('node:test');
 const assert=require('node:assert/strict');
 
-async function form(create,{recreate=false,withExisting=false}={}){
+async function form(create,{recreate=false,withExisting=false,parallelRefs}={}){
   const {bindRules}=await import('../pilotsuite/web/ha-rules.mjs');
   const nodes=[],calls=[];
   function element(tag){
     const node={tag,children:[],isConnected:true,disabled:false,hidden:false,checked:false,
+      set textContent(value){this.text=value;this.children.length=0;},
+      get textContent(){return this.text;},
       setAttribute(k,v){this[k]=v;},append(child){this.children.push(child);child.parentElement=this;},
       get selectedOptions(){return this.children.filter(c=>c.value===this.value);},
       get valueAsNumber(){return Number(this.value);}};
@@ -22,6 +24,15 @@ async function form(create,{recreate=false,withExisting=false}={}){
     zone.programs.push({row,references:[{entity_id:'light.test'}]},
       {row:{...row,entity_id:'automation.flur'},references:[{entity_id:'light.flur'}]});
     zone.hints=[{entity_id:'automation.chip',state:'on',lights:[{entity_id:'light.test'}]}];
+    zone.input.scopeAliasInput.preparation.registry_member_links.push({member_id:'a',stock_member:{state:'off'}});
+  }
+  if(parallelRefs){
+    zone.input.deviceContent.entity_metadata.push(
+      {domain:'light',label:'Lampe',entity_id:'light.other'},
+      {domain:'script',label:'Musik',entity_id:'script.music'},
+      {domain:'script',label:'Musik',entity_id:'script.another'});
+    const row={label:'Abend',domain:'automation',member_id:'a',entity_id:'automation.evening'};
+    zone.programs.push({row,references:parallelRefs.map(entity_id=>({entity_id}))});
     zone.input.scopeAliasInput.preparation.registry_member_links.push({member_id:'a',stock_member:{state:'off'}});
   }
   let previews=0,refreshes=0;
@@ -108,4 +119,43 @@ test('target selection preserves an off rule and a separate pending tag without 
   assert(!links.some(x=>x.includes('automation.flur')));
   f.target.value='';f.fields.oninput();assert.equal(f.existing.hidden,true);
   assert.equal(f.calls.length,0);
+});
+
+async function parallelForm(refs){
+  const f=await form(null,{parallelRefs:refs});
+  const [when,target,,music]=f.all('select');
+  when.value='entered';target.value='0';
+  return id=>{
+    music.value=id;
+    f.fields.oninput();
+    assert.deepEqual(f.calls,[]);
+    const rows=f.existing.children.find(n=>n.tag==='ul')?.children??[];
+    assert.equal(f.existing.hidden,!rows.length);
+    return rows.map(n=>n.textContent);
+  };
+}
+
+for(const [kind,refs,expected] of [
+  ['light only',['light.test'],'Licht light.test'],
+  ['script only',['light.other','script.music'],'Paralleles Skript script.music'],
+  ['both once',['light.test','script.music'],'Licht light.test · Paralleles Skript script.music']
+])test('parallel comparison shows the exact reference · '+kind,async()=>{
+  const pick=await parallelForm(refs);
+  assert.deepEqual(pick('script.music'),['HA-Bestand · automation.evening · deaktiviert · '+expected]);
+});
+
+test('removing the parallel script clears its reference without losing the primary selection',async()=>{
+  const pick=await parallelForm(['light.other','script.music']);
+  assert.equal(pick('script.music').length,1);
+  assert.deepEqual(pick(''),[]);
+  assert.deepEqual(pick('script.another'),[]);
+  const both=await parallelForm(['light.test','script.music']);
+  both('script.music');
+  assert.deepEqual(both(''),['HA-Bestand · automation.evening · deaktiviert']);
+});
+
+test('a stale foreign script outside the current zone choices cannot produce a relationship',async()=>{
+  const pick=await parallelForm(['script.foreign']);
+  assert.deepEqual(pick('script.foreign'),[]);
+  assert.deepEqual(pick('script.music'),[]);
 });

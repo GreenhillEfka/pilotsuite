@@ -1161,6 +1161,73 @@ def _expanded_refs(cfg, eligible):
     return None  # traversal was truncated, so absence of a reference is unknown
 
 
+def _zone_ends(raw, view, marker):
+    """Navigation only. Check conflicting roles before filtering out hidden scripts."""
+    roles = {"pilotsuite_zone_end", "pilotsuite_control"}
+    control = "habitus_bedienung"
+    names = {row["label_id"]: row.get("name") for row in raw["labels"]}
+    labels = set(names)
+    if not roles <= labels and control not in labels:
+        return {}
+    areas = {}
+    for area in raw["areas"]:
+        tags = area.get("labels")
+        if not isinstance(tags, list) or not all(isinstance(t, str) for t in tags):
+            return {}
+        for tag in tags:
+            areas.setdefault(tag, set()).add(area["area_id"])
+    anchors = {r["id"]: r for r in view["entities"] if marker in r["labels"]}
+    zones = {tag for r in anchors.values() for tag in r["labels"] if tag != marker}
+    devices = {r["id"]: r.get("area_id") for r in view["devices"]}
+    states = {s["entity_id"]: s for s in raw["states"]}
+    scripts = {}
+    for row in raw["entities"]:
+        eid = row["entity_id"]
+        if not eid.startswith("script."):
+            continue
+        tags = row.get("labels")
+        if not isinstance(tags, list) or not all(isinstance(t, str) for t in tags):
+            return {}
+        for tag in tags:
+            if tag in zones and ("pilotsuite_zone_end" in tags or
+                                 eid in ("script.habitus_shutdown_" + tag, "script.shutdown_" + tag)):
+                scripts.setdefault(tag, []).append(row)
+
+    result = {}
+    for zone, tag, member, eid in member_view.candidates(view, marker):
+        if tag in roles or tag == control or not eid.startswith("script.") or len(scripts.get(tag, ())) != 1:
+            continue
+        row, = scripts[tag]
+        root = anchors[zone.removeprefix("ha-zone-")]
+        area = root.get("area_id") or devices.get(root.get("device_id"))
+        tags = set(row["labels"])
+        state = states[eid]
+        attrs = state.get("attributes")
+        places = areas.get(tag, set())
+        if (row["entity_id"] != eid or row.get("platform") != "script" or row.get("device_id") is not None
+                or not area or area not in places or row.get("entity_category") is not None
+                or not tags <= labels or marker in tags or tags & zones != {tag} or len(tags) != len(row["labels"])
+                or state.get("state") not in ("off", "on") or not isinstance(attrs, dict)
+                or any(attrs.get(k, False) is not False for k in ("restored", "assumed_state"))):
+            continue
+        if "pilotsuite_zone_end" in tags:
+            if (not roles <= tags or places != {area} or row.get("area_id") not in (None, area)
+                    or tags.intersection(areas) != {tag}):
+                continue
+        else:
+            # Existing zone scripts share the control label with announcements
+            # and subarea scripts. Require the exact zone key, anchor area and
+            # native title together. This is only a link to an existing card.
+            title = names.get(tag)
+            if (control not in tags or row.get("area_id") != area
+                    or not isinstance(title, str) or not title.strip()
+                    or attrs.get("friendly_name") != title + " · Zone beenden"
+                    or any(not areas.get(t) or not areas[t] <= places for t in tags - {tag, control})):
+                continue
+        result[zone] = dict(zone_id=zone, label_id=tag, member_id=member, entity_id=eid)
+    return result
+
+
 def _rule_reads(link, entities, deadline):
     """Preserve admission order across transports and out-of-order replies."""
     batch = getattr(link, "automation_configs", None)
@@ -1184,7 +1251,7 @@ def _rule_reads(link, entities, deadline):
             yield eid, None
 
 
-def zone_programs(link, marker, managed=lambda _: False, *, source=None, observe=None):
+def zone_programs(link, marker, managed=lambda _: False, *, source=None, observe=None, review=False):
     """Bound the read to admitted registry entries. Recheck identity after reading configs."""
     def fetch(rules=None):
         def read(_, kind, **kw):
@@ -1202,9 +1269,10 @@ def zone_programs(link, marker, managed=lambda _: False, *, source=None, observe
                 for r in projected["entities"] if r["entity_id"].startswith("automation.")}
 
     ids = bindings(raw,view)
+    ends = _zone_ends(raw, view, marker)
     possible, members = _hint_scope(raw, view, marker)
-    deadline = now()+7
-    configs, review, expanded, inputs_by_rule = {}, {}, {}, {}
+    deadline = now() + (25 if review is True else 7)
+    configs, blueprints, expanded, inputs_by_rule = {}, {}, {}, {}
     helpers = _helper_scope(raw, view, marker) if possible else {}
     motion = {eid for _, eid in members if eid.startswith("binary_sensor.")}
     lights = {eid for _, eid in members if eid.startswith("light.")}
@@ -1240,7 +1308,7 @@ def zone_programs(link, marker, managed=lambda _: False, *, source=None, observe
         expanded[eid] = matched
         if "use_blueprint" in cfg:
             if isinstance(cfg["use_blueprint"], dict):
-                review[eid] = cfg
+                blueprints[eid] = cfg
             else:
                 read_issue = True
         elif source and not motion.isdisjoint(matched) and re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", uid):
@@ -1277,24 +1345,26 @@ def zone_programs(link, marker, managed=lambda _: False, *, source=None, observe
             block = stored.get("use_blueprint")
             inputs = block.get("input") if isinstance(block, dict) else None
             if isinstance(inputs, dict) and _blueprint_ids(inputs, "bewegung", "binary_sensor") <= matched:
-                review[eid] = stored
+                blueprints[eid] = stored
         except (Problem, HTTPException, OSError, TypeError, ValueError, RecursionError):
             read_issue = True
             continue
-    if configs or review:
+    if configs or blueprints:
         raw = fetch({eid: ids[eid][1] for eid in configs})
         view = ha.narrow(raw,marker)
     current = bindings(raw,view)
     incomplete = capped or timed_out or read_issue or len(ordered) != len(uids)
     view["hints_incomplete"] = incomplete
-    if incomplete:
+    if incomplete or review is True:
         view["hint_limits"] = dict(count=capped, time=timed_out, read=read_issue,
                                    config_reads=config_reads, source_reads=reads-config_reads)
+        if review is True:
+            view["hint_limits"]["extended"] = True
     view["automation_hints"], view["helper_hints"] = [], []
-    if review:
+    if blueprints:
         latest, confirmed = _hint_scope(raw, view, marker)
         checked = _helper_scope(raw, view, marker) if helpers else {}
-        for eid, cfg in review.items():
+        for eid, cfg in blueprints.items():
             rule = latest.get(eid)
             if rule is None or rule[:-1] != possible[eid][:-1]:
                 continue
@@ -1347,6 +1417,9 @@ def zone_programs(link, marker, managed=lambda _: False, *, source=None, observe
         if isinstance(names, list) and all(isinstance(s, str) for s in names):
             for tag in sorted(tags.intersection(names)):
                 view["discovery_areas"].append(dict(area_id=area["area_id"], label_id=tag))
+    if ends:
+        current_ends = _zone_ends(raw, view, marker)
+        view["zone_ends"] = [row for zone, row in ends.items() if current_ends.get(zone) == row]
     view["sensor_groups"] = group_summaries(raw, view, marker)
     view["programs"] = programs
     view["_bindings"] = ha_insights.bindings(raw,view,marker)
@@ -1409,7 +1482,7 @@ class InstalledApp(ha.HomeAssistant):
     def _file(self, user):
         return self.folder / digest(["installed-panel",user])
 
-    def snapshot(self, user, *, scope=None, windows=()):
+    def snapshot(self, user, *, scope=None, windows=(), review=False):
         # A document nonce separates independent refreshes. It is not an
         # identity or a permission. Only the server-issued reference can be read.
         if len(windows) > 1 or (windows and not re.fullmatch(r"[a-f0-9]{32}", windows[0])):
@@ -1422,7 +1495,7 @@ class InstalledApp(ha.HomeAssistant):
             for key, (prior, version) in list(readers.items()):
                 if key == slot or prior.until <= now() or version != structure:
                     del readers[key]
-            result = super().snapshot(user)
+            result = super().snapshot(user, review=True) if review is True else super().snapshot(user)
             if len(readers) >= 8:
                 del readers[next(iter(readers))]
             layout = self.layouts[user]
@@ -1470,12 +1543,13 @@ class InstalledApp(ha.HomeAssistant):
             self._reader(user, scope, request["ref"])
             return value
 
-    def _snapshot_rows(self, user):
+    def _snapshot_rows(self, user, *, review=False):
         with channel(self.key) as link:
             link.human(user)
             rows = zone_programs(link, self.marker, self.rules.managed,
                                  observe=lambda rules: self.events.observe_counts(self._lock(user), rules),
-                                 source=lambda uid, timeout: blueprint_source(self.key, uid, timeout))
+                                 source=lambda uid, timeout: blueprint_source(self.key, uid, timeout),
+                                 **({"review": True} if review is True else {}))
             link.human(user)
             return rows
 

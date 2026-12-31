@@ -297,7 +297,7 @@ export function attachDimmer(host,row,reading,actions,current,name,part='brightn
 }
 
 export function showZoneControls({house,host,chooser,zones,zone,facts,selected,labels,index,visit,current,showMember,
-  goZone,goBrain,goRule,edit,actions,format,preferences,brain,firstMember,devices=[],openOriginal,moodPanel,ref,refresh:reloadZone,serviceRequest=exchange}){
+  goZone,goBrain,goRule,edit,actions,format,preferences,brain,firstMember,devices=[],openOriginal,moodPanel,ref,reviewLabels,refresh:reloadZone,serviceRequest=exchange}){
   if(!host?.replaceChildren)return;
   host.replaceChildren();host.hidden=false;
   const doc=host.ownerDocument,view=facts.get(zone),allCards=new Map(),badges=new Map();
@@ -568,6 +568,29 @@ export function showZoneControls({house,host,chooser,zones,zone,facts,selected,l
   }
   const plan=modulePlan(zone,view),openTags=(zone.hints?.length??0)+(zone.helperHints?.length??0);
   if(openTags)make(primary,'Zuordnung prüfen · '+openTags,()=>draw('rules',true),'ps-tag-open');
+  // Navigate to the existing card only. Neither a script name nor a sole
+  // script in a zone establishes the dedicated zone-end role.
+  if(typeof showMember==='function'){
+    const scripts=view.groups.more.filter(e=>e.row.domain==='script').map(e=>e.row);
+    const captionFor=row=>row.label===row.entity_id?row.entity_id:row.label+' · '+row.entity_id;
+    const end=zone.endScript;
+    const known=scripts.includes(end);
+    if(known){
+      const b=make(primary,'Zonenabschluss ansehen',origin=>show(end,origin));
+      b.dataset.zoneEndMember=end.member_id;
+      b.title=captionFor(end);
+      b.setAttribute('aria-label',b.textContent+' · '+b.title);
+    }
+    const others=scripts.filter(row=>row!==end);
+    if(others.length){
+      const list=append(command,'details','ps-zone-scripts');
+      list.dataset.zoneScripts='';
+      append(list,'summary','',(known?'Weitere Skripte · ':'Skripte · ')+others.length);
+      const bar=tools(list);
+      for(const row of others)
+        make(bar,'Ansehen · '+captionFor(row),origin=>show(row,origin)).dataset.zoneScriptMember=row.member_id;
+    }
+  }
   const panel=append(detail,'div','ps-z-panel');
   const open=(id,field)=>{
     const target=doc.getElementById(id);
@@ -628,8 +651,9 @@ export function showZoneControls({house,host,chooser,zones,zone,facts,selected,l
       link(box,'Label in HA prüfen · '+id,'/config/entities?more-info-entity-id='+encodeURIComponent(id)+'&more-info-view=settings');
   }
   function tagSuggestions(filter){
-    if(zone.hintsIncomplete){
-      const message=['Hausweite Labelprüfung unvollständig.'],limits=zone.hintLimits;
+    const limits=zone.hintLimits;
+    if(zone.hintsIncomplete||limits?.extended){
+      const message=[limits?.extended?(zone.hintsIncomplete?'Vertiefte Labelprüfung unvollständig.':'Vertiefte Labelprüfung abgeschlossen.'):'Hausweite Labelprüfung unvollständig.'];
       if(limits){
         if(limits.count)message.push('Abrufgrenze erreicht.');
         if(limits.time)message.push('Zeitgrenze erreicht.');
@@ -637,8 +661,18 @@ export function showZoneControls({house,host,chooser,zones,zone,facts,selected,l
         message.push('Abrufe für Regelkonfigurationen ('+limits.config_reads+') und gespeicherte Definitionen ('+limits.source_reads+').');
       }
       if(openTags)message.push('Angezeigte Vorschläge bleiben gültig.');
-      message.push('Weitere Zuordnungen sind möglich.');
-      append(panel,'p','ps-z-item',message.join(' '));
+      if(zone.hintsIncomplete)message.push('Weitere Zuordnungen sind möglich.');
+      const note=append(panel,'p','ps-z-item',message.join(' '));
+      note.dataset.labelReport='';
+      if(limits?.time&&!limits.count&&!limits.extended&&limits.config_reads+limits.source_reads<256&&typeof reviewLabels==='function'){
+        const bar=tools(panel);
+        make(bar,'Labelprüfung vertiefen',b=>{
+          if(b.disabled)return;
+          b.disabled=true;
+          reviewLabels();
+        });
+        append(bar,'small','ps-z-meta','Liest die Zonen neu ein und prüft Regeln bis zu 25 Sekunden. Ändert keine Labels.');
+      }
     }
     const visible=new Set();
     for(const hint of zone.hints??[]){

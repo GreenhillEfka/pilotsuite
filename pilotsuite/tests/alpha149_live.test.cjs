@@ -4,7 +4,7 @@ const test=require('node:test');
 const assert=require('node:assert/strict');
 const marker='habitus_zone';
 
-async function fixture(t,scoped=false){
+async function fixture(t,scoped=false,initialFailure=false){
   const {startHaPresentation}=await import('../pilotsuite/web/ha-presentation.mjs');
   const {makeStockPresentationDocument}=await import('./new_domain/independent-selected-stock-apprequests.test.mjs');
   const {default:{plan}}=await import('../pilotsuite/web/native-habitus-layout.js');
@@ -38,6 +38,7 @@ async function fixture(t,scoped=false){
   });
   const request=async(path,signal)=>{
     assert.equal(path,'./snapshot');++f.reads;
+    if(initialFailure)throw Error('ha_unavailable');
     const label='Raum '+f.reads;
     f.readSignal=signal;
     if(f.awaitRead)await f.awaitRead;
@@ -52,7 +53,7 @@ async function fixture(t,scoped=false){
     actions:{releaseZone(){},reset(){f.resets++;}}});
   t.after(()=>f.app.stop());
   await f.app.ready;
-  assert.match(root.textContent,/Raum 1/,status.textContent);
+  if(!initialFailure)assert.match(root.textContent,/Raum 1/,status.textContent);
   return f;
 }
 
@@ -114,6 +115,49 @@ test('lost actor or disconnected stream retires stale actions and does not retry
     assert.equal(f.reads,reads);
     f.error=null;f.offline=false;await f.app.refresh();
   }
+});
+
+test('one interrupted watch clears the shown zone without diagnosing a whole HA outage',async t=>{
+  const f=await fixture(t,true);
+  for(const error of [null,'ha_unavailable','unknown_event_error']){
+    f.error=error;f.offline=!error;
+    const reads=f.reads,resets=f.resets,polls=f.polls;
+    await f.tick();
+    assert.match(f.status.textContent,/Ereignisabgleich.*unterbrochen/);
+    assert.doesNotMatch(f.status.textContent,/nicht erreichbar/);
+    assert.match(f.live.textContent,/Zonen aktualisieren/);
+    assert.equal(f.root.textContent,'');assert.equal(f.picker.disabled,true);
+    assert.equal(f.reads,reads);assert.equal(f.polls,polls+1);
+    assert.equal(f.resets,resets+1);assert.equal(f.timers.size,0);
+    f.error=null;f.offline=false;await f.app.refresh();
+    assert.match(f.status.textContent,/Raum/);
+  }
+});
+
+test('watch describes a changed structure only with two confirmed versions',async t=>{
+  const f=await fixture(t,true);
+  f.structure='c'.repeat(64);await f.tick();
+  assert.match(f.status.textContent,/Struktur.*geändert/);
+  assert.match(f.live.textContent,/Zonen aktualisieren/);
+  assert.equal(f.root.textContent,'');assert.equal(f.timers.size,0);
+  await f.app.refresh();
+  f.structure=undefined;await f.tick();
+  assert.match(f.status.textContent,/Ereignisabgleich.*unterbrochen/);
+  assert.doesNotMatch(f.live.textContent,/Neue Daten verfügbar/);
+  assert.equal(f.root.textContent,'');assert.equal(f.timers.size,0);
+});
+
+test('watch preserves a specific failure supplied by HA',async t=>{
+  const f=await fixture(t);
+  f.error='read_unavailable';await f.tick();
+  assert.match(f.status.textContent,/Bestandsdaten nicht bereitgestellt/);
+  assert.equal(f.root.textContent,'');assert.equal(f.timers.size,0);
+});
+
+test('the first failed snapshot retains its own HA-unavailable message',async t=>{
+  const f=await fixture(t,false,true);
+  assert.equal(f.status.textContent,'Home Assistant ist gerade nicht erreichbar. Es werden keine alten Werte angezeigt.');
+  assert.equal(f.reads,1);assert.equal(f.polls,0);assert.equal(f.timers.size,0);
 });
 
 test('stream lost between poll and automatic snapshot retires the old context and suspends the timer',async t=>{

@@ -1,5 +1,9 @@
 # Current state — public baseline and a separate candidate
 
+## 2026-12-31 · Alpha 166
+
+Auf [Alpha 165](https://github.com/GreenhillEfka/pilotsuite/pull/230) folgen eigenständige Helfer im gemischten Brain-Segment und der Zugang zu den vorhandenen Skripten aus dem Zonenkopf. Bei Zeitüberschreitung kannst du unter Verwalten oder Verbindungen eine vertiefte Prüfung starten. Sie nutzt den vorhandenen Zonenabruf. Die reale Webabnahme erfolgt separat.
+
 ## 2026-12-31 · Alpha 165
 
 Auf [Alpha 164](https://github.com/GreenhillEfka/pilotsuite/pull/229) folgt der direkte Weg von der Region zur Zonensteuerung und zu den Geräteentitäten. Die vorhandenen Zuordnungen und Bedienelemente bleiben maßgeblich. Eine fehlende Regelverbindung blendet keine Geräte aus. Die reale Abnahme nach dem Update wird separat geführt.

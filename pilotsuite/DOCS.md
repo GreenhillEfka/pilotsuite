@@ -1,8 +1,8 @@
 # PilotSuite für Home Assistant
 
-> Dokumentation für PilotSuite 0.1.0-alpha.165.
+> Dokumentation für PilotSuite 0.1.0-alpha.166.
 
-- Release: `0.1.0-alpha.165`
+- Release: `0.1.0-alpha.166`
 
 ## Eine Zone steuern
 
@@ -11,6 +11,10 @@ Wähle unter **Habituszonen** eine Karte oder direkt den Namen auf dem Gehirn. U
 Das 3D-Segment zeigt die Geräte der Zone auch ohne ausgewählte Automation. Wähle den Gerätenamen und dann eine Entität. **Alle Geräte** bringt dich zurück. Die Automationen stehen separat. **Im Brain öffnen** startet mit allen Punkten. Über **Regelbezüge** kannst du die Auswahl eingrenzen. Bei dicht belegten Stellen helfen die Namensliste und der Zoom.
 
 ## Regelpfade in großen Zonen
+
+Im 3D-Segment findest du neben den Geräten **Einzelne Entitäten & Helfer**, wenn die Zone auch Einträge ohne eigene Gerätegruppe hat. Klappe die Liste auf und wähle einen Eintrag. Du brauchst dafür keine Automation auszuwählen.
+
+**Zonenabschluss ansehen** öffnet nur die Karte des Abschlussskripts. PilotSuite erkennt auch Zonen mit Teilbereichen. Dafür müssen das direkte Zonenlabel und `habitus_bedienung`, der Bereich des Präsenzankers, der vollständige Name „Zonenname · Zone beenden“ und die Entitäts-ID `script.habitus_shutdown_<zonenlabel>` oder `script.shutdown_<zonenlabel>` zusammenpassen. Bei einem einzigen Bereich bleibt die explizite Kennzeichnung über `pilotsuite_zone_end` und `pilotsuite_control` möglich. Bei unklarer Zuordnung findest du die verfügbaren Zonenskripte unter **Skripte**. Bei eindeutiger Zuordnung bleiben **Weitere Skripte** erreichbar. Das Öffnen führt kein Skript aus.
 
 Unter **Verbindungen** öffnet **Regelpfad ansehen** direkt die gewählte Regel mit ihren Schritten und Beziehungen. **Zurück zur Regel** bringt dich zum Eintrag in der Zone. Vom Brain aus führt der Rückweg wieder zum Brain.
 
@@ -27,6 +31,8 @@ Bei umfangreichen Regellisten bleiben Name und Kennung jeder Regel sichtbar. Üb
 Unter **Verbindungen** siehst du die Regelpfade der Zone. **Tageszeit** zeigt ausdrücklich konfigurierte Zeitfenster. Vergleiche bei einem gebundenen Nachlaufhelfer die Varianten um eine oder zwei Minuten mit dem gemeldeten Wert. Das ändert keine Einstellung. Fest eingetragene Werte einer passenden Bestandsregel kannst du getrennt von Helfern prüfen.
 
 **Hausweite Labelprüfung unvollständig** erscheint unter **Verwalten** und **Verbindungen**, wenn ein Teil der Daten fehlt. Der Hinweis nennt die erreichte Abruf- oder Zeitgrenze und weist getrennt auf nicht auswertbare Daten hin. Jeder Abruf einer Regelkonfiguration und jeder zusätzliche Abruf einer gespeicherten Definition zählt einzeln. Die Grenze von 256 gilt für alle diese Abrufe im Haus zusammen. Eine Regel kann zwei Abrufe benötigen.
+
+Wenn die Zeit abgelaufen ist und noch Abrufe übrig sind, kannst du **Labelprüfung vertiefen** wählen. PilotSuite liest die Zonen neu ein und gibt der Regelprüfung einmal bis zu 25 statt 7 Sekunden. Das Laden des Inventars kann zusätzliche Zeit beanspruchen. Die vertiefte Prüfung ersetzt den vorherigen Stand. Eine verbleibende Grenze oder nicht auswertbare Meldung wird angezeigt. Labels, Helfer und Regeln bleiben unverändert.
 
 Bei der Prüfung gespeicherter Definitionen haben Regeln ohne Zonenzuordnung Vorrang. Unter ihnen kommen zuerst solche mit direkten Bezügen zu Melder, Licht und Helfern. Nur bestätigte Zuordnungsbelege führen zu Vorschlägen. Eine Zone kann deshalb gleichzeitig **0 Regeln** und **Zuordnung prüfen** anzeigen. Prüfe die vorhandene Automation und ihre Helfer in HA, bevor du etwas neu anlegst.
 
@@ -61,7 +67,7 @@ Unter **Stimmung → Lichtszene vorbereiten** kannst du ein bis 32 Lampen auswä
 
 ### Geräte, Sammelsensoren und Helfer in einer Zone
 
-Wählst du im Regelentwurf ein Ziel, siehst du auch bekannte Regelbezüge zu diesem Ziel. Prüfe dabei deaktivierte Regeln und offene Zuordnungen. Eine Erwähnung im Regelpfad kann auch eine Bedingung sein. Ohne Treffer bleibt offen, ob weitere Automationen das Gerät steuern.
+Wählst du im Regelentwurf ein Licht und ein paralleles Skript, siehst du vorhandene Regelbezüge zu beiden Zielen. Eine Regel, die beide nennt, erscheint einmal. Entfernst du das Skript aus dem Entwurf, bleibt der Vergleich für das Licht. Prüfe dabei deaktivierte Regeln und offene Zuordnungen. Eine Erwähnung im Regelpfad kann auch eine Bedingung sein. Ohne Treffer bleibt offen, ob weitere Automationen das Gerät steuern.
 
 Bei einem eingebundenen Timer im Ruhezustand zeigt **Verbindungen** die gemeldete Dauer in ganzen Minuten und mögliche Abweichungen um eine oder zwei Minuten. Das sind Rechenbeispiele. Wie lange der Timer beim nächsten Start tatsächlich läuft, kann die Automation vorgeben.
 
@@ -98,6 +104,8 @@ Unter **Lernen & Styx** zeigt der Vergleich von Licht und Präsenz, ab wann beid
 Auf dem iPhone kannst du PilotSuite auch über die lokale HA-Adresse im vertrauten WLAN öffnen. Wähle im HA-Menü **PilotSuite** und tippe auf **Zonen aktualisieren**. Kontrolliere, ob die Zonenauswahl und aktuelle Werte erscheinen. Du musst keine Adresse in PilotSuite eintragen. Verwende außerhalb deines Heimnetzes die sichere HA-Verbindung. HTTPS bleibt auch zuhause empfehlenswert, da lokales HTTP den Datenverkehr nicht verschlüsselt.
 
 Bei verzögertem Start bleibt eine Statusmeldung sichtbar. **Erneut laden** öffnet die Oberfläche neu. Wenn „Beim Start fehlte die HA-App-Verbindung“ erscheint, kontrolliere die Version und die Zeile „HA app environment“ im App-Protokoll. „missing“ bedeutet, dass die App beim Start keine Verbindungsvorgabe erhielt. „present“ bestätigt die Übergabe. Die Antwort von Home Assistant wird gesondert geprüft. Bitte keine Schlüssel, Zugangsdaten oder vollständigen Protokolle veröffentlichen.
+
+Wenn der Ereignisabgleich unterbrochen wurde oder sich die Struktur der Hausdaten geändert hat, wähle **Zonen aktualisieren**. So lädt PilotSuite die aktuell gemeldeten Zuordnungen neu.
 
 ## Eine Zone auswählen
 

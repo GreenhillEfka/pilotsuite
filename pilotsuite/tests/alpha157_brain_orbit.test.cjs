@@ -210,7 +210,7 @@ test('orbit state is local JSON, rejects invalid poses atomically and never repl
 
 // Mount the real segment, inspect its GPU frame and pick its drawn marker.
 // Use the packaged atlas and the inert GL protocol fixture, without a browser.
-async function mount(t,grouped,{snapshot='s',device='dev',reducedMotion=true,status='0 lx',report=snapshot}={}){
+async function mount(t,grouped,{snapshot='s',device='dev',reducedMotion=true,status='0 lx',report=snapshot,mixed=false}={}){
   const {renderBrainScene3D,connectBrainRules}=await import('../pilotsuite/web/brain-scene-renderer.mjs');
   const {BRAIN_DESIGN_MESH}=await import('../pilotsuite/web/brain-semantic-mesh.mjs');
   const {makeBrainGLProtocolFixture}=await import('./new_domain/brain-scene-renderer.test.mjs');
@@ -221,6 +221,15 @@ async function mount(t,grouped,{snapshot='s',device='dev',reducedMotion=true,sta
     members:[{id:'m',snapshot_id:snapshot,memberships:[{...scope,basis:membership.basis}]}],
     zones:[{scope,zone:{...scope,memberships:[membership]},geometry,geometry_status:'supplied',
       placements:[{member_id:'m',membership,position_status:'supplied',position:geometry.center}]}]};
+  const extras=mixed?[
+    ['minutes','input_number','0 min'],['lux','sensor','0 lx'],['rule','automation','off'],['prior','sensor','99 lx']
+  ]:[];
+  for(const [id] of extras){
+    const membership={id,basis:['direct']};
+    scene.members.push({id,snapshot_id:snapshot,memberships:[{...scope,basis:membership.basis}]});
+    scene.zones[0].zone.memberships.push(membership);
+    scene.zones[0].placements.push({member_id:id,membership,position_status:'supplied',position:geometry.center});
+  }
   t.mock.method(globalThis,'fetch',async url=>{
     const file=require('node:path').basename(url.pathname);
     assert.match(file,/^brain-anatomy-(?:indices-v1\.bin|vertices-v1\.bin|segments-v1\.json)$/);
@@ -229,7 +238,7 @@ async function mount(t,grouped,{snapshot='s',device='dev',reducedMotion=true,sta
   const calls=[];
   const doc={documentElement:{dataset:{brainAtlas:'anatomy-v1'}},
     defaultView:{Event,requestAnimationFrame(f){calls.push('frame');if(reducedMotion)f();return 1;},cancelAnimationFrame(){}},
-    createElement:()=>new Element()};
+    createElement:tag=>Object.assign(new Element(),{tag})};
   class Element extends EventTarget{
     children=[];style={setProperty(){}};dataset={};attrs={};value='';isConnected=true;
     scrollIntoView(){calls.push('scroll');}
@@ -244,7 +253,7 @@ async function mount(t,grouped,{snapshot='s',device='dev',reducedMotion=true,sta
       if(type==='webgl')return gl;
       return {clearRect(){},drawImage:source=>{this.matrix=source.matrix??gl.matrices.at(-1);},
         beginPath(){},arc:(x,y)=>{this.point={clientX:21+x*320/this.width,clientY:15+y*230/this.height};},
-        fill(){},stroke(){}};
+        moveTo(){},lineTo(){},fill(){},stroke(){}};
     }
     emit(type,args){return this.dispatchEvent(Object.assign(new Event(type,{cancelable:true}),args));}
     focus(){calls.push('focus');doc.activeElement=this;this.emit('focus');}
@@ -256,7 +265,11 @@ async function mount(t,grouped,{snapshot='s',device='dev',reducedMotion=true,sta
   const row={member_id:'m',snapshot_id:snapshot,entity_id:'sensor.test',domain:'sensor',status,
     device_id:grouped?device:null};
   const devices=grouped?[{device_id:device,label:'Lampe',members:[row]}]:[];
-  connectBrainRules(out.element,null,new Map(),new Map([['m',{...row,snapshot_id:report}]]),null,new Map(),
+  const metadata=new Map([['m',{...row,snapshot_id:report}]]);
+  for(const [id,domain,status] of extras)metadata.set(id,{member_id:id,entity_id:domain+'.'+id,
+    snapshot_id:id==='prior'?'previous':snapshot,domain,status,device_id:null});
+  const rules=mixed?[{id:'automation.rule',member:'rule',state:'off',refs:[]}]:[];
+  connectBrainRules(out.element,null,new Map(),metadata,null,new Map([[scope.zone_id,rules]]),
     ()=>({title:'Quick',invoke:()=>calls.push('command')}),{host,devices});
   await new Promise(resolve=>out.element.addEventListener('ps-atlas-ready',resolve,{once:true}));
   const mirror=find(host,'ps-segment-view'),select=find(host,'ps-segment-select');
@@ -405,6 +418,52 @@ test('Segment shows the local physical device before selecting a rule and only i
   assert.ok(device());
   assert.equal(entity(),undefined);
   assert.equal(calls.includes('command'),false);
+});
+
+test('A mixed segment keeps standalone helpers and sensors discoverable beside devices and rules',async t=>{
+  const {host,walk,calls,select,doc,find}=await mount(t,true,{mixed:true});
+  const singles=()=>find(host,'ps-segment-loose');
+  const pick=id=>walk(host).find(e=>e.dataset.segmentMember===id);
+  const device=()=>walk(host).find(e=>e.dataset.segmentDevice==='dev');
+  assert.ok(device());
+  assert.ok(walk(host).some(e=>e.dataset.segmentRule==='automation.rule'));
+  assert.equal(singles()?.tag,'details');
+  assert.equal(singles().children[0].tag,'summary');
+  assert.match(singles().children[0].textContent,/Einzelne Entitäten & Helfer · 2$/);
+  assert.equal(!!singles().open,false);
+  assert.deepEqual(walk(singles()).map(e=>e.dataset.segmentMember).filter(Boolean),['minutes','lux']);
+  assert.deepEqual(select.children.map(e=>e.value),['','m','minutes','lux','rule']);
+  singles().open=true;
+  assert.equal(pick('minutes').tag,'button');
+  assert.match(pick('minutes').textContent,/input_number\.minutes/);
+  pick('minutes').onclick();
+  assert.equal(select.value,'minutes');
+  assert.equal(doc.activeElement,select);
+  assert.match(find(host,'ps-segment-reading').textContent,/0 min/);
+  assert.equal(pick('minutes').attrs['aria-pressed'],'true');
+  singles().open=false;
+  select.value='lux';select.emit('change');
+  assert.equal(singles().open,true);
+  assert.equal(pick('minutes').attrs['aria-pressed'],'false');
+  assert.equal(pick('lux').attrs['aria-pressed'],'true');
+  assert.match(find(host,'ps-segment-reading').textContent,/0 lx/);
+  device().onclick();
+  assert.equal(singles(),undefined);
+  assert.ok(pick('m'));
+  assert.equal(pick('minutes'),undefined);
+  find(host,'ps-segment-up').emit('click');
+  assert.equal(select.value,'');
+  assert.equal(pick('lux').attrs['aria-pressed'],'false');
+  assert.ok(device());
+  assert.equal(calls.includes('command'),false);
+  assert.equal(calls.includes('intent'),false);
+});
+
+test('A zone without devices initially exposes its single entities and a device-only zone has no empty group',async t=>{
+  const a=await mount(t,false);
+  assert.equal(a.find(a.host,'ps-segment-loose')?.open,true);
+  const b=await mount(t,true);
+  assert.equal(b.find(b.host,'ps-segment-loose'),undefined);
 });
 
 test('Returning to the overview exposes region names only at the settled camera position',async t=>{

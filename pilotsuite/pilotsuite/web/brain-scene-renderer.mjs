@@ -1004,8 +1004,10 @@ export function renderBrainScene3D(document,scene,options={}){
     const options=new Set();
     const directory=node(document,'div','ps-segment-directory');
     const choices=new Map();
+    const loose=node(document,'details','ps-segment-loose');
+    loose.open=![...valid].some(id=>deviceByMember.has(id));
     function fill(){
-      choices.clear();directory.replaceChildren();
+      choices.clear();directory.replaceChildren();loose.replaceChildren();
       options.clear();hint.textContent=device?deviceHelp:help;
       const title=device?'Entität wählen':'Gerät oder einzelnen Punkt wählen';
       const first=node(document,'option','',title);first.value='';
@@ -1037,11 +1039,12 @@ export function renderBrainScene3D(document,scene,options={}){
         options.add(row.id);select.append(opt);
       }
       // Never use the existence of a drawn edge to decide membership.
-      // Keep loose points reachable in the picker even on very large zones.
+      // Reuse the same buttons and select for standalone points. The native
+      // disclosure keeps its state when entering and leaving a device.
       const show=(title,items,kind)=>{
         if(!items.length)return;
-        const section=node(document,'div','ps-segment-set');
-        section.append(node(document,'strong','',title+' · '+items.length));
+        const section=kind==='loose'?loose:node(document,'div','ps-segment-set');
+        section.append(node(document,kind==='loose'?'summary':'strong','',title+' · '+items.length));
         const list=node(document,'div','ps-segment-choices');
         for(const row of items){
           const pick=button(document,row.title);
@@ -1064,7 +1067,7 @@ export function renderBrainScene3D(document,scene,options={}){
       else{
         const devices=rows.filter(row=>row.group);
         show('Geräte',devices,'device');
-        if(!devices.length)show('Einzelne Entitäten',rows.filter(r=>detailsById.get(r.id)?.domain!=='automation'),'member');
+        show('Einzelne Entitäten & Helfer',rows.filter(r=>!r.group&&detailsById.get(r.id)?.domain!=='automation'),'loose');
         const rules=linksFor(selection).filter(r=>r.member&&r.id&&
           detailsById.get(r.member)?.entity_id===r.id&&detailsById.get(r.member)?.snapshot_id===selection.scope.snapshot_id);
         show('Automationen',rules.map(rule=>({rule,title:memberName(rule.member)+' · '+
@@ -1087,6 +1090,7 @@ export function renderBrainScene3D(document,scene,options={}){
     function choose(paint=true){
       const id=selected();
       host.dataset.level=id?'member':device?'device':'zone';
+      if(!device&&choices.has(id))loose.open=true;
       for(const [member,pick] of choices)pick.setAttribute('aria-pressed',String(member===id));
       commands.replaceChildren();status.textContent=details.get(id)?.text??'';
       if(id){

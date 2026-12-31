@@ -391,13 +391,13 @@ class HomeAssistant:
             self._save(user, grant["refresh_token"])
         return data
 
-    def _snapshot_rows(self, user):
+    def _snapshot_rows(self, user, *, review=False):
         return narrow(self._read(user), self.marker)
 
-    def snapshot(self, user):
+    def snapshot(self, user, *, review=False):
         with self._lock(user):
             self.layouts.pop(user, None)
-            rows = self._snapshot_rows(user)
+            rows = self._snapshot_rows(user, review=True) if review is True else self._snapshot_rows(user)
             layout = Layout(self._file(user).with_suffix(".layout"), rows, self.marker)
             layout.members = member_view.candidates(rows, self.marker)
             for entity in rows["entities"]:

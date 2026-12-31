@@ -13,7 +13,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import NamedTuple
 
-VERSION = "0.1.0-alpha.165"
+VERSION = "0.1.0-alpha.166"
 PORT = 8099
 SUPERVISOR_PEER = "172.30.32.2"
 ASSET_ROOT = Path(__file__).parent / "web"
@@ -213,7 +213,11 @@ def create_handler(assets, app=None):
                 if self.headers.get("X-PilotSuite-View") != "zones":
                     raise Problem("invalid_request")
                 if installed:
-                    value = app.snapshot(user, scope=scope, windows=self.headers.get_all("X-PilotSuite-Window", []))
+                    review = self.headers.get_all("X-PilotSuite-Label-Review", [])
+                    if review and (path != "/snapshot" or review != ["extended"]):
+                        raise Problem("invalid_request")
+                    value = app.snapshot(user, scope=scope, windows=self.headers.get_all("X-PilotSuite-Window", []),
+                                         **({"review": True} if review else {}))
                 else:
                     value = app.snapshot(user) if path == "/snapshot" else app.disconnect(user)
                 data = json.dumps(value, allow_nan=False, separators=(",", ":")).encode()
