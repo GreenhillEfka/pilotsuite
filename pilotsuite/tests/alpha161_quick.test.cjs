@@ -1,0 +1,217 @@
+const test=require('node:test');
+const assert=require('node:assert/strict');
+const web='../pilotsuite/web/';
+const walk=root=>[root,...root.children.flatMap(walk)];
+const cls=(root,name)=>walk(root).find(e=>e.className===name);
+const cards=root=>walk(root).filter(e=>e.dataset.directMember);
+const names=root=>cards(root).map(c=>cls(c,'ps-z-name').title);
+const part=(el,name)=>walk(el).find(e=>e.dataset.directPart===name);
+
+// Minimal DOM with real move semantics and a detached-node check.
+function documentForZone(){
+  const doc={hidden:false,getElementById:()=>null,createElement(tag){
+    return {tag,ownerDocument:doc,dataset:{},attrs:{},children:[],
+      setAttribute(k,v){this.attrs[k]=String(v);},removeAttribute(k){delete this.attrs[k];},
+      get isConnected(){return this===doc.host||!!this.parentElement?.isConnected;},
+      remove(){
+        const p=this.parentElement;
+        if(p)p.children.splice(p.children.indexOf(this),1);
+        this.parentElement=null;
+      },
+      append(...nodes){for(const node of nodes){node.remove();node.parentElement=this;this.children.push(node);}},
+      replaceWith(node){
+        const p=this.parentElement;
+        node.remove();p.children[p.children.indexOf(this)]=node;node.parentElement=p;this.parentElement=null;
+      },
+      replaceChildren(...nodes){for(const c of [...this.children])c.remove();this.append(...nodes);},
+      querySelector(s){return s.startsWith('.')?cls(this,s.slice(1)):walk(this).find(e=>e.tag===s);},
+      querySelectorAll(s){assert.equal(s,'[data-direct-member]');return cards(this);}
+    };
+  }};
+  doc.host=doc.createElement('section');
+  return doc;
+}
+
+async function mount({module='light',preferences={section:'detail',module,defaults:new Map()},
+  tag='a',total,request,refresh,ready=true,extra=[],base=true,hints,helperHints}={}){
+  const {prepareHaZones}=await import(web+'ha-zone-data.mjs');
+  const {showZoneControls,zoneFacts}=await import(web+'ha-zone-controls.mjs');
+  const labels=['habitus_zone','a','b'].map(label_id=>({label_id,name:label_id}));
+  const states=[],entities=[],calls=[],doc=documentForZone(),host=doc.host;
+  function add(entity_id,tags,state,attributes={}){
+    const id=(entities.length+1).toString(16).padStart(32,'0');
+    entities.push({entity_id,id,labels:tags,hidden_by:null,disabled_by:null});
+    states.push({entity_id,state,attributes});
+  }
+  for(const z of ['a','b'])add('binary_sensor.'+z,['habitus_zone',z],'off',{device_class:'occupancy'});
+  add('switch.aux',['a'],'on');
+  add('scene.other',['a'],'unknown');
+  add('light.dark',['a'],'unknown');
+  add('light.restored',['a'],'on',{restored:true});
+  add('light.remote',['b'],'on');
+  add('media_player.elsewhere',['b'],'playing',{supported_features:1});
+  add('media_player.quiet',['a'],'paused',{supported_features:0});
+  if(base){
+    add('light.one',['a'],'on',{brightness:102});
+    add('light.two',['a'],'off');
+    add('light.three',['a'],'on',{friendly_name:'Gesamtlicht'});
+    add('media_player.player',['a'],'playing',{supported_features:5,volume_level:0});
+  }
+  for(const spec of extra)add(...spec);
+  const {zones}=prepareHaZones({labels,entities,areas:[],devices:[],states},'s1');
+  const zone=zones.find(z=>z.scope.tag===tag),facts=new Map(zones.map(z=>[z,zoneFacts(z)]));
+  if(hints)zone.hints=hints;
+  if(helperHints)zone.helperHints=helperHints;
+  if(total)zone.totalLight=total(zones.flatMap(z=>z.input.deviceContent.entity_metadata));
+  let active=true;
+  const actions={openQuick:(row,current,origin,name,data)=>calls.push([row.entity_id,name,data])};
+  showZoneControls({host,zones,zone,ref:request?'scope-a':null,serviceRequest:request,refresh,preferences,selected:true,current:()=>active,labels:new Map(),facts,
+    brain:doc.createElement('div'),format:v=>v.state,actions:ready?actions:null,
+    visit:el=>{doc.focus=el;return true;}});
+  return {host,doc,calls,preferences,retire:()=>{active=false;},toggle:cls(host,'ps-quick-toggle'),
+    strip:cls(host,'ps-zone-quick'),list:cls(host,'ps-quick-list'),panel:cls(host,'ps-z-panel')};
+}
+
+test('Tag hints lead to the exact settings in HA and never write from the list',async()=>{
+  const rule='automation.workshop';
+  const hints=[{entity_id:rule,state:'off',motion:[],lights:[]}];
+  const helperHints=[{automation:rule,role:'lux',entity_id:'sensor.workshop'}];
+  const {panel,calls}=await mount({module:'rules',hints,helperHints});
+  const links=walk(panel).filter(n=>n.tag==='a');
+  assert.deepEqual(links.map(a=>a.attrs.href),[rule,'sensor.workshop'].map(id=>
+    '/config/entities?more-info-entity-id='+id+'&more-info-view=settings'));
+  assert.ok(links.every(a=>a.attrs.target==='_blank'&&a.attrs.rel==='noopener noreferrer'));
+  assert.equal(calls.length,0);
+});
+
+test('Compact strip precedes the segment and lends each control once without changing the module',async()=>{
+  const {host,doc,calls,toggle,strip,list,panel,preferences}=await mount();
+  assert.ok(strip&&toggle&&list);
+  const children=cls(host,'ps-zone-detail').children;
+  assert.ok(children.indexOf(strip)<children.indexOf(cls(host,'ps-zone-segment')));
+  assert.equal(toggle.attrs['aria-expanded'],'false');
+  assert.equal(list.hidden,true);
+  const lamp=cards(panel).find(c=>cls(c,'ps-z-name').title==='light.one');
+  const slider=part(lamp,'brightness'),before=names(panel);
+  const old=lamp.parentElement;
+  toggle.onclick();
+  assert.equal(toggle.attrs['aria-expanded'],'true');
+  assert.equal(list.hidden,false);
+  assert.deepEqual(names(list),['light.one','light.two','media_player.player']);
+  assert.equal(cards(list)[0],lamp);
+  assert.equal(part(list,'brightness'),slider);
+  assert.equal(new Set(names(host)).size,names(host).length);
+  assert.equal(preferences.module,'light');
+  cls(panel,'ps-quick-here').onclick();
+  assert.equal(doc.focus,cls(lamp,'ps-z-name'));
+  assert.equal(lamp.parentElement,old);
+  assert.deepEqual(names(panel),before);
+  assert.equal(part(lamp,'brightness'),slider);
+  assert.equal(list.hidden,true);
+  assert.equal(cards(list).length,0);
+  assert.deepEqual(calls,[]);
+});
+
+test('Only an explicit current local total light can take priority, never an alias, foreign or copied row',async()=>{
+  for(const [which,lights] of [['one',['light.three']],['foreign',['light.one','light.two']],
+     ['stale',['light.one','light.two']],['unknown',['light.one','light.two']]]){
+    const {list,toggle,calls}=await mount({total:rows=>{
+      const row=rows.find(x=>x.entity_id===({foreign:'light.remote',unknown:'light.dark'}[which]??'light.three'));
+      return which==='stale'?{...row}:row;
+    }});
+    toggle.onclick();
+    assert.deepEqual(names(list),[...lights,'media_player.player']);
+    assert.deepEqual(calls,[]);
+    if(which==='one'){
+      part(list,'switch').onclick();
+      assert.deepEqual(calls,[['light.three','light.turn_off',{}]]);
+    }
+  }
+});
+
+test('Dimmer commits once on release, same-zone redraw restores the exact origin, zone change retires it',async()=>{
+  const a=await mount();a.toggle.onclick();
+  const slider=part(a.list,'brightness');
+  slider.onpointerdown({pointerId:1});slider.value='71';slider.oninput();
+  assert.deepEqual(a.calls,[]);
+  slider.onpointerup({pointerId:1});slider.onchange();
+  assert.deepEqual(a.calls,[['light.one','light.turn_on',{brightness_pct:71}]]);
+  a.retire();part(a.list,'switch').onclick();
+  assert.equal(a.calls.length,1);
+  const refreshed=await mount({preferences:a.preferences});
+  assert.equal(refreshed.list.hidden,false);
+  assert.equal(part(cards(refreshed.list)[0],'brightness').dataset.directPart,'brightness');
+  const b=await mount({tag:'b',preferences:a.preferences});
+  assert.equal(b.list.hidden,true);
+  b.toggle.onclick();
+  assert.deepEqual(names(b.list),['light.remote','media_player.elsewhere']);
+  assert.deepEqual(b.calls,[]);
+});
+
+test('Player volume 0 and draft survive borrowing. Switching modules cannot leave a second active card',async()=>{
+  const {host,panel,list,toggle,calls}=await mount({module:'mood'});
+  const player=cards(panel).find(c=>cls(c,'ps-z-name').title==='media_player.player');
+  const input=cls(player,'ps-z-adjust').querySelector('input');
+  assert.equal(input.value,'0');
+  input.value='12';input.oninput();toggle.onclick();
+  assert.ok(walk(list).includes(input));
+  assert.deepEqual(calls,[]);
+  part(player,'volume').onclick();
+  assert.deepEqual(calls,[['media_player.player','media_player.volume_set',{volume_level:0.12}]]);
+  walk(host).find(e=>e.dataset.module==='light').onclick();
+  assert.equal(list.hidden,true);
+  assert.equal(new Set(names(host)).size,names(host).length);
+  assert.equal(calls.length,1);
+});
+
+test('No empty strip, unsupported shortcuts or inferred controls. A volume-only player stays usable',async()=>{
+  assert.equal((await mount({base:false})).strip,undefined);
+  assert.equal((await mount({ready:false})).strip,undefined);
+  const {toggle,list,calls}=await mount({base:false,extra:[
+    ['media_player.level',['a'],'paused',{supported_features:4,volume_level:0}],
+    ['media_player.next',['a'],'playing',{supported_features:1}]]});
+  toggle.onclick();
+  assert.deepEqual(names(list),['media_player.level']);
+  assert.equal(part(list,'switch'),undefined);
+  assert.ok(part(list,'volume'));
+  assert.deepEqual(calls,[]);
+});
+
+test('No hidden requests, no stale HomeKit destination after switching modules, no arbitrary URLs',async()=>{
+  const pending=[];
+  const request=(path,body)=>new Promise(resolve=>pending.push({path,body,resolve}));
+  const {host,panel,retire}=await mount({request});
+  const select=id=>walk(host).find(n=>n.dataset.module===id).onclick();
+  const reply=async(i,data)=>{
+    const item=pending[i];
+    assert.equal(item.path,'zone-services');
+    assert.equal(item.body.label_id,'a');
+    item.resolve({status:'zone-services',...item.body,...data});
+    await new Promise(ok=>setImmediate(ok));
+  };
+  const links=()=>walk(panel).filter(n=>n.tag==='a').map(a=>a.attrs.href??a.href);
+  assert.equal(pending.length,0);
+  select('homekit');select('light');select('communication');
+  assert.equal(pending.length,2);
+  await reply(0,{destination:{view:'old',configurable:true,topics:['homekit'],pool:[]}});
+  assert.deepEqual(links(),[]);
+  await reply(1,{pages:['outside','../bad'],destination:{view:'../bad',topics:['sprache']}});
+  assert.deepEqual(links(),[]);
+  select('homekit');
+  await reply(2,{zone_id:'stale',destination:{view:'bad',configurable:true,topics:['homekit'],pool:[]}});
+  assert.deepEqual(links(),[]);
+  select('homekit');retire();
+  await reply(3,{destination:{view:'old',configurable:true,topics:['homekit'],pool:[]}});
+  assert.deepEqual(links(),[]);
+});
+
+test('Expired service selection offers the existing zone refresh exactly once',async()=>{
+  let reads=0,refreshes=0;
+  const request=async()=>{reads++;throw Error('selection_expired');};
+  const {host,panel}=await mount({request,refresh:()=>++refreshes});
+  walk(host).find(e=>e.dataset.module==='communication').onclick();
+  await new Promise(ok=>setImmediate(ok));
+  const refresh=walk(panel).find(n=>n.tag==='button'&&n.textContent==='Zonen aktualisieren');
+  assert.ok(refresh);refresh.onclick();
+  assert.equal(reads,1);assert.equal(refreshes,1);
+});

@@ -93,6 +93,71 @@ function el(root,tag,text='',cls=''){
   root.append(node);
   return node;
 }
+
+// Only HA's declared dashboard pages are destinations. All metadata stays text.
+const communicationPages=[
+  ['nachrichtenstudio','Nachrichtenstudio','Nachricht für mehrere Kanäle vorbereiten'],
+  ['rueckmeldungen','Rückmeldungen','Versand im Journal nachsehen'],
+  ['profile','Sprachprofile','Profile für die Sprachausgabe ansehen'],
+  ['zonen','Habituszonen','Ausgabe nach Zone ansehen'],
+  ['nachrichten-wegweiser','Nachrichten-Wegweiser'],['uebersicht','Übersicht'],
+  ['stimmen','Stimmen'],['geraete','Geräte'],['haushalt','Haushalt'],
+  ['ausgabe-einstellungen','Ausgabe-Einstellungen'],['ereignisse','Ereignisse'],
+  ['dokumentation','Dokumentation'],['multimedia','Multimedia'],
+  ['rueckmeldungen-hilfe','Hilfe zu Rückmeldungen']
+];
+
+export function communicationDesk(host,data){
+  host.replaceChildren();
+  const box=el(host,'section','','ps-communication');
+  el(box,'h2','Nachrichten und Sprachausgabe');
+  const pages=new Set(Array.isArray(data?.pages)?data.pages:[]);
+  const links=communicationPages.filter(([page])=>pages.has(page));
+  if(pages.has('nachrichtenstudio'))
+    el(box,'p','Im Nachrichtenstudio von Home Assistant prüfst du Kanäle und Ablauf vor der Freigabe. Auch ein bestätigter Versand belegt keine Zustellung.');
+  el(box,'small',links.length?'Die Links öffnen Home Assistant in einem neuen Tab.':'Keine Seiten für die Sprachausgabe gemeldet.');
+  let primary,more;
+  for(const [page,label,hint] of links){
+    if(hint)primary??=el(box,'div','','ps-communication-primary');
+    else more??=el(box,'div','','ps-communication-links');
+    const a=el(hint?primary:more,'a',hint?'':label);
+    a.setAttribute('href','/dashboard-sprachausgabe/'+page);
+    a.setAttribute('target','_blank');
+    a.setAttribute('rel','noopener noreferrer');
+    a.setAttribute('referrerpolicy','no-referrer');
+    if(hint){
+      el(a,'strong',label);
+      el(a,'span',hint);
+    }
+  }
+
+  const entries=rows=>Array.isArray(rows)?rows.filter(row=>typeof row?.label==='string'&&row.label.trim()):[];
+  function list(parent,rows,isSetting=false){
+    const dl=el(parent,'dl','',isSetting?'ps-communication-settings':'');
+    for(const {label,value,unit,id} of rows){
+      const item=el(dl,'div'),name=el(item,'dt',label);
+      if(isSetting&&typeof id==='string')name.title=id;
+      const valid=Number.isFinite(value)||(typeof value==='string'&&value.trim());
+      const suffix=isSetting&&typeof unit==='string'&&unit.trim()?' '+unit.trim():'';
+      el(item,'dd',value==='unknown'?'Unbekannt':value==='unavailable'?'Nicht verfügbar':
+        valid?String(value)+suffix:'Keine Meldung');
+    }
+  }
+  let options;
+  for(const [title,rows] of [['Kanäle',entries(data?.channels)],['Sprecher',entries(data?.speakers)]]){
+    if(!rows.length)continue;
+    options??=el(box,'div','','ps-communication-options');
+    const group=el(options,'details');
+    el(group,'summary',title+' · '+rows.length);
+    list(group,rows);
+  }
+  const settings=entries(data?.settings);
+  if(settings.length){
+    el(box,'h3','Zonenübergreifende Einstellungen');
+    list(box,settings,true);
+  }
+}
+
 function action(box,text,fn){
   const b=el(box,'button',text);
   b.type='button';

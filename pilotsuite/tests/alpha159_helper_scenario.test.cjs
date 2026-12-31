@@ -3,7 +3,7 @@ const test=require('node:test');
 const assert=require('node:assert/strict');
 const web='../pilotsuite/web/';
 const helper='input_number.minutes',anchor='binary_sensor.local',target='light.local';
-async function fixture({state='5',unit='min',min=0,max=60,step=1,partial=false}={}){
+async function fixture({state='5',unit='min',min=0,max=60,step=1,partial=false,external={}}={}){
   const {prepareHaZones}=await import(web+'ha-zone-data.mjs');
   const controls=await import(web+'ha-zone-controls.mjs');
   const labels=['habitus_zone','room'].map(label_id=>({label_id,name:'Raum'})),entities=[],states=[];
@@ -21,7 +21,7 @@ async function fixture({state='5',unit='min',min=0,max=60,step=1,partial=false}=
     const trigger={kind:'trigger',label:'state',entity:anchor,references:[anchor,helper]};
     const managed=['left','entered'].includes(mode);
     if(managed)Object.assign(trigger,{helper,from:mode==='left'?'on':'off',to:mode==='left'?'off':'on'});
-    if(mode==='external')trigger.declared={role:'duration',helper};
+    if(mode==='external')Object.assign(trigger,{declared:{role:'duration',helper}},external);
     programs[entity]={managed,revision:id.repeat(64),partial,steps:[trigger,
       {kind:'action',label:'light.turn_off',entity:target,references:[target]}],edges:[[0,1]]};
   }
@@ -51,6 +51,20 @@ test('Keine Vorabsimulation bei fehlender Bindung, falscher Revision, fremder Ze
   const stale=await fixture();stale.zone.scope.snapshot_id='S2';assert.equal(stale.scenario(),null);
 });
 
+test('Explizite Zustandsrichtung einer externen Regel gilt auch im Entwurf und im Diagramm',async()=>{
+  for(const [external,when,caption] of [[{from:'on',to:'off'},'left','Ein → Aus'],
+    [{from:'off',to:'on'},'entered','Aus → Ein'],[{to:'off'},null,null],[{from:'on',to:'on'},null,null]]){
+    const {scenario}=await fixture({external});
+    const bound=scenario().bindings.find(b=>b.rule.id==='automation.c');
+    assert.equal(bound.when,when);
+    assert.equal(bound.rule.managed,false);
+    assert.equal(bound.rule.program.recipe,null);
+    const label=bound.rule.program.graph.nodes[0].label;
+    if(caption)assert.ok(label.includes(caption));
+    else assert.doesNotMatch(label,/Ein → Aus|Aus → Ein/);
+  }
+});
+
 test('Exakte Abstände ab Ist, Grenzen und native Schrittweite ohne Klemmen oder Ersatz',async()=>{
   for(const [args,want] of [[{state:'0'},[1,2]],[{state:'1440',max:1500},[1438,1439]],
     [{min:1,max:6,step:2},[3]],[{min:0.2,step:0.3},[]],[{step:0.1},[3,4,6,7]]]){
@@ -59,7 +73,7 @@ test('Exakte Abstände ab Ist, Grenzen und native Schrittweite ohne Klemmen oder
   }
 });
 
-function render({zone,view,showZoneControls},id=helper){
+function render({zone,view,showZoneControls},id=helper,index=0){
   const doc={getElementById:()=>null,createElement:tag=>({
     tag,dataset:{},ownerDocument:doc,children:[],textContent:'',isConnected:true,
     replaceChildren(){this.children=[];},append(el){this.children.push(el);},setAttribute(key,v){this[key]=v;},
@@ -71,11 +85,19 @@ function render({zone,view,showZoneControls},id=helper){
     preferences:{defaults:new Map(),module:'rules'},current:()=>active,format:v=>v.state+' '+v.unit,
     actions:{openEntity:(...args)=>calls.push(args)}});
   const all=n=>[n,...n.children.flatMap(all)];
-  const editor=all(host).find(n=>n.dataset.ruleHelperId===id);
+  const editor=all(host).filter(n=>n.dataset.ruleHelperId===id)[index];
   const nodes=all(editor);
   return {calls,nodes,input:nodes.find(n=>n.tag==='input'),
     button:label=>nodes.find(n=>n.tag==='button'&&n.textContent===label),expire:()=>{active=false;}};
 }
+
+test('Bloße Erwähnung zeigt den Helfer, aber keine Vorabsimulation für die fremde Regel',async()=>{
+  const f=await fixture(),ui=render(f,helper,3);
+  assert.match(ui.nodes.map(n=>n.textContent).join(' '),/input_number\.minutes/);
+  assert.doesNotMatch(ui.nodes.map(n=>n.textContent).join(' '),/Vorabsimulation/);
+  assert.equal(ui.button('+1 min → 6 min'),undefined);
+  assert.deepEqual(ui.calls,[]);
+});
 
 test('Varianten setzen ausschließlich das bestehende lokale Feld. Prüfen bleibt ein eigener bewusster Schritt',async()=>{
   const f=await fixture(),ui=render(f),text=ui.nodes.map(n=>n.textContent).join(' ');

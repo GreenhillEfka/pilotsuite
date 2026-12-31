@@ -110,3 +110,62 @@ export function memberTools(root,zone,view,current,load){
   }
   return controls;
 }
+
+function homeKitDestination(d){
+  if(typeof d?.view!=='string'||!/^[a-z0-9]+(?:[-_][a-z0-9]+)*$/.test(d.view)||
+     typeof d.configurable!=='boolean'||!Array.isArray(d.pool)||!d.pool.length||
+     !Array.isArray(d.topics)||!d.topics.some(t=>t==='homekit'||t==='kopplung')||
+     !d.topics.every(t=>['homekit','sprache','kopplung'].includes(t)))return false;
+  const seen=new Set();
+  for(const row of d.pool){
+    const id=row?.entity_id;
+    if(typeof id!=='string'||!/^[a-z0-9_]{1,48}\.[a-z0-9_]{1,192}$/.test(id)||
+       /^(?:camera|lock)\./.test(id)||seen.has(id)||typeof row.label!=='string'||
+       !row.label.trim()||/[\p{C}\p{Zl}\p{Zp}]/u.test(row.label))return false;
+    seen.add(id);
+  }
+  return true;
+}
+
+// The dashboard owns the selection and pairing. A pool is only a list of candidates.
+export function homeKitModule(host,destination,local){
+  const doc=host.ownerDocument;
+  const add=(parent,tag,cls='',text='')=>{
+    const el=doc.createElement(tag);
+    if(cls)el.className=cls;
+    if(text)el.textContent=text;
+    parent.append(el);
+    return el;
+  };
+  const panel=add(host,'section','ps-homekit');
+  panel.setAttribute('aria-label','HomeKit');
+  const valid=homeKitDestination(destination);
+  add(panel,'p','ps-z-meta',valid
+    ?(destination.configurable?'':'Nur Anzeige. ')+'Die Liste bestätigt weder Freigabe noch Kopplung.'
+    :'Für diese Zone ist kein eindeutiges HomeKit-Ziel bekannt.');
+  const actions=add(panel,'div','ps-z-actions');
+  const link=(title,path)=>{
+    const a=add(actions,'a','',title);
+    a.href=path;a.target='_blank';a.rel='noopener noreferrer';a.referrerPolicy='no-referrer';
+    a.setAttribute('aria-label',title+' (neuer Tab)');
+  };
+  if(valid){
+    const path='/habitus-zonen/'+destination.view;
+    if(destination.topics.includes('homekit'))link('Auswahl öffnen',path+'#homekit');
+    if(destination.topics.includes('kopplung'))link('Kopplung öffnen',path+'#kopplung');
+  }
+  link('HomeKit Bridge verwalten','/config/integrations/integration/homekit');
+  if(!valid)return;
+  const details=add(panel,'details','ps-homekit-pool');
+  add(details,'summary','','Kandidaten ('+destination.pool.length+')');
+  const list=add(details,'ul'),names=cardLabels(destination.pool);
+  for(const row of destination.pool){
+    const title=names.get(row)??row.label;
+    const id=row.entity_id,open=local instanceof Map?local.get(id):undefined;
+    if(typeof open!=='function'){add(list,'li','',title);continue;}
+    const button=add(add(list,'li'),'button','',title);
+    button.type='button';
+    button.setAttribute('aria-label',title+' · Details öffnen');
+    button.onclick=()=>{if(button.isConnected&&local.get(id)===open)open(button);};
+  }
+}

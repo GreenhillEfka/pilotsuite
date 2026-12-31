@@ -414,6 +414,163 @@ def describe(row):
             "unit":attrs.get("unit_of_measurement"), "updated":row.get("last_updated")}
 
 
+def _view_cards(view):
+    """Walk Lovelace card slots, never unrelated metadata, actions or examples."""
+    sections = view.get("sections")
+    stack = [view, *(sections if isinstance(sections, list) else ())]
+    while stack:
+        container = stack.pop()
+        if not isinstance(container, dict):
+            continue
+        cards = container.get("cards")
+        for card in (container.get("card"), *(cards if isinstance(cards, list) else ())):
+            if isinstance(card, dict):
+                yield card
+                stack.append(card)
+
+
+def zone_destinations(config, anchor, anchors):
+    """Project a unique existing dashboard destination, not a pairing or exposure."""
+    views = config.get("views") if isinstance(config, dict) else None
+    if (not isinstance(views, list) or not isinstance(anchors, (set, frozenset))
+            or not isinstance(anchor, str) or anchor not in anchors
+            or not all(isinstance(eid, str) and re.fullmatch(r"binary_sensor\.[a-z0-9_]{1,192}", eid)
+                       for eid in anchors)):
+        return {}
+
+    selection = "custom:habitus-loft-homekit-auswahl-card"
+    pairing = "custom:household-homekit-pairing-card"
+    atlas = "custom:wohnatlas-card"
+    cards = [(view, card) for view in views if isinstance(view, dict)
+             for card in _view_cards(view) if card.get("type") in (selection, pairing, atlas)]
+    matches = [(view, card) for view, card in cards
+               if card["type"] == selection and isinstance(card.get("pool"), list)
+               and any(isinstance(row, dict) and row.get("entity_id") == anchor for row in card["pool"])]
+    if len(matches) != 1:
+        return {}
+    view, offer = matches[0]
+    path, entry = view.get("path"), offer.get("entry_id")
+    if (not isinstance(path, str) or not re.fullmatch(r"[a-z0-9]+(?:[-_][a-z0-9]+)*", path)
+            or sum(isinstance(v, dict) and v.get("path") == path for v in views) != 1
+            or not isinstance(entry, str) or not re.fullmatch(
+                r"[0-9a-f]{32}|[0-7][0-9a-hjkmnp-tv-z]{25}", entry, re.ASCII | re.IGNORECASE)
+            or not isinstance(offer.get("allow_save"), bool)):
+        return {}
+
+    # A second owner of this entry or another bridge in this view is ambiguous.
+    if any(v is not view and card["type"] in (selection, pairing) and card.get("entry_id") == entry
+           for v, card in cards):
+        return {}
+    local = [card for v, card in cards if v is view]
+    pairs = [card for card in local if card["type"] == pairing]
+    if (sum(card["type"] == selection for card in local) != 1 or len(pairs) != 1
+            or pairs[0].get("entry_id") != entry or pairs[0].get("native") is not True):
+        return {}
+    topics = [topic for topic in ("homekit", "sprache", "kopplung")
+              if any(card["type"] == atlas and card.get("focus_path") == "/habitus-zonen/" + path
+                     and card.get("focus_topic") == topic for card in local)]
+    if not topics:
+        return {}
+
+    pool, seen = [], set()
+    for row in offer["pool"]:
+        if not isinstance(row, dict):
+            return {}
+        eid, label = row.get("entity_id"), row.get("label")
+        if (not isinstance(eid, str) or not re.fullmatch(r"[a-z0-9_]{1,48}\.[a-z0-9_]{1,192}", eid)
+                or eid.startswith(("camera.", "lock.")) or eid in seen
+                or not isinstance(label, str) or not label.strip() or not label.isprintable()):
+            return {}
+        seen.add(eid)
+        pool.append({"entity_id": eid, "label": label})
+    if seen & anchors != {anchor}:
+        return {}
+    return {"view": path, "topics": topics, "pool": pool, "configurable": offer["allow_save"]}
+
+
+# These are built-in destinations, never caller supplied paths, scripts or view URLs.
+_DASHBOARDS = ("habitus-zonen", "dashboard-multimedia", "dashboard-haushalt",
+               "dashboard-haushaltsgeraete", "dashboard-system", "dashboard-sprachausgabe")
+_VOICE_PAGES = ("nachrichtenstudio", "rueckmeldungen", "nachrichten-wegweiser", "uebersicht",
+                "stimmen", "geraete", "haushalt", "zonen", "profile", "ausgabe-einstellungen",
+                "ereignisse", "dokumentation", "multimedia", "rueckmeldungen-hilfe")
+_VOICE_SETTINGS = ("input_boolean.habituszonen_sprachansagen", "input_select.habituszonen_ansageziel",
+                   "input_number.habituszonen_ansagelautstaerke", "input_datetime.habituszonen_ruhe_ab",
+                   "input_datetime.habituszonen_ruhe_bis", "input_boolean.habituszonen_lametric")
+
+
+def _dashboard(link, path):
+    try:
+        config = link.ask("lovelace/config", url_path=path)
+    except Problem as exc:
+        if str(exc) != "read_unavailable":
+            raise
+        return {}
+    return config if isinstance(config, dict) else {}
+
+
+def _choices(field):
+    selector = field.get("selector") if isinstance(field, dict) else None
+    select = selector.get("select") if isinstance(selector, dict) else None
+    options = select.get("options") if isinstance(select, dict) else None
+    if not isinstance(options, list) or len(options) > 160:
+        return []
+    out, seen = [], set()
+    for item in options:
+        value = item.get("value") if isinstance(item, dict) else item
+        label = item.get("label", value) if isinstance(item, dict) else item
+        if not all(isinstance(s, str) and s.strip() and s.isprintable() and len(s) <= 160
+                   for s in (value, label)) or value in seen:
+            return []
+        seen.add(value)
+        out.append(dict(value=value, label=label))
+    return out
+
+
+def _communication(link):
+    """Reuse the actual studio and its current catalog. No texts, journal or delivery decisions."""
+    result = dict(pages=[], settings=[], channels=[], speakers=[])
+    views = _dashboard(link, "dashboard-sprachausgabe").get("views")
+    if not isinstance(views, list):
+        return result
+    for page in _VOICE_PAGES:
+        matching = [v for v in views if isinstance(v, dict) and v.get("path") == page]
+        if len(matching) != 1:
+            continue
+        cards = list(_view_cards(matching[0]))
+        if page == "nachrichtenstudio":
+            if not any(c.get("type") == "custom:wohnatlas-nachrichten-studio" for c in cards):
+                continue
+            fields = services(link).get("script.nachrichten_text_ausgeben", {}).get("fields")
+            if isinstance(fields, dict) and {"schema_version","vorschau","nachricht","kanaele"} <= fields.keys():
+                result.update(channels=_choices(fields["kanaele"]), speakers=_choices(fields.get("sprecher")))
+        if page == "zonen":
+            profile = [c for c in cards if c.get("type") == "custom:wohnatlas-card"
+                       and c.get("focus_topic") == "habituszonen-profil"
+                       and c.get("focus_path") == "/dashboard-sprachausgabe/zonen"]
+            if len(profile) == 1:
+                result["zone_profile"] = True
+                visible = set()
+                for card in _view_cards(profile[0]):
+                    entries = card.get("entities")
+                    for ref in [card, *(entries if isinstance(entries, list) else ())]:
+                        eid = ref.get("entity") if isinstance(ref, dict) else ref
+                        if eid in _VOICE_SETTINGS:
+                            visible.add(eid)
+                states = state_index(link) if visible else {}
+                for eid in _VOICE_SETTINGS:
+                    if eid in visible:
+                        row = states.get(eid, {})
+                        attrs = row.get("attributes") or {}
+                        value = row.get("state")
+                        if any(attrs.get(k, False) is not False for k in ("restored", "assumed_state")):
+                            value = "unknown"
+                        result["settings"].append(dict(id=eid, label=attrs.get("friendly_name") or eid,
+                            value=value, unit=attrs.get("unit_of_measurement")))
+        result["pages"].append(page)
+    return result
+
+
 def services(link):
     return {f"{domain}.{name}":info for domain, group in link.ask("get_services").items()
             for name, info in group.items() if isinstance(info,dict)}
@@ -524,7 +681,7 @@ def _blueprint_ids(inputs, field, domain):
 
 def configured_flow(config, local, *, managed=False):
     """Project literal configuration links, never template results, traces or action data."""
-    from ha_rules import HELPERS, NUMBER_ID, helper_links
+    from ha_rules import HELPERS, NUMBER_ID, helper_links, _helper_template
     helpers = helper_links(config, local) if managed is True else {}
     steps, edges = [], []
     partial = False
@@ -551,6 +708,13 @@ def configured_flow(config, local, *, managed=False):
                      and ("from" not in value or (value["from"] in ("off", "on") and value["from"] != value["to"]))
                      and isinstance(duration, dict) and set(duration) == {"minutes"})
             number = duration["minutes"] if valid else None
+            if isinstance(number, str):
+                match = NUMBER_ID.search(number)
+                if (match and match[0] in local
+                        and number == _helper_template("duration", match[0])):
+                    step["declared"] = {"role": role, "helper": match[0]}
+                    step["references"] = sorted([entity, match[0]])
+                    return
         elif role == "threshold" and label == "numeric_state" and "below" in value:
             valid = (entity.startswith("sensor.") and value.get("entity_id") == entity
                      and fields == {"condition", "entity_id", "below"})
@@ -660,6 +824,10 @@ def configured_flow(config, local, *, managed=False):
             step["helper"] = helpers[role]
             step["references"] = sorted(literal | {helpers[role]})
             if kind == "trigger":
+                step.update({"from":value["from"], "to":value["to"]})
+        elif kind == "trigger" and step.get("declared", {}).get("helper"):
+            # Exact external binding, read only. Keep the transition if explicitly supplied.
+            if "from" in value:
                 step.update({"from":value["from"], "to":value["to"]})
         elif ((kind == "trigger" and (isinstance(value.get("for"), str)
                                      or (isinstance(value.get("for"), dict)
@@ -1190,6 +1358,11 @@ class InstalledApp(ha.HomeAssistant):
             if len(readers) >= 8:
                 del readers[next(iter(readers))]
             layout = self.layouts[user]
+            # Keep only verified zone anchors on this short-lived document.
+            keys = {k[0]: k for k in layout.allowed}
+            layout.service_anchors = {keys["ha-zone-" + e["id"]]: e["entity_id"]
+                                      for e in result["rows"]["entities"]
+                                      if "ha-zone-" + str(e.get("id")) in keys}
             layout.direct_sent = set()
             layout.insights = result["rows"].pop("_bindings", {})
             result["eligible"] = [k for k,v in layout.insights.items() if v[2] in ("motion","light")]
@@ -1341,6 +1514,31 @@ class InstalledApp(ha.HomeAssistant):
                 pass
         return out
 
+    def _zone_services(self, link, user, scope, data):
+        if (set(data) != {"mode", "zone_id", "label_id", "ref"}
+                or not all(isinstance(v, str) and v for v in data.values())
+                or data["mode"] not in ("homekit", "communication", "dashboards")):
+            raise Problem("invalid_request")
+        layout = self._reader(user, scope, data["ref"])
+        key = data["zone_id"], data["label_id"]
+        anchor = layout.service_anchors.get(key)
+        if key not in layout.allowed or not anchor:
+            raise Problem("selection_expired")
+        out = dict(status="zone-services", mode=data["mode"], zone_id=key[0], label_id=key[1], ref=data["ref"])
+        if data["mode"] == "dashboards":
+            rows = link.ask("lovelace/dashboards/list")
+            paths = [row.get("url_path") for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+            out["dashboards"] = [s for s in _DASHBOARDS if paths.count(s) == 1]
+        else:
+            out["destination"] = zone_destinations(_dashboard(link, "habitus-zonen"), anchor,
+                                                   set(layout.service_anchors.values()))
+            if data["mode"] == "communication":
+                out.update(_communication(link))
+        link.human(user)
+        if self._reader(user, scope, data["ref"]) is not layout:
+            raise Problem("selection_expired")
+        return out
+
     def _insights(self, link, user, scope, data):
         if set(data)!={"ref","mode","members"}:
             raise Problem("invalid_request")
@@ -1417,6 +1615,8 @@ class InstalledApp(ha.HomeAssistant):
             is_owner = link.human(user, owner=path=="/preview")
             if path in ("/camera-still","/camera-live"):
                 return ha_camera.read(self,link,user,scope,data,path=="/camera-live")
+            if path == "/zone-services":
+                return self._zone_services(link, user, scope, data)
             if path == "/insights":
                 return self._insights(link,user,scope,data)
             if path == "/preview":

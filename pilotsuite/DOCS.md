@@ -1,8 +1,20 @@
 # PilotSuite für Home Assistant
 
-> Dokumentation für PilotSuite 0.1.0-alpha.160.
+> Dokumentation für PilotSuite 0.1.0-alpha.161.
 
-- Release: `0.1.0-alpha.160`
+- Release: `0.1.0-alpha.161`
+
+## Schnellzugriff und Konfiguration
+
+Öffne eine Habituszone und wähle **Schnellbedienung**. Die Leiste holt geeignete Licht- und Medienkarten aus den Modulen nach oben. Schließen oder Escape bringt sie zurück. Ein Gerät behält seine Zuordnung und seinen gemeldeten Zustand.
+
+- Unter **HomeKit** führt **Auswahl öffnen** zur vorhandenen HomeKit-Auswahl dieser Zone. Bei „Nur Anzeige“ kannst du die Auswahl einsehen. Speichern ist nur bei freigegebener Bearbeitung möglich. **Kopplung öffnen** erscheint unabhängig davon, wenn die zugehörige Ansicht eingerichtet ist. Die Kandidatenliste allein sagt nichts über eine Freigabe aus. Bei unklarer Zuordnung öffnest du die allgemeine Brückenverwaltung.
+- Unter **Nachrichten & Sprache** findest du die Spracheinstellungen der Zone und das gemeinsame Profil mit Ziel, Lautstärke und Ruhezeiten, soweit in HA eingerichtet. Das Nachrichtenstudio übernimmt Kanalauswahl, Vorschau und Versand. Rückmeldungen und Journal bleiben dort beim ursprünglichen Auftrag. Eine technische Annahme bestätigt weder das Lesen noch das Hören.
+- **Weitere HA-Ansichten** öffnet die vorhandenen Bereiche für Multimedia, Haushalt, Haushaltsgeräte, System und Konfiguration. Die Links öffnen Home Assistant in einem neuen Tab. PilotSuite behält die Zone. Diese Zusatzansichten werden erst beim Öffnen gelesen.
+
+Unter **Verbindungen** siehst du die Regelpfade der Zone. **Tageszeit** zeigt ausdrücklich konfigurierte Zeitfenster. Vergleiche bei einem gebundenen Nachlaufhelfer die Varianten um eine oder zwei Minuten mit dem gemeldeten Wert. Das ändert keine Einstellung. Fest eingetragene Werte einer passenden Bestandsregel kannst du getrennt von Helfern prüfen.
+
+Unter **Verwalten** führt **Label in HA prüfen** zur betroffenen Regel oder Entität. Prüfe dort die Zuordnung, bevor du ein Label setzt. Danach in PilotSuite die Zonen aktualisieren. Für Szenen kannst du eine vorbereitete Vorlage kopieren und über **Neue Szene in HA öffnen** im HA-Editor prüfen und selbst speichern.
 
 ## Öffnen
 
