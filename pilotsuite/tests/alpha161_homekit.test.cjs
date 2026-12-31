@@ -105,3 +105,37 @@ test('Unklare oder ungültige Projektion bietet nur die native Brückenverwaltun
     assert.equal(elements('button').length,0);assert.doesNotMatch(host.textContent,/Licht|Bewegung/);
   }
 });
+
+test('HomeKit-Suche trennt Zonendetails von weiteren Kandidaten, auch bei gleichen Namen',async()=>{
+  const a=sample(),before=structuredClone(a),calls=[];
+  const local=new Map([['light.first',origin=>calls.push(origin)]]);
+  const {elements}=await render({...a,version_check:'mismatch',configurable:false},local);
+  const [query]=elements('input'),[button]=elements('button');
+  assert.equal(query?.type,'search');
+  assert.equal(query['aria-label'],'HomeKit-Kandidaten filtern');
+  const groups=elements('h4'),result=elements('output')[0];
+  const visible=()=>elements('li').filter(el=>!el.hidden);
+  const search=value=>{query.value=value;query.oninput();};
+  assert.deepEqual(groups.map(g=>g.textContent),['Mit Zonendetail · 1','Weitere Kandidaten · 2']);
+  assert.equal(visible().length,3);
+  search('  LICHT  ');assert.equal(visible().length,2);
+  assert.match(result.textContent,/2 von 3/);
+  search('second');assert.equal(visible().length,1);
+  assert.match(visible()[0].textContent,/light\.second/);
+  assert.equal(groups[0].parentElement.hidden,true);
+  button.onclick();assert.deepEqual(calls,[]);
+  search('sensor.example');assert.equal(visible().length,1);
+  assert.match(visible()[0].textContent,/Bewegung/);
+  search('fehlt');assert.equal(visible().length,0);
+  assert.match(result.textContent,/Keine Treffer/);
+  search('');assert.equal(visible().length,3);
+  assert.equal(groups[0].parentElement.hidden,false);
+  assert.equal(elements('button')[0],button);
+  assert.deepEqual(calls,[]);button.onclick();assert.deepEqual(calls,[button]);
+  assert.deepEqual(a,before);
+  const next=await render(sample(),new Map());
+  assert.equal(next.elements('input')[0].value,'');
+  assert.equal(next.elements('h4').length,1);
+  assert.equal(next.elements('button').length,0);
+  assert.doesNotMatch(next.host.textContent,/freigegeben|gekoppelt/i);
+});

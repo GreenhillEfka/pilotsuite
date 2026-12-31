@@ -45,12 +45,18 @@ async function fixture(t,scoped=false,initialFailure=false,withLight=false){
     return {status:'supplied',layout_ref:scoped?'p'.repeat(24):undefined,marker,events:f.omit?undefined:{...summary(),connected:!f.offline},rows:{
       labels:[{label_id:marker},{label_id:'a',name:label}],areas:[],devices:[],
       entities:[{entity_id:'binary_sensor.a',id:'1'.repeat(32),labels:[marker,'a'],hidden_by:null,disabled_by:null},
-        {entity_id:f.light??'light.a',id:'2'.repeat(32),labels:['a'],hidden_by:null,disabled_by:null}],
+        {entity_id:f.light??'light.a',id:'2'.repeat(32),labels:['a'],hidden_by:null,disabled_by:null,
+          ...(f.aliases?{aliases:f.aliases}:{})},
+        ...(f.sensor?[{entity_id:f.sensor.entity_id,id:'3'.repeat(32),labels:['a'],hidden_by:null,disabled_by:null}]:[])],
       states:[{entity_id:'binary_sensor.a',state:'on',attributes:{device_class:'occupancy'}},
-        {entity_id:f.light??'light.a',state:'off',attributes:{friendly_name:'Wand'},last_updated:'2026-12-20T10:00:00Z'}]}};
+        {entity_id:f.light??'light.a',state:'off',attributes:{friendly_name:'Wand'},last_updated:'2026-12-20T10:00:00Z'},
+        ...(f.sensor?[f.sensor]:[])]}};
   };
   f.app=startHaPresentation({root,status,picker,refresh,plan,request,
-    actions:{releaseZone(){},reset(){f.resets++;}}});
+    actions:{releaseZone(){},reset(){f.resets++;},
+      openQuick(row,current,origin,name,parameters,guide){
+        (f.commands??=[]).push({entity:row.entity_id,current:current(),origin,name,parameters,guide});
+      }}});
   t.after(()=>f.app.stop());
   await f.app.ready;
   if(!initialFailure)assert.match(root.textContent,/Raum 1/,status.textContent);
@@ -352,6 +358,89 @@ for(const mode of ['hidden','offline','late','manual']){
     assert.equal(f.polls,1);
   });
 }
+
+test('Device card keeps its identity, reading, original, search and return outside closed technical details',async t=>{
+  const f=await fixture(t,true,false,true),{doc,root}=f;
+  await new Promise(resolve=>setImmediate(resolve));
+  const walk=n=>[n,...n.children.flatMap(walk)],create=doc.createElement;
+  const one=(el,cls)=>walk(el).find(n=>n.className===cls);
+  const member='ps-device-inventory__member-row';
+  const selector='li.'+member+'[data-member-id]';
+  // Add only the card selectors and focus targets missing from the stock test document.
+  doc.createElement=tag=>{
+    const n=create(tag);
+    n.dataset={};n.classList={add:cls=>{n.className+=' '+cls;}};
+    n.querySelector=q=>q==='[data-live-switch]'?walk(n).find(e=>e.dataset?.liveSwitch):
+      q.startsWith('.')?one(n,q.slice(1)):null;
+    n.closest=q=>q==='.ps-member-search'?search:null;
+    n.matches=()=>tag==='button';n.scrollIntoView=()=>{};
+    n.remove=()=>n.parentNode.removeChild(n);
+    Object.defineProperty(n,'parentElement',{get:()=>n.parentNode});
+    return n;
+  };
+  const jump=doc.createElement('nav'),lookup=doc.getElementById;
+  doc.body.append(jump);doc.getElementById=id=>id==='ps-jumps'?jump:lookup(id);
+  root.querySelectorAll=q=>q===selector?walk(root).filter(n=>n.className===member):[];
+  root.querySelector=q=>q==='li.'+member?one(root,member):null;
+  f.aliases=['Leselampe'];
+  f.sensor={entity_id:'sensor.level',state:'0',
+    attributes:{friendly_name:'Helligkeit',unit_of_measurement:'lx',device_class:'illuminance'}};
+  await f.app.refresh();await new Promise(resolve=>setImmediate(resolve));
+  const findCard=id=>root.querySelectorAll(selector).find(row=>one(row,'ps-device-inventory__entity-id')?.textContent==='Entität: '+id);
+  const card=findCard('light.a'),search=one(jump,'ps-member-search');
+  assert.ok(card,f.status.textContent);
+  const technical=one(card,'ps-device-technical');
+  assert.ok(technical,'the device card should collapse technical metadata');
+  assert.equal(technical.tagName,'details');assert(!technical.open);
+  assert.equal(technical.children[0].tagName,'summary');
+  assert.equal(technical.children[0].textContent,'Technische Details');
+  assert.match(technical.children[0].getAttribute('aria-label'),/light\.a/);
+  for(const key of ['stable-member','basis','category','device-id','device-label','device-class','aliases','original-target'])
+    assert(technical.contains(one(card,'ps-device-inventory__'+key)),key);
+  const outside=walk(card).filter(n=>!technical.contains(n));
+  assert(outside.some(n=>n.ownText==='Wand'));
+  assert(outside.some(n=>n.ownText==='Entität: light.a'));
+  assert(outside.some(n=>n.ownText==='In Home Assistant öffnen'));
+  const value=one(card,'ps-device-inventory__report-value'),toggle=outside.find(n=>n.dataset?.liveSwitch);
+  assert(outside.includes(value));assert.equal(value.textContent,'Aus');assert(toggle);
+  search.open=true;
+  const field=walk(search).find(n=>n.type==='search');
+  field.value='Leselampe';field.oninput();
+  const hit=walk(search).find(n=>n.dataset?.searchMember);
+  card.dataset.memberId=card.getAttribute('data-member-id');
+  hit.onclick();assert.equal(doc.activeElement,card);assert(!technical.open);
+  const back=walk(card).find(n=>n.ownText==='Zurück zur Auswahl');
+  assert(back&&!technical.contains(back));
+  technical.open=true;
+  f.token='e'.repeat(64);f.version='b'.repeat(64);
+  f.readings=[{member_id:card.dataset.memberId,entity_id:'light.a',device_id:null,state:'on',
+    attributes:{brightness:102},last_updated:'2026-12-20T10:00:01Z'}];
+  await f.tick();
+  assert.equal(findCard('light.a'),card);assert.equal(value.textContent,'Ein · 40 %');
+  assert.equal(toggle.textContent,'Ausschalten');assert(technical.open);
+  assert.equal(toggle.dataset.directPart,'detail-switch');
+  assert.equal(f.commands,undefined);
+  toggle.onclick();
+  assert.equal(f.commands?.length,1);
+  const [command]=f.commands;
+  assert.equal(command.origin,toggle);
+  assert.equal(command.entity,'light.a');assert.equal(command.name,'light.turn_off');
+  assert.deepEqual(command.parameters,{});
+  assert.equal(command.guide.title,'Ausschalten');assert.equal(command.guide.state,'on');
+  assert.equal(command.current,true);
+  assert.equal(value.textContent,'Ein · 40 %','no invented new state after a click');
+  toggle.textContent='Einschalten';
+  toggle.onclick();assert.equal(f.commands.length,1,'stale button text cannot invert the command');
+  toggle.textContent='Ausschalten';
+  assert.equal(doc.activeElement,card);
+  back.onclick();assert.equal(doc.activeElement,hit);assert.equal(field.value,'Leselampe');
+  const sensor=findCard('sensor.level');assert.ok(sensor);
+  const details=one(sensor,'ps-device-technical');
+  assert(details&&!details.open);
+  const history=walk(sensor).find(n=>n.ownText==='Verlauf · 2 Stunden');
+  assert(history&&!details.contains(history));
+  assert(!details.contains(one(sensor,'ps-device-inventory__report-value')));
+});
 
 test('A quiet poll after a live light change does not reread the house, another revision still can',async t=>{
   const f=await fixture(t,true,false,true);

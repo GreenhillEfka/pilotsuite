@@ -428,6 +428,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
         toggle.setAttribute('aria-pressed',String(markers.checked));
       }
       const cards=mountedCards(root);
+      for(const card of cards.values())if(card)compactMemberMetadata(card);
       const own=byKey(root,'[data-zone-id]','data-zone-id',zone.scope.zone_id);
       const nativeRows=firstById(own,'[data-native-id]','data-native-id');
       const ruleRows=firstById(root,'article[data-rule-id]','data-rule-id');
@@ -450,16 +451,16 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
             const link=card?.querySelector('.ps-return-link button');
             const back=link&&{surface:link.dataset.cardOrigin,shape:link.dataset.returnShape,
               search:link.dataset.searchOrigin===row.member_id?doc.querySelector('#ps-jumps .ps-member-search input')?.value:null};
-            const transition={origin,back};
+            const transition={origin,back,technical:!!card?.querySelector('.ps-device-technical')?.open};
             return await read(false,null,transition)?transition.view:null;
           },
           resume:({brain,part,attach,view})=>{
             if(!current()||!view)return;
             const zoneHost=doc.getElementById('ps-zones');
             const local=byKey(zoneHost,'[data-direct-member]','data-direct-member',row.member_id);
-            const land=b=>{
+            const land=(b,noticeTarget=b)=>{
               if(!current()||!b?.isConnected)return;
-              attach(b);
+              attach(noticeTarget);
               if(!view.focus||doc.activeElement&&doc.activeElement!==doc.body&&doc.activeElement!==doc.documentElement&&doc.activeElement!==b)return;
               for(let el=b.parentElement;el;el=el.parentElement)if(el.tagName==='DETAILS')el.open=true;
               if(!b.matches('button,input,select,summary,a[href],canvas[tabindex]'))b.tabIndex=-1;
@@ -481,15 +482,22 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
               const saved=view.brain;
               const restored=panel&&saved&&restoreBrainView(panel,saved);
               if(restored&&view.docked)dockZone?.(true);
-              if(part==='detail-brightness'){
-                const control=card?.querySelector('[data-direct-part="detail-brightness"]');
-                if(control){
+              if(part==='detail-brightness'||part==='detail-switch'){
+                const control=card?.querySelector('[data-direct-part="'+part+'"]');
+                // A fresh report can remove the toggle or the dimmer. The
+                // exact member still owns the return link and disclosure.
+                if(card?.isConnected){
+                  const technical=card.querySelector('.ps-device-technical');
+                  if(technical&&view.technical)technical.open=true;
                   // The old button was retired with its snapshot. Link only to a
                   // current local control, never to a similar display name.
                   const back=view.back;
                   if(back){
                     let opener=null;
-                    if(typeof back.search==='string'){
+                    if(back.surface==='homekit'){
+                      opener=zoneHost?.querySelector('[data-active="homekit"] .ps-service > button')??
+                        zoneHost?.querySelector('button[data-module="homekit"]');
+                    }else if(typeof back.search==='string'){
                       const search=doc.querySelector('#ps-jumps .ps-member-search');
                       const field=search?.querySelector('input[type="search"]');
                       if(field){
@@ -504,7 +512,8 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
                     opener??=local?.querySelector(back.surface==='zone'?'[data-card-origin="zone"]':'.ps-z-name');
                     if(opener)linkMember(root,card,opener,restored?back.shape:null);
                   }
-                  return land(control);
+                  if(control&&!control.hidden)return land(control);
+                  return land(card,card.querySelector('.ps-tools button:not([hidden])')??card);
                 }
               }
               if(part==='brain-brightness'&&restored&&saved.member_id===row.member_id){
@@ -741,7 +750,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
             if(report)report.textContent=text;
             const tools=card?.querySelector('.ps-tools');
             if(tools&&entry.row.domain==='light'&&actions){
-              syncDetailSwitch(tools,entry.row,entry.value,actions,current);
+              syncDetailSwitch(tools,entry.row,entry.value,actions,current,labels.get(id));
               if(!tools.querySelector('[data-live-dimmer]'))
                 attachDimmer(tools,entry.row,entry.value,actions,current,labels.get(id)??entry.row.label,'detail-brightness');
             }
@@ -1046,7 +1055,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
         const panel=root.querySelector('.ps-anatomical');
         const focus=origin.isConnected&&(doc.activeElement===origin||doc.activeElement===doc.body||origin.contains(doc.activeElement));
         const brain=captureBrainView(panel);
-        transition.view={focus,y:origin.isConnected?origin.getBoundingClientRect().top:null,brain,back:transition.back,
+        transition.view={focus,y:origin.isConnected?origin.getBoundingClientRect().top:null,brain,back:transition.back,technical:transition.technical,
           docked:!!(panel&&board&&panel.contains(board)),expansion:zoneDisclosures(board)};
         clearView();
       }else if(automatic){
@@ -1219,6 +1228,7 @@ function linkMember(root,card,origin,shape=null){
   root.querySelector('.ps-return-link')?.remove();
   if(origin){
     const search=origin.dataset?.searchMember===card.dataset.memberId?origin.closest('.ps-member-search'):null;
+    const homeKit=origin.closest?.('.ps-homekit-pool')?.closest('.ps-service');
     const link=button(controls(card),'Zurück zur Auswahl',b=>{
       if(!b.isConnected||!root.contains(card))return;
       let target=origin;
@@ -1227,14 +1237,36 @@ function linkMember(root,card,origin,shape=null){
         target=byKey(search,'button[data-search-member]','data-search-member',card.dataset.memberId)||
           search.querySelector('input[type="search"]');
       }
+      if(homeKit?.isConnected&&(!origin.isConnected||origin.closest('li[hidden]'))){
+        target=homeKit.querySelector('.ps-homekit-filter input')||homeKit.querySelector('button:not(:disabled)');
+      }
       if(visit(target))b.parentElement.remove();
     });
     if(shape)link.dataset.returnShape=shape;
-    if(origin.dataset?.cardOrigin)link.dataset.cardOrigin=origin.dataset.cardOrigin;
+    if(homeKit)link.dataset.cardOrigin='homekit';
+    else if(origin.dataset?.cardOrigin)link.dataset.cardOrigin=origin.dataset.cardOrigin;
     else if(origin.closest?.('.ps-brain-3d'))link.dataset.cardOrigin='brain';
     if(origin.dataset?.searchMember)link.dataset.searchOrigin=origin.dataset.searchMember;
     link.parentElement.classList.add('ps-return-link');
   }
+}
+// Only move existing metadata rows. The entity ID, camera notes, live reading,
+// original, controls, history and return target stay with the same visible card.
+const technicalFields=new Set(['stable-member','basis','native-unknown','category','device-class',
+  'device-id','device-label','aliases','original-target'].map(key=>'ps-device-inventory__'+key));
+function compactMemberMetadata(card){
+  const metadata=card.querySelector('.ps-device-inventory__member-metadata');
+  if(!metadata)return;
+  const fields=Array.from(metadata.children).filter(row=>technicalFields.has(row.className));
+  if(!fields.length)return;
+  const doc=card.ownerDocument,details=doc.createElement('details'),summary=doc.createElement('summary');
+  details.className='ps-device-technical';
+  summary.textContent='Technische Details';
+  const entity=card.querySelector('.ps-device-inventory__entity-id');
+  if(entity)summary.setAttribute('aria-label','Technische Details · '+entity.textContent);
+  details.append(summary);
+  for(const field of fields)details.append(metadata.removeChild(field));
+  metadata.append(details);
 }
 // Match only the cards mounted by the current zone. Names never select a service target.
 function mountedCards(root){
@@ -1359,10 +1391,7 @@ function bindZoneNavigation(doc,root,zone,current,actions,history,cards,own,nati
     const link=(name,action)=>button(tools,name,b=>{if(current())actions.openEntity(row,current,b,action);});
     if(['light','switch','fan','input_boolean'].includes(row.domain)){
       const reading=links.get(row.entity_id)?.stock_member;
-      const state=reading?.state;
-      if(row.domain==='light')syncDetailSwitch(tools,row,reading,actions,current);
-      else if(state==='on'||state==='off')link(state==='on'?'Ausschalten prüfen':'Einschalten prüfen',
-        row.domain+(state==='on'?'.turn_off':'.turn_on'));
+      syncDetailSwitch(tools,row,reading,actions,current,labels.get(row.member_id));
       attachDimmer(tools,row,reading,actions,current,labels.get(row.member_id)??row.label,'detail-brightness');
     }
     link('Weitere HA-Aktionen',null);
@@ -1370,21 +1399,26 @@ function bindZoneNavigation(doc,root,zone,current,actions,history,cards,own,nati
 }
 
 
-function syncDetailSwitch(tools,row,reading,actions,current){
+function syncDetailSwitch(tools,row,reading,actions,current,label){
+  if(!actions?.openQuick)return;
   let toggle=tools.querySelector('[data-live-switch]');
-  const intent=()=>quickIntent({row,value:reading});
+  const intent=()=>reading&&quickIntent({row,value:reading});
   const next=intent();
+  const send=origin=>{
+    const action=intent();
+    if(!current()||!origin.isConnected||origin.hidden||!action||action.title!==origin.textContent||
+       origin.dataset.liveSwitch!==row.member_id)return;
+    actions.openQuick(row,current,origin,action.action,{},
+      {name:label??row.label??row.entity_id,title:action.title,state:reading.state});
+  };
   if(!toggle&&next){
-    toggle=button(tools,'',origin=>{
-      const action=intent();
-      if(current()&&origin.isConnected&&action&&origin.textContent===action.title+' prüfen')
-        actions.openEntity(row,current,origin,action.action);
-    });
+    toggle=button(tools,next.title,send);
     toggle.dataset.liveSwitch=row.member_id;
-  }
-  if(toggle){
+    toggle.dataset.directPart='detail-switch';
+  }else if(toggle){
+    toggle.onclick=()=>send(toggle);
     toggle.hidden=!next;
-    if(next)toggle.textContent=next.title+' prüfen';
+    if(next)toggle.textContent=next.title;
   }
 }
 
