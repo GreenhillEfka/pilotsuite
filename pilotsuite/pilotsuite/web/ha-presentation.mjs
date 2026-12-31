@@ -3,7 +3,7 @@ import {cameraView} from './ha-camera.mjs';
 import {profileFor} from './ha-profile.mjs';
 import {bindInsights} from './ha-insights.mjs';
 import {bindRules,windowStarts,windowRuns} from './ha-rules.mjs';
-import {brainShapeKeys,brainVolumeSlot,connectBrainRules,captureBrainView,restoreBrainView} from './brain-scene-renderer.mjs';
+import {deviceSymbol,brainShapeKeys,brainVolumeSlot,connectBrainRules,captureBrainView,restoreBrainView} from './brain-scene-renderer.mjs';
 import {exchange} from './ha-actions.mjs';
 import {cardLabels,memberTools,readMeasurement,selectedMeasurement} from './ha-member.mjs';
 import {collectHaZones,zoneDeviceGroups} from './ha-zone-data.mjs';
@@ -219,12 +219,44 @@ export function editLayout(doc,editor,view,current,save,apply){
   };
 }
 
+// HA may replace the iframe when the sidebar changes. The tab can carry
+// one short-lived navigation hint, never a snapshot, name, user identifier,
+// request, dialog, draft, command or layout reference. A fresh HA read and
+// a unique match in its current scope are required even for this hint.
+const paneKey='pilotsuite:reading-position:v1';
+const paneTabs=new Set(['light','presence','lux','time','mood','climate','more','rules','manage']);
+export function rememberPane(doc,view,id,prefs,now=Date.now()){
+  try{
+    const store=doc.defaultView?.sessionStorage;
+    store?.removeItem(paneKey);
+    const key=view?.view_keys?.[id];
+    if(!store||!view?.events?.connected||typeof key!=='string'||!/^[0-9a-f]{64}$/.test(key)||
+        !['detail','rules','mood','brain'].includes(prefs.section))return;
+    const tab=paneTabs.has(prefs.module)?prefs.module:null;
+    store.setItem(paneKey,JSON.stringify({key,at:now,tab,section:prefs.section}));
+  }catch{} // Private storage may be disabled.
+}
+export function takePane(doc,view,now=Date.now()){
+  try{
+    const store=doc.defaultView?.sessionStorage,text=store?.getItem(paneKey);
+    store?.removeItem(paneKey);
+    if(!text||text.length>220||view?.events?.connected!==true)return null;
+    const {key,at,tab,section}=JSON.parse(text);
+    if(!Number.isSafeInteger(at)||!Number.isSafeInteger(now)||now<at||now-at>=90000||
+        typeof key!=='string'||!/^[0-9a-f]{64}$/.test(key)||
+        !['detail','rules','mood','brain'].includes(section)||!(tab===null||paneTabs.has(tab)))return null;
+    const hits=view.zones.filter(z=>view.view_keys?.[z.scope.zone_id]===key);
+    if(hits.length===1)return {zone_id:hits[0].scope.zone_id,module:tab,section};
+  }catch{}
+  return null;
+}
+
 export function startHaPresentation({root,status,picker,connect,disconnect,refresh,plan,request=post,editor=null,save=saveLayout,readSeries=readMeasurement,actions=null}){
   const doc=root.ownerDocument;
   let active=null,session=null,choice=null,selected=null,seq=0,stopped=false,disconnecting=false;
   let dockZone=null,openRegion=null,visibleView=null,parked=null;
   const preferences={section:'house',module:null,defaults:new Map()};
-  let interacted=false,paused=false,closeCameras=()=>{},refreshStarts=null,endStarts=null;
+  let interacted=false,interaction=0,paused=false,closeCameras=()=>{},refreshStarts=null,endStarts=null;
   const live=doc.getElementById?.('ps-live');
   const notify=text=>{if(live&&live.textContent!==text){live.textContent=text;live.hidden=!text;}};
   const clear=()=>{
@@ -280,6 +312,8 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
       };
     }
     const titles=new Map(zones.map(z=>[z.scope.zone_id,z.title]));
+    // The tile count and the mounted list share this snapshot's one grouping.
+    const grouped=new Map(zones.map(z=>[z,zoneDeviceGroups(z).groups]));
     const facts=new Map(zones.map(z=>[z,zoneFacts(z)]));
     const networks=new Map(zones.map(z=>[z.scope.zone_id,facts.get(z).rules]));
     const otherViews=new Map(),profile=profileFor(result);
@@ -481,14 +515,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
               }
               fallback();
             };
-            if(view.brain&&panel&&!panel.dataset.geometry&&panel.dataset.brainHeld===undefined){
-              // The verified atlas is cached. Restore after the new GPU buffers
-              // are ready, without dispatching selection or service events.
-              let done=false;
-              const finish=()=>{if(!done){done=true;settle();}};
-              panel.addEventListener('ps-atlas-ready',finish,{once:true});
-              doc.defaultView.setTimeout(finish,1500);
-            }else settle();
+            afterAtlas(panel,view.brain,settle);
           },
           shape:card?.querySelector('.ps-return-link [data-return-shape]')?.dataset.returnShape,
           visit:shape=>{
@@ -546,7 +573,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
           }
         };
         const chosen=brainLayout?.zones.find(z=>z.scope.zone_id===id);
-        const {groups:devices}=zoneDeviceGroups(zone);
+        const devices=grouped.get(zone);
         const goBrain=(_origin,deviceId=null)=>{
           if(!current())return;
           if(!chosen){
@@ -576,7 +603,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
           if(current()&&form?.isConnected&&form.getAttribute('action')==='./original')
             form.requestSubmit();
         };
-        const activity=showZoneControls({moodPanel,chooser:picker.closest?.('label'),openOriginal:original,ref:result.layout_ref,refresh:load,devices,house:out.result.appView.houseState,host:doc.getElementById?.('ps-zones'),zones,zone,facts,
+        const activity=showZoneControls({deviceSymbol,moodPanel,chooser:picker.closest?.('label'),openOriginal:original,ref:result.layout_ref,refresh:load,devices,grouped,house:out.result.appView.houseState,host:doc.getElementById?.('ps-zones'),zones,zone,facts,
           reviewLabels:()=>{if(current())void read(false,null,null,zone.scope);},
           selected:!!chosen,current,labels,index:profile.index,preferences,goBrain,goRule:open,edit:editorLink,actions,format:reportText,visit,
           brain:root.querySelector('.ps-brain-3d'),firstMember:[...cards].find(([,card])=>card)?.[0],
@@ -594,7 +621,8 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
           new Map(rows.map(row=>{
             const entry=entries.get(row.member_id);
             const status=zone.cardReadings?.get(row)??(entry?reportText(entry.value):local.rules.find(x=>x.member===row.member_id)?.state);
-            return [row.member_id,{...row,status}];
+            return [row.member_id,{...row,status,state:entry?.value.state,
+              quickTitle:entry&&cards.get(row.member_id)?.isConnected&&actions?.openQuick?quickIntent(entry)?.title:null}];
           })),preview=>editorLink?.onSimulation(sample=>{
             if(!current())return;
             const item=sample?.item,recipe=item?.recipe;
@@ -752,6 +780,69 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
     choose(titles.has(selected)?selected:zones[0].scope.zone_id);
   }
 
+  function afterAtlas(panel,saved,settle){
+    if(!saved||!panel||panel.dataset.geometry||panel.dataset.brainHeld!==undefined)return settle();
+    const signal=active.signal;
+    let done=false;
+    const finish=()=>{if(!done&&!signal.aborted){done=true;settle();}};
+    panel.addEventListener('ps-atlas-ready',finish,{once:true,signal});
+    doc.defaultView.setTimeout(finish,1500);
+  }
+  // A tab switch destroys every control. Keep only the reading position in
+  // memory alongside the existing short-lived view, never a DOM node or draft.
+  function tabPosition(){
+    const board=doc.getElementById?.('ps-zones'),panel=root.querySelector?.('.ps-anatomical');
+    const el=doc.activeElement,within=selector=>el?.closest?.(selector);
+    const direct=within('[data-direct-member]')?.dataset.directMember;
+    const card=within('li.ps-device-inventory__member-row[data-member-id]')?.dataset.memberId;
+    const inBrain=within('.ps-cortex')||(panel?.contains(el)&&!board?.contains(el));
+    const surface=within('dialog,.ps-camera,input,textarea')?null:
+      direct?'device':card?'card':within('.ps-zone-segment')?'segment':
+      within('[data-brain-original]')?'original':inBrain?'brain':null;
+    return {selected,surface,member:direct??card,brain:captureBrainView(panel),
+      docked:!!(panel&&board&&panel.contains(board)),expansion:zoneDisclosures(board),
+      x:doc.defaultView?.scrollX,y:doc.defaultView?.scrollY};
+  }
+  function resumeTab(position,old,data,current,initialInput){
+    if(!position||selected!==position.selected||interaction!==initialInput||!streamReady(data.events)||
+       data.events.structure!==old.events.structure)return;
+    const previous=old.zones.find(z=>z.scope.zone_id===selected);
+    const zone=data.zones.find(z=>z.scope.zone_id===selected);
+    if(!previous||!zone||previous.scope.anchor!==zone.scope.anchor||previous.scope.tag!==zone.scope.tag)return;
+    // A changed state needs a fresh snapshot. Don't transfer focus or zoom
+    // across a renamed entity, changed physical device or different membership.
+    if(previous!==zone){
+      const before=previous.input.deviceContent.entity_metadata;
+      const after=new Map(zone.input.deviceContent.entity_metadata.map(row=>[row.member_id,row]));
+      if(before.length!==after.size||before.some(row=>{
+        const next=after.get(row.member_id);
+        return !next||next.entity_id!==row.entity_id||next.device_id!==row.device_id;
+      }))return;
+    }
+    const board=doc.getElementById?.('ps-zones'),panel=root.querySelector?.('.ps-anatomical');
+    afterAtlas(panel,position.brain,()=>{
+      if(!current()||selected!==position.selected||interaction!==initialInput||
+         doc.activeElement&&doc.activeElement!==doc.body&&doc.activeElement!==doc.documentElement)return;
+      const {brain,surface,member,x,y}=position;
+      const restored=panel&&brain&&restoreBrainView(panel,brain);
+      if(restored&&position.docked)dockZone?.(true);
+      restoreDisclosures(board,position.expansion);
+      let target;
+      if(surface==='device'&&board)
+        target=byKey(board,'[data-direct-member]','data-direct-member',member)?.querySelector('.ps-z-name');
+      if(surface==='card')target=mountedCards(root).get(member)?.querySelector('form[action="./original"] button');
+      if(restored){
+        if(surface==='segment')target=board?.querySelector('.ps-segment-select');
+        if(surface==='original')target=panel.querySelector('[data-brain-original]');
+        if(surface==='brain')target=panel.querySelector('.ps-brain-3d__canvas')??
+          board?.querySelector('.ps-zone-map .ps-brain-3d__canvas');
+      }
+      if(target?.isConnected&&!target.closest('[hidden]')&&target.checkVisibility?.()!==false)
+        target.focus({preventScroll:true});
+      if(current()&&Number.isFinite(y))doc.defaultView.scrollTo?.({left:x??0,top:y,behavior:'instant'});
+    });
+  }
+
   function failed(code,fallback){
     paused=true;clear();actions?.reset?.();inform(code,fallback);
     notify('Aktualisierung pausiert. Bitte „Zonen aktualisieren“ wählen.');
@@ -834,13 +925,14 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
       notify('Neue Zonendaten werden gelesen …');
     }else{
       paused=false;parked=null;clear();interacted=false;
-      status.textContent=review?'Home Assistant wird neu gelesen · Labelprüfung bis zu 25 Sekunden …':'Home Assistant wird gelesen …';
+      status.textContent=prior?'Ansicht wird geprüft …':
+        review?'Home Assistant wird neu gelesen · Labelprüfung bis zu 25 Sekunden …':'Home Assistant wird gelesen …';
     }
-    const local=active=new AbortController(),n=++seq;
+    const local=active=new AbortController(),n=++seq,initialInput=interaction;
     const current=()=>active===local&&!stopped&&!doc.hidden&&root.isConnected;
     const timeout=setTimeout(()=>local.abort(),45000);
     try{
-      let data,received=performance.now();
+      let data,revalidated=false,received=performance.now();
       if(prior){
         // No retained DOM or callbacks. HA must still recognize this exact
         // short-lived reader in the same scope before we show anything.
@@ -851,7 +943,8 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
         if(!current()||local.signal.aborted)return;
         if(reply){
           if(reply.status!=='events'||!streamReady(reply.events))throw Error('ha_unavailable');
-          if(reply.events.structure===old.events.structure&&reply.events.revision===old.events.revision)
+          revalidated=reply.events.structure===old.events.structure;
+          if(revalidated&&reply.events.revision===old.events.revision)
             data={...old,events:reply.events,starts:reply.starts,running:reply.running};
         }
         if(!data)received=performance.now();
@@ -876,6 +969,14 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
         }
         clearView();
       }
+      if(n===1){
+        const saved=takePane(doc,data);
+        if(saved&&interaction===initialInput&&streamReady(data.events)){
+          selected=saved.zone_id;
+          preferences.module=saved.module;
+          preferences.section=saved.section;
+        }
+      }
       display(data,received);
       if(current()&&data.zones.length){
         if(review&&selected===review.zone_id&&data.zones.some(({scope:s})=>
@@ -883,6 +984,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
           const report=doc.getElementById('ps-zones')?.querySelector('[data-label-report]');
           if(report&&doc.activeElement===doc.body)visit(report);
         }
+        if(revalidated)resumeTab(prior.position,prior.view,data,current,initialInput);
         visibleView=data;watch(data,local,current);return true;
       }
     }catch(error){
@@ -905,11 +1007,17 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
   }
   const life=new AbortController(),opt={signal:life.signal};
   // Keep a draft protected even if focus leaves the field or a panel closes.
-  const touch=()=>{interacted=true;};
+  const touch=event=>{
+    interacted=true;
+    // Removing the hidden view may deliver a delayed scroll back to (0,0).
+    // Only actual input or a new scroll position should cancel tab restoration.
+    if(event.type!=='scroll'||doc.defaultView?.scrollX||doc.defaultView?.scrollY||
+       root.scrollTop||root.scrollLeft)interaction++;
+  };
   for(const name of ['pointerdown','click','keydown','input','change','scroll','focusin'])
     doc.addEventListener(name,touch,{...opt,capture:true,passive:true});
-  picker.addEventListener('change',()=>{
-    touch();
+  picker.addEventListener('change',event=>{
+    touch(event);
     // A native select can commit while focus still belongs to the old pane.
     // Move it to the persistent chooser before retiring that pane.
     if(doc.activeElement!==picker)picker.focus?.({preventScroll:true});
@@ -923,7 +1031,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
     const v=visibleView;
     if(v&&streamReady(v.events)&&/^[A-Za-z0-9_-]{24}$/.test(v.layout_ref)&&
        /^[a-f0-9]{64}$/.test(v.events.structure)&&/^[a-f0-9]{64}$/.test(v.events.revision))
-      parked={view:v,at:Date.now()};
+      parked={view:v,at:Date.now(),position:tabPosition()};
     clear();if(!paused)status.textContent='Anzeige pausiert.';
   };
   const resume=()=>{
@@ -932,7 +1040,10 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
     void read(false,age>=0&&age<90000?parked:null);
   };
   doc.addEventListener('visibilitychange',()=>doc.hidden?hide():resume(),opt);
-  doc.defaultView?.addEventListener('pagehide',()=>{hide();parked=null;},opt);
+  doc.defaultView?.addEventListener('pagehide',()=>{
+    rememberPane(doc,visibleView??parked?.view,selected,preferences,parked?.at??Date.now());
+    hide();parked=null;
+  },opt);
   doc.defaultView?.addEventListener('pageshow',e=>{if(e.persisted)resume();},opt);
   return {ready:load(),refresh:load,stop(){stopped=true;parked=null;life.abort();clear();}};
 }

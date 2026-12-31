@@ -131,6 +131,18 @@ class Details(unittest.TestCase):
         self.assertIn(b"Cache-Control: no-store",headers)
         return headers.decode(),raw
 
+    def test_same_original_request_for_an_embedded_entity_dialog(self):
+        headers,body=self._post("/original",self.selection)
+        self.assertIn("200 OK",headers)
+        self.assertNotIn("Location:",headers)
+        self.assertEqual(json.loads(body),{"status":"verified","entity_id":EID})
+        for key in ("member_id","entity_id","ref","label_id"):
+            headers,raw=self._post("/original",dict(self.selection, **{key:"missing"}))
+            self.assertIn("409 Conflict",headers)
+            self.assertNotIn("Location:",headers)
+            self.assertEqual(json.loads(raw),{"status":"selection_expired"})
+        self.assertEqual(self.queries,[])
+
     def test_handler_opens_current_original_only(self):
         headers,body=self._post("/original",self.selection,True)
         self.assertIn("303 See Other",headers)

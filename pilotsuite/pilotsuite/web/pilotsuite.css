@@ -1026,3 +1026,15 @@ html[data-brain-atlas] .ps-presentation-root__brain{grid-row:1;grid-template-col
  #ps-zones .ps-zone-command{padding:.55rem}
  #ps-zones .ps-zone-command .ps-z-tabs button{flex-basis:44%}
 }
+
+/* One outline per type, with a separate status and keyboard focus. */
+.ps-device-symbol{vertical-align:middle;flex:none;width:1.18em;height:1.18em;margin-inline-end:.45em;pointer-events:none}
+.ps-brain-symbol .ps-device-symbol{width:90%;height:90%;margin:0}
+.ps-brain-symbol[data-power=on]{background:#fff3a8;color:#10293d;border-color:#ffe182}
+.ps-brain-symbol[data-power=off]{background:#24374c;border-color:#a9bbcb;color:#deebf6}
+.ps-brain-symbol[data-operable=true]::after{content:"";position:absolute;bottom:-2px;right:-2px;width:5px;height:5px;border:1px solid #10293d;border-radius:50%;background:#57edd9}
+.ps-brain-stage .ps-brain-symbol[data-running=true]{background:#142c4b;color:#fff;border:2px solid #65bdff;outline:2px solid #176ddd;box-shadow:0 0 9px #4499ff}
+.ps-brain-stage .ps-brain-symbol[data-started=true]{color:#10293d;background:#ffc459;border-color:#ffd584}
+#ps-zones .ps-segment-choices button[data-power=on],.ps-anatomical button[data-power=on]{background:#473c23;color:#fff6c4;border-color:#e9c65c}
+#ps-zones .ps-z-item[data-power=on] .ps-z-name .ps-device-symbol{color:#996007}
+@media(prefers-color-scheme:dark){#ps-zones .ps-z-item[data-power=on] .ps-z-name .ps-device-symbol{color:#ffe493}}

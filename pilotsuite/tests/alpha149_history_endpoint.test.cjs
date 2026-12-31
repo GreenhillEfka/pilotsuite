@@ -98,3 +98,39 @@ test('long numbers or units and other supplied sources keep the original text-on
     assert.ok(c.caption('latest-value').endsWith(v+' '+(opts.unit??'°C')));
   }
 });
+
+test('explicit original opens the exact HA dialog in the app frame only after verification',async t=>{
+  const {inlineOriginal}=await import('../pilotsuite/web/ha-member.mjs');
+  const element=new EventTarget(),view={frameElement:element},host={localName:'ha-panel-app'};
+  Object.assign(element,{localName:'iframe',isConnected:true,contentWindow:view,getRootNode:()=>({host})});
+  const seen=[],requests=[];
+  element.addEventListener('hass-more-info',e=>seen.push([e.detail,e.composed,e.bubbles]));
+  const member={ref:'local',zone_id:'a',member_id:'m',label_id:'label',entity_id:'sensor.lux'};
+  let next;
+  t.mock.method(globalThis,'fetch',async(url,init)=>{
+    requests.push([url,init.method,init.headers['X-PilotSuite-View'],JSON.parse(init.body)]);
+    assert.equal(init.redirect,'error');
+    return {ok:true,json:()=>next};
+  });
+  const doc={defaultView:view,hidden:false};
+  const begin=()=>inlineOriginal(doc,member,()=>true);
+  next={status:'verified',entity_id:'sensor.lux'};
+  assert.equal(await begin(),true);
+  assert.deepEqual(requests,[['./original','POST','zones',member]]);
+  assert.deepEqual(seen,[[{entityId:'sensor.lux'},true,true]]);
+  for(const change of ['stale','hidden','other','frame']){
+    const gate=Promise.withResolvers();
+    next=gate.promise;
+    let current=true;
+    const pending=inlineOriginal(doc,member,()=>current);
+    if(change==='stale')current=false;
+    if(change==='hidden')doc.hidden=true;
+    if(change==='frame')view.frameElement=null;
+    gate.resolve({status:'verified',entity_id:change==='other'?'sensor.other':'sensor.lux'});
+    assert.equal(await pending,false);
+    doc.hidden=false;view.frameElement=element;
+  }
+  host.localName='other-panel';
+  assert.equal(begin(),null);
+  assert.equal(requests.length,5);assert.equal(seen.length,1);
+});

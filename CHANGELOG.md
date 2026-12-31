@@ -4,6 +4,12 @@
 
 Weitere Änderungen nach dieser Fassung folgen hier.
 
+## [0.1.0-alpha.168] - 2026-12-31
+
+- Im Brain füllen die vorhandenen Zonen die sichtbare Oberfläche aus. Beim Gerätezoom bleiben Teilregion und zugehörige Entitäten erkennbar. Die Aufteilung wird bei unveränderter Belegung wiederverwendet.
+- Gerätenamen, Symbole und Beschriftungen zeigen Meldestatus und verfügbare Bedienung. Eine laufende Automation ist von einer lediglich aktivierten Regel und einem neuen Start getrennt.
+- **Original in HA** öffnet in der eingebetteten HA-App den Dialog der gewählten Entität. Nach einer kurzen Pause kehrt die Ansicht nach Prüfung der aktuellen Zuordnung zurück. Es werden keine Befehle wiederholt.
+
 ## [0.1.0-alpha.167] - 2026-12-31
 
 - HomeKit zeigt in der Zone, wenn die Auswahl für eine andere Home-Assistant-Version geprüft wurde. Ist die Zuordnung der Versionsangabe unklar, bleibt das sichtbar. Auswahl und Kopplung bleiben getrennt.

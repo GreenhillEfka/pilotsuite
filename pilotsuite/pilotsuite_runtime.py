@@ -13,7 +13,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import NamedTuple
 
-VERSION = "0.1.0-alpha.167"
+VERSION = "0.1.0-alpha.168"
 PORT = 8099
 SUPERVISOR_PEER = "172.30.32.2"
 ASSET_ROOT = Path(__file__).parent / "web"
@@ -159,6 +159,9 @@ def create_handler(assets, app=None):
                 self.wfile.write(body)
 
         def _handle_data(self, path, query=""):
+            # Both presentations re-use the same original-selection check.
+            # Embedded dialogs use the standard JSON read, standalone forms redirect.
+            redirect_form = path == "/original" and self.headers.get_content_type() != "application/json"
             try:
                 if app is None:
                     raise Problem("configuration")
@@ -167,7 +170,7 @@ def create_handler(assets, app=None):
                 if installed:
                     if path in ("/callback", "/connect", "/disconnect"):
                         raise Problem("invalid_request")
-                    user, scope = ha_gateway.actor(self.headers, form=path == "/original")
+                    user, scope = ha_gateway.actor(self.headers, form=redirect_form)
                 else:
                     # Historical isolated OAuth fixtures only. main() never selects this path.
                     user = owner(self.headers)
@@ -186,7 +189,7 @@ def create_handler(assets, app=None):
                     raw = self.rfile.read(int(sizes[0]))
                     if len(raw) != int(sizes[0]):
                         raise Problem("invalid_request")
-                    if path == "/original":
+                    if redirect_form:
                         if self.headers.get_content_type() != "application/x-www-form-urlencoded":
                             raise Problem("invalid_request")
                         args = parse_qs(raw.decode("ascii"), keep_blank_values=True, max_num_fields=5)
@@ -223,7 +226,7 @@ def create_handler(assets, app=None):
                 data = json.dumps(value, allow_nan=False, separators=(",", ":")).encode()
             except Exception as exc:
                 message = str(exc) if isinstance(exc, Problem) else "ha_unavailable"
-                if path == "/original":
+                if redirect_form:
                     return self._reply(303, b"", destination="./selection-expired.html")
                 if path in ("/callback", "/connect"):
                     return self._reply(303, b"", destination="./connection-failed.html")

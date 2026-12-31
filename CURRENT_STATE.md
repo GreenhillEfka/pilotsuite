@@ -1,5 +1,9 @@
 # Current state — public baseline and a separate candidate
 
+## 2026-12-31 · Alpha 168
+
+Auf [Alpha 167](https://github.com/GreenhillEfka/pilotsuite/pull/232) folgen eine durchgehende Zuordnung der Hirnoberfläche, beschriftete Zustände, der direkte HA-Dialog und eine kurzzeitige Rückkehr zur gewählten Zone. Der tatsächliche Livezustand stammt aus Home Assistant. Eine laufende Regel bestätigt keine Gerätewirkung.
+
 ## 2026-12-31 · Alpha 167
 
 Auf [Alpha 166](https://github.com/GreenhillEfka/pilotsuite/pull/231) folgt ein Versionshinweis für die vorhandene HomeKit-Auswahl jeder Zone. Die Labelprüfung vermeidet zusätzliche Abrufe bei eindeutig unpassenden Zonenbezügen. Die tatsächliche Bearbeitung der Auswahl bleibt bei Home Assistant.

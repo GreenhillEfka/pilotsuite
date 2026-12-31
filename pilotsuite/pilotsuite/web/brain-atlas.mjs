@@ -134,6 +134,169 @@ export function occupiedAtlas(rows,shapeIds){
   }).concat(neutral);
 }
 
+
+// Support is presentation geometry. Its open patches must never become an
+// interior for device placement or change the existing stable marker seeds.
+const markerSource=new WeakMap();
+
+// Match actual edges (including duplicated vertices with different normals).
+// Neighbourhoods follow folds in the mesh, not the order of the index buffer.
+function supportNeighbours(data){
+  const graph=Array.from({length:data.length/18},()=>[]);
+  const vertices=new Map(),edges=new Map();
+  function vertex(i){
+    const x=data[i],bucket=vertices.get(x);
+    if(bucket){
+      for(const j of bucket)if(data[i+1]===data[j+1]&&data[i+2]===data[j+2])return j;
+      bucket.push(i);
+    }else vertices.set(x,[i]);
+    return i;
+  }
+  function edge(a,b,t){
+    const key=Math.min(a,b)*data.length+Math.max(a,b),other=edges.get(key);
+    if(other===undefined)edges.set(key,t);
+    else {graph[t].push(other);graph[other].push(t);}
+  }
+  for(let i=0;i<data.length;i+=18){
+    const a=vertex(i),b=vertex(i+6),c=vertex(i+12),t=i/18;
+    edge(a,b,t);edge(b,c,t);edge(c,a,t);
+  }
+  return graph;
+}
+
+// Find a single local seed per neighbouring colour on each connected support
+// piece. Bin only real exterior vertices; a cap cannot claim a neighbouring
+// surface. The two large backing sheets need multiple colours, while isolated
+// pieces with no contact stay intact and use the closest sampled skin.
+function spreadSupport(support,rows,buckets){
+  const {data}=support;
+  function include(owner,start,end){
+    const {min,max}=buckets[owner];
+    for(let i=start;i<end;i+=6)for(let k=0;k<3;k++){
+      min[k]=Math.min(min[k],data[i+k]);max[k]=Math.max(max[k],data[i+k]);
+    }
+  }
+  if(rows.length===1){include(0,0,data.length);buckets[0].patches.push(data);return;}
+  const graph=supportNeighbours(data),skin=new Map();
+  const scale=32/(Math.max(...support.extent)||1);
+  const cell=(x,y,z)=>(Math.floor(x*scale)*256+Math.floor(y*scale))*256+Math.floor(z*scale);
+  function inside(owner,triangle){
+    const {center,extent}=rows[owner];
+    for(let k=0;k<3;k++){
+      const i=triangle*18+k;
+      const v=(data[i]+data[i+6]+data[i+12])/3;
+      if(Math.abs(v-center[k])>extent[k]/2+1/scale)return false;
+    }
+    return true;
+  }
+  for(const [owner,row] of rows.entries()){
+    const a=row.data,end=row.surfaceLength??a.length;
+    for(let i=0;i<end;i+=6){
+      const x=a[i],y=a[i+1],z=a[i+2],key=cell(x,y,z);
+      if(!skin.has(key))skin.set(key,{owner,x,y,z});
+    }
+  }
+  const seen=new Uint8Array(graph.length),owners=new Int32Array(graph.length).fill(-1);
+  for(let first=0;first<graph.length;first++){
+    if(seen[first])continue;
+    const piece=[first],seeds=new Map();
+    seen[first]=1;
+    let cx=0,cy=0,cz=0;
+    for(const t of piece){
+      for(const n of graph[t])if(!seen[n]){seen[n]=1;piece.push(n);}
+      for(let i=t*18;i<t*18+18;i+=6){
+        const x=data[i],y=data[i+1],z=data[i+2],p=skin.get(cell(x,y,z));
+        cx+=x;cy+=y;cz+=z;
+        if(!p)continue;
+        const d=(x-p.x)**2+(y-p.y)**2+(z-p.z)**2;
+        if(!seeds.has(p.owner)||seeds.get(p.owner).d>d)seeds.set(p.owner,{t,d});
+      }
+    }
+    const queue=[];
+    for(const [owner,{t}] of [...seeds].sort((a,b)=>a[1].d-b[1].d||a[0]-b[0])){
+      if(owners[t]===-1){owners[t]=owner;queue.push(t);}
+    }
+    if(!queue.length){
+      const size=piece.length*3;
+      cx/=size;cy/=size;cz/=size;
+      let best=Infinity;
+      for(const p of skin.values()){
+        const d=(cx-p.x)**2+(cy-p.y)**2+(cz-p.z)**2;
+        if(d<best){best=d;owners[first]=p.owner;}
+      }
+      queue.push(first);
+    }
+    const roots=queue.length;
+    // Grow inside each original region's bounds first. A small contact
+    // across a fold must not take over a neighbouring hemisphere. Then
+    // fill uncovered edges, always from an already connected triangle.
+    for(const bounded of [true,false])for(const t of queue)for(const n of graph[t]){
+      if(owners[n]!==-1||(bounded&&!inside(owners[t],n)))continue;
+      owners[n]=owners[t];queue.push(n);
+    }
+    // Freeze the camera bounds before smoothing. Both shared edges already
+    // put all three vertices inside the receiving neighbour's bounds.
+    for(const t of queue)include(owners[t],t*18,t*18+18);
+    // A terminal face can have two edges against the same neighbour. Move
+    // only its ownership across that seam, replacing two edges with the base.
+    // Keep roots, open edges and junctions. Sweep back for newly exposed tips.
+    function smooth(t){
+      const adj=graph[t];
+      if(adj.length!==3)return;
+      const a=owners[adj[0]],b=owners[adj[1]],c=owners[adj[2]],own=owners[t];
+      if(a===own&&b===c)owners[t]=b;
+      else if(b===own&&a===c)owners[t]=a;
+      else if(c===own&&a===b)owners[t]=a;
+    }
+    for(let i=roots;i<queue.length;i++)smooth(queue[i]);
+    for(let i=queue.length-1;i>=roots;i--)smooth(queue[i]);
+  }
+  for(let t=0;t<owners.length;t++)buckets[owners[t]].patches.push(data.subarray(t*18,t*18+18));
+}
+
+// One geometry partition for the current set of shape keys, independent
+// of the displayed zone names, selections, HA data and WebGL context.
+let lastPartition;
+export async function forView(shapeIds){
+  if(!Array.isArray(shapeIds)||shapeIds.some(id=>typeof id!=='string'))throw TypeError('Atlas slots');
+  const slots=[...shapeIds].sort(),key=JSON.stringify(slots);
+  if(lastPartition?.key!==key){
+    const rows=zoneAtlas(await anatomicalRegions(),slots);
+    lastPartition={key,rows};
+  }
+  return lastPartition.rows.map(row=>{
+    // The renderer owns its buffer for exactly one canvas lifetime. Keep
+    // the CPU mesh and the original marker surface independent of that.
+    const result={...row};
+    if(markerSource.has(row))markerSource.set(result,markerSource.get(row));
+    return result;
+  });
+}
+
+export function zoneAtlas(rows,shapeIds){
+  const parts=occupiedAtlas(rows,shapeIds),zones=parts.filter(r=>r.shape);
+  if(!zones.length)return [];
+  const buckets=zones.map(zone=>({patches:[],
+    min:zone.center.map((v,k)=>v-zone.extent[k]/2),
+    max:zone.center.map((v,k)=>v+zone.extent[k]/2)}));
+  for(const part of parts)if(!part.shape)spreadSupport(part,zones,buckets);
+  return zones.map((zone,index)=>{
+    const {patches,min,max}=buckets[index];
+    if(!patches.length)return zone;
+    const skin=zone.surfaceLength??zone.data.length;
+    const extra=patches.reduce((sum,p)=>sum+p.length,0);
+    const data=new Float32Array(zone.data.length+extra);
+    data.set(zone.data.subarray(0,skin));
+    let offset=skin;
+    for(const patch of patches){data.set(patch,offset);offset+=patch.length;}
+    data.set(zone.data.subarray(skin),offset);
+    const row={...zone,data,surfaceLength:offset,center:min.map((v,k)=>(v+max[k])/2),
+      extent:min.map((v,k)=>max[k]-v)};
+    markerSource.set(row,zone);
+    return row;
+  });
+}
+
 // Cut between Float32 vertex coordinates, near quantiles on the longest axis.
 // Some source meshes have open edges. Prefer a nearby level clear of these.
 function cutLevels(data,k,count){
@@ -293,6 +456,7 @@ export function corticalHit(rows,frame,x,y){
 // Use only the admitted skin, never a shared cut face. A move towards the
 // bounding-box center can put a marker outside a fold of the cortex.
 export function regionMarkers(region,positions,deviceFor){
+  region=markerSource.get(region)??region;
   const {data}=region,count=(region.surfaceLength??data.length)/18;
   if(!positions.length||!count)return [];
   const size=Math.min(count,Math.max(384,positions.length));
@@ -381,6 +545,7 @@ function markerRandom(key){
 }
 
 export function volumeMarkers(region,positions,deviceFor,zoneId){
+  region=markerSource.get(region)??region;
   if(!positions.length)return [];
   const {data,shape,extent}=region;
   const count=(region.surfaceLength??data.length)/18;

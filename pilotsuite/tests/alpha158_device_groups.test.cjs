@@ -62,7 +62,7 @@ test('Gerätenamen dienen nur zur Anzeige, einschließlich reservierter Namen un
   const labels=x=>Object.fromEntries(x.groups.map(g=>[g.device_id,g.label]));
   const first=labels(read());
   assert.deepEqual(first,{'dev-a':'Lampe vorn (dev-a) · 2','dev-b':'LAMPE\u00a0 vorn (dev-b)',
-    'dev-c':'Lampe vorn (dev-a)','dev-d':'dev-d'});
+    'dev-c':'Lampe vorn (dev-a)','dev-d':'Licht'});
   data.devices.reverse();data.entities.reverse();
   assert.deepEqual(labels(read()),first);
   data.devices.find(d=>d.id==='dev-a').name_by_user='Neu';
@@ -95,4 +95,28 @@ test('Kein Wechsel durch veraltete, fremde oder nachträglich ersetzte Geräte- 
   assert(!zoneDeviceGroups(a).singles.includes(member));
   a.input.scopeAliasInput.presenceAnchor.alias=b.input.scopeAliasInput.presenceAnchor.alias;
   assert.equal(zoneDeviceGroups(a).anchor,null);
+});
+
+test('Opaque device IDs stay intact, friendly device hints distinguish collisions without long IDs',async()=>{
+  const {prepareHaZones,zoneDeviceGroups}=await load(),data=fixture();
+  const a='a'.repeat(32),b='a'.repeat(31)+'b';
+  for(const e of [...data.devices,...data.entities]){
+    const k=e.entity_id?'device_id':'id';
+    if(e[k]==='dev-a')e[k]=a;else if(e[k]==='dev-b')e[k]=b;
+  }
+  const lamp=data.states.find(s=>s.entity_id==='light.shared');
+  const other=data.states.find(s=>s.entity_id==='light.second');
+  lamp.attributes.friendly_name='Lampe vorn Wand';
+  other.attributes.friendly_name='Decke';
+  const read=()=>Object.fromEntries(zoneDeviceGroups(prepareHaZones(data,'s1').zones.find(z=>z.scope.tag==='a')).groups.map(g=>[g.device_id,g.label]));
+  const names=read();
+  assert.equal(names[a],'Lampe vorn (Wand)');
+  assert.equal(names[b],'LAMPE\u00a0 vorn (Decke)');
+  data.entities.reverse();data.devices.reverse();
+  assert.deepEqual(read(),names);
+  lamp.attributes.friendly_name=other.attributes.friendly_name='Lampe vorn';
+  const shorter=read();
+  assert.ok(!shorter[a].includes(a)&&!shorter[b].includes(b));
+  assert.notEqual(shorter[a].normalize('NFKC').toLowerCase().replace(/\s+/g,' '),
+    shorter[b].normalize('NFKC').toLowerCase().replace(/\s+/g,' '));
 });

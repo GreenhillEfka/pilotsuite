@@ -492,3 +492,43 @@ test('Returning to the overview exposes region names only at the settled camera 
   tick(1400);
   assert.deepEqual(names(),initial);
 });
+
+test('device zoom keeps the actual segment in front of both cameras and the visible entity pickable',async t=>{
+  const {mirror,select,host,walk,element,gl,mini}=await mount(t,true);
+  const surface=[...gl.buffers.values()].sort((a,b)=>b.length-a.length)[0];
+  assert.ok(surface.length>100000);
+  function visible(matrix){
+    let inside=0;
+    for(let i=0;i<surface.length;i+=6){
+      const x=surface[i],y=surface[i+1],z=surface[i+2];
+      const clip=k=>matrix[k]*x+matrix[4+k]*y+matrix[8+k]*z+matrix[12+k];
+      const w=clip(3);
+      assert.ok(w>0&&Math.abs(clip(2))<=w,'the camera must stay outside the segment');
+      if(Math.abs(clip(0))<=w&&Math.abs(clip(1))<=w)inside++;
+    }
+    return inside/(surface.length/6);
+  }
+  const overview=mini.matrix;
+  select.value='m';select.emit('change');
+  assert.equal(host.dataset.level,'device');
+  const device=mirror.matrix;
+  assert.ok(visible(device)>.8,'retain the surrounding volume at device entry');
+  assert.notDeepEqual(device,overview);
+  assert.deepEqual(mini.matrix,overview);
+  mirror.emit('click',mirror.point);
+  assert.equal(select.value,'m');
+  mirror.emit('keydown',{key:'ArrowRight'});
+  assert.ok(visible(mirror.matrix)>.8);
+  assert.notDeepEqual(mirror.matrix,device);
+  const turned=mirror.matrix;
+  for(let i=0;i<8;i++)mirror.emit('keydown',{key:'+'});
+  assert.notDeepEqual(mirror.matrix,turned);
+  visible(mirror.matrix);
+  mirror.emit('keydown',{key:'Home'});
+  assert.deepEqual(mirror.matrix,device);
+  walk(element).find(b=>b.attrs['data-shape-id']).emit('click');
+  walk(element).find(b=>b.dataset.brainDevice==='dev').emit('click');
+  assert.ok(visible(gl.matrices.at(-1))>.8);
+  walk(element).find(b=>b.attrs['data-brain-member']==='m').emit('click');
+  assert.ok(visible(gl.matrices.at(-1))>.5);
+});

@@ -20,6 +20,20 @@ class Sessions(unittest.TestCase):
         return dict(ref=snapshot['layout_ref'], zone_id='ha-zone-'+'1'*32, label_id='Flur',
                     member_id='registry:'+'2'*32, entity_id='sensor.temp')
 
+    def test_opaque_view_hint_stable_only_in_the_same_ingress_and_structure(self):
+        zid = "ha-zone-" + "1"*32
+        def hint(**kw):
+            value = self.call("/snapshot",**kw)
+            key = value["view_keys"][zid]
+            self.assertRegex(key, "^[0-9a-f]{64}$")
+            self.assertNotEqual(key, value["layout_ref"])
+            return key
+        initial = hint()
+        self.assertEqual(initial, hint())
+        self.assertNotEqual(initial, hint(scope="/api/hassio_ingress/other"))
+        self.case.app.events._invalidate()
+        self.assertNotEqual(initial, hint())
+
     def test_mobile_and_web_can_read_the_same_zone_independently(self):
         phone, tablet, web = map(self.view, (1, 2, 3))
         self.assertEqual(len({phone['ref'],tablet['ref'],web['ref']}), 3)

@@ -1563,6 +1563,14 @@ class InstalledApp(ha.HomeAssistant):
             events.update(connected=connected, gap=gap or (connected and not events["connected"]))
             if structure == self.events.stamp()[1]:
                 result.update(layout.autofill())
+                # Per-scope display hints only. Never accepted as a layout
+                # reference or input to any operation. Structure changes
+                # (including process restart) invalidate the whole set.
+                if scope:
+                    result["view_keys"] = {
+                        zid: digest(["pane-v1", scope, user, structure, zid, tag])
+                        for zid, tag in layout.allowed
+                    }
             return dict(result, events=events)
 
     def _reader(self, user, scope, ref):

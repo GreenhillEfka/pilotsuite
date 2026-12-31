@@ -182,7 +182,7 @@ module.exports=async function directJourney(browser){
         await shapes.filter({hasText:active}).first().click();
         await page.locator('.ps-brain-3d[data-level="zone"]').waitFor();
         const players=await brain.locator('[data-brain-member]').filter({hasText:'Tragbarer Testlautsprecher'}).allTextContents();
-        assert.deepEqual(players.sort(),['Tragbarer Testlautsprecher (media_player.other)','Tragbarer Testlautsprecher (media_player.portable)']);
+        assert.deepEqual(players.sort(),['Tragbarer Testlautsprecher (media_player.other) · Wiedergabe','Tragbarer Testlautsprecher (media_player.portable) · Wiedergabe']);
         const marker=brain.locator('[data-brain-member]').filter({hasText:'sensor.t0'}).first();
         const id=await marker.getAttribute('data-brain-member');
         await marker.press('Enter');

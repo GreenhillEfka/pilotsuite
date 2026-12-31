@@ -296,8 +296,8 @@ export function attachDimmer(host,row,reading,actions,current,name,part='brightn
   return slider;
 }
 
-export function showZoneControls({house,host,chooser,zones,zone,facts,selected,labels,index,visit,current,showMember,
-  goZone,goBrain,goRule,edit,actions,format,preferences,brain,firstMember,devices=[],openOriginal,moodPanel,ref,reviewLabels,refresh:reloadZone,serviceRequest=exchange}){
+export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,facts,selected,labels,index,visit,current,showMember,
+  goZone,goBrain,goRule,edit,actions,format,preferences,brain,firstMember,devices=[],grouped,openOriginal,moodPanel,ref,reviewLabels,refresh:reloadZone,serviceRequest=exchange}){
   if(!host?.replaceChildren)return;
   host.replaceChildren();host.hidden=false;
   const doc=host.ownerDocument,view=facts.get(zone),allCards=new Map(),badges=new Map();
@@ -402,7 +402,7 @@ export function showZoneControls({house,host,chooser,zones,zone,facts,selected,l
     if(z===zone)tile.setAttribute('aria-current','true');
     append(tile,'strong','',z.title);
     append(tile,'span','ps-z-presence',signalText(presence));
-    const count=z===zone?devices.length:zoneDeviceGroups(z).groups.length;
+    const count=z===zone?devices.length:(grouped?.get(z)??zoneDeviceGroups(z).groups).length;
     append(tile,'span','ps-z-light-count','Licht · '+lightsText(lights));
     append(tile,'span','ps-z-inventory',count+(count===1?' Gerät':' Geräte')+' · '+
       rules.length+(rules.length===1?' Automation':' Automationen'));
@@ -605,6 +605,9 @@ export function showZoneControls({house,host,chooser,zones,zone,facts,selected,l
     card.dataset.directMember=row.member_id;
     const cardLabel=make(card,name(row),b=>show(row,b),'ps-z-name');
     cardLabel.title=row.entity_id;
+    deviceSymbol?.(cardLabel,row.domain);
+    if(['light','switch','input_boolean','fan'].includes(row.domain))
+      card.dataset.power=binary(value.state)??'unknown';
     const shared=sharedZoneText(row,index);
     if(shared)append(card,'small','ps-z-meta',shared);
     if(zone.parts?.has(row))append(card,'small','ps-z-meta','Teilbereich · '+zone.parts.get(row));
@@ -1099,7 +1102,7 @@ export function showZoneControls({house,host,chooser,zones,zone,facts,selected,l
         wrapper.dataset.zoneDevice=device.device_id;
         wrapper.open=id!=='more';
         const header=append(wrapper,'summary');
-        append(header,'strong','',device.label);
+        append(header,'strong','',device.label).title=device.device_id;
         append(header,'small','ps-z-meta',entries.length===1?'1 Entität':entries.length+' Entitäten');
         if(selected&&brain&&!brain.hasAttribute('data-brain-held'))
           make(wrapper,'Gerät im Brain',origin=>goBrain(origin,device.device_id));

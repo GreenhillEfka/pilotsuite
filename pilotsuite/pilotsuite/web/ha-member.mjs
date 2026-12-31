@@ -53,7 +53,39 @@ export function cardLabels(metadata){
   return names;
 }
 
+// Home Assistant listens for hass-more-info on the enclosing app panel.
+// Use only our own live iframe as the event source, never a service or a
+// mirrored dialog. Other hosts keep the existing HA form deep link.
+function appFrame(doc){
+  try{
+    const view=doc.defaultView,frame=view?.frameElement;
+    return frame?.localName==='iframe'&&frame.isConnected&&frame.contentWindow===view&&
+      frame.getRootNode()?.host?.localName==='ha-panel-app'?frame:null;
+  }catch{return null;}
+}
+export function inlineOriginal(doc,selection,current){
+  const frame=appFrame(doc);
+  if(!frame)return null;
+  const {entity_id}=selection;
+  const valid=()=>!doc.hidden&&current()&&frame===appFrame(doc);
+  return (async()=>{
+    try{
+      if(!valid())return false;
+      const r=await fetch('./original',{method:'POST',mode:'same-origin',credentials:'same-origin',
+        redirect:'error',cache:'no-store',signal:AbortSignal.timeout(15000),
+        headers:{'Content-Type':'application/json','X-PilotSuite-View':'zones'},
+        body:JSON.stringify(selection)});
+      if(!r.ok)return false;
+      const data=await r.json();
+      if(data?.status!=='verified'||data.entity_id!==entity_id||!valid())return false;
+      frame.dispatchEvent(new CustomEvent('hass-more-info',{bubbles:true,composed:true,
+        detail:{entityId:entity_id}}));
+      return true;
+    }catch{return false;}
+  })();
+}
 export function memberTools(root,zone,view,current,load){
+  let opening=0;
   if(!root.querySelectorAll)return;
   const doc=root.ownerDocument;
   const metadata=zone.input.deviceContent.entity_metadata;
@@ -81,9 +113,25 @@ export function memberTools(root,zone,view,current,load){
       const input=doc.createElement('input');input.type='hidden';input.name=name;input.value=value;
       form.append(input);
     }
-    form.onsubmit=e=>{if(!current()||!card.isConnected)e.preventDefault();};
+    form.onsubmit=e=>{
+      if(!current()||!card.isConnected||doc.hidden){e.preventDefault();return;}
+      const ticket=++opening,origin=doc.activeElement;
+      const valid=()=>ticket===opening&&current()&&card.isConnected&&form.isConnected&&
+        doc.activeElement===origin;
+      const request=inlineOriginal(doc,fields(),valid);
+      if(!request)return;
+      e.preventDefault();
+      const note=doc.getElementById?.('ps-live');
+      const report=text=>{if(note){note.hidden=!text;note.textContent=text;}};
+      const pending='HA-Karte wird geöffnet …';
+      report(pending);
+      request.then(opened=>{
+        if(ticket!==opening||!current()||note?.textContent!==pending)return;
+        report(opened||!valid()?'':'HA-Karte nicht geöffnet. Bitte Zuordnung und Verbindung prüfen.');
+      });
+    };
     submit.type='submit';submit.textContent='In Home Assistant öffnen';
-    submit.setAttribute('aria-label',label+' · In Home Assistant öffnen (neuer Tab)');
+    submit.setAttribute('aria-label',label+' · In Home Assistant öffnen'+(appFrame(doc)?'':' (neuer Tab)'));
     form.append(submit);tools.append(form);controls.set(member_id,submit);
     const reading=zone.input.scopeAliasInput.preparation.registry_member_links.find(x=>x.member_id===member_id)?.stock_member;
     if(row.domain==='sensor'&&reading?.unit){

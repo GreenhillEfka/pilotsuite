@@ -45,9 +45,9 @@ async function fixture(t,scoped=false,initialFailure=false){
     return {status:'supplied',layout_ref:scoped?'p'.repeat(24):undefined,marker,events:f.omit?undefined:{...summary(),connected:!f.offline},rows:{
       labels:[{label_id:marker},{label_id:'a',name:label}],areas:[],devices:[],
       entities:[{entity_id:'binary_sensor.a',id:'1'.repeat(32),labels:[marker,'a'],hidden_by:null,disabled_by:null},
-        {entity_id:'light.a',id:'2'.repeat(32),labels:['a'],hidden_by:null,disabled_by:null}],
+        {entity_id:f.light??'light.a',id:'2'.repeat(32),labels:['a'],hidden_by:null,disabled_by:null}],
       states:[{entity_id:'binary_sensor.a',state:'on',attributes:{device_class:'occupancy'}},
-        {entity_id:'light.a',state:'off',attributes:{friendly_name:'Wand'}}]}};
+        {entity_id:f.light??'light.a',state:'off',attributes:{friendly_name:'Wand'}}]}};
   };
   f.app=startHaPresentation({root,status,picker,refresh,plan,request,
     actions:{releaseZone(){},reset(){f.resets++;}}});
@@ -203,3 +203,111 @@ for(const mode of ['same','changed','structure','expired','denied','manual','lat
     assert.equal(f.timers.size,1);
   });
 }
+
+// Mount just the passive device heading and its disclosure in the synthetic
+// zone host. A remount replaces every node, including the focus destination.
+function deviceView(f){
+  const before=f.doc.getElementById,member='registry:'+'2'.repeat(32);
+  let title,info,rendered=false;
+  const board={
+    replaceChildren(){if(title)title.isConnected=false;rendered=false;f.win.scrollY=0;},
+    querySelectorAll(selector){
+      if(!rendered)mount();
+      if(selector==='[data-direct-member]')return [title.closest(selector)];
+      if(selector.includes('details.ps-zone-device'))return [info];
+      return [];
+    }
+  };
+  function mount(){
+    const row={dataset:{directMember:member},getAttribute:k=>k==='data-direct-member'?member:null,
+      querySelector:s=>s==='.ps-z-name'?title:null};
+    const closest=s=>s==='[data-direct-member]'?row:null;
+    info={open:false,closest};
+    title={closest,isConnected:true,focus(options){
+      assert.equal(options.preventScroll,true);f.doc.activeElement=this;
+    }};
+    rendered=true;
+  }
+  f.doc.getElementById=k=>k==='ps-zones'?board:before(k);
+  f.win.scrollTo=({top})=>{f.win.scrollY=top;};
+  mount();info.open=true;f.doc.activeElement=title;f.win.scrollY=460;
+  const old=title;
+  f.doc.hidden=true;f.fire('visibilitychange');
+  assert.equal(old.isConnected,false);assert.equal(f.root.textContent,'');
+  assert.equal(f.timers.size,0);assert.equal(f.polls,0);
+  f.doc.activeElement=f.doc.body;
+  return {old,get title(){return title;},get expanded(){return rendered&&info.open;}};
+}
+
+for(const mode of ['same','state','structure','expired','identity','interaction','pagehide','overage','clamp','scroll']){
+  test('short tab return restores only the verified visible device view: '+mode,async t=>{
+    const f=await fixture(t,true),view=deviceView(f),gate=Promise.withResolvers();
+    if(mode==='state'||mode==='identity')f.version='b'.repeat(64);
+    if(mode==='identity')f.light='light.other';
+    if(mode==='structure')f.structure='c'.repeat(64);
+    if(mode==='expired')f.error='selection_expired';
+    if(mode==='overage'){
+      const late=Date.now()+90001;
+      t.mock.method(Date,'now',()=>late);
+    }
+    if(mode==='pagehide')f.win.dispatchEvent(new Event('pagehide'));
+    f.awaitPoll=gate.promise;f.doc.hidden=false;f.fire('visibilitychange');
+    assert.equal(f.root.textContent,'');assert.equal(f.win.scrollY,0);
+    const status=f.status.textContent;
+    if(mode==='interaction'){f.doc.activeElement=f.picker;f.fire('keydown');}
+    // Shrinking the hidden document can clamp scroll to zero after resume.
+    if(mode==='clamp')f.fire('scroll');
+    if(mode==='scroll'){f.win.scrollY=16;f.fire('scroll');}
+    gate.resolve();await new Promise(r=>setImmediate(r));
+    if(mode==='same')assert.doesNotMatch(status,/Home Assistant wird gelesen/);
+    assert.equal(f.polls,['pagehide','overage'].includes(mode)?0:1);
+    assert.equal(f.reads,['same','interaction','scroll','clamp'].includes(mode)?1:2);
+    assert.equal(f.timers.size,1);
+    if(mode==='same'||mode==='state'||mode==='clamp'){
+      assert.notEqual(view.title,view.old);
+      assert.equal(f.win.scrollY,460);assert.ok(view.expanded);
+      assert.equal(f.doc.activeElement,view.title);
+    }else{
+      assert.equal(f.win.scrollY,mode==='scroll'?16:0);assert.equal(view.expanded,false);
+      assert.equal(f.doc.activeElement,mode==='interaction'?f.picker:f.doc.body);
+    }
+  });
+}
+
+test('a committed zone picker change preserves focus before remounting', async t=>{
+  const f=await fixture(t,true);
+  let moved=0;
+  f.picker.focus=()=>{f.doc.activeElement=f.picker;moved++;};
+  f.picker.dispatchEvent(new Event('change'));
+  assert.equal(moved,1);
+  assert.equal(f.doc.activeElement,f.picker);
+  assert.equal(f.reads,1);
+});
+
+test('a new frame receives only a one-use view hint after a fresh matching snapshot',async()=>{
+  const {rememberPane,takePane}=await import('../pilotsuite/web/ha-presentation.mjs');
+  const key='7'.repeat(64),zone_id='ha-zone-private',doc={defaultView:{sessionStorage:{
+    getItem:k=>memory.get(k),setItem:(k,v)=>memory.set(k,v),removeItem:k=>memory.delete(k)
+  }}},memory=new Map();
+  const view={events:{connected:true},view_keys:{[zone_id]:key},zones:[{scope:{zone_id}}]};
+  const save=(v=view,ts=1000)=>rememberPane(doc,v,zone_id,{section:'detail',module:'light',draft:'unconfirmed'},ts);
+  save();
+  assert.equal(memory.size,1);
+  const value=[...memory.values()][0];
+  assert.ok(!value.includes(zone_id)&&!value.includes('unconfirmed'));
+  assert.deepEqual(takePane(doc,view,90000),{zone_id,module:'light',section:'detail'});
+  assert.equal(memory.size,0);
+  assert.equal(takePane(doc,view,90000),null);
+  for(const after of [{view_keys:{[zone_id]:'8'.repeat(64)}},{events:{connected:false}},
+    {zones:[]},{zones:view.zones.concat(view.zones)}, {view_keys:null}]){
+    save();assert.equal(takePane(doc,{...view,...after},5000),null);
+  }
+  for(const time of [500,91000,Infinity]){save();assert.equal(takePane(doc,view,time),null);}
+  save();memory.set([...memory.keys()][0],'{bad');
+  assert.equal(takePane(doc,view,1200),null);
+  save();save({...view,events:{connected:false}});
+  assert.equal(memory.size,0);
+  const denied={defaultView:{get sessionStorage(){throw Error('disabled')}}};
+  rememberPane(denied,view,zone_id,{section:'brain'},1000);
+  assert.equal(takePane(denied,view,5000),null);
+});
