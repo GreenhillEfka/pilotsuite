@@ -583,8 +583,29 @@ test('Workshop · unread definitions and an unresolved blueprint remain distinct
     const text=walk(panel).map(n=>n.textContent).join(' ');
     assert.match(text,/Nicht auswertbar · 1/);
     assert.match(text,/automation\.extra · Blueprint nicht auswertbar/);
+    assert.doesNotMatch(text,/YAML/);
     if(limited)assert.match(text,/Nicht geprüft · Abrufgrenze · 3/);
     else assert.doesNotMatch(text,/Nicht geprüft · Abrufgrenze/);
+    assert.deepEqual(calls,[]);
+  }
+});
+test('Definitionen aus der HA-Oberfläche · zwei Lesehinweise teilen eine mögliche YAML-Erklärung',async()=>{
+  const hint_limits={count:false,time:false,read:true,config_reads:201,source_reads:9};
+  const issues=[{entity_id:'automation.sample_a',reason:'source'},
+    {entity_id:'automation.sample_b',reason:'source'},{entity_id:'automation.sample_c',reason:'blueprint'}];
+  const hint_diagnostics={issues,skipped_budget:0,skipped_time:0};
+  for(const module of ['rules','manage']){
+    const {panel,calls}=await mount({module,snapshot:()=>({hint_limits,hint_diagnostics,hints_incomplete:true})});
+    const detail=walk(panel).find(n=>n.tag==='summary'&&n.textContent.includes('Nicht auswertbar · 3'))?.parentElement;
+    assert.equal(detail?.tag,'details');
+    const lines=walk(detail).map(n=>n.textContent).filter(Boolean);
+    for(const id of ['automation.sample_a','automation.sample_b'])
+      assert.ok(lines.includes(id+' · Definition über die HA-Oberfläche nicht lesbar'));
+    assert.ok(lines.includes('automation.sample_c · Blueprint nicht auswertbar'));
+    const notes=walk(panel).filter(n=>n.textContent?.includes('YAML'));
+    assert.equal(notes.length,1);
+    assert.equal(notes[0].parentElement,detail);
+    assert.match(notes[0].textContent,/kann .*YAML-Paket.*weder eine fehlende Regel noch einen fehlerhaften Blueprint/);
     assert.deepEqual(calls,[]);
   }
 });
@@ -596,6 +617,7 @@ test('Label diagnostics do not display raw errors and do not assign a house-wide
     const text=walk(panel).map(n=>n.textContent).join(' ');
     assert.match(text,/Hausweite Labelprüfung unvollständig/);
     assert.doesNotMatch(text,/raw message|automation\.hidden|light\.unknown/);
+    assert.doesNotMatch(text,/YAML/);
   }
 });
 
@@ -607,4 +629,29 @@ test('A queue longer than 256 and a timeout after 201 reads do not imply exhaust
   assert.match(text,/Nicht geprüft · außerhalb der ersten 256 Regeln · 4/);
   assert.match(text,/Nicht geprüft · Zeitgrenze · 55/);
   assert.doesNotMatch(text,/Abrufgrenze erreicht/);
+});
+
+test('Fehlendes HomeKit-Ziel behauptet keine zugeordnete Freigabeliste',async()=>{
+  let calls=0;
+  const request=async(_,body)=>{calls++;return {status:'zone-services',...body,destination:{}};};
+  const {host,panel,retire}=await mount({request});
+  walk(host).find(n=>n.dataset.module==='homekit').onclick();
+  await new Promise(ok=>setImmediate(ok));
+  assert.equal(calls,1);
+  const text=walk(panel).map(n=>n.textContent).join(' ');
+  assert.match(text,/kein eindeutiges HomeKit-Ziel/);
+  assert.doesNotMatch(text,/bestehende Freigabeliste/);
+  retire();
+});
+
+test('Ein reines Kopplungsziel verspricht keine Auswahl',async()=>{
+  const request=async(_,body)=>({status:'zone-services',...body,destination:{
+    view:'test',configurable:false,topics:['kopplung'],pool:[{entity_id:'light.test',label:'Licht'}]}});
+  const {host,panel,retire}=await mount({request});
+  walk(host).find(n=>n.dataset.module==='homekit').onclick();
+  await new Promise(ok=>setImmediate(ok));
+  const text=walk(panel).map(n=>n.textContent).join(' ');
+  assert.match(text,/Kopplung öffnen/);
+  assert.doesNotMatch(text,/aktuelle Auswahl|Auswahl öffnen/);
+  retire();
 });

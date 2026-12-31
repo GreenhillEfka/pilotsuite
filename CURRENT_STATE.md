@@ -1,5 +1,9 @@
 # Current state — public baseline and a separate candidate
 
+## 2026-12-31 · Alpha 171
+
+Auf [Alpha 170](https://github.com/GreenhillEfka/pilotsuite/pull/235) folgen die kompaktere Gerätekarte mit direkter Einzelbedienung, die zonenbezogene HomeKit-Suche, deutlichere Regelaktivität im Brain und Hinweise zu Ruhezeiten und unvollständigen Katalogen. Die [Anleitung](pilotsuite/DOCS.md) beschreibt die Bedienung. Eine HomeKit-Kandidatenliste belegt keine Freigabe. Speichern und Kopplung bleiben in der zuständigen HA-Ansicht.
+
 ## 2026-12-31 · Alpha 170
 
 Auf [Alpha 169](https://github.com/GreenhillEfka/pilotsuite/pull/234) folgen Aktualisierungen für Licht und Zahlenhelfer in der geöffneten App, eine Konfliktanzeige für geänderte Helferwerte und eine genauere Erklärung unvollständiger Labelprüfungen. Die Startmarkierung berücksichtigt die Ladezeit des 3D-Modells. Die [Anleitung](pilotsuite/DOCS.md) beschreibt das Verhalten bei offenen Entwürfen. Ein angezeigter Wert bestätigt keine Ausführung einer Regel.

@@ -4,6 +4,13 @@
 
 Weitere Änderungen nach dieser Fassung folgen hier.
 
+## [0.1.0-alpha.171] - 2026-12-31
+
+- Auf der Gerätekarte schaltest du unterstützte Einzelgeräte direkt. Technische Angaben lassen sich aufklappen. Die Karte zeigt weiterhin den gemeldeten Zustand.
+- Unter **HomeKit** filterst du die Kandidaten deiner Zone nach Name oder Entitäts-ID. Von einem verknüpften Gerät gelangst du zurück zum Treffer oder zum Suchfeld. Freigabe und Kopplung prüfst du in Home Assistant.
+- Im Brain bleiben Starts und laufende Automationen auch in dichten Regelnetzen im Vordergrund.
+- **Nachrichten & Sprache** trennt Anfang und Ende der Ruhezeit und kennzeichnet fehlende Kanal- oder Sprecherlisten. Die Labelprüfung erklärt, warum sich einzelne Regeln über die HA-Oberfläche nicht lesen lassen.
+
 ## [0.1.0-alpha.170] - 2026-12-31
 
 - Neue Licht- und Zahlenhelferwerte erscheinen in der geöffneten Zone, ihren Regelpfaden und im Brain. Wenn sich der bearbeitete Helfer in HA ändert, bleibt dein Entwurf mit einem Konflikthinweis sichtbar. Beim Verwerfen gilt der jüngste bestätigte Wert.

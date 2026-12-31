@@ -114,3 +114,32 @@ test('Studio, Rückmeldungen, hausweite Profile und weitere Seiten haben getrenn
   assert.equal(nodes(host,'a').length,1);
   assert.doesNotMatch(text(host),/Nachricht vorbereiten|Absender|Ansageziel|Büro|Zonenübergreifende Einstellungen/);
 });
+
+test('Gleichnamige Ruhezeiten behalten ihre Richtung laut HA-ID, auch in umgekehrter Reihenfolge',async()=>{
+  const {communicationDesk}=await load(),host=mount();
+  const start='input_datetime.habituszonen_ruhe_ab',end='input_datetime.habituszonen_ruhe_bis';
+  const settings=[{id:end,label:'Ruhezeit',value:'06:00'},{id:start,label:'Ruhezeit',value:'22:00'},
+    {id:end+'_alt',label:'Ruhezeit',value:'07:00'}];
+  communicationDesk(host,{settings});
+  assert.deepEqual(nodes(host,'dt').map(n=>n.textContent),['Ruhe bis · Ruhezeit','Ruhe ab · Ruhezeit','Ruhezeit']);
+  assert.deepEqual(nodes(host,'dt').map(n=>n.title),settings.map(row=>row.id));
+  assert.deepEqual(nodes(host,'dd').map(n=>n.textContent),['06:00','22:00','07:00']);
+  communicationDesk(host,{settings:[{id:start,label:'Ruhe ab',value:'22:00'},{id:end,label:end,value:'unknown'}]});
+  assert.deepEqual(nodes(host,'dt').map(n=>n.textContent),['Ruhe ab','Ruhe bis']);
+  assert.deepEqual(nodes(host,'dd').map(n=>n.textContent),['22:00','Unbekannt']);
+});
+
+test('Nur im gemeldeten Studio fehlende Kanal- und Sprecherauswahl getrennt erklären',async()=>{
+  const {communicationDesk}=await load(),host=mount();
+  const pages=['nachrichtenstudio'],channels=[{label:'Mobil',value:'phone'}],speakers=[{label:'Büro',value:'office'}];
+  for(const c of [[],channels])for(const s of [[],speakers]){
+    communicationDesk(host,{pages,channels:c,speakers:s});
+    assert.equal(text(host).includes('Keine Kanalauswahl gemeldet.'),!c.length);
+    assert.equal(text(host).includes('Keine Sprecherauswahl gemeldet.'),!s.length);
+    assert.equal(nodes(host,'details').length,c.length+s.length);
+    assert.deepEqual(nodes(host,'a').map(a=>a.attrs.href),[base+'nachrichtenstudio']);
+  }
+  communicationDesk(host,{pages:['rueckmeldungen'],channels:[],speakers:[]});
+  assert.doesNotMatch(text(host),/Kanalauswahl|Sprecherauswahl/);
+  assert.deepEqual(nodes(host,'a').map(a=>a.attrs.href),[base+'rueckmeldungen']);
+});

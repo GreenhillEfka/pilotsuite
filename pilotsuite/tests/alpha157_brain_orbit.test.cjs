@@ -210,7 +210,7 @@ test('orbit state is local JSON, rejects invalid poses atomically and never repl
 
 // Mount the real segment, inspect its GPU frame and pick its drawn marker.
 // Use the packaged atlas and the inert GL protocol fixture, without a browser.
-async function mount(t,grouped,{snapshot='s',device='dev',reducedMotion=true,status='0 lx',report=snapshot,mixed=false,overview=false,shared=null,light=null,pathRules=null,beforeAtlas=null}={}){
+async function mount(t,grouped,{snapshot='s',device='dev',reducedMotion=true,status='0 lx',report=snapshot,mixed=false,overview=false,shared=null,light=null,pathRules=null,beforeAtlas=null,configure=null}={}){
   const {renderBrainScene3D,connectBrainRules}=await import('../pilotsuite/web/brain-scene-renderer.mjs');
   const {BRAIN_DESIGN_MESH}=await import('../pilotsuite/web/brain-semantic-mesh.mjs');
   const {makeBrainGLProtocolFixture}=await import('./new_domain/brain-scene-renderer.test.mjs');
@@ -279,6 +279,10 @@ async function mount(t,grouped,{snapshot='s',device='dev',reducedMotion=true,sta
     }
     scene.members.push({id:shared.member,snapshot_id:snapshot,memberships:members});
   }
+  const rules=mixed?[{id:'automation.rule',member:'rule',state:'off',refs:[]}]:[];
+  const networks=new Map([[scope.zone_id,rules]]);
+  if(shared)for(const z of scene.zones.slice(1))networks.set(z.scope.zone_id,[shared]);
+  configure?.(scene,BRAIN_DESIGN_MESH.slots,networks);
   const out=renderBrainScene3D(doc,scene,{selectedScope:scope,reducedMotion,formatMember:()=> 'Lux',
     onIntent:()=>calls.push('intent')});
   t.after(()=>out.dispose());
@@ -291,9 +295,6 @@ async function mount(t,grouped,{snapshot='s',device='dev',reducedMotion=true,sta
   const metadata=new Map([['m',{...row,snapshot_id:report}]]);
   for(const [id,domain,status] of extras)metadata.set(id,{member_id:id,entity_id:domain+'.'+id,
     snapshot_id:id==='prior'?'previous':snapshot,domain,status,device_id:null});
-  const rules=mixed?[{id:'automation.rule',member:'rule',state:'off',refs:[]}]:[];
-  const networks=new Map([[scope.zone_id,rules]]);
-  if(shared)for(const z of scene.zones.slice(1))networks.set(z.scope.zone_id,[shared]);
   const refresh=connectBrainRules(out.element,null,new Map(),metadata,null,networks,
     id=>{
       const invoke=()=>calls.push('command');
@@ -811,4 +812,74 @@ test('Pending Brain atlas preserves the running state and checks the first visib
   refresh(starts,runs,true);
   assert.equal(frame,null,'the same event is never replayed');
   assert.deepEqual(calls,[]);
+});
+
+for(const count of [1,13])test('Brain overview retains every configured link and point, regions='+count,async t=>{
+  const revision='a'.repeat(64);
+  function configure(scene,slots,networks){
+    for(let i=0;i<count;i++){
+      const scope={...scene.zones[0].scope,zone_id:i?'z'+i:'z'},geometry=slots[i].geometry;
+      if(i)scene.zones.push({scope,zone:{...scope,memberships:[]},geometry,geometry_status:'supplied',placements:[]});
+      const region=scene.zones[i];
+      function member(key){
+        const id=scope.zone_id+'-'+key,membership={id,basis:['direct']};
+        scene.members.push({id,snapshot_id:scene.snapshot_id,memberships:[{...scope,basis:membership.basis}]});
+        region.zone.memberships.push(membership);
+        region.placements.push({member_id:id,membership,position_status:'supplied',position:geometry.center});
+        return id;
+      }
+      const refs=[0,1,2,3].map(n=>({member_id:member('target'+n)}));
+      networks.set(scope.zone_id,['on',i%2?'off':'unknown'].map((state,j)=>({
+        id:'automation.r'+i+'_'+j,revision,state,member:member('rule'+j),refs})));
+    }
+  }
+  const {element,walk,gl,refresh,calls,find}=await mount(t,false,{overview:true,configure});
+  const draw=gl.drawArrays;
+  let size;
+  gl.uniform1f=(k,value)=>{if(k==='u_point')size=value;};
+  gl.drawArrays=(...args)=>{
+    draw.apply(gl,args);
+    const op=gl.calls.findLast(([cmd,flag])=>flag===gl.BLEND&&(cmd==='enable'||cmd==='disable'));
+    Object.assign(gl.draws.at(-1),{size,blend:op?.[0]==='enable'});
+  };
+  const render=(starts,runs)=>{
+    const index=gl.draws.length;
+    refresh(starts,runs,true);
+    return gl.draws.slice(index+count); // first draw each region's actual surface
+  };
+  const total=(rows,mode)=>rows.filter(r=>r.mode===mode).reduce((n,r)=>n+r.count,0);
+  const idle=render(new Map(),new Map());
+  assert.equal(element.dataset.networkZones,String(count));
+  assert.equal(total(idle,gl.LINES),count*2*4*9*2);
+  assert.equal(total(idle,gl.POINTS),count*6); // two rules, four shared targets per zone
+  assert.equal(total(idle,gl.TRIANGLES),0);
+  const dense=count===13;
+  assert.ok(idle.every(d=>dense?d.blend&&d.color[3]>0&&d.color[3]<1:!d.blend&&d.color[3]===1));
+  const sizes=idle.filter(d=>d.mode===gl.POINTS).map(d=>d.size);
+  assert.equal(dense?Math.max(...sizes)<6:Math.max(...sizes)===6,true);
+  if(!dense)return;
+
+  // Signals from the first region must remain on top of the last region.
+  const start={revision,started:7,remaining:19900,linear:true};
+  const live=render(new Map([['automation.r0_0',start],['automation.r1_0',{...start,revision:'foreign'}]]),
+    new Map([['automation.r0_1',{revision,current:1}]]));
+  assert.equal(total(live,gl.LINES),(count-1)*2*4*9*2);
+  const signal=live.findIndex(d=>d.mode===gl.TRIANGLES);
+  assert.ok(signal>0&&live.slice(0,signal).every(d=>d.blend&&d.color[3]<1));
+  assert.ok(live.slice(signal).every(d=>!d.blend&&d.color[3]===1));
+  assert.equal(total(live.slice(signal),gl.POINTS),2);
+  assert.equal(total(live.slice(signal),gl.TRIANGLES),2*4*9*6*2);
+  assert.equal(live.at(-1).mode,gl.POINTS);
+  assert.equal(walk(element).filter(n=>n.dataset.pulse==='true').length,0);
+  assert.match(find(element,'ps-brain-3d__legend').textContent,/dezent.*konfiguriert/i);
+  const cleared=render(new Map(),new Map());
+  assert.deepEqual(cleared,idle);
+  assert.deepEqual(calls,[]);
+  // The overview hands clicks to its caller. Switch to the existing full
+  // inspector before choosing a region for the unchanged detail check.
+  element.dataset.overview='false';
+  const index=gl.draws.length;
+  walk(element).find(e=>e.attrs['data-shape-id']).emit('click');
+  const detail=gl.draws.slice(index).filter(d=>d.mode===gl.LINES);
+  assert.ok(detail.length&&detail.every(d=>d.color[3]===1&&!d.blend));
 });

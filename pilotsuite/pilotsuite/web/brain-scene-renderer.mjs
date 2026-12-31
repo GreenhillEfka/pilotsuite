@@ -678,7 +678,7 @@ export function drawBrainRulePaths({focused,placed,programMember,color,gpu,gl,re
   return simulationCaption(rehearsal,show,overlap);
 }
 const vertexShader='uniform mediump float u_light; attribute vec3 a_position; attribute vec3 a_normal; uniform mat4 u_matrix; uniform float u_point; varying vec3 v_normal; void main(){gl_Position=u_light<0.0?vec4(a_position,1.0):u_matrix*vec4(a_position,1.0);gl_PointSize=u_point;v_normal=a_normal;}';
-const fragmentShader='precision mediump float; varying vec3 v_normal; uniform vec4 u_color; uniform float u_light; void main(){if(u_light>1.5){float r=distance(gl_PointCoord,vec2(.5));if(r>.5)discard;gl_FragColor=vec4(r<.34?vec3(.04,.11,.17):u_color.rgb,1.);return;}vec3 n=normalize(v_normal);float lit=.45+.84*max(0.,dot(n,normalize(vec3(-.4,.75,.9))))+.32*max(0.,dot(n,normalize(vec3(.32,.45,-1.))));gl_FragColor=vec4(u_color.rgb*mix(1.,lit,clamp(u_light,0.,1.)),u_color.a);}';
+const fragmentShader='precision mediump float; varying vec3 v_normal; uniform vec4 u_color; uniform float u_light; void main(){if(u_light>1.5){float r=distance(gl_PointCoord,vec2(.5));if(r>.5)discard;gl_FragColor=vec4(r<.34?vec3(.04,.11,.17):u_color.rgb,u_color.a);return;}vec3 n=normalize(v_normal);float lit=.45+.84*max(0.,dot(n,normalize(vec3(-.4,.75,.9))))+.32*max(0.,dot(n,normalize(vec3(.32,.45,-1.))));gl_FragColor=vec4(u_color.rgb*mix(1.,lit,clamp(u_light,0.,1.)),u_color.a);}';
 function buildGPU(gl){
   let program=null,shaders=[],buffers=[];
   const release=()=>{
@@ -722,10 +722,10 @@ function buildGPU(gl){
       gl.drawArrays(mode,0,b.count);
     };
     return {items,release,upload:buffer,frame(f){gl.useProgram(program);gl.uniformMatrix4fv(matrix,false,f.matrix);},draw,
-      dynamic(points,mode,rgb,size=1){
+      dynamic(points,mode,rgb,size=1,alpha=1){
         const data=plainData(points);gl.bindBuffer(gl.ARRAY_BUFFER,dynamic.buffer);
         gl.bufferData(gl.ARRAY_BUFFER,data,gl.DYNAMIC_DRAW);
-        draw({buffer:dynamic.buffer,count:data.length/6},mode,rgb,1,mode===gl.POINTS?2:mode===gl.TRIANGLES?-1:0,size);
+        draw({buffer:dynamic.buffer,count:data.length/6},mode,rgb,alpha,mode===gl.POINTS?2:mode===gl.TRIANGLES?-1:0,size);
       }};
   }catch(error){release();throw error;}
 }
@@ -929,7 +929,7 @@ export function renderBrainScene3D(document,scene,options={}){
   }
   let rehearsal=null,exampleNote=null;
   let openRule=null,ruleMembers=new Map(),detailsById=new Map(),visibleIds=null,filters=null;
-  let network=new Map();
+  let network=new Map(),denseOverview=false;
   const linksFor=b=>network.get(b?.scope.zone_id)??[];
   const started=b=>b?.captions.some(({rule})=>rule.rule_revision&&recent.get(rule.rule_id)?.revision===rule.rule_revision)||
     linksFor(b).some(r=>r.revision&&recent.get(r.id)?.revision===r.revision);
@@ -1010,6 +1010,11 @@ export function renderBrainScene3D(document,scene,options={}){
   if(anatomy){
     const connect=(show,members,metadata,subscribe,networks,memberAction,tools)=>{
       network=networks??new Map();
+      // Count configured memberships once. A start or end must not change
+      // the contrast of the surrounding network or drop any of its points.
+      let density=0;
+      for(const {binding} of bound)for(const rule of linksFor(binding))density+=1+rule.refs.length;
+      denseOverview=density>=48;
       chosenAction=memberAction;
       zoneTools=tools;undockZone=tools?.undock;
       if(tools?.original&&!originalButton){
@@ -1678,7 +1683,7 @@ export function renderBrainScene3D(document,scene,options={}){
         'Das Gehirnmodell wird geladen …';
       legend.textContent=focused?
         'Regelpunkte zeigen den Status. Türkis bedeutet aktiviert, Grau deaktiviert, Weiß unklar. Gestrichelte Linien zeigen konfigurierte Bezüge. Helle Striche markieren historische Zuordnungen, türkise Punkte auf einer Linie eine aktuell belegte Beziehung. Gold markiert einen HA-Start für bis zu 20 Sekunden. Violett zeigt eine Simulation. Zweig und Wirkung bleiben ohne Nachweis offen.':
-        'Die Linien verbinden Zonen mit ihren konfigurierten Regeln. Die Richtung der Schritte siehst du im Segment. Gold markiert einen gemeldeten HA-Start. Bei einem neuen Start leuchtet die Region kurz auf. Die Wirkung bleibt offen.';
+        (denseOverview?'Dezente Linien':'Linien')+' zeigen die konfigurierten Regelbezüge. Die Schritte siehst du im Segment. Gold markiert einen gemeldeten HA-Start. Bei einem neuen Start leuchtet die Region kurz auf. Die Wirkung bleibt offen.';
       legend.textContent+=' Blau mit Laufhinweis bedeutet laufende Ausführungen laut HA. Blaue Verbindungen zeigen die Zugehörigkeit zur laufenden Regel. Der ausgeführte Zweig bleibt offen.';
       legend.hidden=focused?!focused.captions.length&&!linksFor(focused).length:
         !bound.some(s=>linksFor(s.binding).length);
@@ -1762,14 +1767,18 @@ export function renderBrainScene3D(document,scene,options={}){
       gpu.draw(row.buffer,gl.TRIANGLES,rgb,1,1);
     }
     const dpr=Math.max(1,Math.min(3,Number(win?.devicePixelRatio)||1));
-    const paintLinks=(b,points,full)=>{
-      const links=linksFor(b);
-      if(!links.length||!points.length)return;
-      const n=brainRuleNetwork(links,points,recent,running);
-      const draw=(vertices,rgb,size)=>{
-        if(vertices.length)gpu.dynamic(vertices,size?gl.POINTS:gl.LINES,rgb,size?size*dpr:undefined);
-      };
-      draw(n.dim,[.57,.62,.7]);draw(n.lines,[.35,.96,.93]);
+    const draw=(vertices,rgb,size,alpha=1)=>{
+      if(vertices.length)gpu.dynamic(vertices,size?gl.POINTS:gl.LINES,rgb,size?size*dpr:1,alpha);
+    };
+    const membership=(n,dense=false)=>{
+      draw(n.dim,[.57,.62,.7],0,dense ? .24 : 1);
+      draw(n.lines,[.35,.96,.93],0,dense ? .32 : 1);
+    };
+    const rulePoints=(n,radius,alpha=1)=>{
+      draw(n.off,[.58,.63,.7],radius,alpha);draw(n.unknown,[1,1,1],radius,alpha);
+      draw(n.ready,[.21,1,.81],radius,alpha);
+    };
+    const signalLinks=n=>{
       for(const [vertices,tint] of [[n.runLinks,[.35,.76,1]],[n.activeLinks,[1,.76,.2]]]){
         if(!vertices.length)continue;
         for(const [pixels,rgb] of [[5,[.03,.11,.19]],[2.8,tint]]){
@@ -1777,10 +1786,8 @@ export function renderBrainScene3D(document,scene,options={}){
           if(strip.length)gpu.dynamic(strip,gl.TRIANGLES,rgb);
         }
       }
-      if(full)draw(n.targets,[.86,.95,1],3);
-      const radius=full?6:points.length>80?11:17;
-      draw(n.off,[.58,.63,.7],radius);draw(n.unknown,[1,1,1],radius);
-      draw(n.ready,[.21,1,.81],radius);
+    };
+    const signalPoints=(n,radius)=>{
       draw(n.running,[.28,.64,1],radius+12);
       draw(n.starts,[1,.74,.15],radius+8);
     };
@@ -1788,13 +1795,29 @@ export function renderBrainScene3D(document,scene,options={}){
       // Every zone supplies its own rule and member set, including shared
       // device IDs. Do not join two rooms by display name or fabricate edges.
       gl.disable(gl.DEPTH_TEST);
+      if(denseOverview){
+        gl.enable(gl.BLEND);
+        if(gl.blendFuncSeparate)gl.blendFuncSeparate(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA,gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
+        else gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);
+      }
+      const signals=[];
       let shown=0;
       for(const {binding} of bound){
-        if(!linksFor(binding).length)continue;
+        const links=linksFor(binding);
+        if(!links.length)continue;
         const positions=pointsFor(binding);
         if(!positions.length)continue;
-        paintLinks(binding,positions,true);shown++;
+        const n=brainRuleNetwork(links,positions,recent,running);
+        membership(n,denseOverview);
+        draw(n.targets,[.86,.95,1],denseOverview?2:3,denseOverview ? .4 : 1);
+        rulePoints(n,denseOverview?4:6,denseOverview ? .68 : 1);
+        if(n.running.length||n.starts.length)signals.push(n);
+        shown++;
       }
+      if(denseOverview)gl.disable(gl.BLEND);
+      // A later zone's configured links must never cover a live indication.
+      for(const n of signals)signalLinks(n);
+      for(const n of signals)signalPoints(n,6);
       element.dataset.networkZones=String(shown);
       gl.enable(gl.DEPTH_TEST);
     }
@@ -1817,7 +1840,8 @@ export function renderBrainScene3D(document,scene,options={}){
         exampleNote.hidden=!rehearsal;
         if(exampleNote.textContent!==line)exampleNote.textContent=line;
       }
-      paintLinks(focused,links,false);
+      const n=brainRuleNetwork(linksFor(focused),links,recent,running),radius=links.length>80?11:17;
+      membership(n);signalLinks(n);rulePoints(n,radius);signalPoints(n,radius);
       for(const [eid] of recent){
         const point=placed.get(programMember(eid));
         if(point)gpu.dynamic([point],gl.POINTS,[1,.76,.2],26*Math.min(3,Number(win?.devicePixelRatio)||1));

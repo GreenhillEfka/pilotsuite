@@ -482,7 +482,7 @@ function checkedDiagnostics(data,limits){
      !Array.isArray(issues)||(issues.length&&!limits.read))return null;
   const reasons=new Map([['identity','Regel-ID unklar'],['config','Konfiguration nicht verfügbar'],
     ['references','Bezüge nicht auswertbar'],['blueprint','Blueprint nicht auswertbar'],
-    ['source','Gespeicherte Definition nicht lesbar']]);
+    ['source','Definition über die HA-Oberfläche nicht lesbar']]);
   const rows=new Map();
   for(const issue of issues){
     const id=issue?.entity_id;
@@ -490,7 +490,10 @@ function checkedDiagnostics(data,limits){
        rows.has(id)||!reasons.has(issue.reason))return null;
     rows.set(id,reasons.get(issue.reason));
   }
-  return {rows,skipped_time,skipped_budget};
+  const sourceNote=issues.some(issue=>issue.reason==='source')
+    ?'Eine nicht lesbare Definition kann etwa aus einem YAML-Paket stammen. Der Hinweis belegt weder eine fehlende Regel noch einen fehlerhaften Blueprint.'
+    :'';
+  return {rows,skipped_time,skipped_budget,sourceNote};
 }
 
 export function prepareHaZones({labels,entities,areas,devices,states,programs,automation_hints,helper_hints,hints_incomplete,hint_limits,hint_diagnostics,sensor_groups,zone_ends,discovery_areas:relations,incomplete=false},snapshot_id,marker='habitus_zone'){

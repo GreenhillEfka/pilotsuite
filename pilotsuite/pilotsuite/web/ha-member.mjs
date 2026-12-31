@@ -209,17 +209,61 @@ export function homeKitModule(host,destination,local){
     if(destination.topics.includes('kopplung'))link('Kopplung öffnen',path+'#kopplung');
   }
   link('HomeKit Bridge verwalten','/config/integrations/integration/homekit');
-  if(!valid)return;
+  if(!valid)return false;
   const details=add(panel,'details','ps-homekit-pool');
   add(details,'summary','','Kandidaten ('+destination.pool.length+')');
-  const list=add(details,'ul'),names=cardLabels(destination.pool);
+  const filter=add(details,'div','ps-homekit-filter');
+  const query=add(filter,'input');
+  query.type='search';query.value='';query.autocomplete='off';
+  query.setAttribute('aria-label','HomeKit-Kandidaten filtern');
+  query.placeholder='Name oder Entitäts-ID';
+  const count=add(filter,'output');
+  count.setAttribute('aria-live','polite');
+  const fold=s=>s.normalize('NFKC').trim().toLowerCase().replace(/\s+/gu,' ');
+  // Resolve names across the whole pool. Filtering must not change identities
+  // or turn a local detail link into a statement about bridge membership.
+  const names=cardLabels(destination.pool);
+  const grouped=[[],[]];
   for(const row of destination.pool){
-    const title=names.get(row)??row.label;
     const id=row.entity_id,open=local instanceof Map?local.get(id):undefined;
-    if(typeof open!=='function'){add(list,'li','',title);continue;}
-    const button=add(add(list,'li'),'button','',title);
-    button.type='button';
-    button.setAttribute('aria-label',title+' · Details öffnen');
-    button.onclick=()=>{if(button.isConnected&&local.get(id)===open)open(button);};
+    grouped[typeof open==='function'?0:1].push({row,id,open});
   }
+  const groups=[];
+  for(const [i,items] of grouped.entries()){
+    if(!items.length)continue;
+    const box=add(details,'section');
+    const title=add(box,'h4');
+    const list=add(box,'ul');
+    const rows=items.map(({row,id,open})=>{
+      const name=names.get(row)??row.label;
+      const li=add(list,'li');
+      if(i===0){
+        const button=add(li,'button','',name);
+        button.type='button';
+        button.setAttribute('aria-label',name+' · Details öffnen');
+        button.onclick=()=>{
+          if(button.isConnected&&!li.hidden&&local.get(id)===open)open(button);
+        };
+      }else li.textContent=name;
+      return {li,key:fold(name+' '+id)};
+    });
+    groups.push({box,title,rows,label:i===0?'Mit Zonendetail':'Weitere Kandidaten'});
+  }
+  const update=()=>{
+    const term=fold(query.value);
+    let total=0;
+    for(const {box,title,rows,label} of groups){
+      let shown=0;
+      for(const {li,key} of rows){
+        li.hidden=!key.includes(term);
+        if(!li.hidden)shown++;
+      }
+      box.hidden=shown===0;
+      title.textContent=label+' · '+shown;
+      total+=shown;
+    }
+    count.textContent=total?total+' von '+destination.pool.length:'Keine Treffer';
+  };
+  query.oninput=update;update();
+  return true;
 }

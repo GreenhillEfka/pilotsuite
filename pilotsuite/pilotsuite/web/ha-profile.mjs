@@ -107,6 +107,11 @@ const communicationPages=[
   ['rueckmeldungen-hilfe','Hilfe zu Rückmeldungen']
 ];
 
+const quietTimeLabels=new Map([
+  ['input_datetime.habituszonen_ruhe_ab','Ruhe ab'],
+  ['input_datetime.habituszonen_ruhe_bis','Ruhe bis']
+]);
+
 export function communicationDesk(host,data,addSharedProfile){
   host.replaceChildren();
   const box=el(host,'div','','ps-communication');
@@ -134,7 +139,9 @@ export function communicationDesk(host,data,addSharedProfile){
   function list(parent,rows,isSetting=false){
     const dl=el(parent,'dl','',isSetting?'ps-communication-settings':'');
     for(const {label,value,unit,id} of rows){
-      const item=el(dl,'div'),name=el(item,'dt',label);
+      const role=isSetting&&quietTimeLabels.get(id);
+      const title=role&&label!==id&&label!==role?role+' · '+label:role||label;
+      const item=el(dl,'div'),name=el(item,'dt',title);
       if(isSetting&&typeof id==='string')name.title=id;
       const valid=Number.isFinite(value)||(typeof value==='string'&&value.trim());
       const suffix=isSetting&&typeof unit==='string'&&unit.trim()?' '+unit.trim():'';
@@ -143,14 +150,18 @@ export function communicationDesk(host,data,addSharedProfile){
     }
   }
   const messages=links.filter(([page])=>page==='nachrichtenstudio'||page==='rueckmeldungen');
-  const catalogs=[['Kanäle',entries(data?.channels)],['Sprecher',entries(data?.speakers)]]
+  const channels=entries(data?.channels),speakers=entries(data?.speakers);
+  const catalogs=[['Kanäle',channels],['Sprecher',speakers]]
     .filter(([,rows])=>rows.length);
   if(messages.length||catalogs.length){
     const studio=el(box,'section','','ps-communication-studio');
     el(studio,'h4','Nachrichten');
     if(messages.length)destinations(studio,messages);
-    if(pages.has('nachrichtenstudio'))
+    if(pages.has('nachrichtenstudio')){
       el(studio,'p','Absender hier nicht angegeben. Ziel, Kanäle und Ablauf prüfst du vor der Freigabe im Studio. Auch ein bestätigter Versand belegt keine Zustellung.');
+      if(!channels.length)el(studio,'small','Keine Kanalauswahl gemeldet.');
+      if(!speakers.length)el(studio,'small','Keine Sprecherauswahl gemeldet.');
+    }
     if(catalogs.length){
       const options=el(studio,'div','','ps-communication-options');
       for(const [title,rows] of catalogs){

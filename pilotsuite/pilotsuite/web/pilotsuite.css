@@ -351,6 +351,24 @@
   overflow-wrap: anywhere;
 }
 .ps-presentation-root .ps-device-inventory__member-metadata { display: flex; flex-wrap: wrap; }
+.ps-presentation-root .ps-device-technical {
+  flex: 1 0 100%;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.ps-presentation-root .ps-device-technical > summary {
+  box-sizing: border-box;
+  min-height: 44px;
+  padding: .65rem .2rem;
+  cursor: pointer;
+  color: var(--ps-accent);
+  font-weight: 600;
+}
+.ps-presentation-root .ps-device-technical > summary:focus-visible {
+  outline: 3px solid var(--ps-accent);
+  outline-offset: 2px;
+}
 .ps-presentation-root :is(.ps-device-inventory__shared-local,.ps-device-inventory__shared-zones) {
   color: var(--ps-accent);
   background: var(--ps-accent-soft);
@@ -460,6 +478,12 @@
   padding:.55rem .85rem; color:var(--ps-accent); background:var(--ps-panel);
 }
 .ps-tools button { cursor:pointer; }
+.ps-tools button[data-direct-part="detail-switch"] {
+  font-weight: 650;
+  background: var(--ps-accent-soft);
+  border-color: var(--ps-accent);
+}
+.ps-tools button[data-direct-part="detail-switch"][aria-busy="true"] { cursor: progress; }
 .ps-tools form button { background:var(--ps-accent); color:var(--ps-panel); }
 @media (max-width:480px) { .ps-tools label { width:100%; } }
 
@@ -1003,7 +1027,15 @@ html[data-brain-atlas] .ps-presentation-root__brain{grid-row:1;grid-template-col
 .ps-communication-options dl,.ps-homekit-pool ul{margin:.5rem .9rem;padding:0}
 .ps-homekit-pool{margin-block:1rem}
 .ps-homekit-pool ul{list-style:none;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,13rem),1fr));gap:.4rem}
-.ps-homekit-pool li{display:flex;align-items:center;min-width:0}
+.ps-homekit-filter{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem .85rem;padding:.4rem .8rem}
+.ps-homekit-filter input{flex:1 1 12rem;width:100%;min-height:44px;font:inherit;padding:.6rem .72rem;
+ color:var(--ps-text);background:var(--ps-panel);border:1px solid var(--ps-muted);border-radius:.65rem}
+.ps-homekit-filter input:focus-visible{outline:3px solid var(--ps-accent);outline-offset:2px}
+.ps-homekit-filter output{font-size:.88rem;font-variant-numeric:tabular-nums;color:var(--ps-muted)}
+.ps-homekit-pool h4{margin:.65rem .9rem .4rem;font-size:.94rem}
+.ps-homekit-pool li:not([hidden]){display:flex;align-items:center;min-width:0;overflow-wrap:anywhere}
+.ps-homekit-pool li[hidden],.ps-homekit-pool section[hidden]{display:none}
+.ps-homekit-pool section:last-child{padding-bottom:.15rem}
 .ps-homekit-pool button{min-width:0;width:100%}
 .ps-communication-options details{overflow:visible}
 .ps-communication-settings div{padding:.5rem .65rem}

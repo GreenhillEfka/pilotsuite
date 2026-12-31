@@ -775,6 +775,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
           const list=append(panel,'details','ps-entity-information');
           append(list,'summary','','Nicht auswertbar · '+report.rows.size+' · Hausweite Regeln');
           for(const [id,reason] of report.rows)append(list,'p','ps-z-meta',id+' · '+reason);
+          if(report.sourceNote)append(list,'p','ps-z-meta',report.sourceNote);
         }
       }
       if(limits?.time&&!limits.count&&!limits.extended&&limits.config_reads+limits.source_reads<256&&typeof reviewLabels==='function'){
@@ -1220,8 +1221,9 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
           const local=new Map(zone.input.deviceContent.entity_metadata.map(row=>[
             row.entity_id,b=>{if(live())show(row,b);}
           ]));
-          homeKitModule(content,d,local);
-          status.textContent=zone.title+' · Die bestehende Freigabeliste wird in Home Assistant verwaltet.';
+          const matched=homeKitModule(content,d,local);
+          status.textContent=matched&&d.topics.includes('homekit')?
+            'Die aktuelle Auswahl siehst du in Home Assistant.':'';
         }else if(mode==='communication'){
           status.textContent='Die Links öffnen Home Assistant in einem neuen Tab.';
           const local=append(content,'section','ps-communication-zone');
