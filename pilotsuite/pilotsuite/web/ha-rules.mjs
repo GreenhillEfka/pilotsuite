@@ -273,18 +273,24 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
     existing.textContent='';existing.hidden=true;
     const selected=targets[target.value]?.target;
     if(!selected)return;
+    const parallel=music&&!music.parentElement.hidden&&scripts.some(s=>s.target===music.value)?music.value:null;
+    const lightRef=parallel?' · Licht '+selected:'';
     const related=[];
     for(const rule of rules){
-      if(rule===editing||!rule.references?.some(r=>r.entity_id===selected))continue;
+      if(rule===editing)continue;
+      const main=rule.references?.some(r=>r.entity_id===selected);
+      const extra=parallel&&rule.references?.some(r=>r.entity_id===parallel);
+      if(!main&&!extra)continue;
       const state=byMember.get(rule.row.member_id)?.state;
       related.push((rule.managed?'PilotSuite':'HA-Bestand')+' · '+rule.row.entity_id+' · '+
-        (state==='on'?'aktiviert':state==='off'?'deaktiviert':'Status offen'));
+        (state==='on'?'aktiviert':state==='off'?'deaktiviert':'Status offen')+
+        (main?lightRef:'')+(extra?' · Paralleles Skript '+parallel:''));
     }
     for(const hint of zone.hints??[])if(hint.lights.some(r=>r.entity_id===selected))
-      related.push('Zonenzuordnung prüfen · '+hint.entity_id+' · '+(hint.state==='on'?'aktiviert':'deaktiviert'));
+      related.push('Zonenzuordnung prüfen · '+hint.entity_id+' · '+(hint.state==='on'?'aktiviert':'deaktiviert')+lightRef);
     if(!related.length)return;
     existing.hidden=false;
-    el(existing,'strong','Vorhandene Bezüge zu '+selected);
+    el(existing,'strong',parallel?'Vorhandene Bezüge im Entwurf':'Vorhandene Bezüge zu '+selected);
     const list=el(existing,'ul');
     for(const text of related)el(list,'li',text);
     el(existing,'small','Prüfe zuerst die vorhandenen Regelpfade und Helfer. Der Bezug allein belegt keine Schaltung.');

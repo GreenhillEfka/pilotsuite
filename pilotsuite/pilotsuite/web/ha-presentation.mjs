@@ -261,8 +261,8 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
       editor.suggest.onclick=null;editor.save.onclick=null;editor.note.textContent='';
     }
   };
-  function inform(code){
-    status.textContent=messages.get(code)??messages.get('ha_unavailable');
+  function inform(code,fallback=messages.get('ha_unavailable')){
+    status.textContent=code==='ha_unavailable'?fallback:messages.get(code)??fallback;
     if(connect)connect.hidden=!['approval_required','disconnected'].includes(code);
     if(disconnect)disconnect.hidden=!['marker_missing','no_matching_zones','owner_mismatch','read_unavailable','inconsistent_data','display'].includes(code);
   }
@@ -752,8 +752,8 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
     choose(titles.has(selected)?selected:zones[0].scope.zone_id);
   }
 
-  function failed(code){
-    paused=true;clear();actions?.reset?.();inform(code);
+  function failed(code,fallback){
+    paused=true;clear();actions?.reset?.();inform(code,fallback);
     notify('Aktualisierung pausiert. Bitte „Zonen aktualisieren“ wählen.');
   }
   function quiet(){
@@ -776,6 +776,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
     const win=doc.defaultView;
     if(!win?.setTimeout)return;
     const validCursor=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
+    const interrupted='Der Ereignisabgleich wurde unterbrochen.';
     const live=!!(view.hasRules&&view.layout_ref&&validCursor(events.signal));
     let after=events.signal,timer;
     notify((live?'Automationsstarts werden live gemeldet.':'Zustandsabgleich aktiv.')+
@@ -792,7 +793,11 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
         if(!current())return;
         if(live&&ref!==view.layout_ref){schedule();return;}
         if(reply?.status!=='events'||!streamReady(reply.events))throw Error('ha_unavailable');
-        if(reply.events.structure!==events.structure){clear();inform('selection_expired');notify(manual);return;}
+        if(reply.events.structure!==events.structure){
+          const changed=validCursor(events.structure)&&validCursor(reply.events.structure);
+          clear();inform('selection_expired',changed?'Die Struktur der Hausdaten hat sich geändert.':interrupted);
+          notify(changed?manual:'Bitte „Zonen aktualisieren“ wählen.');return;
+        }
         if(live&&(!validCursor(reply.events.signal)||!Number.isInteger(reply.waited_ms)||
            reply.waited_ms<0||reply.waited_ms>15000))throw Error('ha_unavailable');
         const signaled=live&&after!==reply.events.signal;
@@ -808,7 +813,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
       }catch(error){
         if(!current())return;
         if(live&&ref!==view.layout_ref){schedule();return;}
-        failed(error.message);
+        failed(error.message,interrupted);
       }
     }
     if(live)void tick();else schedule();

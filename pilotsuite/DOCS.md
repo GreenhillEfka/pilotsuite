@@ -14,7 +14,7 @@ Das 3D-Segment zeigt die Geräte der Zone auch ohne ausgewählte Automation. Wä
 
 Im 3D-Segment findest du neben den Geräten **Einzelne Entitäten & Helfer**, wenn die Zone auch Einträge ohne eigene Gerätegruppe hat. Klappe die Liste auf und wähle einen Eintrag. Du brauchst dafür keine Automation auszuwählen.
 
-**Zonenabschluss ansehen** öffnet die Karte des vorhandenen Abschlussskripts. Das Skript muss in HA mit dem Zonenlabel sowie `pilotsuite_zone_end` und `pilotsuite_control` eindeutig gekennzeichnet sein und zur Zone passen. Ist die Rolle unklar, findest du die verfügbaren Zonenskripte unter **Skripte**. Das Ansehen allein führt nichts aus.
+**Zonenabschluss ansehen** öffnet nur die Karte des Abschlussskripts. PilotSuite erkennt auch Zonen mit Teilbereichen. Dafür müssen das direkte Zonenlabel und `habitus_bedienung`, der Bereich des Präsenzankers, der vollständige Name „Zonenname · Zone beenden“ und die Entitäts-ID `script.habitus_shutdown_<zonenlabel>` oder `script.shutdown_<zonenlabel>` zusammenpassen. Bei einem einzigen Bereich bleibt die explizite Kennzeichnung über `pilotsuite_zone_end` und `pilotsuite_control` möglich. Bei unklarer Zuordnung findest du die verfügbaren Zonenskripte unter **Skripte**. Bei eindeutiger Zuordnung bleiben **Weitere Skripte** erreichbar. Das Öffnen führt kein Skript aus.
 
 Unter **Verbindungen** öffnet **Regelpfad ansehen** direkt die gewählte Regel mit ihren Schritten und Beziehungen. **Zurück zur Regel** bringt dich zum Eintrag in der Zone. Vom Brain aus führt der Rückweg wieder zum Brain.
 
@@ -67,7 +67,7 @@ Unter **Stimmung → Lichtszene vorbereiten** kannst du ein bis 32 Lampen auswä
 
 ### Geräte, Sammelsensoren und Helfer in einer Zone
 
-Wählst du im Regelentwurf ein Ziel, siehst du auch bekannte Regelbezüge zu diesem Ziel. Prüfe dabei deaktivierte Regeln und offene Zuordnungen. Eine Erwähnung im Regelpfad kann auch eine Bedingung sein. Ohne Treffer bleibt offen, ob weitere Automationen das Gerät steuern.
+Wählst du im Regelentwurf ein Licht und ein paralleles Skript, siehst du vorhandene Regelbezüge zu beiden Zielen. Eine Regel, die beide nennt, erscheint einmal. Entfernst du das Skript aus dem Entwurf, bleibt der Vergleich für das Licht. Prüfe dabei deaktivierte Regeln und offene Zuordnungen. Eine Erwähnung im Regelpfad kann auch eine Bedingung sein. Ohne Treffer bleibt offen, ob weitere Automationen das Gerät steuern.
 
 Bei einem eingebundenen Timer im Ruhezustand zeigt **Verbindungen** die gemeldete Dauer in ganzen Minuten und mögliche Abweichungen um eine oder zwei Minuten. Das sind Rechenbeispiele. Wie lange der Timer beim nächsten Start tatsächlich läuft, kann die Automation vorgeben.
 
@@ -104,6 +104,8 @@ Unter **Lernen & Styx** zeigt der Vergleich von Licht und Präsenz, ab wann beid
 Auf dem iPhone kannst du PilotSuite auch über die lokale HA-Adresse im vertrauten WLAN öffnen. Wähle im HA-Menü **PilotSuite** und tippe auf **Zonen aktualisieren**. Kontrolliere, ob die Zonenauswahl und aktuelle Werte erscheinen. Du musst keine Adresse in PilotSuite eintragen. Verwende außerhalb deines Heimnetzes die sichere HA-Verbindung. HTTPS bleibt auch zuhause empfehlenswert, da lokales HTTP den Datenverkehr nicht verschlüsselt.
 
 Bei verzögertem Start bleibt eine Statusmeldung sichtbar. **Erneut laden** öffnet die Oberfläche neu. Wenn „Beim Start fehlte die HA-App-Verbindung“ erscheint, kontrolliere die Version und die Zeile „HA app environment“ im App-Protokoll. „missing“ bedeutet, dass die App beim Start keine Verbindungsvorgabe erhielt. „present“ bestätigt die Übergabe. Die Antwort von Home Assistant wird gesondert geprüft. Bitte keine Schlüssel, Zugangsdaten oder vollständigen Protokolle veröffentlichen.
+
+Wenn der Ereignisabgleich unterbrochen wurde oder sich die Struktur der Hausdaten geändert hat, wähle **Zonen aktualisieren**. So lädt PilotSuite die aktuell gemeldeten Zuordnungen neu.
 
 ## Eine Zone auswählen
 

@@ -8,6 +8,9 @@ Weitere Änderungen nach dieser Fassung folgen hier.
 
 - Im 3D-Segment der Zone sind einzelne Entitäten und Helfer auch neben Gerätegruppen aufklappbar.
 - Ein eindeutig zugeordnetes Abschlussskript lässt sich im Zonenkopf ansehen. Bei offener Zuordnung zeigt der Kopf die vorhandenen Skripte. Das Öffnen führt kein Skript aus.
+- Zonen mit mehreren Teilbereichen nutzen die vorhandene Bedienkennzeichnung, den Ankerbereich sowie den passenden Skriptnamen und Zonenschlüssel zusammen. Weitere Skripte bleiben einzeln erreichbar.
+- Beim Entwurf einer Lichtregel werden vorhandene Bezüge zum optionalen parallelen Skript mitgeprüft. Ein Treffer für beide Ziele erscheint einmal.
+- Die Webansicht unterscheidet einen unterbrochenen Ereignisabgleich von einer geänderten Zonenstruktur und einem fehlgeschlagenen ersten Abruf.
 - Bei einer Zeitgrenze lässt sich die hausweite Labelprüfung einmal mit mehr Zeit starten. Die Grenze von 256 Abrufen bleibt bestehen.
 
 ## [0.1.0-alpha.165] - 2026-12-31

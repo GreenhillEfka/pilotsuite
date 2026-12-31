@@ -574,17 +574,20 @@ export function showZoneControls({house,host,chooser,zones,zone,facts,selected,l
     const scripts=view.groups.more.filter(e=>e.row.domain==='script').map(e=>e.row);
     const captionFor=row=>row.label===row.entity_id?row.entity_id:row.label+' · '+row.entity_id;
     const end=zone.endScript;
-    if(scripts.includes(end)){
+    const known=scripts.includes(end);
+    if(known){
       const b=make(primary,'Zonenabschluss ansehen',origin=>show(end,origin));
       b.dataset.zoneEndMember=end.member_id;
       b.title=captionFor(end);
       b.setAttribute('aria-label',b.textContent+' · '+b.title);
-    }else if(scripts.length){
+    }
+    const others=scripts.filter(row=>row!==end);
+    if(others.length){
       const list=append(command,'details','ps-zone-scripts');
       list.dataset.zoneScripts='';
-      append(list,'summary','','Skripte · '+scripts.length);
+      append(list,'summary','',(known?'Weitere Skripte · ':'Skripte · ')+others.length);
       const bar=tools(list);
-      for(const row of scripts)
+      for(const row of others)
         make(bar,'Ansehen · '+captionFor(row),origin=>show(row,origin)).dataset.zoneScriptMember=row.member_id;
     }
   }

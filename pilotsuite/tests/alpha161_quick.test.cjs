@@ -91,6 +91,9 @@ test('Zone end opens only the confirmed local script card, with the exact return
   assert.equal(link.type,'button');
   assert.equal(link.dataset.zoneEndMember,zone.endScript.member_id);
   assert.match(link.title,/script\.evening/);
+  const more=walk(header).filter(n=>n.dataset.zoneScriptMember);
+  assert.equal(more.length,1);
+  assert.match(more[0].textContent,/script\.zone_end/);
   assert.deepEqual(shown,[]);
   link.onclick();
   assert.equal(shown.length,1);

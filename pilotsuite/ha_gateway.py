@@ -1164,8 +1164,10 @@ def _expanded_refs(cfg, eligible):
 def _zone_ends(raw, view, marker):
     """Navigation only. Check conflicting roles before filtering out hidden scripts."""
     roles = {"pilotsuite_zone_end", "pilotsuite_control"}
-    labels = {row["label_id"] for row in raw["labels"]}
-    if not roles <= labels:
+    control = "habitus_bedienung"
+    names = {row["label_id"]: row.get("name") for row in raw["labels"]}
+    labels = set(names)
+    if not roles <= labels and control not in labels:
         return {}
     areas = {}
     for area in raw["areas"]:
@@ -1173,23 +1175,27 @@ def _zone_ends(raw, view, marker):
         if not isinstance(tags, list) or not all(isinstance(t, str) for t in tags):
             return {}
         for tag in tags:
-            areas.setdefault(tag, []).append(area["area_id"])
+            areas.setdefault(tag, set()).add(area["area_id"])
+    anchors = {r["id"]: r for r in view["entities"] if marker in r["labels"]}
+    zones = {tag for r in anchors.values() for tag in r["labels"] if tag != marker}
+    devices = {r["id"]: r.get("area_id") for r in view["devices"]}
+    states = {s["entity_id"]: s for s in raw["states"]}
     scripts = {}
     for row in raw["entities"]:
-        if not row["entity_id"].startswith("script."):
+        eid = row["entity_id"]
+        if not eid.startswith("script."):
             continue
         tags = row.get("labels")
         if not isinstance(tags, list) or not all(isinstance(t, str) for t in tags):
             return {}
-        if "pilotsuite_zone_end" in tags:
-            for tag in tags:
+        for tag in tags:
+            if tag in zones and ("pilotsuite_zone_end" in tags or
+                                 eid in ("script.habitus_shutdown_" + tag, "script.shutdown_" + tag)):
                 scripts.setdefault(tag, []).append(row)
-    anchors = {r["id"]: r for r in view["entities"] if marker in r["labels"]}
-    devices = {r["id"]: r.get("area_id") for r in view["devices"]}
-    states = {s["entity_id"]: s for s in raw["states"]}
+
     result = {}
-    for (zone, tag, member, eid), _ in member_view.candidates(view, marker).items():
-        if tag in roles or not eid.startswith("script.") or len(scripts.get(tag, ())) != 1:
+    for zone, tag, member, eid in member_view.candidates(view, marker):
+        if tag in roles or tag == control or not eid.startswith("script.") or len(scripts.get(tag, ())) != 1:
             continue
         row, = scripts[tag]
         root = anchors[zone.removeprefix("ha-zone-")]
@@ -1197,13 +1203,27 @@ def _zone_ends(raw, view, marker):
         tags = set(row["labels"])
         state = states[eid]
         attrs = state.get("attributes")
+        places = areas.get(tag, set())
         if (row["entity_id"] != eid or row.get("platform") != "script" or row.get("device_id") is not None
-                or not area or areas.get(tag) != [area] or row.get("area_id") not in (None, area)
-                or row.get("entity_category") is not None or not roles <= tags <= labels
-                or marker in tags or tags.intersection(areas) != {tag} or len(tags) != len(row["labels"])
+                or not area or area not in places or row.get("entity_category") is not None
+                or not tags <= labels or marker in tags or tags & zones != {tag} or len(tags) != len(row["labels"])
                 or state.get("state") not in ("off", "on") or not isinstance(attrs, dict)
                 or any(attrs.get(k, False) is not False for k in ("restored", "assumed_state"))):
             continue
+        if "pilotsuite_zone_end" in tags:
+            if (not roles <= tags or places != {area} or row.get("area_id") not in (None, area)
+                    or tags.intersection(areas) != {tag}):
+                continue
+        else:
+            # Existing zone scripts share the control label with announcements
+            # and subarea scripts. Require the exact zone key, anchor area and
+            # native title together. This is only a link to an existing card.
+            title = names.get(tag)
+            if (control not in tags or row.get("area_id") != area
+                    or not isinstance(title, str) or not title.strip()
+                    or attrs.get("friendly_name") != title + " · Zone beenden"
+                    or any(not areas.get(t) or not areas[t] <= places for t in tags - {tag, control})):
+                continue
         result[zone] = dict(zone_id=zone, label_id=tag, member_id=member, entity_id=eid)
     return result
 

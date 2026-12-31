@@ -23,6 +23,73 @@ class ZoneEnd(TestCase):
         self.assertNotIn("pilotsuite_control", str(result))
         self.assertNotIn("script.example", result["programs"])
 
+    def household(self, prefix="habitus_shutdown_"):
+        f = Fixture()
+        rows = f.rows
+        rows["labels"].append(dict(label_id="habitus_bedienung"))
+        rows["labels"].append(dict(label_id="sub"))
+        next(r for r in rows["labels"] if r["label_id"] == TAG)["name"] = "Test area"
+        rows["areas"].append(dict(area_id="subarea", labels=[TAG, "sub"]))
+        controls = [TAG, "habitus_bedienung"]
+        for index, (eid, title, area) in enumerate((
+                ("script.speak", "Test area · Status ansagen", "room"),
+                ("script.shutdown_sub", "Teilbereich · Zone beenden", "subarea"),
+                ("script."+prefix+TAG, "Test area · Zone beenden", "room")), 9):
+            add(rows, eid, index, list(controls), friendly_name=title)
+            rows["entities"][-1].update(platform="script", area_id=area)
+        return f
+
+    def test_both_native_naming_families_and_associated_subarea(self):
+        for prefix in ("habitus_shutdown_", "shutdown_"):
+            for sub in (False, True):
+                with self.subTest(prefix=prefix, sub=sub):
+                    f = self.household(prefix)
+                    if sub:
+                        f.rows["entities"][-1]["labels"].append("sub")
+                    view = f.read()
+                    self.assertEqual(view.get("zone_ends"), [dict(
+                        zone_id="ha-zone-"+f"{1:032x}", label_id=TAG, member_id="registry:"+f"{11:032x}",
+                        entity_id="script."+prefix+TAG)])
+                    self.assertNotIn("habitus_bedienung", str(view))
+                    self.assertEqual(len([e for e in view["entities"] if e["entity_id"].startswith("script.")]), 3)
+
+    def test_title_control_area_and_exact_zone_key_are_jointly_required(self):
+        for change in ("wrong_key", "wrong_title", "child", "no_area", "no_role", "extra_zone",
+                       "role_missing", "disabled_duplicate", "two", "other_area", "after_relabel"):
+            with self.subTest(change=change):
+                f = self.household()
+                rows = f.rows
+                row, attrs = rows["entities"][-1], rows["states"][-1]["attributes"]
+                if change == "wrong_key":
+                    row["entity_id"] = rows["states"][-1]["entity_id"] = "script.habitus_shutdown_other"
+                elif change == "wrong_title":
+                    attrs["friendly_name"] = "Test area · Status ansagen"
+                elif change == "child":
+                    row["area_id"] = "subarea"
+                elif change == "no_area":
+                    row["area_id"] = None
+                elif change == "no_role":
+                    row["labels"].remove("habitus_bedienung")
+                elif change == "extra_zone":
+                    rows["areas"].append(dict(area_id="foreign", labels=["other"]))
+                    row["labels"].append("other")
+                    add(rows, "binary_sensor.other", 22, ["other", MARKER], device_class="occupancy")
+                    rows["entities"][-1]["area_id"] = "foreign"
+                elif change == "role_missing":
+                    rows["labels"] = [r for r in rows["labels"] if r["label_id"] != "habitus_bedienung"]
+                elif change in ("two", "disabled_duplicate"):
+                    add(rows, "script.shutdown_"+TAG, 21, list(row["labels"]), friendly_name=attrs["friendly_name"])
+                    rows["entities"][-1].update(platform="script")
+                    if change == "disabled_duplicate":
+                        rows["entities"][-1]["disabled_by"] = "user"
+                elif change == "other_area":
+                    row["labels"].append("sub")
+                    rows["areas"].append(dict(area_id="foreign", labels=["sub"]))
+                else:
+                    rows["entities"][3]["labels"] = [TAG]
+                    f.after = lambda _: row["labels"].remove("habitus_bedienung")
+                self.assertFalse(f.read().get("zone_ends"))
+
     def test_zone_label_must_be_different_from_script_roles(self):
         for role in ("pilotsuite_control", "pilotsuite_zone_end"):
             f = self.scene()
