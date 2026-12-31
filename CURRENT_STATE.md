@@ -1,5 +1,9 @@
 # Current state — public baseline and a separate candidate
 
+## 2026-12-31 · Alpha 172
+
+Auf [Alpha 171](https://github.com/GreenhillEfka/pilotsuite/pull/236) folgen direkte Wege zu vorhandenen Labelvorschlägen, lokale Szenenbezüge am Licht und der Zweigname bei eindeutig zugeordneten Zeitfenstern. Die [Anleitung](pilotsuite/DOCS.md) beschreibt Sprünge und Rückwege. Ein Regelbezug über eine Szene sagt allein nichts über den aktuellen Schaltzustand aus.
+
 ## 2026-12-31 · Alpha 171
 
 Auf [Alpha 170](https://github.com/GreenhillEfka/pilotsuite/pull/235) folgen die kompaktere Gerätekarte mit direkter Einzelbedienung, die zonenbezogene HomeKit-Suche, deutlichere Regelaktivität im Brain und Hinweise zu Ruhezeiten und unvollständigen Katalogen. Die [Anleitung](pilotsuite/DOCS.md) beschreibt die Bedienung. Eine HomeKit-Kandidatenliste belegt keine Freigabe. Speichern und Kopplung bleiben in der zuständigen HA-Ansicht.
