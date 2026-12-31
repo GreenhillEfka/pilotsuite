@@ -671,12 +671,16 @@ export function renderBrainScene3D(document,scene,options={}){
   const heading=node(document,'h2','ps-brain-3d__heading','Brain');
   const status=node(document,'p','ps-brain-3d__status');status.setAttribute('role','status');
   element.append(heading,status);
+  // The return tween changes projected label order on every frame. Wait for
+  // its final pose before exposing names or accepting new region hits.
+  let returning=false;
   let undockZone,liveStatus='held',disposed=false,gpu=null,gl=null,observer=null,animation=null;
   const cleanups=[],memberCleanups=[],allButtons=new Set();
   const win=document.defaultView;
   const result=freeze({element,scene,get status(){return liveStatus;},dispose});
   function listen(el,name,fn,group=cleanups){el.addEventListener(name,fn);group.push(()=>el.removeEventListener(name,fn));}
   function stop(){
+    returning=false;
     if(animation!==null&&typeof win?.cancelAnimationFrame==='function')win.cancelAnimationFrame(animation);
     animation=null;
   }
@@ -1271,7 +1275,7 @@ export function renderBrainScene3D(document,scene,options={}){
     hover.hidden=!value;hover.textContent=value;
   }
   function paintMarks(){
-    const labels=brainRegionNames(frame,atlas,regionNames,focused,orbit.zoom);
+    const labels=brainRegionNames(frame,atlas,regionNames,focused||returning,orbit.zoom);
     const labelHeight=Math.ceil(labels.length/2)*26;
     const spread=labels.length?Math.max(1,labelHeight/Math.max(1,canvas.clientHeight)):1;
     const overflow=spread>1?'auto':'hidden';
@@ -1552,6 +1556,7 @@ export function renderBrainScene3D(document,scene,options={}){
   }
   function animate(target){
     stop();
+    returning=anatomy&&!focused;
     if(orbit){
       // Start at the current effective camera distance even when the last gesture zoomed in.
       const factor=orbit.center();
@@ -1560,7 +1565,7 @@ export function renderBrainScene3D(document,scene,options={}){
     }
     if(prefReduced(win,reducedMotion)||typeof win?.requestAnimationFrame!=='function'||
        typeof win?.cancelAnimationFrame!=='function'){
-      pose=target;draw();return;
+      returning=false;pose=target;draw();return;
     }
     const start=pose;let began=null,progress=0;
     const tick=now=>{
@@ -1570,6 +1575,7 @@ export function renderBrainScene3D(document,scene,options={}){
       const ceiling=anatomy?Math.min(1,progress+.25):1;
       const t=Math.max(progress,Math.min(ceiling,(now-began)/320)),ease=t*t*(3-2*t);
       progress=t;
+      if(t===1)returning=false;
       pose={target:lerp(start.target,target.target,ease),
         rear:(start.rear??0)*(1-ease)+(target.rear??0)*ease,
         radius:start.radius+(target.radius-start.radius)*ease};
@@ -1817,7 +1823,7 @@ export function renderBrainScene3D(document,scene,options={}){
     revealZoom();
   });
   listen(canvas,'click',event=>{
-    if(!usable()||anatomy&&(!atlas||orbit.consume()))return;
+    if(!usable()||anatomy&&(!atlas||orbit.consume()||returning))return;
     const rect=canvas.getBoundingClientRect?.();
     if(!rect||!(rect.width>0&&rect.height>0)||!Number.isFinite(event.clientX)||!Number.isFinite(event.clientY))return;
     const x=(event.clientX-rect.left)*2/rect.width-1,y=1-(event.clientY-rect.top)*2/rect.height;
@@ -1872,7 +1878,7 @@ export function renderBrainScene3D(document,scene,options={}){
     listen(canvas,'pointerleave',leave);listen(canvas,'pointerdown',leave);
     listen(marks,'click',e=>{
       const entry=byID.get(e.target?.dataset?.regionKey);
-      if(usable()&&!focused&&entry&&atlas)inspectZone(entry);
+      if(usable()&&!focused&&!returning&&entry&&atlas)inspectZone(entry);
     });
     listen(marks,'pointerover',e=>{
       const key=e.target?.dataset?.regionKey,entry=byID.get(key);

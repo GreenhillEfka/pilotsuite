@@ -406,3 +406,30 @@ test('Segment shows the local physical device before selecting a rule and only i
   assert.equal(entity(),undefined);
   assert.equal(calls.includes('command'),false);
 });
+
+test('Returning to the overview exposes region names only at the settled camera position',async t=>{
+  const {element,doc,find,walk}=await mount(t,true,{reducedMotion:false});
+  const pending=new Map(),win=doc.defaultView;
+  let token=0;
+  win.matchMedia=()=>({matches:false});
+  win.requestAnimationFrame=fn=>{pending.set(++token,fn);return token;};
+  win.cancelAnimationFrame=id=>pending.delete(id);
+  const tick=now=>{
+    const frame=[...pending.values()];
+    pending.clear();
+    for(const fn of frame)fn(now);
+  };
+  const names=()=>walk(element).filter(e=>e.className==='ps-brain-key').map(e=>e.dataset.regionKey);
+  const initial=names();
+  assert.equal(initial.length,1);
+  walk(element).find(b=>b.attrs['data-shape-id']).emit('click');
+  for(let n=0;n<6;n++)tick(n*100);
+  assert.deepEqual(names(),[]);
+  find(element,'ps-brain-3d__controls').children[0].emit('click');
+  for(let n=0;n<4;n++){
+    tick(1000+n*100);
+    assert.deepEqual(names(),[],'no interchangeable region keys mid-flight');
+  }
+  tick(1400);
+  assert.deepEqual(names(),initial);
+});
