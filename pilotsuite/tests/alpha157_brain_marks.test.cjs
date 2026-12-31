@@ -147,3 +147,61 @@ test('only local light, media and explicit action targets receive larger points,
   assert.equal(pickBrainMember(frame,p,22/320,0,320,320,grouped.large),p[0]);
   assert.equal(brainIconPositions(frame,p,320,320,grouped.large)[0].large,true);
 });
+
+test('Visible marker keeps a local switch state, correct type and a separate action even with a sensor first',async()=>{
+  const {brainPointInfo}=await renderer();
+  const rows=new Map(['sensor','light','light'].map((domain,i)=>['m'+i,{
+    member_id:'m'+i,device_id:'d',snapshot_id:'s',entity_id:domain+'.e'+i,domain,
+    state:['42','on','unknown'][i],quickTitle:i===1?'Ausschalten':null
+  }]));
+  const group={device_id:'d',members:[...rows.values()]};
+  const info=brainPointInfo('m0',group,rows,'s');
+  assert.equal(info.domain,'light');
+  assert.equal(info.power,'on');
+  assert.equal(info.quick,true);
+  assert.match(info.caption,/1 ein.*1 offen/);
+  assert.equal(brainPointInfo('m0',null,rows,'s').power,null);
+  assert.equal(brainPointInfo('m1',null,rows,'s').caption,'Ein · Schaltbar');
+  assert.equal(brainPointInfo('m2',null,rows,'s').power,'unknown');
+  assert.equal(brainPointInfo('m2',null,rows,'s').quick,false);
+  assert.equal(brainPointInfo('m0',group,rows,'new').power,null);
+  assert.equal(brainPointInfo('m0',{...group,device_id:'other'},rows,'s').quick,false);
+  assert.equal(brainPointInfo('m0',group,rows,'s',new Set(['m0','m2'])).power,'unknown');
+  rows.set('m1',{...rows.get('m1'),state:'off',quickTitle:'Einschalten'});
+  assert.equal(brainPointInfo('m1',null,rows,'s').caption,'Aus · Schaltbar');
+  assert.equal(brainPointInfo('m0',group,rows,'s').power,'unknown');
+  rows.set('m1',{...rows.get('m1'),entity_id:'light.replacement',state:'on'});
+  assert.equal(brainPointInfo('m0',group,rows,'s').quick,false);
+});
+
+test('Current executions light the exact automation and its configured connections without inventing a start or step',async()=>{
+  const {brainRuleNetwork}=await renderer();
+  const r={id:'automation.a',member:'auto',state:'on',revision:'v',refs:[{member_id:'target'}]};
+  const pts=['auto','target'].map((member_id,i)=>({descriptor:{member_id},position:[i,0,0]}));
+  const chart=rev=>brainRuleNetwork([r],pts,new Map(),new Map([[r.id,{revision:rev,current:2}]]));
+  const v=chart('v');
+  assert.equal(v.running.length,1);assert.ok(v.runLinks.length>0);
+  assert.deepEqual(v.starts,[]);assert.deepEqual(v.activeLinks,[]);
+  assert.equal(chart('stale').running.length,0);
+  assert.equal(chart('stale').runLinks.length,0);
+  assert.equal(brainRuleNetwork([r],pts,new Map(),new Map()).running.length,0);
+});
+
+test('running links have constant pixel contrast width across aspect ratios and zoom without moving their endpoints',async()=>{
+  const {brainStroke,brainCameraFrame}=await import('../pilotsuite/web/brain-scene-renderer.mjs');
+  const pose={target:[0,0,0],radius:1};
+  for(const [w,h] of [[1200,420],[300,300],[320,600]]){
+    for(const zoom of [1,3]){
+      const frame=brainCameraFrame(pose,w/h,[0,0,1],zoom);
+      const a=[-.1,0,.01],b=[.1,0,-.01];
+      const strip=brainStroke(frame,[a,b],w,h,3);
+      assert.equal(strip.length,6);
+      const [p,q,r]=strip;
+      assert.ok(Math.abs((p[1]-q[1])*h/2-3)<1e-7);
+      assert.equal(p[0],q[0]);assert.ok(p[0]<0&&r[0]>0);
+      assert.ok(Math.abs(p[1]+q[1])<1e-9);
+      assert.deepEqual(brainStroke(frame,[a,a],w,h,3),[]);
+      assert.deepEqual(brainStroke(frame,[],w,h,3),[]);
+    }
+  }
+});

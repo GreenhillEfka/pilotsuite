@@ -684,3 +684,20 @@ test('a zone end opens only the exact local script row, never a matching name or
   f.entities.at(-1).labels.push('b');
   assert.ok(prepare(f).zones.every(zone=>zone.endScript==null));
 });
+
+test('HA display names beat technical keys and a confirmed alias beats a nameless device',()=>{
+  const f=fixture();
+  const light=f.entities.find(x=>x.entity_id==='light.common');
+  const state=f.states.find(x=>x.entity_id===light.entity_id);
+  light.aliases=['','Leselicht','Leselicht'];
+  state.attributes.friendly_name=light.entity_id;
+  const show=()=>prepare(f).zones.map(z=>z.input.deviceContent.entity_metadata.find(x=>x.entity_id===light.entity_id));
+  assert.deepEqual(show().map(x=>x.label),['Leselicht','Leselicht']);
+  light.name='Wandleuchte';
+  assert.deepEqual(show().map(x=>x.label),['Wandleuchte','Wandleuchte']);
+  state.attributes.friendly_name='Fensterplatz';
+  const views=show();
+  assert.deepEqual(views.map(x=>x.label),['Fensterplatz','Fensterplatz']);
+  assert.equal(views[0].member_id,views[1].member_id);
+  assert.equal(views[0].entity_id,'light.common');
+});

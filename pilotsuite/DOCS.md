@@ -1,8 +1,8 @@
 # PilotSuite für Home Assistant
 
-> Dokumentation für PilotSuite 0.1.0-alpha.167.
+> Dokumentation für PilotSuite 0.1.0-alpha.168.
 
-- Release: `0.1.0-alpha.167`
+- Release: `0.1.0-alpha.168`
 
 ## Eine Zone steuern
 
@@ -91,11 +91,11 @@ Unter **Verbindungen** siehst du die Werte der in der Zone verknüpften Zahlenhe
 
 Im eingebetteten Zonenhirn kannst du die Ansicht mit der Maus drehen und nach dem Fokussieren mit dem Mausrad vergrößern. Die Schaltflächen erlauben die Bedienung ohne Ziehen. Die Kamera im großen Brain bleibt unabhängig. Unter **Verbindungen** und beim Regelpfad im Brain führen eindeutig zugeordnete Ziele direkt zur Auswahl. Die Auswahl allein schaltet kein Gerät. Nach einem direkten Schaltbefehl bleibt die Zone während des Datenabrufs sichtbar. Bei unveränderter Zuordnung kehrst du zur selben Stelle und zum bisherigen Blickwinkel zurück.
 
-Das Brain verteilt die sichtbaren Regionen auf die zugeordneten Habituszonen. Jede Region behält ihre eigene Farbe. Das graue Grundmodell ist keine zusätzliche Zone. Bei einem neuen HA-Start hellt die Region kurz auf. Der goldene Rand am Namen bleibt auch bei reduzierter Bewegung sichtbar.
+Das Brain verteilt die sichtbaren Regionen auf die zugeordneten Habituszonen. Jede Region behält ihre eigene Farbe. Die dazwischenliegenden Flächen übernehmen die Farbe der angrenzenden Regionen. Bei einem neuen HA-Start hellt die Region kurz auf. Der goldene Rand am Namen bleibt auch bei reduzierter Bewegung sichtbar.
 
 Blau markiert eine Automation, für die Home Assistant gerade mindestens einen laufenden Durchlauf meldet. Der Hinweis kann schon beim Öffnen sichtbar sein. Fehlt diese Meldung, bleibt offen, ob die Automation noch läuft. Wenn der Tab verborgen ist, pausiert die Ansicht. Bei einer Rückkehr innerhalb von 90 Sekunden prüft PilotSuite zunächst den bisherigen Datenstand und lädt ihn bei Bedarf neu.
 
-Im **Brain** zeigen türkise Regelpunkte eine aktivierte Regel. Helle gestrichelte Linien zeigen historische Bezüge. Türkis gepunktete Linien kennzeichnen eine aktuell belegte Beziehung. Gold am Regelpfad markiert einen gemeldeten HA-Start. Die tatsächliche Gerätewirkung bleibt offen, bis eine entsprechende Meldung vorliegt.
+Im **Brain** zeigen türkise Regelpunkte eine aktivierte Regel. **Laufend laut HA** nennt die aktuell von HA gemeldeten Ausführungen. Blaue Markierungen zeigen die laufende Regel und ihre konfigurierten Bezüge. Welcher Zweig tatsächlich ausgeführt wurde, bleibt ohne gesonderte Meldung offen. Ein eingeschaltetes Licht trägt das Symbol und den Text **Ein**. **Schaltbar** weist auf eine verfügbare Bedienung hin. Helle gestrichelte Linien zeigen historische Bezüge. Türkis gepunktete Linien kennzeichnen eine aktuell belegte Beziehung. Gold am Regelpfad markiert einen gemeldeten HA-Start. Die tatsächliche Gerätewirkung bleibt offen, bis eine entsprechende Meldung vorliegt.
 
 Violett kennzeichnet die Simulation. Bei deckungsgleichen Pfeilen bleibt der Regelpfad sichtbar und du liest die Vorschau als Text. Der Text bleibt auch beim Filtern der Modellpunkte erhalten. Zeitbedingungen und Wartezeiten ohne eigenen Ort stehen im Text des Regelpfads.
 
@@ -130,7 +130,9 @@ Wähle im Menü **Brain**, tippe eine Region und dann einen Gerätepunkt an. Im 
 4. Bei mehr als 24 Punkten zeigt die App zunächst die erkannten **Regelbezüge**, sofern vorhanden. **Alle** zeigt die ganze Zone. Du kannst nach Gerätetyp, Namen, Alias oder Entität filtern. Der Filter gilt für Punkte und Liste. Die Zugehörigkeit zu HA bleibt unverändert.
 5. Über **Regel öffnen** gelangst du zum Regelpfad oder zum Entwurf einer eigenen Regel. Gold zeigt für bis zu 20 Sekunden einen von HA gemeldeten Automationsstart. Der Start kann auch manuell erfolgt sein. Nur bei einer eindeutig zugeordneten linearen eigenen Regel leuchtet der zugehörige Pfad mit. Das bestätigt keine Ausführung des Zielgeräts. Bei Unterbrechungen oder einem Wechsel der Definition kann die Anzeige entfallen.
 
-Am Gerät öffnet **Verlauf · 2 Stunden** die gespeicherten Werte eines Sensors. Null ist ein Messwert. Lücken, mehrdeutige Zeitpunkte und geänderte Einheiten ergeben keine erfundenen Messungen. Der Zeitraum kann unvollständig sein. Über **In Home Assistant öffnen** erreichst du das HA-Original im eigenen Tab. Schließe ihn für die Rückkehr.
+Am Gerät öffnet **Verlauf · 2 Stunden** die gespeicherten Werte eines Sensors. Null ist ein Messwert. Lücken, mehrdeutige Zeitpunkte und geänderte Einheiten ergeben keine erfundenen Messungen. Der Zeitraum kann unvollständig sein. **Original in HA** und **In Home Assistant öffnen** rufen im eingebetteten Webfenster direkt die Karte dieser Entität auf. Schließe den Dialog, um bei der bisherigen Auswahl zu bleiben. Wenn das umgebende Fenster den direkten Dialog nicht unterstützt, öffnet sich die HA-Verknüpfung in einem eigenen Tab.
+
+**Nach dem Wechsel des Reiters** prüft PilotSuite die aktuelle Zuordnung. Bei kurzen Pausen im selben Dokument bleiben Auswahl und Zoom bis zu 90 Sekunden erhalten. Erzeugt HA die App-Ansicht neu, liest PilotSuite die Meldungen frisch ein. Für die Rückkehr zu einer Zone kann der Reiter bis zu 90 Sekunden lang eine an den aktuellen HA-Kontext gebundene Kennung und die Ansichtsart verwenden. Im Reiterspeicher stehen keine Messwerte, Namen, Zugangsdaten oder auszuführenden Befehle. Ist die Zuordnung inzwischen unklar, öffnet sich die Übersicht.
 
 ## Eigene Regeln
 

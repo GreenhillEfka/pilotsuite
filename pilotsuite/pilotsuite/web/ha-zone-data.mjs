@@ -501,11 +501,13 @@ export function prepareHaZones({labels,entities,areas,devices,states,programs,au
       if(domain(entity_id)==='sensor'&&device_class==='illuminance'&&
          ['unknown','unavailable'].includes(stock_member.state)&&s.attributes?.unit_of_measurement==='lx')
         unreportedLux.add(entity_id);
-      const label=[s.attributes?.friendly_name,e.name,e.original_name,entity_id].find(text);
+      const aliases=Array.isArray(e.aliases)?[...new Set(e.aliases.filter(v=>text(v)&&v.length<=180&&
+        !/[\u0000-\u001f\u007f-\u009f]/.test(v)))].slice(0,16):[];
+      const deviceLabel=[device?.name_by_user,device?.name].find(text)??null;
+      const label=[s.attributes?.friendly_name,e.name,e.original_name,...aliases,deviceLabel]
+        .find(v=>text(v)&&v!==entity_id&&!/[\u0000-\u001f\u007f-\u009f]/.test(v))??entity_id;
       entity_metadata.push({snapshot_id,member_id,entity_id,domain:domain(entity_id),device_class,
-        device_id:device?.id??null,device_label:[device?.name_by_user,device?.name].find(text)??null,
-        label,aliases:Array.isArray(e.aliases)?[...new Set(e.aliases.filter(v=>text(v)&&v.length<=180&&
-          !/[\u0000-\u001f\u007f-\u009f]/.test(v)))].slice(0,16):[],original_target:null});
+        device_id:device?.id??null,device_label:deviceLabel,label,aliases,original_target:null});
       const row=entity_metadata.at(-1);
       deviceLinks.set(link,{row,device_id:row.device_id,label:row.device_label});
       if(row.domain==='input_number'&&Number.isFinite(stock_member.numeric)){
@@ -603,11 +605,35 @@ export function zoneDeviceGroups(zone){
       result.singles.push(row);
       continue;
     }
-    if(!groups.has(device_id))groups.set(device_id,{device_id,label:label??device_id,members:[]});
+    if(!groups.has(device_id))groups.set(device_id,{device_id,label:label??null,members:[]});
     groups.get(device_id).members.push(row);
   }
   result.groups=[...groups.values()];
-  const titles=result.groups.map(g=>({label:g.label,entity_id:g.device_id})),names=cardLabels(titles);
+  for(const group of result.groups){
+    if(!group.label)group.label=group.members.find(row=>row.label!==row.entity_id)?.label??group.device_id;
+  }
+  // Resolve identical native device names from this zone's existing reports.
+  // Only the presentation changes. All handlers continue to use the full ID.
+  const fold=s=>s.normalize('NFKC').toLowerCase().replace(/\s+/g,' ').trim();
+  const titles=result.groups.map(group=>{
+    const {device_id,label}=group;
+    if(!/^[0-9a-f]{32}$/i.test(device_id))return {label,entity_id:device_id};
+    const important=new Set(['light','switch','media_player','climate','cover','fan']);
+    const first=group.members.slice().sort((a,b)=>
+      Number(important.has(b.domain))-Number(important.has(a.domain))||
+      (a.entity_id<b.entity_id?-1:1))[0];
+    let hint=first.label===first.entity_id?'':first.label.trim();
+    if(hint.startsWith(label+' '))hint=hint.slice(label.length).trim();
+    if(!hint||fold(hint)===fold(label)||hint.length>48)hint='…'+device_id.slice(-6);
+    return {label,entity_id:hint,device_id};
+  });
+  // If even the secondary name is shared, use a short discriminator. The
+  // existing label allocator reserves real names, including short suffixes.
+  const counts=new Map(),key=t=>JSON.stringify([fold(t.label),fold(t.entity_id)]);
+  for(const t of titles)counts.set(key(t),(counts.get(key(t))??0)+1);
+  for(const t of titles)if(t.device_id&&counts.get(key(t))>1)t.entity_id='…'+t.device_id.slice(-6);
+  const names=cardLabels(titles.slice().sort((a,b)=>
+    (a.device_id??a.entity_id)<(b.device_id??b.entity_id)?-1:1));
   result.groups.forEach((g,i)=>{g.label=names.get(titles[i])??g.label;});
   return result;
 }
@@ -619,7 +645,7 @@ export async function collectHaZones(request,current,snapshot_id){
   if(current()!==true)throw new Error('HA_CONTEXT_EXPIRED');
   if(result?.status!=='supplied'||!text(result.marker))throw new Error('HA_CONTEXT_MISSING');
   const view=prepareHaZones(result.rows,snapshot_id,result.marker);
-  return {...view,slots:result.slots,layout_ref:result.layout_ref,layout_reserved:result.layout_reserved,
+  return {...view,view_keys:result.view_keys,slots:result.slots,layout_ref:result.layout_ref,layout_reserved:result.layout_reserved,
     layout_overflow:result.layout_overflow,layout_unavailable:result.layout_unavailable===true,
     events:result.events,eligible:result.eligible,starts:result.starts,running:result.running};
 }
