@@ -1,5 +1,9 @@
 # Current state — public baseline and a separate candidate
 
+## 2026-12-31 · Alpha 164
+
+Auf Basis von [Alpha 163](https://github.com/GreenhillEfka/pilotsuite/pull/227) und [PR 228](https://github.com/GreenhillEfka/pilotsuite/pull/228) priorisiert die Labelprüfung bereits ermittelte Quellkandidaten nach ihren konkreten Bezügen. Zeit- und Abrufgrenze gelten unverändert. Die [Anleitung](pilotsuite/DOCS.md) erläutert die hausweiten Angaben und die getrennte Zählung direkt zugeordneter Regeln.
+
 ## 2026-12-31 · Alpha 163
 
 Die App baut auf [Alpha 162](https://github.com/GreenhillEfka/pilotsuite/pull/225) und der [Korrektur der Browserprüfung](https://github.com/GreenhillEfka/pilotsuite/pull/226) auf. Bei der Labelprüfung können bis zu acht Leseanfragen gleichzeitig offen sein. Die Gesamtgrenzen und die zweite Prüfung der Zuordnungen bleiben erhalten. Die [Anleitung](pilotsuite/DOCS.md) beschreibt das Verhalten bei unvollständigen Ergebnissen.

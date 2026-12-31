@@ -4,6 +4,11 @@
 
 Weitere Änderungen nach dieser Fassung folgen hier.
 
+## [0.1.0-alpha.164] - 2026-12-31
+
+- Bei knappem Abrufbudget prüft PilotSuite zuerst die gespeicherten Definitionen zu fehlenden Zonenlabels mit passenden Melder-, Licht- und Helferbezügen. Die Prüfung stützt sich weiter auf den aktuellen HA-Bestand.
+- Verwalten und Verbindungen zeigen getrennt, ob die hausweite Prüfung an der Zahl der Abrufe, der verfügbaren Zeit oder einzelnen unlesbaren Daten scheiterte. Bereits belegte Vorschläge bleiben sichtbar.
+
 ## [0.1.0-alpha.163] - 2026-12-31
 
 - PilotSuite liest bestehende Regeln in kleinen Gruppen über dieselbe Home-Assistant-Verbindung. Damit bleibt bei großen Beständen mehr Zeit, passende Zonenlabels und Helfer zu prüfen.

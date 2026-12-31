@@ -1214,13 +1214,15 @@ def zone_programs(link, marker, managed=lambda _: False, *, source=None, observe
     ordered = sorted(ids) + sorted(possible.keys() - ids.keys())
     uids = {eid: (ids[eid] if eid in ids else possible[eid])[1] for eid in ordered[:256]}
     admitted = [eid for eid, uid in uids.items() if isinstance(uid, str) and uid]
-    incomplete = len(admitted) != len(ordered)
+    # A global warning may coexist with confirmed suggestions. Report actual
+    # reads separately from the number of automations or positive matches.
+    read_issue = len(admitted) != len(uids)
     for eid, result in _rule_reads(link, admitted, deadline):
         reads += 1
         uid = uids[eid]
         cfg = result.get("config") if isinstance(result,dict) else None
         if not isinstance(cfg, dict) or cfg.get("id") != uid:
-            incomplete = True
+            read_issue = True
             continue
         if eid in ids:
             configs[eid] = cfg
@@ -1228,7 +1230,7 @@ def zone_programs(link, marker, managed=lambda _: False, *, source=None, observe
             continue
         matched = _expanded_refs(cfg, eligible)
         if matched is None:
-            incomplete = True
+            read_issue = True
             continue
         # Already assigned programs need no extra source read unless the
         # loaded definition references an eligible helper or lux sensor.
@@ -1240,18 +1242,29 @@ def zone_programs(link, marker, managed=lambda _: False, *, source=None, observe
             if isinstance(cfg["use_blueprint"], dict):
                 review[eid] = cfg
             else:
-                incomplete = True
+                read_issue = True
         elif source and not motion.isdisjoint(matched) and re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", uid):
             candidates[eid] = uid, matched
-    incomplete |= reads != len(admitted)
+    config_reads = reads
+    timed_out = config_reads != len(admitted)
+    capped = len(ordered) > len(uids) and reads == 256
+
+    def priority(eid):
+        # Sort only already admitted lookups. A motion reference alone can
+        # support a label check, but a helper hint also needs a local light.
+        # Keep unassigned rules first and retain input order for ties.
+        refs = candidates[eid][1]
+        return eid in ids, lights.isdisjoint(refs), refs.isdisjoint(helpers)
+
     # Core's automation/config returns the expanded steps. Only ask for a
     # matching stored definition, within the original time and read budgets.
     # Preserve unassigned rule discovery before optional tagged helper hints.
-    for eid in sorted(candidates, key=lambda e: e in ids):
+    for eid in sorted(candidates, key=priority):
         uid, matched = candidates[eid]
         remaining = deadline - now()
         if reads >= 256 or remaining <= .05:
-            incomplete = True
+            capped |= reads >= 256
+            timed_out |= remaining <= .05
             break
         reads += 1
         try:
@@ -1259,20 +1272,24 @@ def zone_programs(link, marker, managed=lambda _: False, *, source=None, observe
             if stored is None:  # no stored blueprint
                 continue
             if not isinstance(stored, dict) or stored.get("id") != uid:
-                incomplete = True
+                read_issue = True
                 continue
             block = stored.get("use_blueprint")
             inputs = block.get("input") if isinstance(block, dict) else None
             if isinstance(inputs, dict) and _blueprint_ids(inputs, "bewegung", "binary_sensor") <= matched:
                 review[eid] = stored
         except (Problem, HTTPException, OSError, TypeError, ValueError, RecursionError):
-            incomplete = True
+            read_issue = True
             continue
     if configs or review:
         raw = fetch({eid: ids[eid][1] for eid in configs})
         view = ha.narrow(raw,marker)
     current = bindings(raw,view)
+    incomplete = capped or timed_out or read_issue or len(ordered) != len(uids)
     view["hints_incomplete"] = incomplete
+    if incomplete:
+        view["hint_limits"] = dict(count=capped, time=timed_out, read=read_issue,
+                                   config_reads=config_reads, source_reads=reads-config_reads)
     view["automation_hints"], view["helper_hints"] = [], []
     if review:
         latest, confirmed = _hint_scope(raw, view, marker)

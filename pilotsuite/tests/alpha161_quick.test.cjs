@@ -95,13 +95,19 @@ test('Workshop · incomplete label checks keep proven links in both views, never
       const hint={entity_id:rule,member_id:'registry:'+'f'.repeat(32),revision:'a'.repeat(64),zone_id:key,
         label_id:'a',state:'on',motion:[ref(motion)],lights:[ref('light.one')]};
       if(stale)hint.motion[0].member_id=ref('light.two').member_id;
-      return {hints_incomplete:incomplete,automation_hints:[hint],helper_hints:[
+      return {hints_incomplete:incomplete,hint_limits:{count:false,time:true,read:false,config_reads:201,source_reads:3},
+        automation_hints:[hint],helper_hints:[
         {zone:key,automation:rule,role:'nachlauf',entity_id:timer},
         {zone:key,automation:rule,role:'lux_grenze_entitaet',entity_id:limit}]};
     }});
     assert.deepEqual(walk(panel).filter(n=>n.tag==='a').map(n=>n.attrs.href),
       (stale?[]:[rule,timer,limit]).map(eid=>'/config/entities?more-info-entity-id='+eid+'&more-info-view=settings'));
-    assert.equal(walk(panel).filter(n=>/Labelprüfung unvollständig/.test(n.textContent)).length,incomplete?1:0);
+    const warnings=walk(panel).filter(n=>/Labelprüfung unvollständig/.test(n.textContent));
+    assert.equal(warnings.length,incomplete?1:0);
+    if(incomplete){
+      assert.match(warnings[0].textContent,/Hausweite Labelprüfung unvollständig\. Zeitgrenze erreicht\./);
+      assert.equal(warnings[0].textContent.includes('Angezeigte Vorschläge bleiben gültig.'),!stale);
+    }
     assert.equal(zone.programs.some(p=>p.row.entity_id===rule),false);
     assert.deepEqual(calls,[]);
   }
@@ -123,6 +129,34 @@ test('Workshop · an incomplete scan without hints proves no gap and leaves curr
     walk(host).find(n=>n.dataset.module==='light').onclick();
     assert.ok(part(cards(panel).find(c=>cls(c,'ps-z-name').title==='light.one'),'switch'));
     assert.deepEqual(calls,[]);
+  }
+});
+
+test('House-wide label check · reasons combine, numbers describe requests only and never imply the reason',async()=>{
+  for(const module of ['rules','manage'])for(const [count,time,read,config_reads,source_reads] of [
+    [true,true,true,201,55],[true,false,false,256,0],[false,true,false,0,0],[false,false,true,255,1]
+  ]){
+    const hint_limits={count,time,read,config_reads,source_reads};
+    const {panel,calls}=await mount({module,snapshot:()=>({hints_incomplete:true,hint_limits})});
+    const warning=walk(panel).find(n=>/Labelprüfung unvollständig/.test(n.textContent)).textContent;
+    assert.match(warning,/Hausweite Labelprüfung unvollständig/);
+    assert.equal(warning.includes('Abrufgrenze erreicht.'),count);
+    assert.equal(warning.includes('Zeitgrenze erreicht.'),time);
+    assert.equal(warning.includes('Einige Daten waren nicht auswertbar.'),read);
+    assert.ok(warning.includes('Abrufe für Regelkonfigurationen ('+config_reads+') und gespeicherte Definitionen ('+source_reads+').'));
+    assert.doesNotMatch(warning,/aktualisieren|neu laden|\d+ Regeln|\d+ Automationen/i);
+    assert.deepEqual(calls,[]);
+  }
+});
+
+test('House-wide label check · absent or inconsistent details leave only the neutral warning',async()=>{
+  const base={count:false,time:true,read:false,config_reads:201,source_reads:3};
+  for(const hint_limits of [undefined,null,[],Object.create(base),{time:true},{...base,count:true},
+    {...base,time:false},{...base,time:1},{...base,read:null},{...base,source_reads:'3'},
+    {...base,source_reads:56},{...base,source_reads:-1},{...base,config_reads:1.5},{...base,config_reads:257}]){
+    const {panel}=await mount({module:'manage',snapshot:()=>({hints_incomplete:true,hint_limits})});
+    const warning=walk(panel).find(n=>/Labelprüfung unvollständig/.test(n.textContent)).textContent;
+    assert.equal(warning,'Hausweite Labelprüfung unvollständig. Weitere Zuordnungen sind möglich.');
   }
 });
 

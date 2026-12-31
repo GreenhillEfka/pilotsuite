@@ -1,8 +1,8 @@
 # PilotSuite für Home Assistant
 
-> Dokumentation für PilotSuite 0.1.0-alpha.163.
+> Dokumentation für PilotSuite 0.1.0-alpha.164.
 
-- Release: `0.1.0-alpha.163`
+- Release: `0.1.0-alpha.164`
 
 ## Regelpfade in großen Zonen
 
@@ -20,7 +20,9 @@ Bei umfangreichen Regellisten bleiben Name und Kennung jeder Regel sichtbar. Üb
 
 Unter **Verbindungen** siehst du die Regelpfade der Zone. **Tageszeit** zeigt ausdrücklich konfigurierte Zeitfenster. Vergleiche bei einem gebundenen Nachlaufhelfer die Varianten um eine oder zwei Minuten mit dem gemeldeten Wert. Das ändert keine Einstellung. Fest eingetragene Werte einer passenden Bestandsregel kannst du getrennt von Helfern prüfen.
 
-**Labelprüfung unvollständig** bedeutet, dass PilotSuite beim Einlesen einen Teil der Regeln oder Helfer nicht prüfen konnte. Bereits geprüfte Hinweise bleiben unter **Verwalten** und **Verbindungen** sichtbar. Prüfe den Bestand in Home Assistant oder wähle **Zonen aktualisieren**, bevor du etwas neu anlegst.
+**Hausweite Labelprüfung unvollständig** erscheint unter **Verwalten** und **Verbindungen**, wenn ein Teil der Daten fehlt. Der Hinweis nennt die erreichte Abruf- oder Zeitgrenze und weist getrennt auf nicht auswertbare Daten hin. Jeder Abruf einer Regelkonfiguration und jeder zusätzliche Abruf einer gespeicherten Definition zählt einzeln. Die Grenze von 256 gilt für alle diese Abrufe im Haus zusammen. Eine Regel kann zwei Abrufe benötigen.
+
+Bei der Prüfung gespeicherter Definitionen haben Regeln ohne Zonenzuordnung Vorrang. Unter ihnen kommen zuerst solche mit direkten Bezügen zu Melder, Licht und Helfern. Nur bestätigte Zuordnungsbelege führen zu Vorschlägen. Eine Zone kann deshalb gleichzeitig **0 Regeln** und **Zuordnung prüfen** anzeigen. Prüfe die vorhandene Automation und ihre Helfer in HA, bevor du etwas neu anlegst.
 
 Unter **Verwalten** führt **Label in HA prüfen** zur betroffenen Regel oder Entität. Prüfe dort die Zuordnung, bevor du ein Label setzt. Danach in PilotSuite die Zonen aktualisieren. Für Szenen kannst du eine vorbereitete Vorlage kopieren und über **Neue Szene in HA öffnen** im HA-Editor prüfen und selbst speichern.
 
