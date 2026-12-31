@@ -380,7 +380,10 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
         toggle.setAttribute('aria-pressed',String(markers.checked));
       }
       const cards=mountedCards(root);
-      bindZoneNavigation(doc,root,zone,current,actions,history,cards,
+      const own=byKey(root,'[data-zone-id]','data-zone-id',zone.scope.zone_id);
+      const nativeRows=firstById(own,'[data-native-id]','data-native-id');
+      const ruleRows=firstById(root,'article[data-rule-id]','data-rule-id');
+      bindZoneNavigation(doc,root,zone,current,actions,history,cards,own,nativeRows,ruleRows,
         !!editor&&!!result.layout_ref&&!brainLayout?.zones.length,labels);
       actions?.membership?.(()=>current()?profile.index:null,row=>{
         if(!current()||!/^registry:[a-f0-9]{32}$/.test(row.member_id)||
@@ -513,7 +516,6 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
       },load);
       endStarts?.();endStarts=refreshStarts=null;
       if(root.querySelectorAll&&root.querySelector){
-        const own=byKey(root,'[data-zone-id]','data-zone-id',zone.scope.zone_id);
         const rules=new Map(zone.programs.filter(x=>x.row.domain==='automation').map(x=>[x.row.entity_id,x]));
         const presentations=new Map();
         const open=(id,origin)=>{
@@ -525,10 +527,15 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
           const target=presentations.get(id)?.detail;
           if(target){
             const tools=controls(target);
-            const returnTo=button(tools,'Zurück zum Brain',()=>{if(current()&&visit(origin))tools.remove();});
+            const path=target.querySelector('details.ps-rule-flow__path');
+            if(path)target.insertBefore(tools,path);
+            const returnTo=button(tools,origin?.closest?.('.ps-z-rule')?'Zurück zur Regel':'Zurück zum Brain',()=>{if(current()&&visit(origin))tools.remove();});
             tools.classList.add('ps-rule-return');
             for(const old of target.querySelectorAll('.ps-rule-return'))if(old!==tools)old.remove();
-            visit(returnTo);
+            // Keep the rule name and revision above the focused return link.
+            if(visit(returnTo)&&path&&returnTo.getBoundingClientRect().bottom-
+                target.getBoundingClientRect().top<doc.defaultView.innerHeight)
+              target.scrollIntoView({block:'start'});
           }
         };
         const chosen=brainLayout?.zones.find(z=>z.scope.zone_id===id);
@@ -621,8 +628,8 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
              undock:()=>activity?.dock(false),
              classic:()=>activity?.classic()});
         for(const [id,item] of rules){
-          const graph=byKey(root,'article[data-rule-id]','data-rule-id',id);
-          const native=own&&byKey(own,'[data-native-id]','data-native-id',id);
+          const graph=ruleRows.get(id);
+          const native=nativeRows.get(id);
           const card=cards.get(item.row.member_id);
           const detail=graph??native;
           if(!detail)continue;
@@ -939,6 +946,8 @@ function byKey(root,selector,key,value){
 }
 function visit(target){
   if(!target?.isConnected)return;
+  const path=target.closest?.('article[data-rule-id]')?.querySelector('details.ps-rule-flow__path');
+  if(path)path.open=true;
   // A return target can still be mounted below the closed house overview.
   const detail=target.closest?.('#ps-zones .ps-zone-detail[hidden]');
   if(detail)detail.dispatchEvent(new target.ownerDocument.defaultView.Event('ps-reveal-detail'));
@@ -1056,11 +1065,20 @@ function bindMemberSearch(doc,box,root,zone,current,history,cards){
     panel.open=true;field.value=history.search;draw(history.member);
   }
 }
-function bindZoneNavigation(doc,root,zone,current,actions,history,cards,setup,labels){
+// Build only for this mount. Preserve byKey's first-match semantics and
+// leave later live navigation and return targets resolved against current DOM.
+function firstById(root,selector,key){
+  const rows=new Map();
+  for(const node of root?.querySelectorAll?.(selector)??[]){
+    const id=node.getAttribute(key);
+    if(!rows.has(id))rows.set(id,node);
+  }
+  return rows;
+}
+function bindZoneNavigation(doc,root,zone,current,actions,history,cards,own,nativeRows,ruleRows,setup,labels){
   const jump=doc.getElementById?.('ps-jumps');
   if(!jump||!root.querySelectorAll)return;
   jump.textContent='';jump.hidden=false;
-  const own=byKey(root,'[data-zone-id]','data-zone-id',zone.scope.zone_id);
   const items=zone.programs;
   for(const [kind,title] of [['automation','Automationen'],['scene','Szenen'],['script','Skripte']]){
     const entries=items.filter(x=>x.row.domain===kind);
@@ -1093,7 +1111,7 @@ function bindZoneNavigation(doc,root,zone,current,actions,history,cards,setup,la
   bindMemberSearch(doc,jump,root,zone,current,history,cards);
   const links=new Map(zone.input.scopeAliasInput.preparation.registry_member_links.map(x=>[x.entity_id,x]));
   for(const {row,references,partial,hasGraph,managed} of items){
-    const target=own&&byKey(own,'[data-native-id]','data-native-id',row.entity_id);
+    const target=nativeRows.get(row.entity_id);
     if(!target)continue;
     const tools=controls(target);
     if(row.domain==='automation'){
@@ -1106,7 +1124,7 @@ function bindZoneNavigation(doc,root,zone,current,actions,history,cards,setup,la
       note.textContent='Bezüge nur teilweise verfügbar. Dynamische und zonenfremde Ziele bleiben offen.';
       tools.append(note);
     }
-    const graph=hasGraph&&byKey(root,'article[data-rule-id]','data-rule-id',row.entity_id);
+    const graph=hasGraph&&ruleRows.get(row.entity_id);
     if(graph)button(tools,'Zum Regelpfad',()=>{if(current())visit(graph);});
     for(const ref of references){
       const member=links.get(ref.entity_id).stock_member;

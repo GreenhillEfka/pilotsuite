@@ -279,7 +279,7 @@ const pins = [
   [
     "../../pilotsuite/web/ha-index.html",
     5104,
-    "73b64bcc6810e5d40ac842e3ea16e1bbfe874c9813cfa5e5238d029b7106a124"
+    "3d341e812e392a52c11ddd69ffd9a27cb319ea4bab011921ddfa6b4537688383"
   ],
   [
     "../../pilotsuite/web/pilotsuite.css",
@@ -523,8 +523,8 @@ const pins = [
   ],
   [
     "../../pilotsuite/web/rule-flow-visual.mjs",
-    11147,
-    "1707d1323b10b9a58b431bff11b35dd072a91ea44f4244d26ae343cb22d7a9ec"
+    12567,
+    "b0d1f7251c7a0203b931ab75eee185e97ba92da4c1a627d784860d1c9ce0df7d"
   ],
   [
     "./module-detail-renderer.integration.test.mjs",
@@ -1458,8 +1458,8 @@ const pins = [
   ],
   [
     "../../pilotsuite/web/ha-presentation.mjs",
-    66353,
-    "055450c54b0e479bc5d30be1d2c96cfc077ecacad6cfd95bbb5b59271b6f05b7"
+    67273,
+    "3f1343d4144f7a6c70cd438472386ca4b64aa1aa985ee78b5b60e9f497bd5be0"
   ],
   [
     "../../pilotsuite/web/connected.html",
@@ -1474,12 +1474,12 @@ const pins = [
   [
     "./check_ha_bundle.py",
     16265,
-    "0de793dff926dd63c15dd53a6ee20bb6af200e37a1cb1cdc775c1a58c396c52c"
+    "fc8685bedd0c05c8022da2528c30474809d6840183075c68d21ecb848cafde77"
   ],
   [
     "../../DOCS.md",
-    28616,
-    "40df4b1311fd64d4db4cd8e61a57e52a5384868f4ebc334f64b40f78c3c9ea7c"
+    29164,
+    "db56680366a6bc52f14e10278c27c4291d8e82529a42604cf04051020c00af55"
   ],
   [
     "./ha-zone-data.test.mjs",
@@ -1504,27 +1504,27 @@ const pins = [
   [
     "../../pilotsuite_runtime.py",
     14777,
-    "e78d021ac57f3b0c438fe92541fa0d8a60c1e7748cc4d055ff92e3240d492373"
+    "2d929789c31412f9728167174da2de42d8b1a6bcfa82275a869cfae07f9781ad"
   ],
   [
     "../../Dockerfile",
     8389,
-    "57ab55c09540a56550c640a93f54271e9a3446e0a8483791d1572e02b797deb9"
+    "6e02e6ca669a6c6df2c38aa45745af7d59048b8d35d46229d27bc63cd1021030"
   ],
   [
     "../../config.yaml",
-    2743,
-    "ed9db83ce7a1d1a6fcb3cd98b12ff5f4b7473cb01c590ccd981adc7bca939f36"
+    2763,
+    "3412216e8fa8eb87e5ae7f49b2fa39a0b65cba20c4caee4123fe68d5f1f743fc"
   ],
   [
     "../../../CHANGELOG.md",
-    146110,
-    "b2b65a97d8688a054b8a62e02cb035b656a118fee16e5b7663cfa8344f5269d5"
+    146682,
+    "05e4f09a4dab33b648872c39bfec36546f05849d28ede45630608ba36e9bb0c4"
   ],
   [
     "../../../CURRENT_STATE.md",
-    57687,
-    "9a587884fe766e7644e789202e542784ba337564286ce77c582e55d431ea80a3"
+    58628,
+    "63e79078739d98bf8d5be58335f5561b70c4b5378b680de17b5979e6c1daf54e"
   ],
   [
     "../../../DECISIONS.md",
@@ -1534,12 +1534,12 @@ const pins = [
   [
     "../../../README.md",
     4215,
-    "defeea9ca096c1c715ba9fba2341d18e66546c8f7b0aa690b6e6b0e85de1b269"
+    "1fd83d1e09992de3275b8cb733988623d810bf9d876926979b93c2311c15a30b"
   ],
   [
     "../../../VERSION",
     16,
-    "e181f09721d8506579b49dc871c843cc409169bb9e9e1f7e2d0116768e94fbf8"
+    "347a79f376caaa44f8f194eac6f35663040c0ccf6532c1e0362edabbbf251e69"
   ],
   [
     "../../.dockerignore",
@@ -1548,8 +1548,8 @@ const pins = [
   ],
   [
     "../../CHANGELOG.md",
-    145405,
-    "98023308553a755aa69a6511ad1a9c0db354b9388f1a86142137dde04a9b7581"
+    145977,
+    "0e3a26e9fdefba60bdeec17be749cf56bc34e7b80b3a78691ead9f89d219a271"
   ],
   [
     "../../README.md",
@@ -1569,7 +1569,7 @@ const pins = [
   [
     "../../pilotsuite/__init__.py",
     113,
-    "492e5e0ebef8f9b3f92a1a24e2ca553879b5900cd6cf22e96ade52911fd29fce"
+    "068ac789395b2aa122262827af7382d732f99f80debafc675b4dfd825c25a2ff"
   ],
   [
     "../../pilotsuite/core/w08_learning_context.py",
@@ -1614,7 +1614,7 @@ const pins = [
   [
     "../../pilotsuite/workspace_api.py",
     9206,
-    "788defe3087b636294d2ea3289b9895049bfd75c95aae7603c04628b79493ea5"
+    "288fa6dcc479637d4b5b460d279fa2e47cf3b982118b828031af7a92aac312a5"
   ],
   [
     "../../requirements.txt",
@@ -1968,8 +1968,8 @@ const pins = [
   ],
   [
     "../../pilotsuite/web/ha-zone-controls.mjs",
-    60242,
-    "088e4e10d41b9e56eb63dc236e1842bc35c5195194980770d2ffa48307cea4ca"
+    60339,
+    "d68d9c56653a929eff5bbb03aef6aa562752be81c37a5892eed711151c31ea5a"
   ],
   [
     "../../ha_zone_helpers.py",

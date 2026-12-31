@@ -4,6 +4,12 @@
 
 Weitere Änderungen nach dieser Fassung folgen hier.
 
+## [0.1.0-alpha.162] - 2026-12-31
+
+- In großen Zonen zeigt PilotSuite zuerst alle Regeltitel und Kennungen. Die Schritte und Verbindungen umfangreicher Regellisten erscheinen beim Öffnen des jeweiligen Pfads aus dem bereits geladenen Datenstand.
+- Der Direktsprung aus dem Brain oder aus einer Zone öffnet den gewählten Pfad. Der Rückweg führt zur ursprünglichen Auswahl.
+- Beim Zonenwechsel sucht die App die Einträge für Regeln und native Programme nur einmal pro Ansicht. Die Zonenübersicht zeigt die Einzahl für eine Regel und eine offene Präsenzmeldung.
+
 ## [0.1.0-alpha.161] - 2026-12-31
 
 - Die Schnellbedienung in jeder geeigneten Zone nutzt die vorhandenen Licht- und Medienkarten. Beim Schließen kehren sie an ihre Plätze zurück.

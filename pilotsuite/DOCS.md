@@ -1,8 +1,14 @@
 # PilotSuite für Home Assistant
 
-> Dokumentation für PilotSuite 0.1.0-alpha.161.
+> Dokumentation für PilotSuite 0.1.0-alpha.162.
 
-- Release: `0.1.0-alpha.161`
+- Release: `0.1.0-alpha.162`
+
+## Regelpfade in großen Zonen
+
+Unter **Verbindungen** öffnet **Regelpfad ansehen** direkt die gewählte Regel mit ihren Schritten und Beziehungen. **Zurück zur Regel** bringt dich zum Eintrag in der Zone. Vom Brain aus führt der Rückweg wieder zum Brain.
+
+Bei umfangreichen Regellisten bleiben Name und Kennung jeder Regel sichtbar. Über die Zeile mit der Zahl der Schritte und Verbindungen klappst du einen oder mehrere Pfade zum Vergleichen auf. PilotSuite nutzt dafür die bereits geladenen Daten. Das Öffnen löst keine Automation aus.
 
 ## Schnellzugriff und Konfiguration
 
