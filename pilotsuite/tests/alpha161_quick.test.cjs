@@ -33,7 +33,7 @@ function documentForZone(){
 }
 
 async function mount({module='light',preferences={section:'detail',module,defaults:new Map()},
-  tag='a',total,endScript,showMember,reviewLabels,request,refresh,ready=true,extra=[],base=true,hints,helperHints,snapshot}={}){
+  tag='a',total,endScript,showMember,cameraFor,reviewLabels,request,refresh,ready=true,extra=[],base=true,hints,helperHints,snapshot}={}){
   const {prepareHaZones}=await import(web+'ha-zone-data.mjs');
   const {showZoneControls,zoneFacts}=await import(web+'ha-zone-controls.mjs');
   const labels=['habitus_zone','a','b'].map(label_id=>({label_id,name:label_id}));
@@ -66,7 +66,7 @@ async function mount({module='light',preferences={section:'detail',module,defaul
   if(endScript)zone.endScript=endScript(zones.flatMap(z=>z.input.deviceContent.entity_metadata));
   let active=true;
   const actions={openQuick:(row,current,origin,name,data)=>calls.push([row.entity_id,name,data])};
-  const activity=showZoneControls({host,showMember,reviewLabels,zones,zone,ref:request?'scope-a':null,serviceRequest:request,refresh,preferences,selected:true,current:()=>active,labels:new Map(),facts,
+  const activity=showZoneControls({host,showMember,cameraFor,reviewLabels,zones,zone,ref:request?'scope-a':null,serviceRequest:request,refresh,preferences,selected:true,current:()=>active,labels:new Map(),facts,
     brain:doc.createElement('div'),format:v=>v.state,actions:ready?actions:null,
     visit:el=>{doc.focus=el;return true;}});
   return {host,doc,zone,calls,preferences,activity,zones,retire:()=>{active=false;},toggle:cls(host,'ps-quick-toggle'),
@@ -926,4 +926,97 @@ test('Regelpfad · fester Wert der richtigen gleichnamigen Regel inklusive 0 ble
   pick173(panel,'Zurück zu Licht & Schalter').onclick();
   assert.equal(doc.focus,wires());
   assert.deepEqual(calls,[]);
+});
+
+test('Kamerakarte und Standbild-Zoom verwenden genau die gewählte Quelle ohne Folgeabruf',async()=>{
+  const {cameraView}=await import(web+'ha-camera.mjs');
+  const doc=documentForZone(),card=doc.host,create=doc.createElement;
+  doc.createElement=tag=>{
+    const el=create(tag);
+    el.focus=()=>{doc.focus=el;};
+    if(tag==='dialog'){
+      el.showModal=()=>{el.open=true;};
+      el.close=()=>{el.open=false;};
+    }
+    if(tag==='img')el.decode=async()=>{};
+    if(tag==='section'||tag==='figure')el.insertBefore=(child,before)=>{
+      child.remove();child.parentElement=el;
+      el.children.splice(el.children.indexOf(before),0,child);
+    };
+    return el;
+  };
+  const row={domain:'camera',member_id:'cam-A',entity_id:'camera.a',label:'Kamera'};
+  card.getAttribute=name=>name==='data-member-id'?row.member_id:null;
+  card.insertBefore=(child,before)=>{child.remove();child.parentElement=card;card.children.splice(card.children.indexOf(before),0,child);};
+  card.querySelectorAll=()=>[card];
+  const tools=doc.createElement('div');tools.className='ps-tools';card.append(tools);
+  const zone={scope:{zone_id:'z',tag:'a'},input:{deviceContent:{entity_metadata:[row]}}};
+  const calls=[];
+  const dispose=cameraView(card,zone,{layout_ref:'ref'},()=>true,async(mode,fields)=>{
+    calls.push([mode,fields.entity_id,fields.member_id]);
+    return {status:'still',entity_id:row.entity_id,type:'image/png',received_ms:1700000000000,image:'AQI='};
+  });
+  const button=text=>walk(card).find(el=>el.tag==='button'&&el.textContent===text);
+  const popup=()=>walk(card).find(el=>el.tag==='dialog'&&el.open);
+  const enlarge=button('Standbild vergrößern');
+  assert.ok(enlarge?.hidden);
+  enlarge.onclick();
+  assert.equal(popup(),undefined);
+  assert.deepEqual(calls,[]);
+  await button('Standbild laden').onclick();
+  const shot=card.querySelector('img');
+  assert.ok(shot&&shot.src);
+  assert.equal(enlarge.hidden,false);
+  enlarge.onclick();
+  const dialog=popup(),window=cls(dialog,'ps-camera-window');
+  assert.ok(dialog&&window);
+  assert.equal(window.querySelector('img'),shot);
+  assert.equal(window.dataset.scale,'1');
+  for(let i=0;i<5;i++)button('Vergrößern').onclick();
+  assert.equal(window.dataset.scale,'4');
+  assert.equal(button('Vergrößern').disabled,true);
+  button('Verkleinern').onclick();
+  assert.equal(window.dataset.scale,'3');
+  dialog.oncancel({preventDefault(){}});
+  assert.equal(popup(),undefined);
+  assert.equal(doc.focus,enlarge);
+  assert.equal(card.querySelector('img'),shot);
+  enlarge.onclick();
+  assert.equal(cls(popup(),'ps-camera-window').dataset.scale,'1');
+  button('Zurück zum Standbild').onclick();
+  assert.equal(doc.focus,enlarge);
+  enlarge.onclick();
+  dispose();
+  enlarge.onclick();
+  assert.equal(popup(),undefined);
+  assert.equal(card.querySelector('img'),undefined);
+  assert.deepEqual(calls,[['camera-still','camera.a','cam-A']]);
+});
+
+test('Gerätegruppe bietet den bewussten Einstieg zur eigenen Kamera und schaltet dabei nichts',async()=>{
+  const shown=[];
+  const cameraFor=row=>{
+    assert.equal(row.entity_id,'camera.here');
+    return {title:'Standbild & Livebild',invoke:b=>shown.push([row.member_id,b])};
+  };
+  const {host,calls,zone,retire}=await mount({module:'more',cameraFor,extra:[
+    ['camera.here',['a'],'idle',{friendly_name:'Kamera'}],
+    ['camera.remote',['b'],'idle',{friendly_name:'Kamera'}]]});
+  const link=walk(host).find(e=>e.textContent==='Standbild & Livebild');
+  assert.ok(link);
+  assert.deepEqual(shown,[]);
+  link.onclick();
+  assert.deepEqual(shown,[[zone.input.deviceContent.entity_metadata.find(r=>r.entity_id==='camera.here').member_id,link]]);
+  retire();link.onclick();
+  assert.equal(shown.length,1);
+  assert.deepEqual(calls,[]);
+});
+
+test('Player-Schnellaktion erfordert zur verfügbaren Funktion den aktuellen passenden Status',async()=>{
+  const {quickIntent}=await import(web+'ha-zone-controls.mjs');
+  const intent=(state,transport)=>quickIntent({row:{domain:'media_player'},value:{state},options:{transport}});
+  assert.equal(intent('playing','media_pause').title,'Pause');
+  assert.equal(intent('paused','media_play').title,'Fortsetzen');
+  for(const [state,op] of [['paused','media_pause'],['playing','media_play'],['idle','media_play'],['off','media_pause'],['unknown','media_pause']])
+    assert.equal(intent(state,op),null);
 });

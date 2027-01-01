@@ -1,9 +1,10 @@
 // Camera-only gestures. The surrounding page keeps vertical scrolling,
 // browser pinch zoom and native keyboard navigation.
-export function orbitTools({document,canvas,host,listen,render,usable,level}){
+export function orbitTools({document,canvas,host,listen,render,usable,level,wheelTarget,endPinch}){
   const home=.22,slop=5;
   let yaw=home,pitch=.12,zoom=1,origin=null,pinch=null,suppress=false;
   const pointers=new Map();
+  let pinching=false,cancelled=false;
   const bar=document.createElement('div');
   bar.className='ps-orbit';bar.setAttribute('role','group');bar.setAttribute('aria-label','Kamera');
   host.append(bar);
@@ -62,10 +63,10 @@ export function orbitTools({document,canvas,host,listen,render,usable,level}){
     const p=point(e);
     if(!pointers.size){
       if(!e.isPrimary)return;
-      suppress=false;
+      suppress=false;cancelled=false;
     }else{
       if(!p.touch||!pointers.values().next().value.touch)return;
-      suppress=true;
+      suppress=true;pinching=true;
     }
     pointers.set(e.pointerId,p);rebase();
     try{canvas.setPointerCapture?.(e.pointerId);}
@@ -98,12 +99,18 @@ export function orbitTools({document,canvas,host,listen,render,usable,level}){
     listen(canvas,name,e=>{
       if(name==='pointerleave'&&canvas.hasPointerCapture?.(e.pointerId))return;
       if(!pointers.delete(e.pointerId))return;
-      if(name!=='pointerup')suppress=true;
+      if(name!=='pointerup'){suppress=true;cancelled=true;}
       rebase();
+      if(!pointers.size&&pinching){
+        pinching=false;
+        if(usable())endPinch?.(!cancelled);
+      }
     });
   listen(canvas,'wheel',e=>{
     if(e.ctrlKey||e.metaKey||e.defaultPrevented||e.cancelable===false||
-       !usable()||document.activeElement!==canvas)return;
+       !usable())return;
+    // Leave page and browser zoom alone outside an actual model hit.
+    if(document.activeElement!==canvas&&(!valid(e)||!wheelTarget?.(e)))return;
     const unit=e.deltaMode===1?16:e.deltaMode===2?(canvas.clientHeight||200):1;
     const dy=e.deltaY*unit;
     if(!Number.isFinite(dy)||dy===0)return;

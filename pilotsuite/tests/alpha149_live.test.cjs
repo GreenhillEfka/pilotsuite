@@ -28,7 +28,7 @@ async function fixture(t,scoped=false,initialFailure=false,withLight=false){
       assert.equal(timers.size,1);
       const [[id,fn]]=timers;timers.delete(id);return fn();
     }};
-  const summary=()=>({revision:f.version,...(withLight?{snapshot_revision:f.content??'9'.repeat(64)}:{}),structure:f.structure,...(withLight?{signal:f.token??"a".repeat(64)}:{}),connected:true,count:f.polls,gap:false});
+  const summary=()=>({revision:f.version,...(withLight?{snapshot_revision:f.content??'9'.repeat(64)}:{}),structure:f.structure,...(withLight?{signal:f.token??"a".repeat(64)}:{}),connected:true,count:f.polls,gap:f.gap??false});
   t.mock.method(globalThis,'fetch',async(path,init)=>{
     assert.equal(path,'./events');assert.equal(init.method,'POST');f.lastBody=JSON.parse(init.body);if(!scoped)assert.equal(init.body,'{}');
     ++f.polls;f.pollSignal=init.signal;
@@ -207,6 +207,45 @@ for(const mode of ['same','changed','structure','expired','denied','manual','lat
     const reads=mode==='same'?1:2;
     assert.equal(f.reads,reads);assert.ok(f.root.textContent.includes('Raum '+reads));
     assert.equal(f.timers.size,1);
+  });
+}
+
+// A return from another HA page still checks the exact reader. Only a
+// complete report for the unchanged snapshot can avoid a second house read.
+for(const mode of ['light','counts','other','structure','gap','foreign','duplicate','late','empty','prior']){
+  test('short return reuses only complete streamed changes: '+mode,async t=>{
+    const f=await fixture(t,true,false,true);
+    await new Promise(resolve=>setImmediate(resolve));
+    const previous=f.root.children[0];
+    const sample={member_id:'registry:'+'2'.repeat(32),entity_id:'light.a',device_id:null,state:'on',
+      attributes:{brightness:102},last_updated:'2026-12-20T10:00:01Z'};
+    const update=()=>{
+      f.version='b'.repeat(64);f.token='e'.repeat(64);
+      f.readings=[sample];
+    };
+    if(mode==='prior'){update();await f.tick();}
+    const gate=Promise.withResolvers();f.awaitPoll=gate.promise;
+    f.doc.hidden=true;f.fire('visibilitychange');
+    assert.equal(f.root.textContent,'');assert.equal(f.timers.size,0);
+    if(mode!=='prior')update();
+    if(mode==='other')f.content='8'.repeat(64);
+    if(mode==='structure')f.structure='7'.repeat(64);
+    if(mode==='gap')f.gap=true;
+    if(mode==='foreign')f.readings.push({...sample,member_id:'registry:'+'3'.repeat(32)});
+    if(mode==='duplicate')f.readings.push({...sample});
+    if(mode==='late')sample.last_updated='2026-12-20T09:00:00Z';
+    if(mode==='empty')f.readings=[];
+    if(mode==='counts')f.readings=undefined;
+    f.doc.hidden=false;f.fire('visibilitychange');
+    assert.equal(f.root.textContent,'');assert.equal(f.reads,1);
+    assert.deepEqual(f.lastBody,{ref:'p'.repeat(24)});
+    gate.resolve();await new Promise(resolve=>setImmediate(resolve));
+    const fast=['light','prior','counts'].includes(mode);
+    assert.equal(f.reads,fast?1:2);
+    assert.notEqual(f.root.children[0],previous);
+    assert.ok(f.root.textContent.includes('Raum '+f.reads),f.status.textContent);
+    if(mode==='light'||mode==='prior')assert.match(f.root.textContent,/Ein · 40 %/);
+    assert.equal(f.timers.size,1);assert.equal(f.commands,undefined);
   });
 }
 

@@ -17,6 +17,51 @@ function el(box,tag,text=''){
 function btn(box,label,click){
   const b=el(box,'button',label);b.type='button';b.onclick=click;return b;
 }
+// Enlarge the single decoded picture in place. No extra image, camera read
+// or live request is needed to inspect it or to return to the same card.
+function inspectStill(box,picture,note,opener,label,usable,finish){
+  const modal=el(box,'dialog');
+  modal.className='ps-camera-view ps-camera-zoom';
+  modal.setAttribute('aria-label',label+' · Standbild vergrößern');
+  const tools=el(modal,'div');tools.className='ps-camera-zoom-tools';
+  let active=true,scale=1;
+  const close=restore=>{
+    if(!active)return;
+    active=false;
+    if(modal.open)modal.close();
+    box.insertBefore(picture,note);
+    modal.remove();
+    finish();
+    if(restore&&usable())opener.focus();
+  };
+  const back=btn(tools,'Zurück zum Standbild',()=>close(true));
+  const smaller=btn(tools,'Verkleinern',()=>zoom(-1));
+  const readout=el(tools,'output');
+  const larger=btn(tools,'Vergrößern',()=>zoom(1));
+  const viewport=el(modal,'div');viewport.className='ps-camera-window';
+  viewport.tabIndex=0;
+  viewport.setAttribute('role','region');
+  viewport.setAttribute('aria-label',label+' · Bildausschnitt verschieben');
+  viewport.append(picture);
+  function zoom(delta){
+    if(!active||!usable())return;
+    const next=Math.max(1,Math.min(4,scale+delta));
+    if(next===scale&&delta)return;
+    const {scrollLeft,scrollTop,clientWidth,clientHeight}=viewport,ratio=next/scale;
+    scale=next;
+    viewport.dataset.scale=String(scale);
+    readout.textContent=String(scale*100)+' %';
+    smaller.disabled=scale===1;larger.disabled=scale===4;
+    if(delta){
+      viewport.scrollLeft=(scrollLeft+clientWidth/2)*ratio-clientWidth/2;
+      viewport.scrollTop=(scrollTop+clientHeight/2)*ratio-clientHeight/2;
+    }
+  }
+  modal.oncancel=e=>{e.preventDefault();close(true);};
+  modal.onclose=()=>close(true);
+  modal.showModal();zoom(0);back.focus();
+  return close;
+}
 const unavailable='Bitte „In Home Assistant öffnen“ auf dieser Karte verwenden.';
 export function cameraView(root,zone,view,current,read=exchange){
   if(!view.layout_ref||!root.querySelectorAll)return ()=>{};
@@ -41,17 +86,17 @@ export function cameraView(root,zone,view,current,read=exchange){
     const buttons=el(box,'div');buttons.className='ps-tools';
     const fields={ref:view.layout_ref,zone_id:zone.scope.zone_id,label_id:zone.scope.tag,
       member_id:row.member_id,entity_id:row.entity_id};
-    let attempt=null,source=null;
+    let attempt=null,source=null,zoomed=false;
     const usable=()=>!removed&&current()&&box.isConnected;
     const clear=()=>{
-      attempt?.abort();attempt=null;
+      attempt?.abort();attempt=null;enlarge.hidden=true;
       picture.replaceChildren();
       if(source)URL.revokeObjectURL(source);
       source=null;
     };
     dismiss.push(clear);
     const still=btn(buttons,'Standbild laden',async()=>{
-      if(!usable()||attempt)return;
+      if(!usable()||attempt||zoomed)return;
       clear();
       const job=attempt=new AbortController();
       const valid=()=>usable()&&job===attempt;
@@ -69,7 +114,7 @@ export function cameraView(root,zone,view,current,read=exchange){
         if(!valid())return;
         el(picture,'figcaption','Standbild · abgerufen '+new Date(r.received_ms).toLocaleString('de-DE')+
           ' · Aufnahmezeit unbekannt.');
-        note.textContent='';still.textContent='Standbild erneuern';still.setAttribute('aria-label',label+' · Standbild erneuern');
+        enlarge.hidden=false;note.textContent='';still.textContent='Standbild erneuern';still.setAttribute('aria-label',label+' · Standbild erneuern');
       }catch{
         if(valid()){
           clear();still.textContent='Standbild laden';still.setAttribute('aria-label',label+' · Standbild laden');
@@ -79,6 +124,13 @@ export function cameraView(root,zone,view,current,read=exchange){
         if(usable()&&(job===attempt||!attempt)){attempt=null;still.disabled=false;}
       }
     });
+    const enlarge=btn(buttons,'Standbild vergrößern',()=>{
+      if(!usable()||zoomed||enlarge.hidden||attempt||!source)return;
+      release();
+      zoomed=true;
+      release=inspectStill(box,picture,note,enlarge,label,usable,()=>{zoomed=false;});
+    });
+    enlarge.hidden=true;
     const opener=btn(buttons,'Livebild öffnen',async()=>{
       if(!usable())return;
       release();
@@ -121,7 +173,7 @@ export function cameraView(root,zone,view,current,read=exchange){
         await video.play();
       }catch{failed();}
     });
-    for(const b of [still,opener])b.setAttribute('aria-label',label+' · '+b.textContent);
+    for(const b of [still,enlarge,opener])b.setAttribute('aria-label',label+' · '+b.textContent);
   }
   return ()=>{
     removed=true;release();

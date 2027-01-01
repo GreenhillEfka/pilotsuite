@@ -3,6 +3,7 @@
 The Core principal is the installed App. Ingress provides the human actor,
 which is checked separately. Only the active HA owner can confirm actions.
 """
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from hashlib import sha256
 from ipaddress import ip_address, ip_network
@@ -10,7 +11,7 @@ from datetime import datetime
 import json
 import re
 import secrets
-from threading import Condition, Event, Lock, RLock, Thread
+from threading import BoundedSemaphore, Condition, Event, Lock, RLock, Thread
 from time import monotonic as now, time
 from websockets.sync.client import connect
 
@@ -964,6 +965,10 @@ def _sun_bounds(value):
     return bounds if bounds and value.keys() - meta == bounds.keys() else None
 
 
+# Per rule, shared by every branch. Keep in sync with ha-zone-data.mjs.
+_MAX_RULE_STEPS = 192
+
+
 def configured_flow(config, local, *, managed=False, controller_scope=None):
     """Project literal configuration links, never template results, traces or action data."""
     from ha_rules import HELPERS, NUMBER_ID, helper_links, _helper_template
@@ -1033,7 +1038,7 @@ def configured_flow(config, local, *, managed=False, controller_scope=None):
 
     def visit(value, kind, before, path=()):
         nonlocal partial
-        if not isinstance(value,dict) or len(path) > 7 or len(steps) >= 128:
+        if not isinstance(value,dict) or len(path) > 7 or len(steps) >= _MAX_RULE_STEPS:
             partial = True
             return []
         if value.get("enabled",True) is not True:
@@ -1243,7 +1248,7 @@ def configured_flow(config, local, *, managed=False, controller_scope=None):
     def chain(raw,kind,prev,path=()):
         nonlocal partial
         for item in items(raw):
-            if len(steps)>=128:
+            if len(steps) >= _MAX_RULE_STEPS:
                 partial = True
                 break
             prev = visit(item,kind,prev,path)
@@ -1617,6 +1622,51 @@ def _rule_reads(link, entities, deadline):
             yield eid, None
 
 
+# Each stored definition uses its own HTTP connection. Keep the two-read cap
+# across simultaneous snapshots, without a permanent worker or shared results.
+_SOURCE_SLOTS = BoundedSemaphore(2)
+
+
+def _stored_reads(source, requests, deadline):
+    pending = iter(requests)
+    admission = Lock()
+
+    def drain():
+        replies = {}
+        while True:
+            # Claim each candidate once in priority order, including when a
+            # different snapshot currently occupies a connection slot.
+            with admission:
+                item = next(pending, None)
+                if item is None:
+                    break
+                eid, uid = item
+                remaining = deadline - now()
+                if remaining <= .05 or not _SOURCE_SLOTS.acquire(timeout=remaining):
+                    break
+            try:
+                remaining = deadline - now()
+                if remaining <= .05:
+                    break
+                replies[eid] = source(uid, min(2, remaining)), None
+            except TimeoutError:
+                replies[eid] = None, "source_timeout"
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                replies[eid] = None, "source_format"
+            except (Problem, HTTPException, OSError, TypeError, ValueError, RecursionError):
+                replies[eid] = None, "source"
+            finally:
+                _SOURCE_SLOTS.release()
+        return replies
+
+    if len(requests) < 2:
+        return drain()
+    # The caller also drains the queue. Join before the second inventory read.
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        other = pool.submit(drain)
+        return drain() | other.result()
+
+
 def zone_programs(link, marker, managed=lambda _: False, *, source=None, observe=None, review=False):
     """Bound the read to admitted registry entries. Recheck identity after reading configs."""
     def fetch(rules=None):
@@ -1712,31 +1762,27 @@ def zone_programs(link, marker, managed=lambda _: False, *, source=None, observe
     # Core's automation/config returns the expanded steps. Only ask for a
     # matching stored definition, within the original time and read budgets.
     # Preserve unassigned rule discovery before optional tagged helper hints.
-    for index, eid in enumerate(sorted(candidates, key=priority)):
+    ranked = sorted(candidates, key=priority)
+    requests = [(eid, candidates[eid][0]) for eid in ranked[:256-config_reads]]
+    replies = _stored_reads(source, requests, deadline)
+    reads += len(replies)
+    pending = len(ranked) - len(replies)
+    if pending:
+        # Count each unstarted source once even if both limits were reached.
+        if reads >= 256:
+            capped = True
+            timed_out |= deadline - now() <= .05
+            skipped_budget += pending
+        else:
+            timed_out = True
+            skipped_time += pending
+    for eid in ranked:
+        if eid not in replies:
+            continue
         uid, matched = candidates[eid]
-        remaining = deadline - now()
-        if reads >= 256 or remaining <= .05:
-            capped |= reads >= 256
-            timed_out |= remaining <= .05
-            # A pending source is one unfinished rule. Count it once even if
-            # both limits were reached in the same iteration.
-            if reads >= 256:
-                skipped_budget += len(candidates) - index
-            else:
-                skipped_time += len(candidates) - index
-            break
-        reads += 1
-        try:
-            stored = source(uid, min(2, remaining))
-        except TimeoutError:
-            # One source may reach its own timeout before the overall deadline.
-            issues[eid] = "source_timeout"
-            continue
-        except (json.JSONDecodeError, UnicodeDecodeError):
-            issues[eid] = "source_format"
-            continue
-        except (Problem, HTTPException, OSError, TypeError, ValueError, RecursionError):
-            issues[eid] = "source"
+        stored, error = replies[eid]
+        if error:
+            issues[eid] = error
             continue
         if stored is None:  # no stored blueprint
             continue

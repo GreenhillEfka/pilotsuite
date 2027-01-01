@@ -23,7 +23,8 @@ test('overview names use the actual camera, keep every supplied identity and lea
       assert.ok(rows.every(r=>r.top>0&&r.top<100&&r.name===names.get(r.shape)));
     }
     assert.deepEqual(brainRegionNames(frame,atlas,names,true,1),[]);
-    assert.deepEqual(brainRegionNames(frame,atlas,names,false,1.001),[]);
+    assert.equal(brainRegionNames(frame,atlas,names,false,1.041).length,labels.length);
+    assert.deepEqual(brainRegionNames(frame,atlas,names,false,1.06),[]);
     assert.equal(brainRegionNames(frame,atlas,new Map([['s0','Bad']]),false,.85).length,1);
   }
 });

@@ -4,7 +4,7 @@ import {profileFor} from './ha-profile.mjs';
 import {refreshRuleLabels} from './rule-flow-visual.mjs';
 import {bindInsights} from './ha-insights.mjs';
 import {bindRules,windowStarts,windowRuns} from './ha-rules.mjs';
-import {deviceSymbol,brainShapeKeys,brainVolumeSlot,connectBrainRules,refreshBrainReadings,captureBrainView,restoreBrainView} from './brain-scene-renderer.mjs';
+import {deviceSymbol,brainShapeKeys,brainVolumeSlot,connectBrainRules,refreshBrainReadings,releasedBrainZoom,captureBrainView,restoreBrainView} from './brain-scene-renderer.mjs';
 import {exchange} from './ha-actions.mjs';
 import {cardLabels,memberTools,readMeasurement,selectedMeasurement} from './ha-member.mjs';
 import {collectHaZones,zoneDeviceGroups,acceptReadings} from './ha-zone-data.mjs';
@@ -437,8 +437,10 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
       const own=byKey(root,'[data-zone-id]','data-zone-id',zone.scope.zone_id);
       const nativeRows=firstById(own,'[data-native-id]','data-native-id');
       const ruleRows=firstById(root,'article[data-rule-id]','data-rule-id');
-      bindZoneNavigation(doc,root,zone,current,actions,history,cards,own,nativeRows,ruleRows,
-        !!editor&&!!result.layout_ref&&!brainLayout?.zones.length,labels);
+      const local=facts.get(zone);
+      const entries=new Map(Object.values(local.groups).flat().map(x=>[x.row.member_id,x]));
+      const detailVolumes=bindZoneNavigation(doc,root,zone,current,actions,history,cards,own,nativeRows,ruleRows,
+        !!editor&&!!result.layout_ref&&!brainLayout?.zones.length,labels,entries);
       actions?.membership?.(()=>current()?profile.index:null,row=>{
         if(!current()||!/^registry:[a-f0-9]{32}$/.test(row.member_id)||
            rows.filter(m=>m.entity_id===row.entity_id&&m.member_id===row.member_id).length!==1)return null;
@@ -487,9 +489,9 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
               const saved=view.brain;
               const restored=panel&&saved&&restoreBrainView(panel,saved);
               if(restored&&view.docked)dockZone?.(true);
-              if(part==='detail-brightness'||part==='detail-switch'){
+              if(part==='detail-brightness'||part==='detail-switch'||part==='detail-volume'){
                 const control=card?.querySelector('[data-direct-part="'+part+'"]');
-                // A fresh report can remove the toggle or the dimmer. The
+                // A fresh report can remove a toggle or slider. The
                 // exact member still owns the return link and disclosure.
                 if(card?.isConnected){
                   const technical=card.querySelector('.ps-device-technical');
@@ -517,7 +519,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
                     opener??=local?.querySelector(back.surface==='zone'?'[data-card-origin="zone"]':'.ps-z-name');
                     if(opener)linkMember(root,card,opener,restored?back.shape:null);
                   }
-                  if(control&&!control.hidden)return land(control);
+                  if(control&&!control.disabled&&!control.closest('[hidden]'))return land(control);
                   return land(card,card.querySelector('.ps-tools button:not([hidden])')??card);
                 }
               }
@@ -625,7 +627,19 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
           if(current()&&form?.isConnected&&form.getAttribute('action')==='./original')
             form.requestSubmit();
         };
-        const activity=showZoneControls({deviceSymbol,moodPanel,chooser:picker.closest?.('label'),openOriginal:original,ref:result.layout_ref,
+        // A camera point only reveals the same card. The user chooses a
+        // still or the existing live view there, never by picking a point.
+        const cameraFor=row=>{
+          if(row?.domain!=='camera'||entries.get(row.member_id)?.row!==row||!current())return null;
+          const card=cards.get(row.member_id),camera=card?.querySelector('.ps-camera');
+          if(!camera?.isConnected)return null;
+          return {title:'Standbild & Livebild',invoke:origin=>{
+            if(!current()||!origin?.isConnected||!camera.isConnected||!card.contains(camera))return;
+            linkMember(root,card,origin,origin.closest('.ps-brain-3d')?chosen?.geometry.shape_id:null);
+            visit(camera);
+          }};
+        };
+        const activity=showZoneControls({deviceSymbol,moodPanel,chooser:picker.closest?.('label'),openOriginal:original,cameraFor,ref:result.layout_ref,
           draft,refresh:resume=>read(false,null,null,null,resume),devices,grouped,house:out.result.appView.houseState,host:doc.getElementById?.('ps-zones'),zones,zone,facts,
           reviewLabels:()=>{if(current())void read(false,null,null,zone.scope);},
           selected:!!chosen,current,labels,index:profile.index,preferences,goBrain,goRule:open,edit:editorLink,actions,format:reportText,visit,
@@ -638,8 +652,6 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
           }});
         draft=null;
         dockZone=activity?.dock;
-        const local=facts.get(zone);
-        const entries=new Map(Object.values(local.groups).flat().map(x=>[x.row.member_id,x]));
         const volumePoint=member=>!!(current()&&actions?.openQuick&&cards.get(member)?.isConnected&&volumeAvailable(entries.get(member)));
         const legend=connectBrainRules(root.querySelector('.ps-anatomical'),open,
           new Map([...rules].map(([id,item])=>[id,item.row.member_id])),
@@ -648,7 +660,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
             const status=zone.cardReadings?.get(row)??(entry?reportText(entry.value):local.rules.find(x=>x.member===row.member_id)?.state);
             return [row.member_id,{...row,status,state:entry?.value.state,
               quickTitle:entry&&cards.get(row.member_id)?.isConnected?
-                (actions?.openQuick&&quickIntent(entry)?.title)||(actions?.openEntity&&climateIntent(entry)?.title)||null:null,
+                (actions?.openQuick&&quickIntent(entry)?.title)||(actions?.openEntity&&climateIntent(entry)?.title)||cameraFor(row)?.title||null:null,
               volume:volumePoint(row.member_id)}];
           })),preview=>editorLink?.onSimulation(sample=>{
             if(!current())return;
@@ -670,6 +682,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
                 invoke:origin=>open(rule.id,origin)};
             }
             const entry=entries.get(member),card=cards.get(member);
+            if(entry?.row.domain==='camera')return cameraFor(entry.row);
             const climate=climateIntent(entry);
             if(card?.isConnected&&climate&&actions?.openEntity)return {title:climate.title,invoke:origin=>{
               if(current()&&card.isConnected&&origin?.isConnected&&climateIntent(entry)?.action===climate.action)
@@ -778,8 +791,9 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
             const report=card?.querySelector('.ps-device-inventory__report-value');
             if(report)report.textContent=text;
             const tools=card?.querySelector('.ps-tools');
-            if(tools&&['light','switch','input_boolean'].includes(entry.row.domain)&&actions){
-              syncDetailSwitch(tools,entry.row,entry.value,actions,current,labels.get(id));
+            if(tools&&['light','switch','input_boolean','media_player'].includes(entry.row.domain)&&actions){
+              syncDetailSwitch(tools,entry,actions,current,labels.get(id));
+              detailVolumes?.get(id)?.();
               if(entry.row.domain==='light'&&!tools.querySelector('[data-live-dimmer]'))
                 attachDimmer(tools,entry.row,entry.value,actions,current,labels.get(id)??entry.row.label,'detail-brightness');
             }
@@ -843,6 +857,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
         if(intent.scope.zone_id===selected){dockZone?.(true);return;}
         picker.focus({preventScroll:true});
         if(doc.activeElement===picker){
+          const zoom=releasedBrainZoom(root.querySelector('.ps-anatomical'));
           preferences.section='brain';
           choice(intent.scope.zone_id);
           const fresh=byKey(root,'[data-shape-id]','data-shape-id',intent.shape_id);
@@ -855,7 +870,13 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
               // The asynchronous atlas must never pull focus back from a new selection.
               if(generationId===active&&!stopped&&!doc.hidden&&fresh.isConnected&&
                  selected===intent.scope.zone_id&&doc.activeElement===panel){
-                fresh.click();panel.scrollIntoView({block:'start'});
+                fresh.click();
+                if(zoom){
+                  const current=captureBrainView(panel);
+                  if(current?.level==='zone'&&current.zone_id===zoom.zone_id&&current.shape_id===zoom.shape_id)
+                    restoreBrainView(panel,{...current,orbit:zoom.orbit});
+                }
+                panel.scrollIntoView({block:'start'});
                 panel.querySelector('canvas')?.focus({preventScroll:true});
               }
             };
@@ -901,7 +922,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
     const previous=old.zones.find(z=>z.scope.zone_id===selected);
     const zone=data.zones.find(z=>z.scope.zone_id===selected);
     if(!previous||!zone||previous.scope.anchor!==zone.scope.anchor||previous.scope.tag!==zone.scope.tag)return;
-    // A changed state needs a fresh snapshot. Don't transfer focus or zoom
+    // When the snapshot changed, don't transfer focus or zoom
     // across a renamed entity, changed physical device or different membership.
     if(previous!==zone){
       const before=previous.input.deviceContent.entity_metadata;
@@ -952,6 +973,25 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
   // One fresh, independent snapshot per minute at most. No operation, form
   // contents, old callback or expired reference crosses this boundary.
   let renewedAt=-Infinity,automaticAt=-Infinity;
+  const validCursor=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
+  // A scoped return read (without 'after') supplies all changes relative
+  // to this layout. A changed snapshot cursor means at least one piece
+  // of information cannot be updated through the live channel.
+  function resumeReadings(view,reply){
+    const from=view.events,to=reply.events;
+    if(!(view.hasRules||view.hasReadings)||from.gap!==false||to.gap!==false||
+       !validCursor(from.snapshot_revision)||from.snapshot_revision!==to.snapshot_revision||
+       !validCursor(from.signal)||!validCursor(to.signal)||!validCursor(to.revision)||
+       !Array.isArray(reply.running))return false;
+    if(view.appliedRevision===to.revision)return true;
+    if(from.signal===to.signal)return false;
+    const rows=reply.readings;
+    if(rows===undefined)return true;
+    if(!view.hasReadings||!Array.isArray(rows)||!rows.length)return false;
+    // Non-increasing timestamps, unknown identities and duplicate reports
+    // must not certify a partial update. Remount only after the whole batch.
+    return acceptReadings(view.zones,rows).size===rows.length;
+  }
   function watch(view,local,current){
     const events=view.events;
     if(!events)return;
@@ -961,10 +1001,9 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
     }
     const win=doc.defaultView;
     if(!win?.setTimeout)return;
-    const validCursor=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
     const interrupted='Der Ereignisabgleich wurde unterbrochen.';
     const live=!!((view.hasRules||view.hasReadings)&&view.layout_ref&&validCursor(events.signal));
-    // Keep the original snapshot revision for revalidation on tab return.
+    // Only fully accounted live changes can certify the state on tab return.
     // A timeout at an already applied revision must not rebuild this view.
     let after=events.signal,applied=events.revision,pendingAt=null,timer;
     notify((live&&view.hasRules?'Automationsstarts werden live gemeldet.':'Zustandsabgleich aktiv.')+
@@ -1003,6 +1042,8 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
           const streamed=tracked&&events.snapshot_revision===reply.events.snapshot_revision;
           const counts=signaled&&reply.readings===undefined&&Array.isArray(reply.running);
           if(tracked?streamed&&(updated||counts):updated)applied=reply.events.revision;
+          if(streamed&&(counts||updated&&changes.size===reply.readings.length))
+            view.appliedRevision=applied;
           // A busy player may prevent an idle poll indefinitely. Measure
           // from the first pending snapshot change, never the latest wake.
           const at=performance.now();
@@ -1079,10 +1120,13 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
         if(reply){
           if(reply.status!=='events'||!streamReady(reply.events))throw Error('ha_unavailable');
           revalidated=reply.events.structure===old.events.structure;
-          if(revalidated&&reply.events.revision===old.events.revision)
+          if(revalidated&&(reply.events.revision===old.events.revision||resumeReadings(old,reply)))
             data={...old,events:reply.events,starts:reply.starts,running:reply.running};
         }
-        if(!data)received=performance.now();
+        if(!data){
+          status.textContent='Aktueller Hausstand wird eingelesen …';
+          received=performance.now();
+        }
       }
       if(!data)data=await collectHaZones(path=>review?request(path,local.signal,true):request(path,local.signal),current,new Date().toISOString()+' · '+n);
       if(!current())return;
@@ -1373,7 +1417,7 @@ function firstById(root,selector,key){
   }
   return rows;
 }
-function bindZoneNavigation(doc,root,zone,current,actions,history,cards,own,nativeRows,ruleRows,setup,labels){
+function bindZoneNavigation(doc,root,zone,current,actions,history,cards,own,nativeRows,ruleRows,setup,labels,entries){
   const jump=doc.getElementById?.('ps-jumps');
   if(!jump||!root.querySelectorAll)return;
   jump.textContent='';jump.hidden=false;
@@ -1431,32 +1475,39 @@ function bindZoneNavigation(doc,root,zone,current,actions,history,cards,own,nati
     }
     if(actions)button(tools,'In Aktionen öffnen',b=>{if(current())actions.openEntity(row,current,b);});
   }
+  const volumes=new Map();
   if(actions)for(const row of zone.input.deviceContent.entity_metadata){
     const card=cards.get(row.member_id);
     const tools=card?.querySelector('.ps-tools');
     if(!tools)continue;
     const link=(name,action)=>button(tools,name,b=>{if(current())actions.openEntity(row,current,b,action);});
-    if(['light','switch','fan','input_boolean'].includes(row.domain)){
-      const reading=links.get(row.entity_id)?.stock_member;
-      syncDetailSwitch(tools,row,reading,actions,current,labels.get(row.member_id));
-      attachDimmer(tools,row,reading,actions,current,labels.get(row.member_id)??row.label,'detail-brightness');
+    const entry=entries.get(row.member_id);
+    if(entry?.row===row&&['light','switch','fan','input_boolean','media_player'].includes(row.domain)){
+      const name=labels.get(row.member_id)??row.label;
+      syncDetailSwitch(tools,entry,actions,current,name);
+      if(row.domain==='light')attachDimmer(tools,row,entry.value,actions,current,name,'detail-brightness');
+      if(row.domain==='media_player'){
+        const volume=attachVolume(tools,entry,actions,current,name,'detail-volume');
+        if(volume)volumes.set(row.member_id,volume.refresh);
+      }
     }
     link('Weitere HA-Aktionen',null);
   }
+  return volumes;
 }
 
 
-function syncDetailSwitch(tools,row,reading,actions,current,label){
+function syncDetailSwitch(tools,entry,actions,current,label){
   if(!actions?.openQuick)return;
+  const {row,value}=entry;
   let toggle=tools.querySelector('[data-live-switch]');
-  const intent=()=>reading&&quickIntent({row,value:reading});
-  const next=intent();
+  const next=quickIntent(entry);
   const send=origin=>{
-    const action=intent();
+    const action=quickIntent(entry);
     if(!current()||!origin.isConnected||origin.hidden||!action||action.title!==origin.textContent||
        origin.dataset.liveSwitch!==row.member_id)return;
     actions.openQuick(row,current,origin,action.action,{},
-      {name:label??row.label??row.entity_id,title:action.title,state:reading.state});
+      {name:label??row.label??row.entity_id,title:action.title,state:value.state});
   };
   if(!toggle&&next){
     toggle=button(tools,next.title,send);

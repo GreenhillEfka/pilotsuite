@@ -2,7 +2,7 @@
 const test=require('node:test');
 const assert=require('node:assert/strict');
 
-async function camera(){
+async function camera(endPinch){
   const {orbitTools}=await import('../pilotsuite/web/brain-orbit.mjs');
   const element=()=>({children:[],append(child){this.children.push(child);},setAttribute(){},removeAttribute(){}});
   const host=element(),canvas=element(),document={createElement:element,activeElement:canvas};
@@ -10,7 +10,7 @@ async function camera(){
   canvas.setPointerCapture=id=>captured.push(id);
   canvas.clientHeight=180;
   let active=true,frames=0;
-  const orbit=orbitTools({document,canvas,host,render(){frames++;},usable:()=>active,
+  const orbit=orbitTools({document,canvas,host,endPinch,render(){frames++;},usable:()=>active,
     listen(node,name,fn){node[name]=fn;}});
   const pointer=(type,id,x,y=0,extra={})=>canvas[type]({pointerId:id,clientX:x,clientY:y,
     button:0,isPrimary:id===1,pointerType:'touch',...extra});
@@ -55,6 +55,23 @@ for(const firstUp of [1,2])test(`pinch keeps heading, rebases finger ${3-firstUp
   pointer('pointerdown',1,42);
   pointer('pointerup',1,42);
   assert.equal(orbit.consume(),false);
+});
+
+test('pinch settles once after both releases, remembering cancellation of either contact',async()=>{
+  const results=[];
+  const {orbit,pointer,stop}=await camera(ok=>results.push([ok,orbit.dragging,orbit.zoom]));
+  for(const end of ['pointerup','pointercancel','lostpointercapture','pointerleave']){
+    pointer('pointerdown',1,0);pointer('pointerdown',2,100);
+    orbit.center();pointer('pointermove',2,109);
+    pointer(end,1);pointer('lostpointercapture',1);
+    assert.deepEqual(results,[]);
+    pointer('pointerup',2);pointer('lostpointercapture',2);
+    assert.deepEqual(results.splice(0),[[end==='pointerup',false,1.09]]);
+  }
+  pointer('pointerdown',1,0);pointer('pointerup',1);
+  pointer('pointerdown',1,0);pointer('pointerdown',2,100);
+  stop();pointer('pointerup',2);pointer('pointerup',1);
+  assert.deepEqual(results,[]);
 });
 
 test('pinch uses both axes and the current camera scale, including center and the existing limits',async()=>{
@@ -450,6 +467,12 @@ for(const grouped of [false,true])test(grouped?
   if(grouped){
     const rotatedPose=mirror.matrix;
     assert.equal(host.dataset.level,'zone');
+    for(let i=0;i<4;i++){
+      const before=mirror.matrix;
+      assert.equal(mirror.emit('wheel',{...mirror.point,deltaY:-5}),false);
+      assert.equal(host.dataset.level,'zone');
+      assert.notDeepEqual(mirror.matrix,before);
+    }
     assert.equal(mirror.emit('wheel',{...mirror.point,deltaY:-45}),false);
     assert.equal(host.dataset.selectedDevice,'dev');
     assert.equal(host.dataset.level,'device');
@@ -486,6 +509,53 @@ for(const grouped of [false,true])test(grouped?
   assert.equal(select.value,'m');
 });
 
+test('a fast wheel burst retargets the current flight instead of swallowing the next two outward steps',async t=>{
+  const {captureBrainView}=await import('../pilotsuite/web/brain-scene-renderer.mjs');
+  const view=await mount(t,true,{reducedMotion:false});
+  const pending=new Map(),win=view.doc.defaultView;
+  let token=0;
+  win.matchMedia=()=>({matches:false});
+  win.requestAnimationFrame=fn=>{pending.set(++token,fn);return token;};
+  win.cancelAnimationFrame=id=>pending.delete(id);
+  const settle=()=>{
+    for(let i=0;i<6;i++){
+      const frame=[...pending.values()];
+      pending.clear();
+      for(const fn of frame)fn(i*100);
+    }
+    assert.equal(pending.size,0);
+  };
+  view.walk(view.element).find(b=>b.attrs['data-shape-id']).emit('click');settle();
+  view.walk(view.element).find(b=>b.dataset.brainDevice==='dev').emit('click');settle();
+  view.walk(view.element).find(b=>b.attrs['data-brain-member']==='m').emit('click');settle();
+  assert.equal(captureBrainView(view.element).level,'member');
+  view.main.focus();
+  for(const next of ['device','zone','full']){
+    view.main.emit('wheel',{deltaY:120,clientX:110,clientY:100});
+    assert.equal(captureBrainView(view.element).level,next);
+    assert.equal(pending.size,1);
+  }
+  settle();
+  assert.equal(captureBrainView(view.element).level,'full');
+  assert.equal(view.doc.activeElement,view.main);
+});
+
+for(const grouped of [false,true])test('One outward step per level returns to the atlas, grouped='+grouped,async t=>{
+  const {captureBrainView}=await import('../pilotsuite/web/brain-scene-renderer.mjs');
+  const view=await mount(t,grouped);
+  view.walk(view.element).find(b=>b.attrs['data-shape-id']).emit('click');
+  if(grouped)view.walk(view.element).find(b=>b.dataset.brainDevice==='dev').emit('click');
+  view.walk(view.element).find(b=>b.attrs['data-brain-member']==='m').emit('click');
+  const before=view.calls.length;
+  assert.equal(captureBrainView(view.element).level,'member');
+  for(const next of grouped?['device','zone','full']:['zone','full']){
+    view.main.emit('keydown',{key:'-'});
+    assert.equal(captureBrainView(view.element).level,next);
+    assert.equal(captureBrainView(view.element).orbit.zoom,1);
+  }
+  assert.equal(view.calls.length,before);
+});
+
 for(const grouped of [false,true])test('view survives a fresh snapshot without animation, focus, scroll or intent, grouped='+grouped,async t=>{
   const {captureBrainView,restoreBrainView}=await import('../pilotsuite/web/brain-scene-renderer.mjs');
   const old=await mount(t,grouped);
@@ -498,7 +568,8 @@ for(const grouped of [false,true])test('view survives a fresh snapshot without a
   if(grouped)old.walk(old.element).find(b=>b.dataset.brainDevice==='dev').emit('click');
   old.walk(old.element).find(b=>b.attrs['data-brain-member']==='m').emit('click');
   old.main.emit('keydown',{key:'ArrowLeft'});
-  old.main.emit('keydown',{key:'-'});
+  // Magnify before saving. A minus step at 100% now leaves the selected entity.
+  old.main.emit('keydown',{key:'+'});
   const saved=JSON.parse(JSON.stringify(captureBrainView(old.element)));
   assert.equal(saved.level,'member');assert.equal(saved.member_id,'m');
   assert.equal(saved.segmentMember,'m');assert.equal(saved.segmentDevice,grouped?'dev':null);
@@ -745,7 +816,11 @@ for(const overview of [true,false])test('Full Brain lights all and only the zone
   refresh(start(2),runs,true);
   assert.deepEqual(labels('pulse'),both);
   assert.ok(colors().every((row,i)=>i===0||row.some((v,j)=>v>steady[i][j])),'immediate flash on both surfaces');
-  tick(300);refresh(start(2),runs,true);tick(950);
+  const peak=colors();
+  tick(300);refresh(start(2),runs,true);tick(500);
+  assert.ok(colors().some((row,i)=>row.some((v,j)=>peak[i][j]>v&&v>steady[i][j])),
+    'the second crest fades while the independently observed run remains');
+  tick(450);
   assert.equal(frame,null);
   assert.deepEqual(colors(),steady);assert.deepEqual(labels('pulse'),none);
   assert.deepEqual(labels('started'),both);

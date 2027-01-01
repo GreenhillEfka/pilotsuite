@@ -4,6 +4,15 @@
 
 Weitere Änderungen nach dieser Fassung folgen hier.
 
+## [0.1.0-alpha.176] - 2027-01-01
+
+- Im **Brain** zoomst du über der gewünschten Region direkt in die Zone. Beim Herauszoomen geht es von der Entität über das Gerät und die Zone zurück zur Übersicht. Der Hinweis unter dem Modell lässt die Punkte frei.
+- Kleine Mausrad- und Touchpadbewegungen verändern den Zoom stufenlos. Bei einem neuen HA-Start leuchten die betroffene Region und der Regelpunkt kurz auf. Bei reduzierter Bewegung bleibt die Markierung statisch.
+- Wenn du kurz den Reiter wechselst und alle Änderungen bereits durch den Live-Abgleich erfasst sind, kann die Ansicht ohne weiteren Hausabruf zurückkehren.
+- Das größere Zonensegment zeigt zuerst wichtige Geräte und Helfer. In der Nahansicht stehen verwandte Punkte beieinander. Feine violettgraue Linien zeigen, welche Entitäten zum selben Gerät gehören.
+- Wiedergabe und Lautstärke lassen sich bei unterstützten Playern auch auf der Gerätekarte bedienen. Ein bereits geladenes **Standbild** kannst du bis auf 400 % vergrößern. Video öffnest du separat.
+- Große Automationen behalten bis zu 192 darstellbare Schritte pro Regel. Bei unvollständigen Pfaden bleibt der Hinweis auf den Ausschnitt erhalten.
+
 ## [0.1.0-alpha.175] - 2027-01-01
 
 - Für neue Sammelsensoren bleiben abgeleitete Werte wie HA-Vorlagen zunächst abgewählt. So zählt eine Messung mit ihrer Vorlage nicht automatisch doppelt. Im Helferformular kannst du die Quellen einzeln prüfen.

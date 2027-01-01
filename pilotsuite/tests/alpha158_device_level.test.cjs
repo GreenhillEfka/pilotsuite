@@ -23,6 +23,18 @@ test('brain keeps one pickable per device, real link identities and the loose he
   assert.equal(close.markers[1].position,b.position);
   assert.deepEqual(brainDeviceLayer(points,devices,{...A},null).markers,[]);
 });
+test('fine family links group only visible members of the same physical device',async()=>{
+  const {brainDeviceLayer}=await renderer();
+  const layer=(group,filter=null,expanded=true)=>brainDeviceLayer(points,devices,group,filter,null,{expanded});
+  assert.deepEqual(layer(null,null,false).siblings,[]);
+  assert.deepEqual(layer(null).siblings,[a.position,b.position]);
+  assert.deepEqual(layer(A).siblings,[a.position,b.position]);
+  assert.deepEqual(layer(A,new Set([a.member_id])).siblings,[]);
+  assert.deepEqual(layer(null,new Set([b.member_id,c.member_id,loose.member_id])).siblings,[]);
+  assert.deepEqual(layer(B).siblings,[]);
+  assert.deepEqual(layer(A).links,[a,b]);
+});
+
 test('a zoom filter never substitutes a matching name, hidden entity or entity from another device',async()=>{
   const {brainDeviceLayer}=await renderer();
   const visible=new Set([b.member_id,c.member_id]);

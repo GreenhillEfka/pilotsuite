@@ -572,7 +572,7 @@ function markerRandom(key){
   };
 }
 
-export function volumeMarkers(region,positions,deviceFor,zoneId){
+export function volumeMarkers(region,positions,deviceFor,zoneId,topicFor=null){
   region=markerSource.get(region)??region;
   if(!positions.length)return [];
   const {data,shape,extent}=region;
@@ -603,7 +603,11 @@ export function volumeMarkers(region,positions,deviceFor,zoneId){
     }
     return nearest;
   }
-  function anchor(random){
+  // A theme is a soft preference within the actual mesh, never an HA
+  // relationship. The first device of each type seeds a neighbourhood.
+  const themes=new Map(),scale2=.14*Math.max(...extent)**2;
+  function anchor(random,topic){
+    const near=topic&&themes.get(topic);
     if(!line)return null;
     let best=null;
     const inset=.037*Math.min(...extent);
@@ -617,14 +621,19 @@ export function volumeMarkers(region,positions,deviceFor,zoneId){
       let j=0;
       for(let l=1;l<z.length;l++)if(Math.abs(z[l]-p[k])<Math.abs(z[j]-p[k]))j=l;
       p[k]=Math.fround(z[j]+(.16+.68*random())*(z[j^1]-z[j]));
-      const room=separation(p,centres);
+      // Keep coverage across the volume while favouring nearby peers.
+      const affinity=near?1/(1+separation(p,[near])/scale2):1;
+      const room=separation(p,centres)*affinity;
       if(best&&room<=best.score)continue;
       const margin=clearance(p);
       if(margin<=1e-7||used.has(p.join()))continue;
       const score=centres.length?room*Math.min(1,margin/inset):margin;
       if(!best||score>best.score)best={p,score,children:[]};
     }
-    if(best)centres.push(best.p);
+    if(best){
+      centres.push(best.p);
+      if(topic&&!near)themes.set(topic,best.p);
+    }
     return best;
   }
   function sibling(spot,random){
@@ -655,7 +664,9 @@ export function volumeMarkers(region,positions,deviceFor,zoneId){
     families.get(key).push(item);
   }
   for(const key of [...families.keys()].sort()){
-    const family=families.get(key),spot=anchor(markerRandom(key));
+    const family=families.get(key);
+    const topic=topicFor?family.map(topicFor).filter(Boolean).sort()[0]:null;
+    const spot=anchor(markerRandom(key),topic);
     for(const item of family){
       const id=item.member_id;
       // Use both sides of the actual device centre. A two-entity device

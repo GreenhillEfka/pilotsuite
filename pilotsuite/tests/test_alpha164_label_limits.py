@@ -1,5 +1,6 @@
 """Content-based ordering and separate limits on the real snapshot reader."""
 import json
+from threading import Event, Lock
 import unittest
 
 from tests.test_alpha157_automation_hints import MOTION, RULE, LIGHT
@@ -74,6 +75,77 @@ class Limits(unittest.TestCase):
                                                     config_reads=n, source_reads=0))
             self.assertFalse(v["automation_hints"] or v["helper_hints"])
             self.assertFalse(w.pending)
+
+    def test_two_slow_sources_overlap_without_holding_up_the_next_read(self):
+        wire = BusyInventory(8)
+        saved = wire.fixture.source
+        began, release = Event(), Event()
+        lock, active, finished = Lock(), set(), []
+        peak = 0
+
+        def stored(uid, timeout):
+            nonlocal peak
+            with lock:
+                active.add(uid)
+                peak = max(peak, len(active))
+            try:
+                answer = saved(uid, timeout)
+                if uid == "rule-1":
+                    began.set()
+                    self.assertTrue(release.wait(2), "blocked by a serial lookup")
+                elif uid in ("r_145", "r_146"):
+                    self.assertTrue(began.wait(2))
+                    if uid == "r_146":
+                        release.set()
+                    raise TimeoutError
+                return answer
+            finally:
+                with lock:
+                    active.remove(uid)
+                    finished.append(uid)
+
+        wire.fixture.source = stored
+        view = wire.read()
+        self.assertEqual(peak, 2)
+        self.assertFalse(active)
+        self.assertEqual(len(finished), 9)
+        self.assertEqual(len(set(finished)), 9)
+        self.assertLess(finished.index("r_145"), finished.index("rule-1"))
+        self.assertEqual(view["hint_limits"], dict(config_reads=201, source_reads=9,
+                                                  read=True, count=False, time=False))
+        self.assertEqual(view["hint_diagnostics"], dict(skipped_time=0, skipped_budget=0, issues=[
+            dict(entity_id="automation.a_145", reason="source_timeout"),
+            dict(entity_id="automation.a_146", reason="source_timeout")]))
+        self.assertEqual([x["entity_id"] for x in view["automation_hints"]], [RULE])
+        self.assertEqual(len(view["helper_hints"]), 2)
+
+    def test_new_source_uses_time_left_at_start_and_no_more_after_deadline(self):
+        wire = BusyInventory(8)
+        saved = wire.fixture.source
+        began, release = Event(), Event()
+
+        def stored(uid, timeout):
+            answer = saved(uid, timeout)
+            if uid == "rule-1":
+                began.set()
+                self.assertTrue(release.wait(2))
+            elif uid == "r_145":
+                self.assertTrue(began.wait(2))
+                wire.clock = 6.75
+            elif uid == "r_146":
+                wire.clock = 7
+                release.set()
+            else:
+                self.fail("source started after the common deadline")
+            return answer
+
+        wire.fixture.source = stored
+        view = wire.read()
+        self.assertEqual(dict(wire.fixture.calls), {"rule-1": 2, "r_145": 2, "r_146": .25})
+        self.assertEqual(view["hint_limits"], dict(config_reads=201, source_reads=3,
+                                                  read=False, count=False, time=True))
+        self.assertEqual(view["hint_diagnostics"], dict(skipped_time=6, skipped_budget=0, issues=[]))
+        self.assertEqual([x["entity_id"] for x in view["automation_hints"]], [RULE])
 
     def test_partial_201_plus_9_identifies_only_failed_steps(self):
         w = BusyInventory(8)
