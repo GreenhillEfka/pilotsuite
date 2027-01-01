@@ -2,7 +2,7 @@
 // No registry requests, inferred membership or independent state cache.
 import {catalogMatch,communicationDesk,isDerivedOrigin} from './ha-profile.mjs';
 import {homeKitModule} from './ha-member.mjs';
-import {standardReview,zoneDeviceGroups,zoneModuleLinks} from './ha-zone-data.mjs';
+import {liveMetric,standardReview,zoneDeviceGroups,zoneModuleLinks} from './ha-zone-data.mjs';
 import {exchange} from './ha-actions.mjs';
 import {bindZoneHelpers,moduleProposals,presenceLightDraft,zoneSections} from './ha-zone-helpers.mjs';
 import {ruleHelperChoices,helperAvailability} from './ha-rules.mjs';
@@ -61,6 +61,44 @@ export function brainLineRule(zone,rules,scope,id,revision,edgeId=null){
   return rule;
 }
 
+// Compare literal HA wall-clock intervals, including a span crossing
+// midnight. A shared boundary alone does not establish an overlap.
+function lightIntervals(steps){
+  if(steps.length===2)return [[0,86400]];
+  if(steps.length!==3||!steps[1].window)return null;
+  const seconds=value=>{
+    const [h,m,s=0]=value.split(':').map(Number);
+    return h*3600+m*60+s;
+  };
+  const [lower,upper]=steps[1].window;
+  const start=lower?seconds(lower):0,end=upper?seconds(upper):86400;
+  if(start===end)return null;
+  return start<end?[[start,end]]:[[start,86400],[0,end]];
+}
+
+// A potential opposition is narrower than two configured references.
+// Compare only enabled, linear paths with the exact same trigger and
+// hold setting. Do not infer priority, actual execution or a missing rule.
+function opposingLights(paths){
+  const first=new Map();
+  for(const {rule,change,operation,source} of paths){
+    if(rule.state!=='on')continue;
+    const p=rule.program,windows=lightIntervals(p.moduleSteps);
+    if(!windows)continue;
+    const delay=p.parameters.find(f=>f.role==='duration'&&f.node==='n0');
+    const key=JSON.stringify([source.member_id,change,delay?.helper??delay?.value??0]);
+    const active=first.get(key)??[];
+    for(const prior of active){
+      if(prior.operation===operation||prior.rule.id===rule.id)continue;
+      if(prior.windows.some(([a,b])=>windows.some(([c,d])=>Math.max(a,c)<Math.min(b,d))))
+        return [prior.rule,rule];
+    }
+    active.push({rule,windows,operation});
+    first.set(key,active);
+  }
+  return null;
+}
+
 // Classify only configured relationships in this exact snapshot. A reference
 // in a condition or a scene is not an instruction to switch that lamp.
 export function lightTargetReview(zone,view,row,zones=[zone]){
@@ -71,7 +109,7 @@ export function lightTargetReview(zone,view,row,zones=[zone]){
     other.member_id===row.member_id&&other.entity_id===row.entity_id));
   const tags=(zone.hints??[]).filter(h=>h.lights.some(l=>l.entity_id===row.entity_id&&l.member_id===row.member_id));
   const related=[];
-  const directions=new Set();
+  const directions=new Set(),direct=[];
   let competing=false;
   for(const r of view.rules){
     const via=scenes.filter(s=>s.rules.includes(r.row));
@@ -79,9 +117,17 @@ export function lightTargetReview(zone,view,row,zones=[zone]){
     const p=r.program;
     const routes=view.moduleRoutes.filter(link=>link.program===p&&link.to==='light'&&
       link.targets.length===1&&link.targets[0]===row&&link.from==='presence'&&
-      link.sources.length===1&&link.sources[0].entity_id===zone.scope.anchor);
+      link.sources.length===1);
+    const source=routes.length===1?routes[0].sources[0]:null;
+    // A room and its presence group may drive the same light independently.
+    // Recover the trigger from the exact local projection, never its label.
+    const aggregate=source&&source.entity_id!==zone.scope.anchor&&
+      zone.aggregates?.get(source)?.kind==='presence'&&p.references.includes(source);
+    const exact=source&&(source.entity_id===zone.scope.anchor||aggregate)&&
+      p.moduleSteps[0]?.primary===source.member_id&&
+      (!p.recipe||(p.recipe.presence_source??zone.scope.anchor)===source.entity_id);
     let purpose=null;
-    if(routes.length===1&&!p.partial&&!routes[0].partial&&(p.recipe||p.directLight)&&
+    if(exact&&!p.partial&&!routes[0].partial&&(p.recipe||p.directLight)&&
        p.graph?.rule_revision===r.revision&&p.startRevision===r.revision&&
        p.graph.rule_id===r.id&&p.row===r.row&&p.references.includes(row)&&
        ['zone_id','revision','snapshot_id'].every(k=>p.graph.scope[k]===zone.scope[k])){
@@ -91,17 +137,25 @@ export function lightTargetReview(zone,view,row,zones=[zone]){
           p.recipe.action===step.operation&&p.recipe.target===row.entity_id)){
         if(change==='entered'&&step.operation==='light.turn_on')purpose='Präsenzbeginn → Licht ein';
         if(change==='left'&&step.operation==='light.turn_off')purpose='Präsenzende → Licht aus';
+        if(p.directLight&&step===p.moduleSteps.at(-1)&&['light.turn_on','light.turn_off'].includes(step.operation)){
+          if(!purpose)purpose=change==='entered'?'Präsenzbeginn → Licht aus':'Präsenzende → Licht ein';
+          direct.push({rule:r,change,operation:step.operation,source});
+        }
       }
     }
     if(purpose){
-      if(directions.has(purpose))competing=true;
-      directions.add(purpose);
+      const direction=JSON.stringify([source.member_id,purpose]);
+      if(directions.has(direction))competing=true;
+      directions.add(direction);
     }
-    related.push({rule:r,purpose,via});
+    related.push({rule:r,purpose,via,...(purpose&&aggregate?{aggregate:source}:{})});
   }
   const incomplete=zone.incomplete||zone.hintsIncomplete||zone.anchorReview||view.rules.some(r=>r.partial||!r.program.graph)||
     zone.programs.some(p=>p.row.domain==='scene'&&p.partial);
-  return {related,shared,tags,scenes,competing,incomplete,
+  const checkOff=!shared&&!incomplete&&!tags.length&&!scenes.length&&direct.length===related.length&&
+    direct.some(item=>item.operation==='light.turn_on'&&item.rule.state==='on')&&
+    !direct.some(item=>item.operation==='light.turn_off');
+  return {related,shared,tags,scenes,competing,incomplete,checkOff,opposing:opposingLights(direct),
     compare:!incomplete&&!related.length&&!tags.length&&!scenes.length&&!shared};
 }
 
@@ -110,6 +164,11 @@ function anchorState(zone){
   const anchor=input.scopeAliasInput.presenceAnchor?.record;
   return anchor?.snapshot_id===scope.snapshot_id&&anchor.entity?.entity_id===scope.anchor?
     binary(anchor.entity.state):null;
+}
+// With more than one sensor there is no implicit choice of room reference.
+function luxReading(entries){
+  const value=entries.length===1?entries[0].value:null;
+  return value?.unit==='lx'&&Number.isFinite(value.numeric)&&value.numeric>=0?value.state+' lx':null;
 }
 export function zoneFacts(zone){
   const {scope,input}=zone,{preparation}=input.scopeAliasInput;
@@ -121,6 +180,8 @@ export function zoneFacts(zone){
     if(row.snapshot_id!==scope.snapshot_id||link?.entity_id!==row.entity_id)continue;
     const value=link.stock_member;
     const entry={row,value,options:zone.sounds?.get(row.member_id),climateTarget:zone.climateTargets?.get(row.member_id)};
+    if(row.domain==='media_player')entry.speaker=()=>zone.liveReports?.get(row.member_id)?.speaker?
+      zone.mediaInfo.get(row.member_id)??{}:null;
     local.set(row,entry);
     if(row.domain==='automation')continue;
     if(row.domain==='light')lights[binary(value.state)??'unknown']++;
@@ -177,9 +238,7 @@ export function zoneFacts(zone){
       writer.junctions.push(junction);reader.junctions.push(junction);junctions.push(junction);
     }
   }
-  // With more than one sensor there is no implicit choice of room reference.
-  const value=groups.lux.length===1?groups.lux[0].value:null;
-  const lux=value?.unit==='lx'&&Number.isFinite(value.numeric)&&value.numeric>=0?value.state+' lx':null;
+  const lux=luxReading(groups.lux);
   const helpers=new Map();
   for(const rule of rules)for(const row of rule.refs){
     if(row.domain==='input_number'||row.domain==='timer')helpers.set(row,local.get(row).value);
@@ -277,7 +336,38 @@ export function lightAfterrun(zone,view,light,preparedPlan){
   return {rule:rule.id,state:rule.state,helper,minutes:example.minutes,variants:example.variants};
 }
 
-export function quickIntent({row,value,options}){
+// Keep the intent from pointer/key down if a live update replaces the
+// members of a group before click. A later, distinct activation may proceed.
+const playerPress=new WeakMap();
+export function bindPlayerPress(button,intent){
+  if(!intent?.group)return;
+  const start=()=>playerPress.set(button,JSON.stringify(intent));
+  button.onpointerdown=start;
+  button.onkeydown=e=>{if(!e.repeat&&(e.key==='Enter'||e.key===' '))start();};
+  button.onpointercancel=()=>playerPress.delete(button);
+}
+export function playerPressMatches(button,intent){
+  const before=playerPress.get(button);
+  playerPress.delete(button);
+  return before===undefined||before===JSON.stringify(intent);
+}
+
+// Resolve transport from the current reciprocal reports on every redraw.
+// A secondary speaker retains its own volume but cannot redirect transport.
+function playerIntent(entry,operation){
+  const speaker=entry.speaker?.(),id=entry.row.member_id;
+  const group=speaker?.group?.members;
+  if(speaker&&(!group||group[0]!==id||speaker.group.coordinator!==id))return null;
+  const collective=group?.length>1;
+  const title=operation==='media_pause'?(collective?'Gruppe pausieren':'Pause'):
+    operation==='media_play'?(collective?'Gruppe fortsetzen':'Fortsetzen'):
+    operation==='media_previous_track'?(collective?'Gruppe · Vorheriger Titel':'Vorheriger Titel'):
+    (collective?'Gruppe · Nächster Titel':'Nächster Titel');
+  return {title,action:'media_player.'+operation,...(group?{group:group.slice()}:{})};
+}
+
+export function quickIntent(entry){
+  const {row,value,options}=entry;
   const d=row.domain,state=value.state;
   if(d==='scene'&&state!=null&&state!=='unavailable')return {title:'Szene aktivieren',action:'scene.turn_on'};
   if(!known(state))return null;
@@ -286,7 +376,7 @@ export function quickIntent({row,value,options}){
   }
   if(d==='media_player'&&((state==='playing'&&options?.transport==='media_pause')||
      (state==='paused'&&options?.transport==='media_play')))
-    return {title:options.transport==='media_pause'?'Pause':'Fortsetzen',action:'media_player.'+options.transport};
+    return playerIntent(entry,options.transport);
   return null;
 }
 export function climateIntent(entry){
@@ -299,6 +389,56 @@ export function volumeAvailable(entry){
   return entry?.row?.domain==='media_player'&&['playing','paused','buffering'].includes(entry.value?.state)&&
     Number.isFinite(entry.options?.level)&&entry.options.level>=0&&entry.options.level<=1;
 }
+// A single transport and volume strip for detail, zone and both zoom levels.
+// It owns no player state. A changed group must be seen before activation.
+export function attachPlayerControls(host,entry,actions,current,name,part='volume'){
+  if(entry?.row.domain!=='media_player'||!actions?.openQuick)return null;
+  if(!entry.speaker?.())return attachVolume(host,entry,actions,current,name,part);
+  const doc=host.ownerDocument,box=doc.createElement('div'),bar=doc.createElement('div');
+  box.className='ps-player-controls';bar.className='ps-tools';
+  const groupNote=doc.createElement('small');
+  groupNote.className='ps-z-meta';
+  box.append(bar,groupNote);host.append(box);
+  let volume=null;
+  const {row,value}=entry;
+  const track=(key,operation)=>{
+    const button=doc.createElement('button');
+    button.type='button';button.dataset.directPart=part+'-'+key;
+    bar.append(button);
+    let drawn=null;
+    const intent=()=>['paused','playing'].includes(value.state)&&entry.speaker?.()?.[key]===true?
+      playerIntent(entry,operation):null;
+    button.onclick=()=>{
+      const next=intent();
+      if(!playerPressMatches(button,next)||!current()||!button.isConnected||button.hidden||
+         !next||drawn!==JSON.stringify(next))return;
+      return actions.openQuick(row,current,button,next.action,{},
+        {name,title:next.title,state:value.state,group:next.group});
+    };
+    return ()=>{
+      const next=intent();
+      drawn=next?JSON.stringify(next):null;
+      bindPlayerPress(button,next);
+      button.hidden=!next;
+      if(next)button.textContent=next.title;
+      return !!next;
+    };
+  };
+  const prev=track('previous','media_previous_track'),next=track('next','media_next_track');
+  const refresh=()=>{
+    const before=prev(),after=next(),group=entry.speaker?.()?.group;
+    bar.hidden=!before&&!after;
+    groupNote.textContent=!group?'Gruppe offen · Transport nicht verfügbar':
+      group.coordinator!==row.member_id?'Wiedergabe am Gruppenkoordinator steuern':'';
+    groupNote.hidden=!groupNote.textContent;
+    if(!volume&&volumeAvailable(entry))volume=attachVolume(box,entry,actions,current,name,part);
+    else volume?.refresh();
+    box.hidden=bar.hidden&&groupNote.hidden&&(!volume||volume.box.hidden);
+  };
+  refresh();
+  return {box,refresh};
+}
+
 // Single shared control for the module and both Brain point inspectors.
 // Retire an unconfirmed draft when the transport-only event feed has no
 // fresh volume reading. Never switch playback on to reveal this control.
@@ -313,7 +453,7 @@ export function attachVolume(host,entry,actions,current,name,part='volume'){
   let busy=false;
   const reset=()=>{
     slider.value=String(Math.round(entry.options.level*100));
-    text.textContent='Lautstärke · '+slider.value+' %';
+    text.textContent=(entry.speaker?.()?'Lautstärke dieses Lautsprechers · ':'Lautstärke · ')+slider.value+' %';
   };
   const refresh=()=>{
     const valid=volumeAvailable(entry)&&current();
@@ -389,9 +529,15 @@ export function roomSummary(zone,house){
   for(const [type,unit] of [['temperature','°C'],['relative_humidity','%']]){
     const b=area.bindings[type];
     if(b?.configuration_status!=='configured')continue;
-    const {status,value}=house.members.find(m=>m.id===b.report_member_id)?.report??{};
-    if(b.report_status==='reported'&&status==='consistent_supplied'&&value?.snapshot_id===house.snapshot_id&&
-       value.id===b.report_member_id&&(value.unit===unit||type==='temperature'&&value.unit==='°F'))
+    const {status,value:initial}=house.members.find(m=>m.id===b.report_member_id)?.report??{};
+    // The snapshot owns the native reference. Only its accepted local reading
+    // may supersede the value, including when the new report is unknown.
+    const current=liveMetric(zone,b.report_member_id);
+    const value=current ? (current.row.entity_id===b.entity_id&&
+      current.metric===(type==='temperature'?'temperature':'humidity')?current.link.stock_member:null)
+      : b.report_status==='reported'?initial:null;
+    if(status==='consistent_supplied'&&initial?.snapshot_id===house.snapshot_id&&initial.id===b.report_member_id&&
+       (value?.unit===unit||type==='temperature'&&value?.unit==='°F'))
       values.push(value.state+' '+value.unit);
     else values.push(type==='temperature'?'Temperatur offen':'Feuchte offen');
   }
@@ -559,7 +705,7 @@ export function zoneModuleNames(ref=true,hasSwitches=true){
 }
 
 export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,zones,zone,facts,selected,labels,index,visit,current,showMember,
-  goZone,goBrain,goRule,edit,actions,format,preferences,brain,firstMember,devices=[],grouped,openOriginal,cameraFor,moodPanel,pin,presentHere,insights,attention,ref,reviewLabels,draft,refresh:reloadZone,serviceRequest=exchange}){
+  goZone,goBrain,goRule,edit,actions,format,preferences,brain,browseMembers,devices=[],grouped,openOriginal,cameraFor,moodPanel,pin,presentHere,insights,attention,ref,reviewLabels,draft,refresh:reloadZone,serviceRequest=exchange}){
   if(!host?.replaceChildren)return;
   host.replaceChildren();host.hidden=false;
   const doc=host.ownerDocument,view=facts.get(zone),allCards=new Map(),badges=new Map();
@@ -585,7 +731,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
   const name=row=>labels.get(row.member_id)??row.label;
   const recent=new Map();
   const groupReadings=new Map();
-  let linkedActivity;
+  let linkedActivity,updateWhy;
   let runs=new Map();
   const running=rule=>rule.revision&&runs.get(rule.id)?.revision===rule.revision?runs.get(rule.id):null;
   const summaryOf=rules=>{
@@ -626,6 +772,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
         planStamp.textContent=stamp.hidden?'':' · '+stamp.textContent;
       }
     }
+    updateWhy?.();
   }
   const time=ts=>new Date(ts).toLocaleTimeString('de-DE');
   const cardsLive=new WeakMap(),quickLive=new Map(),liveLabels=new WeakMap();
@@ -675,11 +822,11 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
     const lampCount=append(tile,'span','ps-z-light-count',(lights.on||lights.off||lights.unknown?'Licht · ':'')+lightsText(lights));
     append(tile,'span','ps-z-inventory',count+(count===1?' Gerät':' Geräte')+' · '+
       rules.length+(rules.length===1?' Automation':' Automationen'));
-    if(lux||item.groups.lux.length)append(tile,'small','',lux??'Lux prüfen');
+    const luxLabel=item.groups.lux.length?append(tile,'small','',lux??'Lux prüfen'):null;
     const room=roomSummary(z,house);
-    if(room.length)append(tile,'small','',room.join(' · '));
+    const roomLabel=room.length?append(tile,'small','',room.join(' · ')):null;
     const badge=append(tile,'span','ps-z-live');badge.hidden=true;
-    allCards.set(z,{tile,badge,lampCount,presenceLabel});
+    allCards.set(z,{tile,badge,lampCount,presenceLabel,luxLabel,roomLabel});
   }
   // The workspace owns exactly one set of zone controls. Keep the same
   // nodes (including unsent input and focus targets) when the 3D view opens.
@@ -794,13 +941,21 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
   }
   const readings=append(detail,'div','ps-zone-readings');
   readings.setAttribute('aria-label','Aktuelle Meldungen');readings.setAttribute('role','group');
-  let lightField,presenceField,presenceModule;
+  let lightField,presenceField,presenceModule,luxField;
+  const roomFields=[];
+  const updateMetric=(field,text)=>{
+    if(!field||field.textContent===text)return;
+    field.textContent=text;
+    deviceSymbol?.(field,icon[field.dataset.signal]);
+  };
   for(const [kind,text] of [['presence',signalText(view.presence)],['light',lightsText(view.lights)],
-    ['lux',view.lux],...roomSummary(zone,house).map(value=>['climate',value])]){
+    ['lux',view.groups.lux.length===1?view.lux??'Helligkeit offen':null],...roomSummary(zone,house).map(value=>['climate',value])]){
     if(!text)continue;
     const field=append(readings,'span','ps-reading',text);
     field.dataset.signal=kind;
     if(kind==='light')lightField=field;
+    if(kind==='lux')luxField=field;
+    if(kind==='climate')roomFields.push(field);
     if(kind==='presence'){presenceField=field;field.dataset.presence=view.presence??'unknown';}
     deviceSymbol?.(field,icon[kind]);
   }
@@ -1008,7 +1163,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
     const bar=tools(card),intent=quickIntent(entry);
     const extra=compact?tools(detailInfo):bar;
     const direct=(origin,intent,data={})=>actions.openQuick(row,current,origin,intent.action,data,
-      {name:name(row),title:intent.title,state:value.state});
+      {name:name(row),title:intent.title,state:value.state,...(intent.group?{group:intent.group}:{})});
     let toggle=null,slider=null,refreshVolume=null;
     const updateSwitch=()=>{
       const next=quickIntent(entry);
@@ -1016,13 +1171,13 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
       if(next&&!toggle){
         toggle=make(bar,next.title,b=>{
           const latest=quickIntent(entry);
-          if(latest&&latest.title===b.textContent)direct(b,latest);
+          if(playerPressMatches(b,latest)&&latest&&latest.title===b.textContent)direct(b,latest);
         },'ps-z-primary');
         toggle.dataset.directPart='switch';
       }
       if(toggle){
         toggle.hidden=!next;
-        if(next)toggle.textContent=next.title;
+        if(next){toggle.textContent=next.title;bindPlayerPress(toggle,next);}
       }
     };
     if(intent)updateSwitch();
@@ -1039,7 +1194,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
     });
     if(edit&&['light','scene','script'].includes(row.domain))
       make(extra,'Regel entwerfen',b=>edit.open(null,b,row.entity_id));
-    const volume=attachVolume(card,entry,actions,current,name(row));
+    const volume=attachPlayerControls(card,entry,actions,current,name(row));
     refreshVolume=volume?.refresh;
     const climate=climateIntent(entry);
     if(climate&&actions?.openEntity)make(bar,climate.title,b=>{
@@ -1239,43 +1394,146 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
       visit(planView.summary);
     });
   }
+  // Only the projected route knows which gates precede this action.
+  // Current reports describe the inputs, never a historical branch decision.
+  function lightWhy(box,paths,review,entry){
+    const {row:target,value}=entry;
+    const updates=[];
+    const report=(parent,read)=>{
+      const line=append(parent,'div','ps-z-meta');
+      updates.push(()=>{
+        const text=read();
+        if(line.textContent!==text)line.textContent=text;
+      });
+    };
+    const missing=v=>v?.state==='unavailable'?'Nicht verfügbar':'Unbekannt';
+    const state=v=>v?.state==='on'?'Ein':v?.state==='off'?'Aus':missing(v);
+    const lux=v=>v?.unit==='lx'&&Number.isFinite(v.numeric)&&v.numeric>=0?v.numeric+' lx':missing(v);
+    const validLevel=n=>Number.isSafeInteger(n)&&n>=1&&n<=100;
+    report(box,()=>'Zielmeldung · '+state(value)+(value?.state==='on'&&value.brightnessPct!=null?
+      ' · Dimmwert '+value.brightnessPct+' %':''));
+    if(review.opposing){
+      const [a,b]=review.opposing;
+      append(box,'div','ps-z-meta','Möglicher Gegenbefehl · '+captionFor(a.row)+' / '+captionFor(b.row)+
+        ' · Gleicher Präsenzwechsel, überlappende Zeiten und gegensätzliche Lichtbefehle. Priorität in HA prüfen.');
+    }else if(review.checkOff){
+      append(box,'div','ps-z-meta','Kein direkter Ausschaltweg in diesen Lichtregeln belegt. Skripte und Zonenabschluss prüfen.');
+    }
+    for(const {rule} of review.related){
+      const routes=paths.transitions.get(rule.program)?.filter(path=>path.to==='light'&&path.targets.includes(target));
+      if(!routes?.length)continue;
+      const stamp=badges.get(rule)?.stamp;
+      const inputs=blueprintBindings(rule);
+      const sample=row=>rule.samples.get(row);
+      const section=review.related.length>1?append(box,'details','ps-entity-information'):box;
+      append(section,section===box?'strong':'summary','',captionFor(rule.row)+(rule.partial?' · Ausschnitt':''));
+      for(const route of routes){
+        const sources=route.sources.map(r=>r.entity_id===zone.scope.anchor?'Zonenpräsenz':name(r));
+        const action=rule.program.moduleSteps[rule.program.graph.nodes.findIndex(n=>n.node_id===route.node)];
+        const title='Auslöser · '+sources.join(', ')+' → '+stepCaption(action.operation);
+        const part=routes.length>1?append(section,'details','ps-entity-information'):section;
+        append(part,part===section?'div':'summary','ps-z-meta',title);
+        if(action.operation==='light.turn_off'&&!route.partial&&route.targets.length>1&&
+           route.targets.length===action.ids.length&&route.targets.every(r=>r.domain==='light'&&action.ids.includes(r.member_id))){
+          const shared=append(part,'details','ps-entity-information');
+          append(shared,'summary','','Gemeinsames Aus · '+route.targets.length+' Leuchten');
+          for(const row of route.targets){
+            const collision=route.targets.some(r=>r!==row&&name(r)===name(row));
+            append(shared,'div','ps-z-meta',collision?captionFor(row):name(row));
+          }
+        }
+        // Keep the configured turn-on level on its exact action. Only the lamp
+        // reports its actual level, even when another helper has the same unit.
+        if(action.operation==='light.turn_on'&&action.primary===target.member_id){
+          const fields=route.parameters.filter(f=>f.node===route.node&&f.entity===target.entity_id&&
+            f.role==='brightness'&&f.unit==='%');
+          const field=fields.length===1?fields[0]:null;
+          const refs=field&&stepLinks(zone,rule,route.node);
+          if(refs?.includes(target)){
+            const helper=refs.find(r=>r.entity_id===field.helper&&r.domain==='input_number');
+            if(helper&&refs.length===2)report(part,()=>{
+              const v=sample(helper);
+              return 'Dimmvorgabe · '+captionFor(helper)+' · '+
+                (v?.unit==='%'&&validLevel(v.numeric)?v.numeric+' %':missing(v));
+            });
+            else if(!field.helper&&refs.length===1&&validLevel(field.value))
+              append(part,'div','ps-z-meta','Dimmvorgabe · '+field.value+' % fest');
+          }
+        }
+        for(const row of route.gateRows){
+          if(route.gates.includes('lux')&&row.domain==='sensor'&&row.device_class==='illuminance'){
+            report(part,()=>'Messung · '+name(row)+' · '+lux(sample(row)));
+            for(const field of route.parameters){
+              if(field.role!=='threshold'||field.entity!==row.entity_id||field.unit!=='lx')continue;
+              const refs=stepLinks(zone,rule,field.node);
+              if(!refs.includes(row))continue;
+              const helper=refs.find(r=>r.entity_id===field.helper&&r.domain==='input_number');
+              if(helper)report(part,()=>'Luxgrenze · '+name(helper)+' · '+lux(sample(helper)));
+              else if(!field.helper&&Number.isFinite(field.value))
+                append(part,'div','ps-z-meta','Luxgrenze · '+field.value+' lx fest');
+            }
+          }
+          const role=inputs.find(i=>i.row===row)?.role;
+          if(route.gates.includes('helper')&&(role==='erlauben'||role==='sperre'))
+            report(part,()=>helperLabels[role]+' · '+name(row)+' · '+state(sample(row)));
+        }
+      }
+      report(section,()=>stamp&&!stamp.hidden&&stamp.textContent?stamp.textContent:'Kein aktueller Laufbeleg');
+    }
+    append(box,'small','ps-z-meta','Konfiguration und aktuelle Meldungen. Die Ursache des Lichtzustands bleibt offen.');
+    updateWhy=()=>{for(const update of updates)update();};
+    updateWhy();
+  }
   function lightReview(box,paths){
-    if(plan.lights.length<2)return;
+    if(!plan.lights.length)return;
+    const single=plan.lights.length===1?plan.lights[0]:null;
     const fold=append(box,'details','ps-helper-set');
     fold.dataset.lightReview='';
-    append(fold,'summary','','Lichtziele prüfen · '+plan.lights.length);
-    const label=append(fold,'label','ps-light-pick','Licht für Präsenzregel');
-    const pick=append(label,'select');
-    pick.dataset.lightTarget='';
-    append(pick,'option','','Licht auswählen').value='';
-    for(const {row} of plan.lights)append(pick,'option','',name(row)).value=row.entity_id;
-    pick.value='';
+    append(fold,'summary','',single?'Warum? · '+name(single.row):'Lichtziele prüfen · '+plan.lights.length);
+    let pick;
+    if(!single){
+      const label=append(fold,'label','ps-light-pick','Licht für Präsenzregel');
+      pick=append(label,'select');
+      pick.dataset.lightTarget='';
+      append(pick,'option','','Licht auswählen').value='';
+      for(const {row} of plan.lights)append(pick,'option','',name(row)).value=row.entity_id;
+      pick.value='';
+    }
     const result=append(fold,'div');
     result.setAttribute('aria-live','polite');
-    const selected=()=>plan.lights.find(e=>e.row.entity_id===pick.value)?.row;
-    pick.onchange=()=>{
-      if(!current()||!pick.isConnected)return;
+    const selected=()=>single??plan.lights.find(e=>e.row.entity_id===pick.value);
+    const display=()=>{
+      if(!current()||!fold.isConnected)return;
+      updateWhy=null;
       for(const item of paths.entries.values())if(item.lightBack){
         item.lightBack.hidden=true;item.lightOrigin=null;
       }
       result.replaceChildren();
-      const target=selected();
-      if(!target)return;
+      const active=selected();
+      if(!active)return;
+      const target=active.row;
       const review=lightTargetReview(zone,view,target,zones);
       if(!review)return;
+      const why=append(result,single?'div':'details','ps-helper-set');
+      why.dataset.lightWhy=target.entity_id;
+      if(!single)append(why,'summary','','Warum? · '+name(target));
+      lightWhy(why,paths,review,active);
       const info=text=>append(result,'p','ps-z-meta',text);
       if(review.shared)info('Mehrere Zonen · Hier zählen nur die Regelpfade dieser Zone.');
-      if(review.competing)info('Mehrere Regeln für dieselbe Funktion. Prüfe beide Pfade und ihre Bedingungen.');
+      if(review.competing)info('Mehrere Regeln für dieselbe Funktion. Aktivierung und Zeitfenster einzeln prüfen.');
       if(review.tags.length)info('Zonenlabel prüfen · '+review.tags.map(h=>h.entity_id).join(', '));
       if(review.scenes.length)info('Szenenbezug · '+review.scenes.map(s=>name(s.row)).join(', '));
-      for(const {rule,purpose,via} of review.related){
+      for(const {rule,purpose,via,aggregate} of review.related){
         const item=paths.entries.get(rule.program);
         const reason=purpose??(rule.partial?'Ausschnitt':via.length?'Über Szene':'Lichtbezug · Funktion offen');
         const state=rule.state==='on'?'Aktiviert':rule.state==='off'?'Deaktiviert':'Status offen';
-        info(reason+' · '+state);
+        const ambiguous=aggregate&&[...zone.aggregates].some(([row,g])=>g.kind==='presence'&&
+          row!==aggregate&&name(row)===name(aggregate));
+        const origin=aggregate?' · Sammelpräsenz · '+(ambiguous?captionFor(aggregate):name(aggregate)):'';
+        info(reason+origin+' · '+state);
         if(!item){info(captionFor(rule.row));continue;}
         const link=make(tools(result),name(rule.row)+' · Zum Eintrag',origin=>{
-          if(selected()!==target||!item.entry.isConnected)return;
+          if(selected()!==active||!item.entry.isConnected)return;
           paths.reveal?.(item.entry);
           item.entry.open=true;
           if(!item.lightBack){
@@ -1294,11 +1552,11 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
       if(review.incomplete)info('Prüfung unvollständig. Weitere Regelpfade sind möglich.');
       if(review.related.length||review.tags.length||review.scenes.length)return;
       info('Kein eindeutiger direkter Pfad in den vorliegenden Zonenregeln. Weitere HA-Regeln sind möglich.');
-      if(!edit||!review.compare)return;
+      if(single||!edit||!review.compare)return;
       const preset=presenceLightDraft(zone,view,target);
       if(!preset)return;
       const compare=make(tools(result),'Präsenzlicht für dieses Ziel vergleichen',origin=>{
-        if(selected()!==target)return;
+        if(selected()!==active)return;
         const fresh=presenceLightDraft(zone,view,target);
         if(!fresh||fresh.lux!==preset.lux||!lightTargetReview(zone,view,target,zones)?.compare){
           pick.onchange();visit(pick);return;
@@ -1307,6 +1565,8 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
       });
       compare.dataset.lightCompare=target.entity_id;
     };
+    if(single)paths.showLight=display;
+    else pick.onchange=display;
   }
   function moduleLinks(){
     const box=append(panel,'details','ps-z-item ps-module-plan');
@@ -1871,6 +2131,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
       openTags?'Die vorgeschlagenen Zuordnungen sind noch offen.':zone.incomplete?'Regelbestand unvollständig.':'Keine Automation in dieser Zone zugeordnet.');
     renderRules(list,paths,origin?.entry.scenes);
     planSearch(paths);
+    paths?.showLight?.();
   }
   const ruleNames=new Map();
   const normalized=row=>(row.label||row.entity_id).normalize('NFC').trim().replace(/\s+/g,' ').toLowerCase();
@@ -1933,13 +2194,16 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
       if(r.anchor)append(links,'span','','Zonenpräsenz');
       for(const row of r.refs){
         const sensor=view.groups.lux.find(entry=>entry.row===row)?.value;
-        const caption=helperCaption(view,row,format)||(sensor?.unit==='lx'&&
-          Number.isFinite(sensor.numeric)&&sensor.numeric>=0?'Gemeldet · '+format(sensor):'');
         const label=(bound.has(row)?bound.get(row)+' · ':'')+(r.controllerInputs.has(row)?'SoundCloud-Eingang · ':'')+name(row);
-        const wire=make(links,label+(caption?' · '+caption:''),b=>show(row,b));
-        if(row.domain==='input_number'&&view.helpers.has(row)){
-          wire.dataset.liveCaption='';
-          liveLabels.set(wire,()=>{wire.textContent=label+' · '+helperCaption(view,row,format);});
+        const caption=()=>{
+          const reading=helperCaption(view,row,format)||(sensor?.unit==='lx'&&
+            Number.isFinite(sensor.numeric)&&sensor.numeric>=0?'Gemeldet · '+format(sensor):'');
+          return label+(reading?' · '+reading:'');
+        };
+        const wire=make(links,caption(),b=>show(row,b));
+        if((row.domain==='input_number'&&view.helpers.has(row))||sensor){
+          wire.dataset.liveCaption=row.member_id;
+          liveLabels.set(wire,()=>{wire.textContent=caption();});
         }
       }
       if(!r.refs.length&&!r.anchor)append(links,'span','','Keine eindeutigen lokalen Bezüge');
@@ -1987,7 +2251,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
     fallbackPresence=append(routes,'span','ps-brain-presence',zone.title+' · '+signalText(view.presence));
     fallbackPresence.dataset.presence=view.presence??'unknown';
     make(routes,'Zur Zonenübersicht',overview);
-    if(firstMember)make(routes,'Zu den Geräten',b=>showMember(firstMember,b));
+    if(browseMembers)make(routes,'Zu den Geräten',browseMembers);
     if(view.rules.length)make(routes,'Zu den Verbindungen',()=>draw('rules',true));
   }
   function enterBrain(b){
@@ -2056,6 +2320,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
       if(!expired)return load();
       if(live()&&!again.disabled&&reloadZone){again.disabled=true;reloadZone();}
     });
+    if(mode==='homekit')again.dataset.cardOrigin='homekit';
     const live=()=>current()&&wrap.isConnected&&preferences.module===mode;
     let busy=false;
     const load=async()=>{
@@ -2173,7 +2438,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
   }
   function draw(id,move=false,connection=null,initialKind=null,carry=null,entry=null){
     closeRulePath();
-    linkedActivity=null;
+    linkedActivity=updateWhy=null;
     groupReadings.clear();
     presenceModule=null;
     helperOrigins.clear();
@@ -2282,8 +2547,9 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
   const refresh=(starts,currentRuns=new Map())=>{runs=currentRuns;recent.clear();for(const [id,v] of starts)recent.set(id,v);paint();};
   refresh.readings=changes=>{
     if(!current()||!changes.size)return;
+    updateWhy?.();
     let totals=false;
-    for(const [z,{tile,presenceLabel,lampCount}] of allCards){
+    for(const [z,{tile,presenceLabel,lampCount,luxLabel,roomLabel}] of allCards){
       const item=facts.get(z),counts={on:0,off:0,unknown:0};
       const anchor=z.input.scopeAliasInput.presenceAnchor;
       if(anchor?.alias?.entity_id===z.scope.anchor&&changes.has(anchor.alias.member_id)){
@@ -2309,6 +2575,16 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
           totals=true;
         }
       }
+      if(luxLabel&&item.groups.lux.length===1&&changes.has(item.groups.lux[0].row.member_id)){
+        item.lux=luxReading(item.groups.lux);
+        luxLabel.textContent=item.lux??'Lux prüfen';
+        if(z===zone)updateMetric(luxField,item.lux??'Helligkeit offen');
+      }
+      if(roomLabel&&item.groups.climate.some(({row})=>row.domain==='sensor'&&changes.has(row.member_id))){
+        const room=roomSummary(z,house),text=room.join(' · ');
+        if(roomLabel.textContent!==text)roomLabel.textContent=text;
+        if(z===zone)room.forEach((value,i)=>updateMetric(roomFields[i],value));
+      }
       if(!item.groups.light.some(({row})=>row.domain==='light'&&changes.has(row.member_id)))continue;
       for(const {row,value} of item.groups.light)if(row.domain==='light')counts[binary(value.state)??'unknown']++;
       Object.assign(item.lights,counts);
@@ -2320,9 +2596,13 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
       }
     }
     if(totals)showTotals(houseSummary(zones,facts));
-    if([...changes.keys()].some(id=>zone.liveReports?.get(id)?.row.domain==='input_number')){
-      for(const el of panel.querySelectorAll('[data-live-caption]'))liveLabels.get(el)?.();
-      if(brainPath)for(const el of brainPath.line.querySelectorAll('[data-live-caption]'))liveLabels.get(el)?.();
+    const helpersChanged=[...changes.keys()].some(id=>zone.liveReports?.get(id)?.row.domain==='input_number');
+    if(helpersChanged||view.groups.lux.some(({row})=>changes.has(row.member_id))){
+      for(const parent of brainPath?[panel,brainPath.line]:[panel]){
+        for(const el of parent.querySelectorAll('[data-live-caption]')){
+          if(el.dataset.liveCaption?changes.has(el.dataset.liveCaption):helpersChanged)liveLabels.get(el)?.();
+        }
+      }
     }
     const changedGroups=new Set();
     for(const id of changes.keys()){

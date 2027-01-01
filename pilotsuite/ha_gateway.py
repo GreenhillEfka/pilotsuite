@@ -205,17 +205,107 @@ def _script_state(value, attrs):
     return value
 
 
+def _measurement(state, unit, grouped):
+    """Match the original measured quantity. A change in source coverage needs a snapshot."""
+    attrs = state.get("attributes")
+    if (not isinstance(attrs, dict) or "entity_id" in attrs or attrs.get("unit_of_measurement") != unit
+            or any(attrs.get(k, False) is not False for k in ("restored", "assumed_state"))):
+        return None
+    cls, name = attrs.get("device_class"), attrs.get("friendly_name")
+    if name is not None and (not isinstance(name, str) or len(name) > 256):
+        return None
+    kind, number = member_view.reading({"s": state.get("state"), "a": attrs}, unit)
+    if kind == "missing":
+        return None
+    if cls == "temperature" and unit in ("°C", "°F"):
+        if number is not None and number < (-273.15 if unit == "°C" else -459.67):
+            return None
+    elif cls == "humidity" and unit == "%":
+        if number is not None and not 0 <= number <= 100:
+            return None
+    elif cls == "illuminance" and unit == "lx":
+        if number is not None and number < 0:
+            return None
+    else:
+        return None
+    # The group summary counts numeric sources but deliberately omits their IDs.
+    return cls, digest(name), (number is not None if grouped else None)
+
+
+def _players(members, devices):
+    # Bind each admitted player once across shared rooms. Never use a name,
+    # group membership or media metadata to admit another native entity.
+    return {eid:(member,device,platform)
+            for (_,_,member,eid),(device,platform,_) in members.items()
+            if eid.startswith("media_player.") and (device is None or device in devices)}
+
+
+def _player_info(eid, state, players):
+    """Small display-only projection. No commands, content IDs, URLs or artwork."""
+    attrs = state.get("attributes")
+    if (eid not in players or state.get("state") not in ("playing","paused","buffering")
+            or not isinstance(attrs,dict)
+            or any(attrs.get(k,False) is not False for k in ("assumed_state","restored"))):
+        return None
+    flags = attrs.get("supported_features")
+    known = type(flags) is int and 0 <= flags <= 0x7fffffff
+    sonos = players[eid][2]=="sonos"
+    if not sonos and not known:
+        return None
+    info = {}
+    for key in ("title","artist"):
+        value = attrs.get("media_"+key)
+        if (isinstance(value,str) and 0 < len(value) <= 160 and value.strip() and value.isprintable()
+                and not re.search(r"(?i)(?:://|^(?:x-rincon|spotify|data|file):)",value.strip())):
+            info[key] = value.strip()
+    if known:
+        info.update(previous=bool(flags & 16), next=bool(flags & 32))
+    if sonos:
+        level = attrs.get("volume_level")
+        if known and flags & 4 and type(level) in (int,float) and 0 <= level <= 1:
+            info["volume_level"] = level
+        # An individual report is not a confirmed group. The display joins
+        # reciprocal reports using the first (coordinator) ID and the full set.
+        raw = attrs.get("group_members")
+        info["members"] = None
+        if (isinstance(raw,list) and 0<len(raw)<=32 and eid in raw
+                and all(isinstance(i,str) and i in players and players[i][2]=="sonos" for i in raw)
+                and len(set(raw))==len(raw)):
+            info["members"] = [players[i][0] for i in raw]
+    return info or None
+
+
+def _player_snapshot(raw, view, marker):
+    players = _players(member_view.candidates(view,marker), {d["id"] for d in view["devices"]})
+    if not players:
+        return
+    source = {s["entity_id"]:s for s in raw["states"] if s["entity_id"] in players}
+    for row in view["states"]:
+        eid = row["entity_id"]
+        if eid in source:
+            info = _player_info(eid,source[eid],players)
+            if info:
+                row["media_info"] = info
+                if not info.get("title"):
+                    row.get("attributes",{}).pop("media_title",None)
+
+
 def _reading_base(layout, rows, marker="habitus_zone"):
     """Use only the admitted registry bindings. A shared light still has one report."""
     devices = {d["id"] for d in rows["devices"]}
     states = {s["entity_id"]: s for s in rows["states"]}
-    base, zones = {}, {}
+    base, zones, sensors = {}, {}, {}
+    grouped = {(row["zone_id"], row["label_id"], row["kind"])
+               for row in rows.get("sensor_groups", ())}
     # Presence anchors participate only in the read stream. They are never
     # appended to layout.members, the selection/command inventory.
     readable = dict(layout.members)
+    players = _players(layout.members,devices)
     anchors = set()
     for row in rows["entities"]:
         rid, eid = row.get("id"), row["entity_id"]
+        if eid.startswith("sensor."):
+            sensors[eid] = row
         if not isinstance(rid,str) or not eid.startswith("binary_sensor.") or marker not in row["labels"]:
             continue
         zone = "ha-zone-" + rid
@@ -224,7 +314,7 @@ def _reading_base(layout, rows, marker="habitus_zone"):
                 anchors.add(eid)
                 readable[zone, tag, "registry:"+rid, eid] = (row.get("device_id"),row.get("platform"),None)
     for (zone, tag, _, eid), (_, platform, _) in readable.items():
-        if eid.startswith(("light.", "input_number.", "input_boolean.", "binary_sensor.",
+        if eid.startswith(("light.", "input_number.", "input_boolean.", "binary_sensor.", "sensor.",
                            "switch.", "fan.", "media_player.")) or (eid.startswith("script.") and platform == "script"):
             zones.setdefault(eid, set()).add((zone, tag))
     for (_, _, member, eid), (device, platform, unit) in readable.items():
@@ -236,8 +326,24 @@ def _reading_base(layout, rows, marker="habitus_zone"):
         stamp = _report_time(state.get("last_updated"))
         if stamp is None:
             continue
-        limits = None
-        if eid.startswith("input_number."):
+        measurement = None
+        limits = players if eid in players else None
+        if eid.startswith("sensor."):
+            row = sensors.get(eid)
+            reported = _report_time(state.get("last_reported", state["last_updated"]))
+            if (reported is None or platform in ("group", "min_max") or not row
+                    or "registry:" + str(row.get("id")) != member or row.get("device_id") != device
+                    or not all((zone, tag) in layout.allowed
+                               and layout.members.get((zone, tag, member, eid)) == (device, platform, unit)
+                               for zone, tag in zones[eid])):
+                continue
+            stamp = max(stamp, reported)
+            kind = {"°C": "temperature", "°F": "temperature", "%": "humidity", "lx": "lux"}.get(unit)
+            measurement = _measurement(state, unit, any((z, t, kind) in grouped for z, t in zones[eid]))
+            if not measurement or any(row.get(k) not in (None, measurement[0])
+                                      for k in ("device_class", "original_device_class")):
+                continue
+        elif eid.startswith("input_number."):
             attrs = state.get("attributes", {})
             # Only bounds qualified by narrow() can establish the numeric contract.
             if not all(k in attrs for k in ("min", "max", "step")):
@@ -249,14 +355,24 @@ def _reading_base(layout, rows, marker="habitus_zone"):
             (zone, tag) in layout.allowed
             and layout.members.get((zone, tag, member, eid)) == (device, platform, unit)
             for zone, tag in zones[eid])
-        binding = member, device, platform, unit, limits, frozenset(zones[eid]), eid in anchors or bound_output
-        base[eid] = binding, stamp, _live_reading(eid, binding, state)
+        binding = (member, device, platform, unit, limits, frozenset(zones[eid]),
+                   eid in anchors or bound_output, measurement)
+        baseline = _live_reading(eid, binding, state)
+        if eid in players and baseline is not None and "media_info" in state:
+            baseline["media_info"] = state["media_info"]
+        base[eid] = binding, stamp, baseline
     return base
 
 
 def _live_reading(eid, binding, state):
-    member, device, _, unit, limits, _, can_withdraw = binding
+    member, device, _, unit, limits, _, can_withdraw, measurement = binding
     value, attrs = state.get("state"), state.get("attributes")
+    if measurement is not None:
+        if _measurement(state, unit, measurement[2] is not None) != measurement:
+            return None
+        return dict(entity_id=eid, member_id=member, device_id=device, state=value,
+                    last_updated=state["last_updated"],
+                    attributes=dict(device_class=measurement[0], unit_of_measurement=unit))
     if eid.startswith("script."):
         # Withdraw a stale active indication even if the next report is uncertain.
         # Script variables, action data and run counts never enter the reading.
@@ -269,7 +385,7 @@ def _live_reading(eid, binding, state):
     if any(flag is not False for flag in flags):
         # Verified anchors and their bound outputs use the same neutral
         # projection in snapshots and events. Never forward uncertain brightness.
-        if not can_withdraw or not all(type(flag) is bool for flag in flags):
+        if (not can_withdraw and not eid.startswith("media_player.")) or not all(type(flag) is bool for flag in flags):
             return None
         value = "unknown"
     fields = {}
@@ -299,14 +415,19 @@ def _live_reading(eid, binding, state):
             fields = dict(min=limits[0], max=limits[1], step=limits[2])
             if unit is not None:
                 fields["unit_of_measurement"] = unit
-    return dict(entity_id=eid, member_id=member, device_id=device, state=value,
-                last_updated=state["last_updated"], attributes=fields)
+    report = dict(entity_id=eid, member_id=member, device_id=device, state=value,
+                  last_updated=state["last_updated"], attributes=fields)
+    if eid.startswith("media_player.") and limits:
+        info = _player_info(eid,state,limits)
+        if info:
+            report["media_info"] = info
+    return report
 
 
 def _same_reading(left, right):
     # Identity was checked separately. Names and other attributes are not readings.
     return (left is not None and right is not None and left["state"] == right["state"]
-            and left["attributes"] == right["attributes"])
+            and left["attributes"] == right["attributes"] and left.get("media_info")==right.get("media_info"))
 
 
 class Events:
@@ -482,9 +603,16 @@ class Events:
             return
         binding, previous, prior, sequence, pending = self._readings[eid]
         stamp = _report_time(state.get("last_updated"))
-        if stamp is None or stamp <= previous:
+        if stamp is None:
             return
-        report = _live_reading(eid, binding, state)
+        # A delta has just one timestamp. Let the snapshot resolve divergent clocks.
+        reported = (_report_time(state["last_reported"]) if eid.startswith("sensor.")
+                    and "last_reported" in state else stamp)
+        latest = max(stamp, reported or stamp)
+        if latest <= previous:
+            return
+        report = _live_reading(eid, binding, state) if reported == stamp else None
+        stamp = latest
         # A different window may already have seen this state in a snapshot.
         # Only the matching event (or a newer one) can publish it to older windows.
         if pending and (stamp < pending[0] or stamp == pending[0] and not _same_reading(report, pending[1])):
@@ -494,8 +622,9 @@ class Events:
         if report is None:
             sequence = 0
         # A player may change tracks without leaving "playing". Refresh the
-        # state and expire old metadata, never transmit titles or service data.
-        elif not _same_reading(report, prior) or eid.startswith("media_player."):
+        # state and bounded card data together, including an absent title.
+        # A repeated measurement still advances its visible observation time.
+        elif not _same_reading(report, prior) or eid.startswith(("media_player.", "sensor.")):
             self._wake()
             sequence = self._signal
         self._readings[eid] = binding, stamp, report, sequence, None
@@ -866,7 +995,7 @@ def _observation_identity(rows, eid):
     return eid, "registry:" + rid, digest(row)
 
 
-def selection_proof(link, targets, expected=None):
+def selection_proof(link, targets, expected=None, transport_view=None):
     """Bind the named HA targets to the current registry, not their visible titles."""
     proof = {}
     observation = None
@@ -878,12 +1007,17 @@ def selection_proof(link, targets, expected=None):
         if (not ids or not all(isinstance(s,str) and s and s == s.strip() for s in ids)
                 or len(set(ids)) != len(ids)):
             raise Problem("invalid_request")
-        rows = link.ask("config/"+domain+"_registry/list")
+        # Reuse the final target check for a second complete Sonos group
+        # observation. The ordinary proof and dispatch still name only one entity.
+        fresh = transport_view() if transport_view and field == "entity_id" else None
+        rows = fresh["entities"] if fresh is not None else link.ask("config/"+domain+"_registry/list")
         index = {r[ident]:r for r in rows}
         if len(index) != len(rows):
             raise Problem("inconsistent_data")
         if field == "entity_id":
-            states = state_index(link)
+            states = ({s["entity_id"]:s for s in fresh["states"]} if fresh is not None else state_index(link))
+            if fresh is not None and len(states) != len(fresh["states"]):
+                raise Problem("inconsistent_data")
             if expected is not None and states.get(raw) != expected:
                 raise Problem("target_changed")
             if len(targets) == 1 and isinstance(raw, str) and raw != "all":
@@ -900,7 +1034,32 @@ def selection_proof(link, targets, expected=None):
     return digest(proof), observation
 
 
-def _direct_intent(domain, state, attrs, name, params):
+def _confirm_transport(raw, members, layout, group):
+    """Require the same admitted identities and reciprocal Sonos reports as the displayed group."""
+    ids = set(group)
+    def bindings(source):
+        return {k:v for k,v in source.items() if k[2] in ids}
+    if bindings(members) != bindings(layout.members):
+        raise Problem("target_changed")
+    players = _players(members, {d["id"] for d in raw["devices"]})
+    confirmed = set()
+    for row in raw["states"]:
+        eid = row["entity_id"]
+        if eid not in players or players[eid][2] != "sonos":
+            continue
+        member = players[eid][0]
+        reported = (_player_info(eid, row, players) or {}).get("members")
+        if member in ids:
+            if not reported or reported[0] != group[0] or set(reported) != ids:
+                raise Problem("target_changed")
+            confirmed.add(member)
+        elif reported and ids.intersection(reported):
+            raise Problem("target_changed")
+    if confirmed != ids:
+        raise Problem("target_changed")
+
+
+def _direct_intent(domain, state, attrs, name, params, *, sonos=False):
     if domain in ("light", "switch", "fan", "input_boolean") and state in ("on", "off"):
         if not params:
             return name == domain + (".turn_off" if state == "on" else ".turn_on")
@@ -912,6 +1071,11 @@ def _direct_intent(domain, state, attrs, name, params):
     if domain != "media_player" or type(flags) is not int or not 0 <= flags <= 0x7fffffff:
         return False
     if not params:
+        if sonos and state in ("playing", "paused"):
+            if name == "media_player.media_previous_track":
+                return bool(flags & 16)
+            if name == "media_player.media_next_track":
+                return bool(flags & 32)
         return ((name == "media_player.media_pause" and state == "playing" and bool(flags & 1))
                 or (name == "media_player.media_play" and state == "paused" and bool(flags & 16384)))
     level = params.get("volume_level")
@@ -920,7 +1084,7 @@ def _direct_intent(domain, state, attrs, name, params):
             and type(attrs.get("volume_level")) in (float, int) and 0 <= attrs["volume_level"] <= 1)
 
 
-def validate_action(link, action, expected=None):
+def validate_action(link, action, expected=None, transport_view=None):
     if (not isinstance(action,dict) or set(action) != {"action","target","data"}
             or not isinstance(action["action"],str) or not isinstance(action["data"],dict)
             or not isinstance(action["target"],dict)):
@@ -938,7 +1102,7 @@ def validate_action(link, action, expected=None):
     if isinstance(info.get("response"),dict) and info["response"].get("optional") is False:
         args["return_response"] = True
     resolved = targets or {k:v for k,v in params.items() if k in TARGETS}
-    proof, observation = selection_proof(link, resolved, expected)
+    proof, observation = selection_proof(link, resolved, expected, transport_view)
     return args, (digest([action, info, proof]), observation if targets else None)
 
 
@@ -1002,7 +1166,7 @@ def _sun_bounds(value):
 _MAX_RULE_STEPS = 192
 
 
-def _direct_light_change(config, steps):
+def _direct_light_change(config, steps, *, for_display=False):
     """Only a complete literal state → light path carries an explicit direction."""
     if (not 2 <= len(steps) <= 4 or any(k in config and k+"s" in config
                                     for k in ("trigger", "action", "condition"))):
@@ -1022,7 +1186,10 @@ def _direct_light_change(config, steps):
     trigger, action = single("trigger"), single("action")
     target, data = action.get("target",{}), action.get("data",{})
     change = trigger.get("from"), trigger.get("to")
-    if (change not in (("off","on"),("on","off")) or last["label"]!="light.turn_"+change[1]
+    if (change not in (("off","on"),("on","off")) or
+            last["label"] not in ("light.turn_on","light.turn_off")
+            or (not for_display and last["label"]!="light.turn_"+change[1])
+            or ("for" in trigger and first.get("declared",{}).get("role")!="duration")
             or trigger.keys()-{"trigger","platform","entity_id","from","to","for","id","alias","enabled"}
             or len(trigger.keys() & {"trigger","platform"})!=1
             or action.keys()-{"action","service","entity_id","target","data","alias","enabled"}
@@ -1356,7 +1523,9 @@ def configured_flow(config, local, *, managed=False, controller_scope=None):
     result = dict(revision=digest(config), steps=steps, edges=edges,
                   partial=partial or not steps or "use_blueprint" in config)
     if existing and not result["partial"]:
-        change = _direct_light_change(config, steps)
+        # Review also needs the counter-direction. Keep the stricter
+        # transition/action match for proposing an existing zone label.
+        change = _direct_light_change(config, steps, for_display=True)
         if change:
             steps[0].update({"from": change[0], "to": change[1]})
     if step_limit_hit:
@@ -2065,6 +2234,7 @@ def zone_programs(link, marker, managed=lambda _: False, *, source=None, observe
                 and all(a.get(k,False) is False for k in ("restored","assumed_state"))):
             matched = sorted(local.intersection(members))
             programs[eid] = dict(members=matched,partial=len(matched)!=len(members))
+    _player_snapshot(raw, view, marker)
     _attach_search_names(link, raw["entities"], view, marker)
     # Keep the measurement-area contract unchanged. Only the installed
     # discovery view needs these explicit HA area label relationships.
@@ -2259,7 +2429,7 @@ class InstalledApp(ha.HomeAssistant):
 
     def _direct(self, link, user, scope, data):
         """One explicit, single-device intent from the mounted zone or its Brain."""
-        if set(data) != {"direct", "action", "state"} or not isinstance(data["direct"], dict):
+        if set(data) - {"group"} != {"direct", "action", "state"} or not isinstance(data["direct"], dict):
             raise Problem("invalid_request")
         selection = data["direct"]
         layout = self._reader(user, scope, selection.get("ref"))
@@ -2272,10 +2442,28 @@ class InstalledApp(ha.HomeAssistant):
         if (not isinstance(action, dict) or set(action) != {"action", "target", "data"}
                 or action["target"] != {"entity_id": eid} or not isinstance(action["data"], dict)):
             raise Problem("invalid_request")
+        domain = eid.partition(".")[0]
+        transport = domain == "media_player" and identity[1] == "sonos" and not action["data"]
+        if transport != ("group" in data):
+            raise Problem("invalid_request")
+        if transport:
+            group = data["group"]
+            if (not isinstance(group, list) or not 1 <= len(group) <= 32
+                    or not all(isinstance(m,str) and re.fullmatch(r"registry:[a-f0-9]{32}",m) for m in group)
+                    or len(set(group)) != len(group) or group[0] != selection["member_id"]):
+                raise Problem("invalid_request")
+
+        def fresh_view():
+            raw = ha.read_view(lambda _, kind, **kw: link.ask(kind, **kw), None)
+            members = member_view.candidates(ha.narrow(raw, self.marker), self.marker)
+            if members.get(key) != identity:
+                raise Problem("target_changed")
+            if transport:
+                _confirm_transport(raw, members, layout, group)
+            return raw
+
         link.human(user, owner=True)
-        raw = ha.read_view(lambda _, kind, **kw: link.ask(kind, **kw), None)
-        if member_view.candidates(ha.narrow(raw, self.marker), self.marker).get(key) != identity:
-            raise Problem("target_changed")
+        raw = fresh_view()
         previous = _observation_identity(raw["entities"], eid)
         row = next(s for s in raw["states"] if s["entity_id"] == eid)
         state, attrs = row.get("state"), row.get("attributes") or {}
@@ -2283,9 +2471,9 @@ class InstalledApp(ha.HomeAssistant):
                 or state in (None, "unknown", "unavailable") or not isinstance(attrs, dict)
                 or any(attrs.get(k, False) is not False for k in ("restored", "assumed_state"))):
             raise Problem("target_changed")
-        if not _direct_intent(eid.partition(".")[0], state, attrs, action["action"], action["data"]):
+        if not _direct_intent(domain, state, attrs, action["action"], action["data"], sonos=transport):
             raise Problem("invalid_request")
-        args, current = validate_action(link, action, expected=row)
+        args, current = validate_action(link, action, expected=row, transport_view=fresh_view if transport else None)
         link.human(user, owner=True)
         if (current[1] != previous or self._reader(user, scope, selection["ref"]) is not layout
                 or eid in layout.direct_sent):

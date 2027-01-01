@@ -1,18 +1,37 @@
 // Reuse the current member projection and the existing device history binding.
 // Only a deliberate selection may request one series or open the HA original.
+// A temporarily unavailable observation has no numeric value or unit.
+// The Recorder still belongs to the same sensor if its native binding is
+// intact. Never borrow a neighbouring sensor's unit or invent a live value.
+function historyUnit(zone,row){
+  if(row?.domain!=='sensor')return null;
+  const id=row.member_id,preparation=zone.input.scopeAliasInput.preparation;
+  const link=preparation.registry_member_links.find(r=>r.member_id===id);
+  const value=link?.stock_member;
+  if(value?.unit)return value.unit;
+  if(!['unknown','unavailable'].includes(value?.state))return null;
+  const b=zone.liveReports?.get(id);
+  if(!b?.metric||b.row!==row||b.link!==link||b.preparation!==preparation||
+     row.snapshot_id!==zone.scope.snapshot_id||row.device_class!==b.metric||
+     row.entity_id!==link.entity_id||value.id!==row.entity_id||
+     zone.deviceLinks?.get(link)?.row!==row||
+     zone.input.scopeAliasInput.native_observations?.records?.[b.recordAt]!==b.report)return null;
+  return b.unit;
+}
+
 export function selectedMeasurement(zone,member,reply){
   const {zone_id,snapshot_id,revision}=zone.scope;
   const raw=zone.input;
   const row=raw.deviceContent.entity_metadata.find(x=>x.member_id===member);
-  const reading=raw.scopeAliasInput.preparation.registry_member_links.find(x=>x.member_id===member)?.stock_member;
+  const unit=historyUnit(zone,row);
   const {start_us,end_us}=reply?.window??{};
   if(!row||row.domain!=='sensor'||reply?.status!=='history'||reply.entity_id!==row.entity_id||
-     !reading?.unit||reply.unit!==reading.unit||!Array.isArray(reply.samples)||reply.samples.length>1500||
+     !unit||reply.unit!==unit||!Array.isArray(reply.samples)||reply.samples.length>1500||
      !Number.isSafeInteger(start_us)||!Number.isSafeInteger(end_us)||end_us-start_us!==7200000000)
     throw new Error('history_unavailable');
   const module_id='Messverlauf',request_id='history:'+member;
   const context={scope:{zone_id,revision,snapshot_id,module_id},member_id:member,
-    reference_id:null,source_id:'HA Recorder',time_basis:'unix_epoch_us',unit:reading.unit};
+    reference_id:null,source_id:'HA Recorder',time_basis:'unix_epoch_us',unit};
   const samples=reply.samples.map(({timestamp_us,status,value,unit},i)=>({
     context,sample_id:request_id+'-'+i,timestamp_us,status,value,unit}));
   const request={request_id,context,window:{start_us,end_us},carry_in:null,
@@ -124,8 +143,8 @@ export function inlineOriginal(doc,selection,current,origin){
     }catch{return false;}
   })();
 }
-export function memberTools(root,zone,view,current,load){
-  let opening=0;
+export function memberTools(root,zone,view,current,load,selected){
+  let opening=0,historyJob=0,activeFigure=null;
   if(!root.querySelectorAll)return;
   const doc=root.ownerDocument;
   const metadata=zone.input.deviceContent.entity_metadata;
@@ -179,8 +198,7 @@ export function memberTools(root,zone,view,current,load){
     submit.type='submit';submit.textContent='In Home Assistant öffnen';
     submit.setAttribute('aria-label',label+' · In Home Assistant öffnen'+(appFrame(doc)?'':' (neuer Tab)'));
     form.append(submit);tools.append(form);controls.set(member_id,submit);
-    const reading=zone.input.scopeAliasInput.preparation.registry_member_links.find(x=>x.member_id===member_id)?.stock_member;
-    if(row.domain==='sensor'&&reading?.unit){
+    if(historyUnit(zone,row)){
       const b=doc.createElement('button'),note=doc.createElement('span');
       b.type='button';b.textContent='Verlauf · 2 Stunden';
       b.setAttribute('aria-label',label+' · Messverlauf der letzten zwei Stunden');
@@ -188,13 +206,32 @@ export function memberTools(root,zone,view,current,load){
       b.onclick=async()=>{
         if(!current()||!card.isConnected||b.getAttribute('aria-busy')==='true')return;
         b.focus({preventScroll:true});
+        if(doc.activeElement!==b)return;
+        const request=fields(),job=++historyJob;
+        let left=false;
+        const leave=()=>{left=true;};
+        b.addEventListener?.('blur',leave,{once:true});
+        const active=()=>!left&&job===historyJob&&current()&&doc.activeElement===b&&
+          request.ref===view.layout_ref&&card.isConnected&&card.contains(b)&&
+          card.getAttribute('data-member-id')===member_id;
         b.setAttribute('aria-busy','true');note.textContent='Verlauf wird geladen …';
+        let message='';
         try{
-          await load(fields(),b);
+          const next=await load(request,b,active);
+          if(!active())return;
+          if(!next?.figure||next.member_id!==member_id)throw new Error('history_unavailable');
+          // Only one selected series. Keep the opener, original controls,
+          // return link and any surrounding dialog in their existing DOM.
+          if(activeFigure?.parentNode)activeFigure.parentNode.removeChild(activeFigure);
+          activeFigure=next.figure;
+          card.append(activeFigure);
+          selected?.(next.styxContext);
+          message='Verlauf in der Gerätekarte geladen.';
         }catch{
-          if(current()&&card.isConnected)note.textContent='Verlauf nicht bestätigt. Bitte aktualisiere die Ansicht.';
+          if(active())message='Verlauf nicht bestätigt. Bitte aktualisiere die Ansicht.';
         }finally{
-          if(current()&&card.isConnected)b.setAttribute('aria-busy','false');
+          b.removeEventListener?.('blur',leave);
+          b.setAttribute('aria-busy','false');note.textContent=message;
         }
       };
       controls.set(member_id,b);tools.append(b,note);

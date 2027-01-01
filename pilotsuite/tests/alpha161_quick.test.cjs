@@ -25,7 +25,10 @@ function documentForZone(){
       },
       replaceChildren(...nodes){for(const c of [...this.children])c.remove();this.append(...nodes);},
       querySelector(s){return s.startsWith('.')?cls(this,s.slice(1)):walk(this).find(e=>e.tag===s);},
-      querySelectorAll(s){assert.equal(s,'[data-direct-member]');return cards(this);}
+      querySelectorAll(s){
+        if(s==='[data-live-caption]')return walk(this).filter(e=>e.dataset.liveCaption!==undefined);
+        assert.equal(s,'[data-direct-member]');return cards(this);
+      }
     };
   }};
   doc.host=doc.createElement('section');
@@ -33,7 +36,7 @@ function documentForZone(){
 }
 
 async function mount({module='light',preferences={section:'detail',module,defaults:new Map()},
-  tag='a',total,endScript,showMember,cameraFor,reviewLabels,request,refresh,ready=true,extra=[],base=true,hints,helperHints,snapshot}={}){
+  tag='a',total,endScript,showMember,cameraFor,reviewLabels,request,refresh,ready=true,extra=[],base=true,hints,helperHints,snapshot,houseFor}={}){
   const {prepareHaZones}=await import(web+'ha-zone-data.mjs');
   const {showZoneControls,zoneFacts}=await import(web+'ha-zone-controls.mjs');
   const labels=['habitus_zone','a','b'].map(label_id=>({label_id,name:label_id}));
@@ -66,7 +69,7 @@ async function mount({module='light',preferences={section:'detail',module,defaul
   if(endScript)zone.endScript=endScript(zones.flatMap(z=>z.input.deviceContent.entity_metadata));
   let active=true;
   const actions={openQuick:(row,current,origin,name,data)=>calls.push([row.entity_id,name,data])};
-  const activity=showZoneControls({host,showMember,cameraFor,reviewLabels,zones,zone,ref:request?'scope-a':null,serviceRequest:request,refresh,preferences,selected:true,current:()=>active,labels:new Map(),facts,
+  const activity=showZoneControls({host,house:await houseFor?.(zones),showMember,cameraFor,reviewLabels,zones,zone,ref:request?'scope-a':null,serviceRequest:request,refresh,preferences,selected:true,current:()=>active,labels:new Map(),facts,
     brain:doc.createElement('div'),format:v=>v.state,actions:ready?actions:null,
     visit:el=>{doc.focus=el;return true;}});
   return {host,doc,zone,calls,preferences,activity,zones,retire:()=>{active=false;},toggle:cls(host,'ps-quick-toggle'),
@@ -994,7 +997,7 @@ test('Kamerakarte und Standbild-Zoom verwenden genau die gewählte Quelle ohne F
   const doc=documentForZone(),card=doc.host,create=doc.createElement;
   doc.createElement=tag=>{
     const el=create(tag);
-    el.focus=()=>{doc.focus=el;};
+    el.focus=options=>{doc.focus=el;doc.focusOptions=options;};
     if(tag==='dialog'){
       el.showModal=()=>{el.open=true;};
       el.close=()=>{el.open=false;};
@@ -1041,6 +1044,7 @@ test('Kamerakarte und Standbild-Zoom verwenden genau die gewählte Quelle ohne F
   dialog.oncancel({preventDefault(){}});
   assert.equal(popup(),undefined);
   assert.equal(doc.focus,enlarge);
+  assert.deepEqual(doc.focusOptions,{preventScroll:true});
   assert.equal(card.querySelector('img'),shot);
   enlarge.onclick();
   assert.equal(cls(popup(),'ps-camera-window').dataset.scale,'1');
@@ -1423,4 +1427,106 @@ test('Direkte Ankerprüfung nur auf Abruf und mit Restbudget, ohne Labeländerun
     if(visible){links[0].onclick();links[0].onclick();assert.equal(reads,1);}
     assert.deepEqual(calls,[]);
   }
+});
+
+async function metricHouse(zones){
+  const {prepareStockZoneHostInput}=await import(web+'stock-zone-host-input.mjs');
+  const {projectNativeZoneSnapshot}=await import(web+'native-zone-snapshot.mjs');
+  const {projectHouseState}=await import(web+'house-state-overview.mjs');
+  const projections=zones.map(({input})=>{
+    const {preparation:p,module_ids,assignments,native_observations,areaMeasurements:a}=input.scopeAliasInput;
+    const {definition,snapshot}=prepareStockZoneHostInput({scope:p.scope,stock_projection:p.stock_projection,
+      member_aliases:p.member_aliases,module_ids,assignments,native_observations});
+    return projectNativeZoneSnapshot({...definition,area_measurements:a.declaration},
+      {...snapshot,area_measurement_reporter_metadata:a.reporter_metadata});
+  });
+  return projectHouseState({snapshot_id:zones[0].scope.snapshot_id,zones:projections});
+}
+
+async function metricChanges(page){
+  const {acceptReadings}=await import(web+'ha-zone-data.mjs');
+  return (time,values)=>{
+    const changes=acceptReadings(page.zones,Object.entries(values).map(([entity_id,state])=>{
+      const {row,unit,metric}=page.zones.flatMap(z=>[...z.liveReports.values()]).find(b=>b.row.entity_id===entity_id);
+      return {entity_id,member_id:row.member_id,device_id:null,state,last_updated:'2026-12-20T10:00:0'+time+'Z',
+        attributes:{device_class:metric,unit_of_measurement:unit}};
+    }));
+    page.activity.readings(changes);
+    return changes.size;
+  };
+}
+
+test('Live room reports follow the native reference in each tile and preserve the current device details',async()=>{
+  const temp={device_class:'temperature',unit_of_measurement:'°C'};
+  const page=await mount({module:'climate',houseFor:metricHouse,extra:[
+    ['sensor.room',['a'],'0',temp],['sensor.extra',['a'],'8',temp],
+    ['sensor.us',['b'],'unavailable',{...temp,unit_of_measurement:'°F'}],
+    ['sensor.rh',['a'],'40',{device_class:'humidity',unit_of_measurement:'%'}]
+  ],snapshot:entities=>{
+    for(const row of entities)row.area_id=row.labels.includes('b')?'second':'first';
+    return {areas:[{area_id:'first',temperature_entity_id:'sensor.room',humidity_entity_id:'sensor.rh'},
+      {area_id:'second',temperature_entity_id:'sensor.us'}]};
+  }});
+  const {panel,host,doc,calls}=page;
+  const send=await metricChanges(page);
+  const tiles=()=>walk(host).filter(e=>e.className==='ps-z-tile').map(tile=>tile.children.find(e=>e.tag==='small').textContent);
+  const head=()=>walk(host).filter(e=>e.dataset.signal==='climate').map(e=>e.textContent);
+  const target=()=>cards(panel).find(c=>cls(c,'ps-z-name').title==='sensor.room');
+  const card=target(),details=cls(card,'ps-entity-information');
+  details.open=true;doc.focus=details;host.scrollTop=107;
+  assert.deepEqual(tiles(),['0 °C · 40 %','Temperatur offen']);
+  assert.deepEqual(head(),['0 °C','40 %']);
+  assert.equal(send(2,{'sensor.room':'21.5','sensor.extra':'99','sensor.us':'68','sensor.rh':'0'}),4);
+  assert.deepEqual(tiles(),['21.5 °C · 0 %','68 °F']);
+  assert.deepEqual(head(),['21.5 °C','0 %']);
+  assert.equal(cls(card,'ps-z-value').textContent,'21.5');
+  assert.equal(send(1,{'sensor.room':'9'}),0);
+  assert.equal(send(3,{'sensor.room':'unavailable','sensor.rh':'unknown'}),2);
+  assert.deepEqual(tiles(),['Temperatur offen · Feuchte offen','68 °F']);
+  assert.deepEqual(head(),['Temperatur offen','Feuchte offen']);
+  assert.equal(cls(card,'ps-z-value').textContent,'unavailable');
+  assert.equal(send(2,{'sensor.room':'30'}),0);
+  assert.equal(send(4,{'sensor.extra':'12'}),1);
+  assert.deepEqual(head(),['Temperatur offen','Feuchte offen']);
+  assert.equal(target(),card);
+  assert.equal(details.open,true);
+  assert.equal(doc.focus,details);
+  assert.equal(host.scrollTop,107);
+  assert.deepEqual(calls,[]);
+});
+
+test('Live lux stays local to a single sensor, including unknown, zero and shared reports',async()=>{
+  const attrs={device_class:'illuminance',unit_of_measurement:'lx'};
+  const page=await mount({module:'lux',extra:[
+    ['sensor.shared',['a','b'],'unavailable',attrs],['sensor.second',['b'],'10',attrs]
+  ]});
+  const send=await metricChanges(page);
+  const {host,panel,calls}=page;
+  const tiles=()=>walk(host).filter(e=>e.className==='ps-z-tile').map(tile=>tile.children.find(e=>e.tag==='small').textContent);
+  const field=walk(host).find(e=>e.dataset.signal==='lux'),card=cls(panel,'ps-z-value');
+  assert.equal(field.textContent,'Helligkeit offen');
+  assert.equal(send(1,{'sensor.shared':'0','sensor.second':'40'}),2);
+  assert.deepEqual(tiles(),['0 lx','Lux prüfen']);
+  assert.equal(field.textContent,'0 lx');
+  assert.equal(card.textContent,'0');
+  assert.equal(send(2,{'sensor.shared':'unknown'}),1);
+  assert.deepEqual(tiles(),['Lux prüfen','Lux prüfen']);
+  assert.equal(field.textContent,'Helligkeit offen');
+  assert.equal(card.textContent,'unknown');
+  assert.deepEqual(calls,[]);
+});
+
+test('Open rule references update only the observed lux, leaving the threshold helper untouched',async()=>{
+  const page=await modulePath(),send=await metricChanges(page);
+  const wires=cls(page.panel,'ps-z-wires');
+  const wire=wires.children.find(e=>e.textContent.includes('sensor.workshop'));
+  const helper=wires.children.find(e=>e.textContent.includes('input_number.limit'));
+  const threshold=helper.textContent;
+  assert.match(wire.textContent,/Gemeldet · 0/);
+  assert.equal(send(1,{'sensor.workshop':'11'}),1);
+  assert.match(wire.textContent,/Gemeldet · 11/);
+  assert.equal(send(2,{'sensor.workshop':'unknown'}),1);
+  assert.doesNotMatch(wire.textContent,/Gemeldet|11/);
+  assert.equal(helper.textContent,threshold);
+  assert.deepEqual(page.calls,[]);
 });

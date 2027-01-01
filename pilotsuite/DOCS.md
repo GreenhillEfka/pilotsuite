@@ -1,8 +1,12 @@
 # PilotSuite für Home Assistant
 
-> Dokumentation für PilotSuite 0.1.0-alpha.189.
+> Dokumentation für PilotSuite 0.1.0-alpha.190.
 
-- Release: `0.1.0-alpha.189`
+- Release: `0.1.0-alpha.190`
+
+### Beim erneuten Öffnen
+
+Dein Browser kann Programmdateien, Stile und das 3D-Modell nach einem Abgleich mit der App erneut verwenden. Das spart Übertragungsvolumen, wenn der HA-Zugang diesen Abgleich unterstützt. Die Startseite, aktuelle Gerätewerte und Berechtigungen werden weiterhin neu geprüft. Bei einem Versionswechsel liefert PilotSuite die Dateien erneut aus.
 
 ## Was ist gerade los?
 
@@ -27,6 +31,8 @@ Im **Brain** kannst du bei einer Regel über **Zum Helfer** direkt einen eindeut
 ### Im Brain orientieren
 
 Das Brain öffnet schräg von vorn. Zoome in eine Region, um deren Geräte zu sehen. Beim nächsten Zoom verbinden feine Linien die Entitäten mit dem Mittelpunkt ihres Geräts. Wähle den kleinen Ring, um zum Gerät zu wechseln. Die Anordnung hängt von der Zone, der Geräteidentität und dem Thema ab. Neue Zustände verschieben keine Punkte.
+
+**Direkt am Punkt** öffnest du im letzten Zoom die Karte genau dieser Entität. Das gilt für das Brain und für das Segment in der Zone. Erst eine eigene Bedientaste löst eine Aktion aus. Bei Kameras entscheidest du in der Karte zwischen Standbild und Livebild. Mit **Zurück zur Auswahl** gelangst du wieder zum Ausgangspunkt.
 
 **★** markiert deine angehefteten Favoriten. Sie erhalten bei genügend Platz die größten Symbole. Licht, Medienplayer und zugeordnete Aktionsziele erscheinen ebenfalls größer. Die Häufigkeit eingehender Sensormeldungen beeinflusst die Größe nicht.
 
@@ -55,6 +61,10 @@ Beim kurzen Wechsel aus der App kann der Browser bis zu 90 Sekunden einen Positi
 
 ### Ein bestimmtes Licht prüfen
 
+**Warum?** zeigt zur gewählten Leuchte den aktuellen Zustand, bei Bedarf die gemeldete Dimmung und je Regel die verfügbaren Bindungen. Ein Dimmwert in Prozent, eine Luxgrenze und die aktuell gemessene Helligkeit beschreiben unterschiedliche Dinge. Aktuelle Werte erklären keinen früheren Abbruch. Ein gemeldeter Start allein sagt dir weder, welcher Zweig lief, noch wer das Licht geschaltet hat.
+
+Bei zwei aktiven direkten Regeln weist **Möglicher Gegenbefehl** auf entgegengesetzte Befehle für denselben Präsenzwechsel, dieselbe Wartevorgabe und überlappende HA-Ortszeiten hin. Das berücksichtigt einfache Zeitfenster auch über Mitternacht. Weitere Bedingungen, Skripte und Sonderabschlüsse prüfst du an der Originalregel. Ein fehlender direkter Ausschaltweg im Ausschnitt kann durch einen Zonenabschluss ergänzt sein.
+
 Öffne in **Automationen** den Modulplan und wähle bei mehreren Leuchten **Lichtziele prüfen**. Gleiche Namen kannst du an der Entitäts-ID unterscheiden. **Zum Eintrag** öffnet die zugehörige Regel. **Zurück zum Lichtziel** führt zur gewählten Leuchte. Eine Regel kann ein Licht auch als Bedingung oder über eine Szene verwenden. Der Plan zeigt die Schaltrichtung nur bei einem eindeutigen direkten Pfad vom Zonenanker zur Leuchte.
 
 Falls **Labelprüfung im Haus offen** erscheint, kannst du über **Labelprüfung vertiefen** gezielt nach weiteren Bezügen suchen. Auch eine Regel ohne direktes Zonenlabel kann zum Anker und zum Licht der Zone passen. Prüfe die angezeigte Regel vor einer Zuordnung. Die Prüfung allein ändert keine Labels.
@@ -77,7 +87,7 @@ Im Regelpfad kannst du einen Helfer für einen festen Wert vorbereiten. Bei mehr
 
 ## Eine Zone steuern
 
-Der Ein- und Ausschaltzustand eines Ventilators folgt der aktuellen HA-Meldung. Bei Playern wechselt unter **Wiedergabe und Klang** die angebotene Aktion je nach Wiedergabestatus. Meldet HA nur den Zustand, entfallen ältere Angaben zu Lautstärke, Stummschaltung und Klangmodus. Über **Zonen aktualisieren** kannst du die vollständigen Gerätedaten erneut einlesen.
+Der Ein- und Ausschaltzustand eines Ventilators folgt der aktuellen HA-Meldung. Unter **Wiedergabe und Klang** findest du die gemeldeten Klangoptionen. Bei Sonos steuern die Wiedergabetasten am bestätigten Koordinator die Gruppe. Meldet HA nur den Zustand, entfallen ältere Angaben zu Lautstärke, Stummschaltung und Klangmodus. Über **Zonen aktualisieren** kannst du die vollständigen Gerätedaten erneut einlesen.
 
 Wähle unter **Habituszonen** eine Karte oder direkt den Namen auf dem Gehirn. Unter **Zonensteuerung** öffnest du Licht und Schalter, Geräte, Automationen oder die Verwaltung. **Schalthelfer** erscheint bei zugeordneten Ein/Aus-Helfern. Jeder Schalter bedient nur das angegebene Ziel.
 
@@ -225,7 +235,7 @@ Wähle im Menü **Brain**, tippe eine Region und dann einen Gerätepunkt an. Dir
 4. Bei mehr als 24 Punkten zeigt die App zunächst die erkannten **Regelbezüge**, sofern vorhanden. **Alle** zeigt die ganze Zone. Du kannst nach Gerätetyp, Namen, Alias oder Entität filtern. Der Filter gilt für Punkte und Liste. Die Zugehörigkeit zu HA bleibt unverändert.
 5. **Regel öffnen** führt zum Regelpfad. Gold steht für einen frischen HA-Start, Blau für eine laufende Automation und Grün für einen gemeldeten aktiven Zustand. Bei einem neu gemeldeten Start leuchten die zugehörige Region und der Regelpunkt kurz auf. Mit reduzierter Bewegung bleibt die Anzeige statisch. Der Ton kann weiterspielen, wenn die Automation beendet ist. Ein punktierter Übergang am gemeinsamen Helfer ist eine konfigurierte Beziehung, kein Beweis der Ursache. Ein Start kann auch manuell erfolgt sein. Nur tatsächlich gemeldete Zustände als Wirkung lesen, nie die ganze Kette aus einer einzelnen Meldung ableiten.
 
-Am Gerät öffnet **Verlauf · 2 Stunden** die gespeicherten Werte eines Sensors. Null ist ein Messwert. Lücken, mehrdeutige Zeitpunkte und geänderte Einheiten ergeben keine erfundenen Messungen. Der Zeitraum kann unvollständig sein. **Original in HA** und **In Home Assistant öffnen** rufen im eingebetteten Webfenster direkt die Karte dieser Entität auf. Schließe den Dialog, um bei der bisherigen Auswahl zu bleiben. Wenn das umgebende Fenster den direkten Dialog nicht unterstützt, öffnet sich die HA-Verknüpfung in einem eigenen Tab.
+**Verlauf · 2 Stunden** lädt die gespeicherten Messpunkte in die geöffnete Gerätekarte. Die Kurve endet beim letzten aufgezeichneten Punkt. Neue Messwerte für Temperatur, Luftfeuchtigkeit und Helligkeit erscheinen bei eindeutiger Zuordnung direkt in der aktuellen Anzeige. Wenn sich Quelle oder Einheit ändern, muss die Zone neu eingelesen werden. Null ist ein Messwert. Lücken, mehrdeutige Zeitpunkte und geänderte Einheiten ergeben keine erfundenen Messungen. Der Zeitraum kann unvollständig sein. **Original in HA** und **In Home Assistant öffnen** rufen im eingebetteten Webfenster direkt die Karte dieser Entität auf. Schließe den Dialog, um bei der bisherigen Auswahl zu bleiben. Wenn das umgebende Fenster den direkten Dialog nicht unterstützt, öffnet sich die HA-Verknüpfung in einem eigenen Tab.
 
 **Nach dem Wechsel des Reiters** prüft PilotSuite die aktuelle Zuordnung. Bei kurzen Pausen im selben Dokument bleiben Auswahl und Zoom bis zu 90 Sekunden erhalten. Wenn sich nur vollständig zuordenbare Live-Werte oder Laufzähler geändert haben, genügt der Abgleich der Meldungen. Bei weiteren Änderungen oder Lücken liest PilotSuite den Hausstand neu ein. Erzeugt HA die App-Ansicht neu, liest PilotSuite die Meldungen frisch ein. Für die Rückkehr zu einer Zone kann der Reiter bis zu 90 Sekunden lang eine an den aktuellen HA-Kontext gebundene Kennung und die Ansichtsart verwenden. Im Reiterspeicher stehen keine Messwerte, Namen, Zugangsdaten oder auszuführenden Befehle. Ist die Zuordnung inzwischen unklar, öffnet sich die Übersicht.
 
@@ -254,7 +264,15 @@ Mit dem **Stern** auf einer Gerätekarte oder am ausgewählten Punkt im Brain sa
 
 **Vom Helfer zum Verlauf**. Bei einer eindeutig zugeordneten Ausschaltregel mit Minutenhelfer öffnet **Mit Präsenzverlauf vergleichen** die bestehende Lichtauswahl. Das gilt auch, wenn du den Helfer im Brain geöffnet hast. Das Licht ist bereits ausgewählt. Der Sprung ändert weder den Helfer noch die Regel. Erst **Präsenz und Licht vergleichen** lädt den Verlauf. Der gemeldete Istwert bildet die Vergleichsbasis. **Zurück zum Nachlaufhelfer** bringt dich mit deinem unveränderten Entwurf zurück. Bei einem geteilten Licht, uneindeutigen Zielen oder fehlendem Istwert entfällt die Vorwahl.
 
-**Nachlauf vergleichen** zeigt bei einer eindeutigen Ausschaltregel mit Minutenhelfer den Wert beim Öffnen des Vergleichs und die erlaubten Varianten um eine oder zwei Minuten. Ändert sich der Helfer inzwischen, bleibt dieser Ausgangswert erhalten. Öffne den Vergleich erneut, um mit dem neuen Wert zu rechnen. Bei einer Einschaltregel oder einer unklaren Zuordnung kannst du die Präsenzabstände mit einem eigenen Wert vergleichen. Die Vorschau in **Styx** übernimmt dieselben Zahlen aus dem geöffneten Vergleich. „6 min 1/2“ bedeutet, dass eine von zwei beobachteten Rückkehrzeiten höchstens sechs Minuten betrug. Ob das Licht dabei angeblieben wäre, bleibt offen. Freie Vergleichswerte und deine Einschätzung bleiben lokal.
+Bei **Sammelpräsenz** reagiert die Regel auf die ausgewiesene Präsenzgruppe. Eine andere Gruppe in derselben Zone kann dasselbe Licht unabhängig steuern. **Gemeinsames Aus** nennt die Leuchten, die derselbe eindeutige Lichtschritt zusammen ausschaltet. Ob zugleich die ganze Zone endet, hängt von der übrigen Regel ab. Beim Vergleich des Nachlaufs zählt nur die tatsächlich zugehörige Präsenzquelle.
+
+**Nachlauf vergleichen** zeigt bei einer eindeutigen Ausschaltregel mit Minutenhelfer den Wert beim Öffnen des Vergleichs und die erlaubten Varianten um eine oder zwei Minuten. Ändert sich der Helfer inzwischen, bleibt dieser Ausgangswert erhalten. Öffne den Vergleich erneut, um mit dem neuen Wert zu rechnen. Bei einer Einschaltregel oder einer unklaren Zuordnung kannst du die Präsenzabstände mit einem eigenen Wert vergleichen. Die Vorschau in **Styx** übernimmt dieselben Zahlen aus dem geöffneten Vergleich. „6 min 1/2“ bedeutet, dass eine von zwei beobachteten Rückkehrzeiten unter sechs Minuten lag. Eine Rückkehr genau beim Ablauf zählt separat. Das Zeitmodell summiert pro vollständigem Abstand die Zeit bis zur Rückkehr oder bis zum Ablauf, je nachdem, was zuerst eintritt. Es vergleicht zwei Einstellungen an denselben Meldungen und zeigt die Differenz in Sekunden. Ob das Licht dabei angeblieben wäre, bleibt offen. Freie Vergleichswerte und deine Einschätzung bleiben lokal.
+
+Bei einem Medienplayer können Titel und Interpret angezeigt werden. Bei Sonos erscheint der Gruppenkoordinator nur bei übereinstimmenden Meldungen der beteiligten Lautsprecher. **Gruppe offen** bedeutet, dass die Zusammensetzung ungeklärt ist. Die Zuordnung eines Players zu mehreren Habituszonen sagt nichts über seine Lautsprechergruppe aus.
+
+In der Zone, der Gerätekarte und im Brain findest du bei Sonos dieselben Tasten. **Gruppe pausieren** und **Gruppe fortsetzen** wirken auf alle angezeigten Gruppenmitglieder. Du findest diese Tasten beim Gruppenkoordinator. Ob ein Titelwechsel möglich ist, hängt von der Quelle ab. Ändert sich die Zusammensetzung vor dem Senden, prüfe die Auswahl erneut. PilotSuite liest die Gruppe vor dem Befehl noch einmal ein. Eine Änderung in Sonos während der Ausführung bleibt möglich.
+
+Der Regler für **Lautstärke** gilt nur für den gewählten Lautsprecher. Du kannst auch bei offener Gruppe seine Lautstärke ändern, wenn der Lautsprecher dafür einen gültigen Wert meldet. Wähle den gewünschten Wert und bestätige ihn am Regler.
 
 Über **Standbild & Livebild** kommst du zur zugeordneten Kamera. **Standbild laden** ruft ein einzelnes Bild ab. **Standbild vergrößern** zeigt dieselbe Aufnahme mit bis zu 400 %. Verschiebe den Bildausschnitt durch Scrollen. Escape führt zum Standbild zurück. **Livebild öffnen** fordert erst im Detail Video an. Livevideo setzt eine passende HA-Kamera und HLS-Unterstützung im Browser voraus. Beim Schließen gibt die App den lokalen Player frei.
 

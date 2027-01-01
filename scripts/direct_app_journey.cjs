@@ -312,6 +312,18 @@ module.exports=async function directJourney(browser){
       }else{
         assert.match(await brain.innerText(),/3D-Darstellung nicht verfügbar/);
         assert.ok(await picker.isEnabled());
+        await brain.getByRole('button',{name:'Zu den Geräten',exact:true}).press('Enter');
+        assert.ok(await q.evaluate(field=>field===document.activeElement));
+        assert.equal(await q.inputValue(),'');
+        assert.ok(await results.count()>0);
+        assert.equal(await page.locator('[data-in-place]').count(),0);
+        await q.fill('Tragbarer Testlautsprecher');
+        assert.equal(await results.count(),2);
+        await pick.press('Enter');
+        assert.equal(await page.evaluate(()=>document.activeElement?.dataset?.memberId),'registry:'+'b'.repeat(32));
+        await page.locator('.ps-return-link button').press('Enter');
+        assert.ok(await pick.evaluate(node=>document.activeElement===node));
+        await checkSize();
       }
       console.log(width,spatial?'Single Brain, segment, zoom, zone/member/card, return, A/B/A':'no WebGL, list fallback');
       assert.deepEqual(trips,spatial?['snapshot','history','catalog','history']:['snapshot','history','catalog']);

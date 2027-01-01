@@ -1,6 +1,7 @@
 """One Supervisor Ingress entry for the installed Home Assistant App."""
 import asyncio
 from contextlib import asynccontextmanager
+from hashlib import sha256
 import json
 import signal
 import os
@@ -13,7 +14,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import NamedTuple
 
-VERSION = "0.1.0-alpha.189"
+VERSION = "0.1.0-alpha.190"
 PORT = 8099
 SUPERVISOR_PEER = "172.30.32.2"
 ASSET_ROOT = Path(__file__).parent / "web"
@@ -133,6 +134,18 @@ def create_handler(assets, app=None):
     """Build the same ordinary static handler used by the package process."""
     workspace = ("/camera-still","/camera-live","/insights","/zone-services","/catalog","/events","/records","/preview","/execute","/styx","/rule-preview","/rule-create","/helper-preview","/helper-create")
     installed = isinstance(app, ha_gateway.InstalledApp)
+    # Hash only immutable package bytes once at startup. A release change
+    # invalidates the whole module graph, even for byte-identical files.
+    validators = {}
+    for name in ASSET_FILES:
+        if not (name.endswith((".js", ".mjs", ".css")) or name in (
+            "brain-anatomy-vertices-v1.bin", "brain-anatomy-indices-v1.bin",
+            "brain-anatomy-segments-v1.json",
+        )):
+            continue
+        entry = assets.get("/" + name)
+        if entry and entry.status == HTTPStatus.OK:
+            validators["/" + name] = f'"{VERSION}-{sha256(entry.body).hexdigest()}"'
 
     class PilotSuiteHandler(BaseHTTPRequestHandler):
         server_version = "PilotSuite"
@@ -143,11 +156,14 @@ def create_handler(assets, app=None):
             # Do not log request paths in this process.
             return
 
-        def _reply(self, status, body, content_type=JSON_TYPE, destination=None, include_body=True):
+        def _reply(self, status, body, content_type=JSON_TYPE, destination=None, include_body=True, *, etag=None):
             self.send_response(status)
-            self.send_header("Content-Type", content_type)
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
+            if status != HTTPStatus.NOT_MODIFIED:
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "private, no-cache" if etag else "no-store")
+            if etag:
+                self.send_header("ETag", etag)
             self.send_header("Referrer-Policy", "strict-origin")
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Content-Security-Policy", "default-src 'self'; img-src 'self' blob:; media-src 'self'; base-uri 'none'; "
@@ -253,7 +269,16 @@ def create_handler(assets, app=None):
         def _send_static(self, include_body):
             response = HEALTH if self.path == "/healthz" else (
                 READINESS if self.path == "/readyz" else assets.get(self.path, NOT_FOUND))
-            self._reply(response.status, response.body, response.content_type, include_body=include_body)
+            etag = validators.get(self.path)
+            if etag:
+                # GET and HEAD use weak comparison (RFC 9110 §13.1.2).
+                condition = ",".join(self.headers.get_all("If-None-Match", []))
+                if condition.strip() == "*" or any(
+                    item.strip().removeprefix("W/") == etag for item in condition.split(",")
+                ):
+                    return self._reply(HTTPStatus.NOT_MODIFIED, b"", include_body=False, etag=etag)
+            self._reply(response.status, response.body, response.content_type,
+                        include_body=include_body, etag=etag)
 
     return PilotSuiteHandler
 

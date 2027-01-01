@@ -95,7 +95,8 @@ export function validResult(r,mode,chosen){
   }
   return mode==='habitus'&&chosen.length===1&&r.eligible===0&&
     [r.starts,r.with_light,r.reference,r.omitted].every(count)&&r.with_light<=r.starts&&r.reference<=r.starts&&
-    Array.isArray(r.return_seconds)&&(first!==null||(!r.starts&&!r.return_seconds.length))&&r.return_seconds.every(s=>Number.isFinite(s)&&s>0&&s<=900)&&
+    Array.isArray(r.return_seconds)&&(first!==null||(!r.starts&&!r.return_seconds.length))&&
+    r.return_seconds.every(s=>Number.isFinite(s)&&s>0&&s<=900&&Math.round(s*1e6)/1e6===s)&&
     Array.isArray(r.timeline)&&r.timeline.length<=60&&r.timeline.every((x,j)=>Array.isArray(x)&&(!j||x[0]>r.timeline[j-1][0])&&x.length===3&&
       count(x[0])&&x[0]>=r.start_us&&x[0]<=r.end_us&&
       (x[1]==='gap'&&x[2]===null||['presence','light'].includes(x[1])&&['on','off'].includes(x[2])))&&
@@ -188,7 +189,29 @@ function lightReturnCaption(r,light){
     ' nach der Freimeldung, Licht ein '+duration(on-back)+' später. Zwischen Licht aus und ein lagen '+
     duration(on-off)+'. Ursache offen.';
 }
-function showLearning(box,r,chosen,reveal,previous,answerQuestion,afterrun){
+// Recorder emits complete presence intervals as integer microseconds / 1e6.
+// Compare the same intervals twice, without rounding a boundary into a success.
+function afterrunStats(intervals,minutes){
+  const limit=minutes*60e6;
+  let covered=0,boundary=0,total=0;
+  for(const us of intervals){
+    if(us<limit)covered++;
+    else if(us===limit)boundary++;
+    total+=Math.min(us,limit);
+  }
+  return {minutes,covered,boundary,total};
+}
+function modelCaption(base,draft,count){
+  const signed=n=>(n>0?'+':n<0?'−':'')+Math.abs(n).toLocaleString('de-DE',{maximumFractionDigits:6});
+  return 'Zeitmodell · '+base.minutes+' → '+draft.minutes+' min. Je Freimeldung bis zur Rückkehr oder zum Ablauf. '+
+    'Rückkehr vor Ablauf '+
+    base.covered+'/'+count+' → '+draft.covered+'/'+count+' ('+signed(draft.covered-base.covered)+'). '+
+    'Genau an der Grenze '+base.boundary+' → '+draft.boundary+
+    (base.boundary||draft.boundary?' (Reihenfolge offen)':'')+'. '+
+    'Änderung der theoretischen Nachlaufzeit insgesamt '+signed((draft.total-base.total)/1e6)+
+    ' s. Keine Lichtdauer oder Prognose.';
+}
+function showLearning(box,r,chosen,reveal,previous,answerQuestion,afterrun,selectModel){
   const light=chosen[0];
   let comparison='';
   el(box,'h3','Zonenpräsenz und Licht · 15 Minuten');
@@ -206,39 +229,44 @@ function showLearning(box,r,chosen,reveal,previous,answerQuestion,afterrun){
     const single=r.return_seconds.length===1;
     el(sim,'summary','Nachlauf vergleichen · '+(single?'Ein beobachteter Aus–Ein-Abstand':
       r.return_seconds.length+' beobachtete Aus–Ein-Abstände')+' der Zonenpräsenz');
-    const basis='Die Zone kann bereits verzögert frei melden. Ein vorgelagerter Timer lässt sich damit nicht bewerten.';
+    const basis='Die Zonenmeldung kann bereits vorgefiltert oder verzögert sein. Ein vorgelagerter Timer lässt sich damit nicht bewerten.';
     el(sim,'p','Gezählt werden Rückkehrmeldungen vor Ablauf der Vergleichszeit. Genau an der Grenze bleibt die Reihenfolge offen. '+basis);
-    const compare=(list,n,caption='')=>{
-      const limit=n*60;
-      const covered=r.return_seconds.filter(g=>g<limit).length;
-      const boundary=r.return_seconds.filter(g=>g===limit).length;
-      el(list,'li',n+' Min. · '+(single?covered+' von 1 · '+(covered?'Rückkehr vor Ablauf':boundary?'Reihenfolge offen':'Rückkehr nach Ablauf'):
-        covered+' von '+r.return_seconds.length+' Abständen')+caption+
+    const intervals=r.return_seconds.map(s=>Math.round(s*1e6));
+    const compare=(list,{minutes:n,covered,boundary},caption='')=>{
+      return el(list,'li',n+' Min. · '+(single?covered+' von 1 · '+(covered?'Rückkehr vor Ablauf':boundary?'Reihenfolge offen':'Rückkehr nach Ablauf'):
+        covered+' von '+intervals.length+' Abständen')+caption+
         (boundary?' · '+boundary+' genau an der Grenze':''));
-      return {covered,boundary};
     };
     const bound=r.coverage==='limited'&&r.first_common_us!=null&&!r.timeline.some(([,kind])=>kind==='gap')&&afterrun?.(light);
     if(bound){
       const status=bound.state==='on'?'aktiviert':bound.state==='off'?'deaktiviert':'Status offen';
       el(sim,'p','Nachlauf ab Freimeldung · '+bound.rule+' ('+status+') · '+bound.helper+' · beim Vergleich gemeldet '+bound.minutes+' min');
       const list=el(sim,'ul');
-      const values=[bound.minutes,...bound.variants.filter(v=>v.valid).map(v=>v.minutes)];
-      const before=r.return_seconds.filter(g=>g<bound.minutes*60).length;
-      const atBase=r.return_seconds.includes(bound.minutes*60);
-      let tied=false;
-      const counts=values.sort((a,b)=>a-b).map(n=>{
-        const {covered,boundary}=compare(list,n,n===bound.minutes?' · beim Vergleich gemeldeter Wert':'');
-        if(n!==bound.minutes&&!atBase&&!boundary){
-          const delta=covered-before;
-          const item=list.children[list.children.length-1];
+      const base=afterrunStats(intervals,bound.minutes);
+      const variants=bound.variants.filter(v=>v.valid).map(v=>afterrunStats(intervals,v.minutes));
+      const values=[base,...variants].sort((a,b)=>a.minutes-b.minutes);
+      const counts=values.map(row=>{
+        const item=compare(list,row,row===base?' · beim Vergleich gemeldeter Wert':'');
+        if(row!==base&&!base.boundary&&!row.boundary){
+          const delta=row.covered-base.covered;
           item.textContent+=delta===0?' · gleich viele vor Ablauf':' · '+Math.abs(delta)+(delta>0?' mehr':' weniger')+' vor Ablauf';
         }
-        if(boundary)tied=true;
-        return n+' min '+covered+'/'+r.return_seconds.length+(boundary?' ('+boundary+' genau an der Grenze)':'');
+        return row.minutes+' min '+row.covered+'/'+intervals.length+(row.boundary?' ('+row.boundary+' genau an der Grenze)':'');
       });
       comparison=' '+basis+' Nachlauf beim Vergleich · '+bound.helper+' · gemeldet '+bound.minutes+' min · '+
         bound.rule+' ('+status+'). Hypothetisch ab Freimeldung für die Präsenzabstände · '+
-        counts.join(', ')+(tied?'. Reihenfolge am Grenzwert offen':'')+'. Keine Wirkung belegt.';
+        counts.join(', ')+(values.some(v=>v.boundary)?'. Reihenfolge am Grenzwert offen':'')+'. Keine Wirkung belegt.';
+      if(variants.length){
+        const select=el(el(sim,'label','Nachlaufzeit im Modell vergleichen'),'select');
+        el(select,'option','Variante wählen').value='';
+        for(const row of variants)el(select,'option',row.minutes+' min').value=String(row.minutes);
+        const detail=el(sim,'p');detail.setAttribute('aria-live','polite');
+        select.onchange=()=>{
+          const draft=variants.find(v=>String(v.minutes)===select.value);
+          detail.textContent=draft?modelCaption(base,draft,intervals.length):'';
+          selectModel(select,detail.textContent);
+        };
+      }
     }
     const label=el(sim,'label',bound?'Freier Vergleichswert in Minuten':'Vergleichswert in Minuten');
     const minutes=el(label,'input');
@@ -250,7 +278,7 @@ function showLearning(box,r,chosen,reveal,previous,answerQuestion,afterrun){
       for(const delta of [-2,-1,0,1,2]){
         const n=minutes.valueAsNumber+delta;
         if(n<1||n>120)continue;
-        compare(result,n,delta===0?' · Vergleichswert':'');
+        compare(result,afterrunStats(intervals,n),delta===0?' · Vergleichswert':'');
       }
     };
     el(sim,'p','Reine Zeitrechnung. Ein fehlender Wechsel kann das Ergebnis ändern. Kein Timer und keine Regel werden geändert.');
@@ -323,17 +351,21 @@ export function bindInsights(doc,view,zone,current,selectZone,reveal,evidence,af
         if(!validResult(r,mode,rows))throw Error('history_unavailable');
         const text=insightWindow(r);
         note.textContent=text;
+        const summary=describe(mode)+' · '+text+' · '+(mode==='motion'?
+          r.pairs.reduce((n,x)=>n+x[2],0)+' gerichtete Sensorfolgen in der Auswahl. Keine Personen- oder Wegerkennung.':
+          rows[0].name+' · '+r.with_light+' Fenster mit Licht danach, '+r.reference+' davor, '+r.starts+' betrachtet. Ursache unklar.');
         let comparison='';
+        const publish=model=>evidence(mode,summary+comparison+(model?' '+model:''));
         if(mode==='motion')showMap(result,r,rows,id=>{if(current())selectZone(id);});
         else comparison=showLearning(result,r,rows,(id,opener)=>{if(current())reveal(id,opener);},
           feedbackCaption(feedback,zone.scope,rows[0],r)||feedbackUnavailable(feedback,zone.scope,rows[0],r),(choice,button)=>{
             if(!current()||!panel.open||!button.isConnected||selected()[0]!==rows[0])return false;
             feedback=feedbackFor(zone.scope,rows[0],r,choice);
             return !!feedback;
-          },afterrun);
-        evidence(mode,describe(mode)+' · '+text+' · '+(mode==='motion'?
-          r.pairs.reduce((n,x)=>n+x[2],0)+' gerichtete Sensorfolgen in der Auswahl. Keine Personen- oder Wegerkennung.':
-          rows[0].name+' · '+r.with_light+' Fenster mit Licht danach, '+r.reference+' davor, '+r.starts+' betrachtet. Ursache unklar.'+comparison));
+          },afterrun,(select,model)=>{
+            if(current()&&panel.open&&select.isConnected&&!request&&selected()[0]===rows[0])publish(model);
+          });
+        publish('');
       }catch(error){
         if(valid()){
           result.replaceChildren();note.textContent=error.message==='selection_expired'?'Auswahl abgelaufen. Bitte die Zonen aktualisieren.':'Verlauf nicht eindeutig verfügbar.';

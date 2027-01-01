@@ -325,7 +325,7 @@ export function startActions(doc,request=exchange,refresh=null){
     sending=true;
     discard();
     try{
-      const payload={direct:source.selection,state:guide.state,
+      const payload={direct:source.selection,state:guide.state,...(guide.group?{group:guide.group}:{}),
         action:{action:name,target:{entity_id:row.entity_id},data:parameters}};
       const answer=await request('execute',payload,AbortSignal.timeout(55000));
       if(!current()||doc.hidden)return;

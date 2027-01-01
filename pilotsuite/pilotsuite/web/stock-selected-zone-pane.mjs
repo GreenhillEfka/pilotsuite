@@ -9,6 +9,7 @@ import {composeProjectedZoneModuleView} from './zone-module-composition.mjs';
 import {composeAppReadView} from './app-read-view.mjs';
 import {assembleSelectedZonePane} from './selected-zone-pane-assembly.mjs';
 import {stockReportValueCorresponds} from './stock-report-value-correspondence.mjs';
+import {renderSelectedHistory} from './zone-device-inventory-visual.mjs';
 import {prepareSelectedZoneDeviceContent} from './selected-zone-device-content.mjs';
 import {projectNativeHelperMetadata} from './native-helper-metadata.mjs';
 import {appendNativeHelperMetadataToModuleCard} from './native-helper-module-card.mjs';
@@ -250,6 +251,15 @@ function verifiedDeviceHistoryBindings(value,appRequests,appView,scope,view,proj
  * zone/rule/parameter state. The caller alone owns mounting and navigation.
  */
 export function composeSelectedStockZonePane(document,input,options){
+  return composeStock(document,input,options,false);
+}
+
+// The selected device is already mounted. Use the same Stock and App owners
+// through the checked binding, without assembling another device list or pane.
+export function composeSelectedStockHistory(document,input,options){
+  return composeStock(document,input,options,true);
+}
+function composeStock(document,input,options,historyOnly){
   if(!document||typeof document.createElement!=='function')
     fail('Expected existing injected document.');
   const x=record(input,['companions','layout'],['stockInput','scopeAliasInput','otherZoneViews','deviceContent','helperMetadata','appRequests']);
@@ -350,14 +360,22 @@ export function composeSelectedStockZonePane(document,input,options){
   // The existing App owns shared snapshot/member/role/identity and all actual
   // optional request consistency. One call, same actual composed zone views.
   const appView=composeAppReadView({snapshot_id:projection.snapshot_id,zoneViews:[view,...otherZoneViews],...appRequests});
-  appendSelectedModuleTemplateOffers(document,appView,view);
   const scope={zone_id:projection.zone_id,revision:projection.revision,snapshot_id:projection.snapshot_id};
+  const historyField=deviceInput&&Object.getOwnPropertyDescriptor(deviceInput,'historyBindings');
+  const historyBindings=historyField?.enumerable&&own(historyField,'value')?
+    verifiedDeviceHistoryBindings(historyField.value,appRequests,appView,scope,view,projection):[];
+  if(historyOnly){
+    if(historyBindings.length!==1)return null;
+    const [binding]=historyBindings,{styxContext}=appView;
+    const known=styxContext.result?.history_knowledge;
+    if(known?.status!=='provided'||known.member_id!==binding.member_id||known.request_id!==binding.request_id)return null;
+    const figure=renderSelectedHistory(document,scope,reportsById.get(binding.member_id),binding);
+    return figure?{member_id:binding.member_id,figure,styxContext}:null;
+  }
+  appendSelectedModuleTemplateOffers(document,appView,view);
   const declarations=[{role:layout.slot_id,kind:'content',scope,content:view.element}];
   let devices=null;
   if(devicesRequested){
-    const historyField=Object.getOwnPropertyDescriptor(deviceInput,'historyBindings');
-    const historyBindings=historyField?.enumerable&&own(historyField,'value')?
-      verifiedDeviceHistoryBindings(historyField.value,appRequests,appView,scope,view,projection):[];
     devices=prepareSelectedZoneDeviceContent(document,{scope,stock_preparation:prepared,
       zone_projection:projection,houseState:appView.houseState,
       ...(own(deviceInput,'entity_metadata')?{entity_metadata:deviceInput.entity_metadata}:{}),

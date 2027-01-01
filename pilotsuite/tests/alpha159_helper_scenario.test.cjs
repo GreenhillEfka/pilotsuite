@@ -565,3 +565,69 @@ test('Kein Nachlauf aus Belegtmeldung, fremdem Licht, anderem Anker oder veralte
     assert.equal(x.lightAfterrun(x.zone,x.view,light),null);
   }
 });
+
+function selectTimeModel(ui,minutes){
+  const select=ui.rows().filter(n=>n.tag==='select')[1];
+  assert.ok(select);
+  const choice=String(minutes);
+  assert.ok(select.children.some(option=>option.value===choice));
+  select.value=choice;select.onchange();
+  const text=ui.rows().find(n=>n.tag==='p'&&n.textContent.startsWith('Zeitmodell · '))?.textContent;
+  assert.ok(text&&ui.evidence.endsWith(' '+text));
+  return text;
+}
+
+test('Gebundene Auswahl zählt auf beiden Seiten dieselben Intervalle und summiert nur bis zur Rückkehr',async t=>{
+  const f=await fixture({state:'7'}),before=JSON.stringify(f.zone.input);
+  const ui=await compareLight(t,f,{...sample,with_light:2}),base=ui.evidence;
+  assert.doesNotMatch(base,/Zeitmodell/);
+  assert.match(base,/vorgefiltert oder verzögert/);
+  // 310 s and 430 s. Totals at 5, 7 and 9 min are 600 s, 730 s and 740 s.
+  assert.match(selectTimeModel(ui,5),/7 → 5 min.*1\/2 → 0\/2 \(−1\).*insgesamt −130 s/);
+  assert.match(selectTimeModel(ui,6),/7 → 6 min.*1\/2 → 1\/2 \(0\).*insgesamt −60 s/);
+  const text=selectTimeModel(ui,9);
+  assert.match(text,/7 → 9 min.*1\/2 → 2\/2 \(\+1\).*insgesamt \+10 s.*Keine Lichtdauer oder Prognose/);
+  assert.doesNotMatch(ui.evidence,/7 → 5 min|7 → 6 min/);
+  const input=ui.rows().find(n=>n.type==='number');
+  input.value='11';input.oninput();
+  const yes=ui.rows().find(n=>n.textContent==='Hilfreich');
+  yes.onclick({currentTarget:yes});
+  assert.equal(ui.evidence,base+' '+text);
+  const select=ui.rows().filter(n=>n.tag==='select')[1];
+  select.value='';select.onchange();
+  assert.equal(ui.evidence,base);
+  selectTimeModel(ui,8);
+  ui.clear();select.onchange();
+  assert.equal(ui.evidence,'');
+  assert.equal(ui.requests.length,1);
+  assert.equal(JSON.stringify(f.zone.input),before);
+});
+
+test('Mikrosekunden vor und nach der Grenze bleiben erhalten. Gleichstand zählt gesondert',async t=>{
+  const report={...sample,starts:3,with_light:0,return_seconds:[239.999999,240,240.000001],
+    timeline:[[1e6,'presence','off'],[241e6-1,'presence','on'],[250e6,'presence','off'],
+      [490e6,'presence','on'],[500e6,'presence','off'],[740e6+1,'presence','on']]};
+  const up=await compareLight(t,await fixture({state:'4'}),report);
+  assert.match(selectTimeModel(up,5),/1\/3 → 3\/3 \(\+2\).*Grenze 1 → 0.*offen.*insgesamt \+0,000001 s/);
+  const down=await compareLight(t,await fixture({state:'5'}),report);
+  assert.match(selectTimeModel(down,4),/3\/3 → 1\/3 \(−2\).*Grenze 0 → 1.*offen.*insgesamt −0,000001 s/);
+  assert.match(selectTimeModel(down,6),/3\/3 → 3\/3 \(0\).*insgesamt 0 s/);
+});
+
+test('Null als Ausgang und als Variante. Nur gültige Werte des Minutenhelfers sind auswählbar',async t=>{
+  const up=await compareLight(t,await fixture({state:'0',step:2}));
+  const select=up.rows().filter(n=>n.tag==='select')[1];
+  assert.deepEqual(select.children.map(o=>o.value),['','2']);
+  assert.match(selectTimeModel(up,2),/0 → 2 min.*insgesamt \+240 s/);
+  select.value='1';select.onchange();
+  assert.doesNotMatch(up.text()+up.evidence,/Zeitmodell · /);
+  const down=await compareLight(t,await fixture({state:'2',min:0,max:2,step:2}));
+  assert.match(selectTimeModel(down,0),/2 → 0 min.*insgesamt −240 s/);
+  for(const [args,report] of [[{state:'6',step:3}],[{state:'unknown'}],[{unit:'s'}],[{partial:true}],
+      [{},{...sample,coverage:'gaps'}],[{},{...sample,timeline:[[300e6,'gap',null]]}],
+      [{},{...sample,return_seconds:[]}],[{},{...sample,return_seconds:[239.9999999]}]]){
+    const ui=await compareLight(t,await fixture(args),report);
+    assert.equal(ui.rows().filter(n=>n.tag==='select').length,1);
+    assert.doesNotMatch(ui.text()+ui.evidence,/Zeitmodell · /);
+  }
+});

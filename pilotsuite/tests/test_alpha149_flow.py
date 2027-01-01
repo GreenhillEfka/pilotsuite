@@ -67,6 +67,23 @@ class ConfiguredFlow(unittest.TestCase):
             self.assertTrue(rule["partial"])
             self.assertNotIn("from",rule["steps"][0])
             self.assertNotIn("below",rule["steps"][1])
+    def test_opposite_light_command_is_visible_but_never_a_standard_label_candidate(self):
+        lamp = "light.hall"
+        cfg = dict(id="stop", triggers=[self.trigger],
+                   conditions=[dict(condition="time", after="19:00", before="22:00")],
+                   actions=[dict(action="light.turn_on", entity_id=lamp)])
+        flow = gateway.configured_flow(cfg, self.local | {lamp})
+        self.assertFalse(flow["partial"])
+        steps = flow["steps"]
+        self.assertEqual([steps[0].get(k) for k in ("from", "to")], ["on", "off"])
+        self.assertIsNone(gateway._direct_light_change(cfg, steps))
+        self.assertEqual(steps[-1]["label"], "light.turn_on")
+        for other in (dict(cfg, triggers=[self.trigger, self.trigger]),
+                      dict(cfg, triggers=[{**self.trigger, "for": {"seconds": 45}}]),
+                      dict(cfg, actions=[dict(action="light.toggle",entity_id=lamp)]),
+                      dict(cfg, conditions=[dict(condition="time", after="19:00",weekday=["sun"])])):
+            self.assertNotIn("from",gateway.configured_flow(other, self.local | {lamp})["steps"][0])
+
     def test_if_paths_never_connect_alternatives_or_claim_execution(self):
         light = "light.hall"
         cfg = {"actions":[{"if":[self.condition],

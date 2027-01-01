@@ -578,3 +578,58 @@ class EventRevision(unittest.TestCase):
         out = self.request("/events", {"ref":a["layout_ref"], "after":cursor})
         self.assertEqual([r["attributes"] for r in out.get("readings", [])], [{"brightness":70}])
         self.assertFalse(self.request("/events", {"ref":b["layout_ref"]}).get("readings"))
+
+    def test_display_metadata_for_verified_players_only(self):
+        a, b = "media_player.left", "media_player.right"
+        attrs = dict(media_title="Titel", media_artist="Künstler", supported_features=16,
+                     group_members=[a,b], media_content_id="https://omit-me", token="omit-me")
+        left = self.add_member(a, "b", "playing", attrs)
+        self.add_member(b, "c", "paused", dict(attrs, supported_features=32))
+        for row in self.client.home["entities"][-2:]:
+            row["platform"] = "sonos"
+        view = self.request("/snapshot")
+        ready = {r["entity_id"]:r for r in view["rows"]["states"]}
+        group = ["registry:"+k*32 for k in "bc"]
+        self.assertEqual(ready[a]["media_info"], dict(title="Titel", artist="Künstler",
+                         previous=True, next=False, members=group))
+        self.assertEqual(ready[b]["media_info"], dict(title="Titel", artist="Künstler",
+                         previous=False, next=True, members=group))
+        self.assertNotIn("omit-me", str(view))
+        self.client.commands.clear()
+        cursor = view["events"]["signal"]
+        for n, (value, update) in enumerate([
+                ("playing", dict(attrs, media_title="Neu", supported_features=52, volume_level=0)),
+                ("playing", dict(media_artist="Zwei", volume_level=0.8, group_members=[a,"media_player.elsewhere"])),
+                ("unavailable", attrs), ("playing", dict(attrs, restored=True))], 1):
+            self.change(left, f"2026-01-01T09:00:0{n}Z", value, **update)
+            event = self.request("/events", {"ref":view["layout_ref"],"after":cursor})
+            cursor = event["events"]["signal"]
+            row, = event["readings"]
+            self.assertEqual(row["attributes"], {})
+            self.assertNotIn("omit-me", str(event))
+            self.assertNotIn("elsewhere", str(event))
+            if n == 1:
+                self.assertEqual(row["media_info"], dict(title="Neu", artist="Künstler",
+                                 previous=True, next=True, members=group, volume_level=0))
+            elif n == 2:
+                self.assertEqual(row["media_info"], {"artist":"Zwei","members":None})
+            else:
+                self.assertNotIn("media_info", row)
+                self.assertEqual(row["state"], "unavailable" if n == 3 else "unknown")
+        self.assertEqual({c["type"] for c in self.client.commands}, {"config/auth/list"})
+        self.assertFalse(self.client.writes)
+
+    def test_unadmitted_or_invalid_group_and_metadata_do_not_enter_a_card(self):
+        a, b = "media_player.left", "media_player.other"
+        self.add_member(b, "c", "playing", {}, labels=["unrelated"])
+        left = self.add_member(a, "b", "playing", {})
+        self.client.home["entities"][-1]["platform"] = "sonos"
+        for members in ([a,b], [a,a], [b], [a,7], [], ["light.wrong"], "not-a-list"):
+            left["attributes"] = dict(group_members=members, media_artist="omit-me\n",
+                                      media_title="https://omit-me", supported_features=True)
+            view = self.request("/snapshot")
+            card = next(r for r in view["rows"]["states"] if r["entity_id"]==a)
+            self.assertEqual(card["media_info"], {"members":None})
+            self.assertNotIn("omit-me", str(card))
+            self.assertNotIn(b, str(card))
+        self.assertFalse(self.client.writes)
