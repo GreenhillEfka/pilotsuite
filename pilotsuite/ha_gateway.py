@@ -978,6 +978,7 @@ def configured_flow(config, local, *, managed=False, controller_scope=None):
     media_calls = []
     controllers, role_ids = controller_scope or (set(),set())
     partial = False
+    step_limit_hit = False
 
     # A missing receipt never converts an App rule into a legacy proposal.
     uid = config.get("id")
@@ -1037,8 +1038,11 @@ def configured_flow(config, local, *, managed=False, controller_scope=None):
         return value if isinstance(value,list) else [value]
 
     def visit(value, kind, before, path=()):
-        nonlocal partial
-        if not isinstance(value,dict) or len(path) > 7 or len(steps) >= _MAX_RULE_STEPS:
+        nonlocal partial, step_limit_hit
+        if len(steps) >= _MAX_RULE_STEPS:
+            partial = step_limit_hit = True
+            return []
+        if not isinstance(value,dict) or len(path) > 7:
             partial = True
             return []
         if value.get("enabled",True) is not True:
@@ -1246,12 +1250,18 @@ def configured_flow(config, local, *, managed=False, controller_scope=None):
         return [index]
 
     def chain(raw,kind,prev,path=()):
-        nonlocal partial
+        nonlocal partial, step_limit_hit
         for item in items(raw):
             if len(steps) >= _MAX_RULE_STEPS:
-                partial = True
+                partial = step_limit_hit = True
                 break
+            # A parallel block needs its own completeness result to decide
+            # whether its exits can join. Keep any earlier uncertainty on the
+            # enclosing chain, without losing independent local connections.
+            earlier_partial = partial
+            partial = False
             prev = visit(item,kind,prev,path)
+            partial = earlier_partial or partial
         return prev
 
     exits = []
@@ -1280,6 +1290,8 @@ def configured_flow(config, local, *, managed=False, controller_scope=None):
                             references=refs,entity=None)
     result = dict(revision=digest(config), steps=steps, edges=edges,
                   partial=partial or not steps or "use_blueprint" in config)
+    if step_limit_hit:
+        result["step_limit_hit"] = True
     # A configured blueprint selector is an association, not a resolved
     # trigger or a trace. Expose only literal IDs in the admitted snapshot.
     blueprint = config.get("use_blueprint")

@@ -331,7 +331,7 @@ function nativePrograms(scope,input,programs,aggregates,unreportedLux,liveReport
     const {stock_member}=links.get(native_id);
     const state=stock_member.state??null;
     const detail=programs?.[native_id],refs=new Set(),parameters=[],roles=new Set(),moduleSteps=[];
-    let partial=false,graph=null,anchor=false,blueprintRoles=[];
+    let partial=false,graph=null,anchor=false,blueprintRoles=[],excerpt='';
     const native={snapshot_id,kind,native_id,native_revision:null,label,aliases:[],
       reported_state:state,original_target:null};
     if(kind==='scene'){
@@ -404,7 +404,9 @@ function nativePrograms(scope,input,programs,aggregates,unreportedLux,liveReport
           const ids=[];
           const wait=step.kind==='action'&&(step.label==='delay'||step.label==='wait_template');
           let dynamic=null;
-          let label=caption??(step.label==='parallel'?'Parallel':step.label);
+          const control=step.kind==='action'&&step.entity==null&&!step.references.length&&
+            ['parallel','if','choose'].includes(step.label);
+          let label=caption??(control?({parallel:'Parallel',if:'Wenn-Abfrage',choose:'Auswahl'})[step.label]:step.label);
           // The same qualified indices supply the caption and the module links.
           // A configured alternative never says which trigger actually fired.
           const selector=step.kind==='condition'&&step.label==='trigger';
@@ -477,7 +479,7 @@ function nativePrograms(scope,input,programs,aggregates,unreportedLux,liveReport
              Array.from(step.branch).every(s=>text(s)&&/^(Wenn|Dann|Sonst|(?:Variante|Parallel) ([1-9]|[12][0-9]|3[0-2]))$/.test(s))){
             const path=step.branch.join(' › ');
             // A text-only step keeps its literal kind, with the branch on its incoming edge.
-            if((intent||(timed||wait||selector)&&!step.references.length)&&detail.edges.some(pair=>pair[1]===i))
+            if((intent||control||(timed||wait||selector)&&!step.references.length)&&detail.edges.some(pair=>pair[1]===i))
               stepBranches.set(i,path);
             else{
               const prefix=path+' · ';
@@ -524,8 +526,14 @@ function nativePrograms(scope,input,programs,aggregates,unreportedLux,liveReport
         });
         const edges=detail.edges.map(([a,b],i)=>({edge_id:'e'+i,from_node_id:'n'+a,to_node_id:'n'+b,label:stepBranches.get(b)??null}));
         native.native_revision=detail.revision;
+        if(partial){
+          // A partial graph can fit completely within the step budget.
+          const truncated=detail.partial===true&&detail.step_limit_hit===true&&nodes.length===ruleStepLimit;
+          const split=detail.steps.some(s=>s.kind==='action'&&(s.label==='if'||s.label==='choose'));
+          excerpt='Ausschnitt'+(truncated?' · auf '+ruleStepLimit+' Schritte gekürzt':split?' · Verzweigungen separat':'');
+        }
         graph={scope:moduleScope,rule_id:native_id,rule_revision:detail.revision,
-          label:label+(partial?' · Ausschnitt':'')+(native.enabled===false?' · Deaktiviert':''),nodes,edges};
+          label:label+(excerpt?' · '+excerpt:'')+(native.enabled===false?' · Deaktiviert':''),nodes,edges};
         rules.push(graph);
         rule_links.push({scope:moduleScope,native_id,native_revision:detail.revision});
       }
@@ -543,7 +551,7 @@ function nativePrograms(scope,input,programs,aggregates,unreportedLux,liveReport
       if(s.label==='time')return i===steps.length-2&&!s.references.length&&!!(s.after||s.before);
       return i===1&&s.label==='numeric_state'&&parameters.some(p=>p.role==='threshold'&&p.node==='n1');
     });
-    items.push({row,partial,graph,parameters,moduleSteps,blueprintRoles,...(directLight?{directLight}:{}),moduleRoles:[...roles],revision:graph?.rule_revision??null,
+    items.push({row,partial,graph,parameters,moduleSteps,blueprintRoles,...(excerpt?{excerpt}:{}),...(directLight?{directLight}:{}),moduleRoles:[...roles],revision:graph?.rule_revision??null,
       startRevision:kind==='automation'&&/^[a-f0-9]{64}$/.test(detail?.revision)?detail.revision:null,
       recipe:graph&&!partial?managedRecipe(detail,scope.anchor,[...aggregates].filter(([,v])=>v.kind==='presence').map(([r])=>r.entity_id)):null,managed:kind==='automation'&&!!graph&&detail.managed===true,hasGraph:!!graph,anchor,references:[...refs].map(eid=>local.get(eid))});
   }

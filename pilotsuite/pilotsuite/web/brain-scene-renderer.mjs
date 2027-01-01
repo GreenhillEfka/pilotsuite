@@ -150,8 +150,8 @@ function textStep(node){
     if(/^HA-Ortszeit · (?:Ab (?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?(?: · Vor (?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?)?|Vor (?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?)$/.test(node.label))return node.label;
     if(/^HA-Sonnenstand · (?:Sonne (?:über|unter) Horizont|Nach Sonnen(?:aufgang|untergang)(?: [−+](?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d)?(?: · Vor Sonnen(?:aufgang|untergang)(?: [−+](?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d)?)?|Vor Sonnen(?:aufgang|untergang)(?: [−+](?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d)?)$/.test(node.label))return node.label;
   }
-  if(node.kind==='action'&&node.label==='Parallel')return 'Parallel';
   if(node.kind!=='action')return null;
+  if(['Parallel','Wenn-Abfrage','Auswahl'].includes(node.label))return node.label;
   if(['SoundCloud · Steuerung vorgesehen · ein','SoundCloud · Steuerung vorgesehen · aus'].includes(node.label))return node.label;
   return node.label==='delay'?'Wartezeit':node.label==='wait_template'?'Warten auf Bedingung':null;
 }

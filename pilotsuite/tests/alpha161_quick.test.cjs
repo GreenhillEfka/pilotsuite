@@ -483,6 +483,23 @@ async function modulePath(split=false,tag='a',missing=false){
   return {...page,plan,rows,text};
 }
 
+test('Regelpfad · Ausschnitt trennt Verzweigungen von einer tatsächlich erreichten Schrittgrenze',async()=>{
+  for(const [n,flag,expected] of [[126,undefined,'Verzweigungen separat'],[189,true,'Verzweigungen separat'],
+    [192,undefined,'Verzweigungen separat'],[192,'true','Verzweigungen separat'],[192,true,'auf 192 Schritte gekürzt']]){
+    const steps=Array.from({length:n},(_,i)=>i===0?{kind:'action',label:'choose',references:[]}:
+      {kind:'action',label:'light.turn_on',entity:'light.one',references:['light.one'],branch:['Variante 1']});
+    const detail={revision:'a'.repeat(64),managed:false,partial:true,steps,step_limit_hit:flag,
+      edges:steps.slice(1).map((_,i)=>[i,i+1])};
+    const {panel,zone,calls}=await mount({module:'rules',extra:[['automation.choice',['a'],'on']],
+      snapshot:()=>({programs:{'automation.choice':detail}})});
+    const current=zone.programs.find(p=>p.row.entity_id==='automation.choice');
+    assert.ok(current.graph.label.includes('Ausschnitt · '+expected),current.graph.label);
+    assert.ok(walk(panel).some(n=>n.textContent==='Konfigurierter Regelpfad · automation.choice · Ausschnitt · '+expected));
+    assert.equal(current.recipe,null);
+    assert.deepEqual(calls,[]);
+  }
+});
+
 test('Module plan · HA time windows keep only a unique incoming branch, including with a helper refresh',async()=>{
   const steps=[
     {kind:'trigger',label:'state',references:['binary_sensor.a'],entity:'binary_sensor.a'},
