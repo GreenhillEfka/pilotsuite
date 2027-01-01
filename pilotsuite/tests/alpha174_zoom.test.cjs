@@ -293,3 +293,29 @@ test('The shared volume control requires a native capability and explicit apply;
   assert.ok(control.box.hidden&&button.disabled&&slider.disabled);
   await button.onclick();assert.equal(calls.length,1);
 });
+
+test('The overview and the opened segment keep the same local centres, even for shared identities',async t=>{
+  const {brainRegionMarkers,brainShapeKeys}=await renderer();
+  t.mock.method(globalThis,'fetch',async url=>{
+    const name=path.basename(url.pathname);
+    assert.match(name,/^brain-anatomy-(?:indices-v1\.bin|vertices-v1\.bin|segments-v1\.json)$/);
+    return new Response(fs.readFileSync(path.join(__dirname,'../pilotsuite/web/app-panel',name)));
+  });
+  const {forView}=await import('../pilotsuite/web/brain-atlas.mjs');
+  const {rows,devices}=inventory(entities);
+  const shapes=await forView(brainShapeKeys.slice(0,13));
+  for(const [i,shape] of shapes.entries()){
+    const local={...scope,zone_id:'zone'+i};
+    const binding={scope:local,positions:[...rows.keys()].map(member_id=>({member_id}))};
+    const overview=brainRegionMarkers(shape,binding,{scope:local,rows:[...rows.values()],devices});
+    const detail=brainRegionMarkers(shape,binding,{scope:{...local},devices,rows:[...rows.values()].reverse()
+      .map(row=>({...row,label:'Renamed',state:'on'}))});
+    assert.ok(overview[0].deviceCenter);
+    assert.deepEqual(overview[0].deviceCenter,overview[1].deviceCenter);
+    assert.deepEqual(overview,detail);
+    for(const foreign of [{zone_id:'other'},{snapshot_id:'other'},{revision:'old'}]){
+      const loose=brainRegionMarkers(shape,binding,{scope:{...local,...foreign},rows:rows.values(),devices});
+      assert.equal(loose.some(p=>p.deviceCenter),false);
+    }
+  }
+});

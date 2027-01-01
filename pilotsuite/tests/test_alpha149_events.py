@@ -276,6 +276,24 @@ class EventRevision(unittest.TestCase):
             self.assertFalse(result["running"] or result["starts"])
         self.assertFalse(self.client.writes)
 
+    def test_184_script_unknown_can_recover_after_a_restored_or_assumed_snapshot(self):
+        restored = self.add_member("script.first", "b", "on", {"restored": True, "current": 1})
+        assumed = self.add_member("script.second", "c", "off", {"assumed_state": True, "current": 0})
+        light = self.add_member("light.hidden_value", "d", "on", {"restored": True})
+        view = self.request("/snapshot")
+        states = {row["entity_id"]: row for row in view["rows"]["states"]}
+        self.assertTrue(states[light["entity_id"]]["attributes"]["restored"])
+        for source in (restored, assumed):
+            report = states[source["entity_id"]]
+            self.assertEqual(report["state"], "unknown")
+            self.assertFalse({"restored", "assumed_state", "current"}.intersection(report["attributes"]))
+            self.assertEqual(report["last_updated"], source["last_updated"])
+            self.change(source, "2026-01-01T09:00:01Z", "on", current=1)
+        update = self.request("/events", {"ref": view["layout_ref"], "after": view["events"]["signal"]})
+        self.assertEqual({row["entity_id"]: row["state"] for row in update["readings"]},
+                         {"script.first": "on", "script.second": "on"})
+        self.assertFalse(update["running"] or update["starts"] or self.client.writes)
+
     def test_184_script_snapshot_counts_are_checked_before_redaction(self):
         script = self.add_member("script.mood", "b", "on", {})
         for current, expected in [(1, "on"), (0, "unknown"), (True, "unknown"), ("1", "unknown")]:

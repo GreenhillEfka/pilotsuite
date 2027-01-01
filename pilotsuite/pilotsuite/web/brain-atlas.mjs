@@ -471,6 +471,24 @@ function capSection(lines,k,low,high){
   }
 }
 
+// Shared two-sided ray test. For unnormalised, arbitrarily short spokes
+// use the segment parameter directly and include contacts on triangle edges.
+function triangleDistance(a,i,eye,dx,dy,dz,spoke=false){
+  const ux=a[i+6]-a[i],uy=a[i+7]-a[i+1],uz=a[i+8]-a[i+2];
+  const vx=a[i+12]-a[i],vy=a[i+13]-a[i+1],vz=a[i+14]-a[i+2];
+  const px=dy*vz-dz*vy,py=dz*vx-dx*vz,pz=dx*vy-dy*vx;
+  const det=ux*px+uy*py+uz*pz;
+  if(spoke?det===0:Math.abs(det)<1e-12)return null;
+  const tolerance=spoke?1e-9:0;
+  const ax=eye[0]-a[i],ay=eye[1]-a[i+1],az=eye[2]-a[i+2];
+  const u=(ax*px+ay*py+az*pz)/det;
+  if(u< -tolerance||u>1+tolerance)return null;
+  const qx=ay*uz-az*uy,qy=az*ux-ax*uz,qz=ax*uy-ay*ux;
+  const b=(dx*qx+dy*qy+dz*qz)/det;
+  if(b< -tolerance||b+u>1+tolerance)return null;
+  return (vx*qx+vy*qy+vz*qz)/det;
+}
+
 // Intersect the actual cortical triangles including unassigned foreground.
 // Conflicting first hits stay neutral, including the cerebellum and stem.
 export function corticalHit(rows,frame,x,y){
@@ -479,19 +497,8 @@ export function corticalHit(rows,frame,x,y){
   let nearest=far,hit=null;
   for(const {data:a,shape} of rows){
     for(let i=0;i<a.length;i+=18){
-      const ux=a[i+6]-a[i],uy=a[i+7]-a[i+1],uz=a[i+8]-a[i+2];
-      const vx=a[i+12]-a[i],vy=a[i+13]-a[i+1],vz=a[i+14]-a[i+2];
-      const px=dy*vz-dz*vy,py=dz*vx-dx*vz,pz=dx*vy-dy*vx;
-      const det=ux*px+uy*py+uz*pz;
-      if(Math.abs(det)<1e-12)continue;
-      const ax=eye[0]-a[i],ay=eye[1]-a[i+1],az=eye[2]-a[i+2];
-      const u=(ax*px+ay*py+az*pz)/det;
-      if(u<0||u>1)continue;
-      const qx=ay*uz-az*uy,qy=az*ux-ax*uz,qz=ax*uy-ay*ux;
-      const b=(dx*qx+dy*qy+dz*qz)/det;
-      if(b<0||b+u>1)continue;
-      const t=(vx*qx+vy*qy+vz*qz)/det;
-      if(t<near||t>far)continue;
+      const t=triangleDistance(a,i,eye,dx,dy,dz);
+      if(t===null||t<near||t>far)continue;
       if(t<nearest-1e-7){hit=shape;nearest=t;}
       else if(Math.abs(t-nearest)<=1e-7&&shape!==hit)hit=null;
     }
@@ -562,7 +569,7 @@ function volumeLines({data:a,center,extent}){
     }
     return grid;
   });
-  return (p,k)=>{
+  function crossings(p,k){
     const x=(k+1)%3,y=(k+2)%3,z=[];
     for(const i of bins[k][cell(p[x],x)*n+cell(p[y],y)]){
       const u=a[i+6+x]-a[i+x],v=a[i+6+y]-a[i+y],s=a[i+12+x]-a[i+x],t=a[i+12+y]-a[i+y];
@@ -574,7 +581,25 @@ function volumeLines({data:a,center,extent}){
       z.push(a[i+k]+m*(a[i+6+k]-a[i+k])+h*(a[i+12+k]-a[i+k]));
     }
     return z.length%2?[]:z.sort((a,b)=>a-b);
-  };
+  }
+  // The midpoint can be inside even when the spoke exits and re-enters
+  // across a narrow fold. Reuse the projection bins at placement time.
+  // Dropping the largest displacement keeps the tested rectangle small.
+  function clearSegment(p,q){
+    const dx=q[0]-p[0],dy=q[1]-p[1],dz=q[2]-p[2];
+    const sx=Math.abs(dx)/extent[0],sy=Math.abs(dy)/extent[1],sz=Math.abs(dz)/extent[2];
+    const k=sx>=sy&&sx>=sz?0:sy>=sz?1:2,x=(k+1)%3,y=(k+2)%3;
+    const left=cell(Math.min(p[x],q[x]),x),right=cell(Math.max(p[x],q[x]),x);
+    const bottom=cell(Math.min(p[y],q[y]),y),top=cell(Math.max(p[y],q[y]),y);
+    for(let u=left;u<=right;u++)for(let v=bottom;v<=top;v++){
+      for(const i of bins[k][u*n+v]){
+        const t=triangleDistance(a,i,p,dx,dy,dz,true);
+        if(t!==null&&t>=0&&t<=1)return false;
+      }
+    }
+    return true;
+  }
+  return {crossings,clearSegment};
 }
 
 // A visual seed uses durable identities only. No snapshot, name, rule state,
@@ -595,16 +620,16 @@ export function volumeMarkers(region,positions,deviceFor,zoneId,topicFor=null){
   const {seed=region,solids=[]}=markerSource.get(region)??{};
   const {shape,extent}=seed;
   const source=row=>({data:row.data,count:(row.surfaceLength??row.data.length)/18,
-    line:row.data.length&&row.extent?.every(v=>v>0)?volumeLines(row):null});
+    volume:row.data.length&&row.extent?.every(v=>v>0)?volumeLines(row):null});
   const core=source(seed);
   const placed=new Map(),deviceCenters=new Map(),used=new Set(),pending=[];
   const ordered=[...positions].sort((a,b)=>a.member_id<b.member_id?-1:a.member_id>b.member_id?1:0);
   // Check all three axes at GPU precision. This also rejects a phantom
   // interval between open sheets instead of silently filling the gap.
-  function clearance(p,line){
+  function clearance(p,volume){
     let margin=Infinity;
     for(let k=0;k<3;k++){
-      const z=line(p,k),j=z.findIndex(v=>v>p[k]);
+      const z=volume.crossings(p,k),j=z.findIndex(v=>v>p[k]);
       if(j<1||j%2===0)return 0;
       margin=Math.min(margin,z[j]-p[k],p[k]-z[j-1]);
     }
@@ -634,7 +659,7 @@ export function volumeMarkers(region,positions,deviceFor,zoneId,topicFor=null){
   }
   function anchor(random,topic){
     const near=topic&&themes.get(topic);
-    if(!core.line)return null;
+    if(!core.volume)return null;
     let best=null;
     const inset=.037*Math.min(...extent);
     // Anchor the first device on the original lobe as before. Subsequent
@@ -646,13 +671,13 @@ export function volumeMarkers(region,positions,deviceFor,zoneId,topicFor=null){
     }
     const bonus=extra?.length?6:0;
     for(let t=0;t<16+bonus;t++){
-      const {data,count,line}=t<16?core:interior(random);
-      if(!line)continue;
+      const {data,count,volume}=t<16?core:interior(random);
+      if(!volume)continue;
       // Sample a real skin triangle to find even very thin or isolated pieces.
       const i=Math.floor(random()*count)*18,k=t%3;
       const m=Math.sqrt(random()),h=random()*m;
       const p=[0,1,2].map(d=>Math.fround((1-m)*data[i+d]+(m-h)*data[i+6+d]+h*data[i+12+d]));
-      const z=line(p,k);
+      const z=volume.crossings(p,k);
       if(!z.length)continue;
       let j=0;
       for(let l=1;l<z.length;l++)if(Math.abs(z[l]-p[k])<Math.abs(z[j]-p[k]))j=l;
@@ -661,10 +686,10 @@ export function volumeMarkers(region,positions,deviceFor,zoneId,topicFor=null){
       const affinity=near?1/(1+separation(p,[near])/scale2)**1.3:1;
       const room=separation(p,centres)*affinity;
       if(best&&room<=best.score)continue;
-      const margin=clearance(p,line);
+      const margin=clearance(p,volume);
       if(margin<=1e-7||used.has(p.join()))continue;
       const score=centres.length?room*Math.min(1,margin/inset):margin;
-      if(!best||score>best.score)best={p,score,line,children:[]};
+      if(!best||score>best.score)best={p,score,volume,children:[]};
     }
     if(best){
       centres.push(best.p);
@@ -673,21 +698,28 @@ export function volumeMarkers(region,positions,deviceFor,zoneId,topicFor=null){
     return best;
   }
   function sibling(spot,random){
-    let best=null,score=0;
+    const candidates=[];
     const radius=.037*Math.max(...extent);
     // Keep siblings on the same side of a fold. In a thin sliver, shrink
     // the sampling ball rather than projecting children onto the skin.
-    for(let t=0;t<36&&(!best||t<12);t++){
+    for(let t=0;t<36;t++){
       const r=radius*(t<12?1:2**(-1-Math.floor((t-12)/3)));
       const v=[random()-.5,random()-.5,random()-.5];
       const scale=r*Math.cbrt(random())/(Math.hypot(...v)||1);
       const p=spot.p.map((x,k)=>Math.fround(x+scale*v[k]));
       const distance=separation(p,spot.children.length?spot.children:[spot.p]);
-      if(distance<=score||clearance(p,spot.line)<=1e-8||used.has(p.join()))continue;
-      if(!clearance(p.map((x,k)=>(x+spot.p[k])/2),spot.line))continue;
-      best=p;score=distance;
+      if(distance>0)candidates.push({p,distance});
+      if(t<11)continue;
+      // Test the best-spaced candidates first. Stop after the first valid
+      // spoke, shrinking the search only if all initial candidates fail.
+      for(const {p} of candidates.sort((a,b)=>b.distance-a.distance)){
+        if(clearance(p,spot.volume)<=1e-8||used.has(p.join()))continue;
+        if(!clearance(p.map((x,k)=>(x+spot.p[k])/2),spot.volume))continue;
+        if(spot.volume.clearSegment(spot.p,p))return p;
+      }
+      candidates.length=0;
     }
-    return best;
+    return null;
   }
   // Place physical devices in stable ID order before loose helpers. A
   // filter, change of label, new reading or a sort cannot move their origins.

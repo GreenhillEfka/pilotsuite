@@ -1920,8 +1920,16 @@ def zone_programs(link, marker, managed=lambda _: False, *, source=None, observe
     for state in raw["states"]:
         eid = state["entity_id"]
         if eid in scripts:
-            scripts[eid]["state"] = (_script_state(state.get("state"), state.get("attributes"))
-                                     if eid in native_scripts else "unknown")
+            report = scripts[eid]
+            report["state"] = (_script_state(state.get("state"), state.get("attributes"))
+                               if eid in native_scripts else "unknown")
+            # The client drops flagged samples entirely. Bind a neutral timestamp
+            # for the next native event without reviving the pre-restart value.
+            if eid in native_scripts and report["state"] == "unknown":
+                attrs = report.get("attributes")
+                if isinstance(attrs, dict):
+                    attrs.pop("restored", None)
+                    attrs.pop("assumed_state", None)
             continue
         if eid not in local or not eid.startswith("scene."):
             continue

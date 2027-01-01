@@ -101,3 +101,38 @@ test('an open backing sheet cannot pull markers across the edge of its assigned 
   assert.deepEqual(markers(row),markers(core));
   for(const p of markers(row))assert.ok(p.position.every(v=>v>0&&v<1));
 });
+
+test('a device spoke cannot cross a thin gap between nearby folds even if its midpoint is inside',()=>{
+  const family=members.slice(0,8);
+  // Two solids separated by .005. Repeat at an angle so matching just
+  // one axis interval cannot stand in for checking the actual spoke.
+  for(const [c,s] of [[1,0],[.6,.8]]){
+    const rotate=(x,y,z)=>[c*x-s*y,s*x+c*y,z];
+    const data=[];
+    for(const x of [0,.025]){
+      const corners=Array.from({length:8},(_,i)=>rotate(x+(i&1)*.02,(i>>1)&1,(i>>2)&1));
+      for(const [a,b,d,e] of [[0,2,3,1],[4,5,7,6],[0,1,5,4],[2,6,7,3],[0,4,6,2],[1,3,7,5]])
+        for(const i of [a,b,d,a,d,e])data.push(...corners[i],0,0,1);
+    }
+    const row={shape:'near-folds',data:new Float32Array(data),center:rotate(.0225,.5,.5),
+      extent:[.045*c+s,.045*s+c,1]};
+    const side=p=>{
+      const x=c*p[0]+s*p[1];
+      assert.ok(x>0&&x<.02||x>.025&&x<.045,'inside a solid');
+      return x<.02;
+    };
+    const occupied=new Set();
+    for(let seed=0;seed<100;seed++){
+      const points=atlas.volumeMarkers(row,family,()=> 'device','z'+seed);
+      const center=points[0].deviceCenter;
+      assert.ok(center);
+      occupied.add(side(center));
+      assert.equal(new Set(points.map(p=>p.position.join())).size,family.length);
+      for(const p of points){
+        assert.equal(p.deviceCenter,center);
+        assert.equal(side(p.position),side(center),'fold crossed at seed '+seed+' / '+p.member_id);
+      }
+    }
+    assert.equal(occupied.size,2);
+  }
+});

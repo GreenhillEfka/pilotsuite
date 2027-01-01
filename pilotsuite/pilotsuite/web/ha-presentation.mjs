@@ -338,6 +338,13 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
     // Reuse the exact live anchor shown on each zone tile, including when
     // another zone is selected. Never infer occupancy from a light or a run.
     const byZone=new Map(zones.map(z=>[z.scope.zone_id,z]));
+    // The overview and the selected segment must use the same local
+    // membership, even for a physical device shared across several zones.
+    const regionInventory=scope=>{
+      const owner=byZone.get(scope?.zone_id);
+      return owner&&owner.scope.revision===scope.revision&&owner.scope.snapshot_id===scope.snapshot_id?
+        {scope:owner.scope,rows:owner.input.deviceContent.entity_metadata,devices:grouped.get(owner)}:null;
+    };
     const zonePresence=scope=>{
       const owner=byZone.get(scope?.zone_id);
       if(!owner||owner.scope.revision!==scope.revision||owner.scope.snapshot_id!==scope.snapshot_id)return 'unknown';
@@ -803,7 +810,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
                 {name:labels.get(member),title:intent.title,state:entry.value.state});
             }};
           },{host:doc.getElementById('ps-zones')?.querySelector('.ps-zone-segment'),devices,original,
-             zonePresence,pin,watchPins:localProfile?.watchPins,helpers:activity?.helpers,openHelper:activity?.openHelper,volumeAvailable:volumePoint,
+             regionInventory,zonePresence,pin,watchPins:localProfile?.watchPins,helpers:activity?.helpers,openHelper:activity?.openHelper,volumeAvailable:volumePoint,
              volume:(member,host,part,selected)=>volumePoint(member)?
                attachVolume(host,entries.get(member),actions,
                  ()=>current()&&cards.get(member)?.isConnected&&selected()===member,

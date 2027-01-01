@@ -992,6 +992,37 @@ function qualifyZoneDisplayLabels(zoneIds,options){
 // A presentation-only link to the mounted anatomy. The caller retains
 // snapshot ownership and provides only verified rule starts for this view.
 const activities=new WeakMap();
+// Geometry is independent of the current selection, filters and live state.
+// Only admitted local members affect placement. Never expose a command here.
+export function brainRegionMarkers(region,{scope,positions},inventory){
+  const rows=new Map(),devices=new Map();
+  if(sameZone(scope,inventory?.scope)){
+    for(const row of inventory.rows??[])if(row.snapshot_id===scope.snapshot_id&&id(row.member_id))
+      rows.set(row.member_id,row);
+    for(const group of inventory.devices??[])for(const member of group.members){
+      const row=rows.get(member.member_id);
+      if(row&&member.snapshot_id===scope.snapshot_id&&row.entity_id===member.entity_id&&
+          row.device_id===member.device_id&&row.device_id===group.device_id)
+        devices.set(member.member_id,group.device_id);
+    }
+  }
+  function pointTheme(p){
+    const m=rows.get(p.member_id);
+    if(!m)return null;
+    const d=m.domain,c=m.device_class;
+    if(d==='light'||c==='illuminance')return '1-light';
+    if(d==='media_player'||d==='remote')return '2-media';
+    if(d==='camera')return '3-camera';
+    if(['climate','fan','humidifier'].includes(d)||['humidity','temperature'].includes(c))return '4-climate';
+    if(['occupancy','presence','motion','door','opening'].includes(c))return '5-presence';
+    if(['switch','cover','vacuum'].includes(d))return '6-control';
+    if(['automation','script','scene'].includes(d))return '7-program';
+    if(d==='timer'||d?.startsWith('input_'))return '8-helper';
+    return null;
+  }
+  return volumeMarkers(region,positions,p=>devices.get(p.member_id),scope.zone_id,pointTheme);
+}
+
 export function connectBrainRules(element,show,members,metadata,subscribe,networks,memberAction,tools){
   return activities.get(element)?.connect(show,members,metadata,subscribe,networks,memberAction,tools);
 }
@@ -1359,7 +1390,7 @@ export function renderBrainScene3D(document,scene,options={}){
         init=false;
         if(typeof disposePins==='function')cleanups.push(disposePins);
       }
-      local.delete(selection);
+      local.clear();
       bindSegment(tools);
       syncPresence();
       openRule=show;
@@ -1412,27 +1443,13 @@ export function renderBrainScene3D(document,scene,options={}){
   let atlas=null,regions=null,orbit=null,hovered=null,hoverJob=null;
   const local=new Map();
   const region=b=>regions?.get(b?.slot.shape_id);
-  // Only static metadata affects placement. A state change, search or
-  // renamed entity must never move a point. One theme per physical device.
-  function pointTheme(p){
-    const m=detailsById.get(p.member_id);
-    if(!m||m.member_id!==p.member_id||m.snapshot_id!==selection?.scope.snapshot_id)return null;
-    const d=m.domain,c=m.device_class;
-    if(d==='light'||c==='illuminance')return '1-light';
-    if(d==='media_player'||d==='remote')return '2-media';
-    if(d==='camera')return '3-camera';
-    if(['climate','fan','humidifier'].includes(d)||['humidity','temperature'].includes(c))return '4-climate';
-    if(['occupancy','presence','motion','door','opening'].includes(c))return '5-presence';
-    if(['switch','cover','vacuum'].includes(d))return '6-control';
-    if(['automation','script','scene'].includes(d))return '7-program';
-    if(d==='timer'||d?.startsWith('input_'))return '8-helper';
-    return null;
-  }
   function pointsFor(binding){
     if(!atlas)return binding.positions;
-    if(!local.has(binding))local.set(binding,volumeMarkers(region(binding),binding.positions,
-      binding===selection?p=>deviceByMember.get(p.member_id)?.device_id:null,binding.scope.zone_id,
-      binding===selection?pointTheme:null));
+    if(!local.has(binding)){
+      const inventory=zoneTools?.regionInventory?.(binding.scope)??(binding===selection?
+        {scope:selection.scope,rows:detailsById.values(),devices:zoneTools?.devices}:null);
+      local.set(binding,brainRegionMarkers(region(binding),binding,inventory));
+    }
     return local.get(binding);
   }
   const expandedZone=()=>anatomy&&focused===selection&&!focusDevice&&orbit?.zoom>=detailZoom;
