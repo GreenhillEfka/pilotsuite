@@ -1993,7 +1993,10 @@ export function renderBrainScene3D(document,scene,options={}){
       regionButton.textContent=selected?(focused?'Gesamtes Gehirn':'Region erkunden'):'Brain anordnen';
       openCard.hidden=!focusedMember;
       const localMember=focusedMember&&focused===selection&&currentMember(focusedMember.member_id);
-      if(originalButton)originalButton.hidden=!localMember;
+      if(originalButton){
+        originalButton.hidden=!localMember;
+        originalButton.dataset.brainOriginal=localMember?focusedMember.member_id:'';
+      }
       if(moreButton)moreButton.hidden=!localMember||!zoneTools.more?.(focusedMember.member_id);
       showPrimary();
       openCard.textContent=focusedMember?'Gerätekarte · '+memberName(focusedMember.member_id):'';

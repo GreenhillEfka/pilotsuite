@@ -4,6 +4,12 @@
 
 Weitere Änderungen nach dieser Fassung folgen hier.
 
+## [0.1.0-alpha.180] - 2027-01-01
+
+- Schließt du die HA-Originalkarte, bekommst du den Fokus auf der Gerätekarte, im Zonensegment oder im Brain zurück. Eine neue Auswahl hat Vorrang.
+- Habitus und Styx kennzeichnen den Nachlaufwert zum Zeitpunkt des Vergleichs. Ein später gemeldeter Helferwert verändert den offenen Vergleich nicht.
+- Nur eine eindeutig zugeordnete Ausschaltregel liefert die Varianten für den Lichtnachlauf. Bei anderen Schaltrichtungen bleibt der freie Vergleich der Präsenzabstände verfügbar.
+
 ## [0.1.0-alpha.179] - 2027-01-01
 
 - Beim Zurückkehren können bereits bekannte Meldungen zusammen mit neuen Ereignissen verarbeitet werden, ohne den gesamten Hausstand erneut zu laden. Bei unklaren Daten prüft PilotSuite den Hausstand neu.

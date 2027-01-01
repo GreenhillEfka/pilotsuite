@@ -64,11 +64,38 @@ function appFrame(doc){
       frame.getRootNode()?.host?.localName==='ha-panel-app'?frame:null;
   }catch{return null;}
 }
-export function inlineOriginal(doc,selection,current){
+// The host may restore the iframe but leave its inner focus on BODY.
+// Only bridge the first window blur/return after a verified opening. Any
+// intervening interaction or change of view takes priority over restoration.
+function returnToOpener(doc,origin,current){
+  const win=doc.defaultView;
+  if(!origin?.isConnected||!win?.addEventListener)return;
+  const lifetime=new AbortController(),{signal}=lifetime;
+  const stop=()=>{win.clearTimeout(opening);lifetime.abort();};
+  const opening=win.setTimeout(stop,5000);
+  for(const name of ['pointerdown','keydown','submit','visibilitychange'])
+    doc.addEventListener(name,stop,{capture:true,signal});
+  doc.addEventListener('focusin',event=>{
+    if(event.target!==origin&&event.target!==doc.body&&event.target!==doc.documentElement)stop();
+  },{capture:true,signal});
+  win.addEventListener('pagehide',stop,{signal});
+  win.addEventListener('blur',()=>{
+    win.clearTimeout(opening);
+    win.addEventListener('focus',()=>win.requestAnimationFrame(()=>{
+      if(signal.aborted)return;
+      stop();
+      if(doc.hasFocus()&&(doc.activeElement===doc.body||doc.activeElement===doc.documentElement)&&
+         current()&&origin.isConnected&&!origin.disabled&&!origin.closest?.('[hidden],[inert]')&&
+         origin.checkVisibility?.()!==false)origin.focus({preventScroll:true});
+    }),{once:true,signal});
+  },{once:true,signal});
+}
+export function inlineOriginal(doc,selection,current,origin){
   const frame=appFrame(doc);
   if(!frame)return null;
   const {entity_id}=selection;
-  const valid=()=>!doc.hidden&&current()&&frame===appFrame(doc);
+  const attached=()=>!doc.hidden&&current()&&frame===appFrame(doc);
+  const valid=()=>attached()&&(!origin||doc.activeElement===origin);
   return (async()=>{
     try{
       if(!valid())return false;
@@ -80,6 +107,7 @@ export function inlineOriginal(doc,selection,current){
       if(!r.ok)return false;
       const data=await r.json();
       if(data?.status!=='verified'||data.entity_id!==entity_id||!valid())return false;
+      returnToOpener(doc,origin,attached);
       frame.dispatchEvent(new CustomEvent('hass-more-info',{bubbles:true,composed:true,
         detail:{entityId:entity_id}}));
       return true;
@@ -122,9 +150,11 @@ export function memberTools(root,zone,view,current,load){
       // requestSubmit() from a zone or the Brain has its own visible origin.
       if(e.submitter===submit&&appFrame(doc))submit.focus({preventScroll:true});
       const ticket=++opening,origin=doc.activeElement;
-      const valid=()=>ticket===opening&&current()&&card.isConnected&&form.isConnected&&
-        doc.activeElement===origin;
-      const request=inlineOriginal(doc,fields(),valid);
+      // The Brain reuses one button as the selected entity changes.
+      const attached=()=>ticket===opening&&current()&&card.isConnected&&form.isConnected&&
+        (origin?.dataset?.brainOriginal===undefined||origin.dataset.brainOriginal===member_id);
+      const valid=()=>attached()&&doc.activeElement===origin;
+      const request=inlineOriginal(doc,fields(),attached,origin);
       if(!request)return;
       e.preventDefault();
       const note=doc.getElementById?.('ps-live');

@@ -3,7 +3,7 @@ const test=require('node:test');
 const assert=require('node:assert/strict');
 const web='../pilotsuite/web/';
 const helper='input_number.minutes',anchor='binary_sensor.local',target='light.local';
-async function fixture({state='5',unit='min',min=0,max=60,step=1,partial=false,external={}}={}){
+async function fixture({state='5',unit='min',min=0,max=60,step=1,partial=false,external={},endAction='light.turn_off'}={}){
   const {prepareHaZones}=await import(web+'ha-zone-data.mjs');
   const controls=await import(web+'ha-zone-controls.mjs');
   const labels=['habitus_zone','room'].map(label_id=>({label_id,name:'Raum'})),entities=[],states=[];
@@ -23,7 +23,7 @@ async function fixture({state='5',unit='min',min=0,max=60,step=1,partial=false,e
     if(managed)Object.assign(trigger,{helper,from:mode==='left'?'on':'off',to:mode==='left'?'off':'on'});
     if(mode==='external')Object.assign(trigger,{declared:{role:'duration',helper}},external);
     programs[entity]={managed,revision:id.repeat(64),partial,steps:[trigger,
-      {kind:'action',label:'light.turn_off',entity:target,references:[target]}],edges:[[0,1]]};
+      {kind:'action',label:mode==='left'?endAction:'light.turn_off',entity:target,references:[target]}],edges:[[0,1]]};
   }
   const {zones:[zone]}=prepareHaZones({labels,entities,areas:[],devices:[],states,programs},'S1');
   const view=controls.zoneFacts(zone),row=zone.input.deviceContent.entity_metadata.find(r=>r.entity_id===helper);
@@ -342,6 +342,56 @@ test('Gebundener 7-min-Nachlauf und freie Rechnung nutzen dieselben beiden Rück
   ui.clear();assert.doesNotMatch(ui.text(),/input_number|Nachlauf vergleichen/);
   assert.equal(ui.evidence,'');
   assert.deepEqual(ui.requests,[['./insights',{ref:'scope',mode:'habitus',members:[ui.light.member_id]}]]);
+});
+test('Livewechsel von 7 auf 9 min lässt Habitus und Styx ausdrücklich beim Vergleichswert',async t=>{
+  const {acceptReadings}=await import(web+'ha-zone-data.mjs');
+  const f=await fixture({state:'7'}),{row,zone}=f,ui=await compareLight(t,f);
+  const old=ui.evidence;
+  const updated=acceptReadings([zone],[{member_id:row.member_id,entity_id:helper,device_id:null,state:'9',
+    attributes:{min:0,max:60,step:1,unit_of_measurement:'min'},last_updated:'2026-12-20T10:00:01Z'}]);
+  assert.equal(updated.get(row.member_id).numeric,9);
+  assert.equal(f.scenario().minutes,9);
+  assert.match(ui.text(),/input_number\.minutes · beim Vergleich gemeldet 7 min/);
+  assert.match(ui.text(),/7 Min\. · 1 von 2 Abständen · beim Vergleich gemeldeter Wert/);
+  assert.equal(ui.evidence,old);
+  assert.match(old,/Nachlauf beim Vergleich · input_number\.minutes · gemeldet 7 min/);
+  assert.equal(ui.lookups,1);assert.equal(ui.requests.length,1);
+  const fresh=await compareLight(t,f);
+  assert.match(fresh.text(),/input_number\.minutes · beim Vergleich gemeldet 9 min/);
+  assert.match(fresh.evidence,/Nachlauf beim Vergleich · input_number\.minutes · gemeldet 9 min/);
+});
+test('Freimeldung mit Einschalten oder Umschalten behält den freien Vergleich ohne Nachlaufbindung',async t=>{
+  const {standardReview}=await import(web+'ha-zone-data.mjs');
+  for(const endAction of ['light.turn_on','light.toggle']){
+    const f=await fixture({state:'7',endAction}),{program}=f.view.rules[0];
+    const review=standardReview(f.zone,program);
+    if(endAction==='light.turn_on')assert.equal(review.bound[0].helper,helper);
+    else assert.equal(review,null);
+    const ui=await compareLight(t,f);
+    assert.doesNotMatch(ui.text(),/input_number|automation\./);
+    assert.match(ui.text(),/Vergleichswert in Minuten/);
+    const input=ui.rows().find(n=>n.type==='number');
+    input.value='6';input.oninput();
+    assert.match(ui.text(),/6 Min\. · 1 von 2 Abständen · Vergleichswert/);
+    assert.doesNotMatch(ui.evidence,/Nachlauf|input_number|automation\.|Hypothetisch/);
+    assert.equal(ui.requests.length,1);
+  }
+});
+test('Nur der eindeutige typisierte Ausschaltaufruf zählt, auch bei einer externen Regel',async t=>{
+  const args={state:'7',endAction:'light.turn_on',external:{from:'on',to:'off'}};
+  const f=await fixture(args),rule=f.view.rules.find(r=>r.id==='automation.c');
+  assert.equal(rule.program.recipe,null);
+  const ui=await compareLight(t,f);
+  assert.match(ui.evidence,/gemeldet 7 min · automation\.c/);
+  assert.doesNotMatch(ui.text(),/automation\.a/);
+  for(const modify of [p=>p.moduleSteps=null,p=>p.moduleSteps.pop(),p=>p.moduleSteps.at(-1).primary='foreign',
+    p=>p.moduleSteps.at(-1).ids.push('extra'),p=>p.moduleSteps.at(-1).operation='light.turn_on']){
+    const x=await fixture(args);
+    modify(x.view.rules.find(r=>r.id==='automation.c').program);
+    const unbound=await compareLight(t,x);
+    assert.doesNotMatch(unbound.evidence,/Nachlauf/);
+    assert.match(unbound.text(),/Vergleichswert in Minuten/);
+  }
 });
 test('Nur zulässige Schritte des gemeldeten Helfers, keine Zuordnung bei mehrdeutigem Bezug oder Lücken',async t=>{
   const ui=await compareLight(t,await fixture({state:'7',min:5,max:9,step:2}));
