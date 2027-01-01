@@ -4,6 +4,12 @@
 
 Weitere Änderungen nach dieser Fassung folgen hier.
 
+## [0.1.0-alpha.182] - 2027-01-01
+
+- Bei mehr als acht Einträgen unter **Licht & Schalter** oder **Schalthelfer** siehst du aufklappbare Gruppen mit der Zahl der eingeschalteten, ausgeschalteten und ungeklärten Zustände. Die Sprungtasten führen direkt zur passenden Gruppe.
+- Gerätename, Stern, Schalten und verfügbare Dimmer bleiben an der Karte. **Original in HA** öffnet die Entität. Unter **Details** findest du weitere Angaben und vorhandene Verbindungen.
+- **Zugehörige Automationen** steht bei langen Lichtlisten vor den Geräten. Aufklappen zeigt die bestehenden Regelpfade und Helfer der Zone.
+
 ## [0.1.0-alpha.181] - 2027-01-01
 
 - Ein Stern markiert deine Favoriten in der aktuellen Zone, in der Gerätekarte und im Brain. Die Gerätekarte öffnet sich direkt über der Ansicht, wenn der Browser dies unterstützt.

@@ -1367,7 +1367,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
 // Match shared devices by their local membership, including anonymous sets.
 function zoneDisclosures(board){
   const out=new Map();
-  for(const el of board?.querySelectorAll('details.ps-zone-device,details.ps-entity-information')??[]){
+  for(const el of board?.querySelectorAll('details.ps-zone-device,details.ps-entity-information,details.ps-control-set[data-control-set]')??[]){
     const key=disclosureKey(el);
     if(key)out.set(key,out.has(key)?null:el.open);
   }
@@ -1377,10 +1377,11 @@ function disclosureKey(el){
   const member=el.closest('[data-direct-member]')?.dataset.directMember;
   if(member)return JSON.stringify(['entity',member]);
   const ids=[...el.querySelectorAll('[data-direct-member]')].map(e=>e.dataset.directMember).sort();
+  if(ids.length&&el.dataset.controlSet)return JSON.stringify(['set',el.dataset.controlSet,...ids]);
   if(ids.length)return JSON.stringify(['device',el.dataset.zoneDevice??null,...ids]);
 }
 function restoreDisclosures(board,open){
-  for(const el of board?.querySelectorAll('details.ps-zone-device,details.ps-entity-information')??[]){
+  for(const el of board?.querySelectorAll('details.ps-zone-device,details.ps-entity-information,details.ps-control-set[data-control-set]')??[]){
     const key=disclosureKey(el),flag=key&&open?.get(key);
     if(typeof flag==='boolean')el.open=flag;
   }

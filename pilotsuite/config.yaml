@@ -1,5 +1,5 @@
 name: "PilotSuite"
-version: 0.1.0-alpha.181
+version: 0.1.0-alpha.182
 slug: pilotsuite
 description: "Habituszonen, Ereignisse, Verlauf und bestätigte Aktionen über die Home Assistant App-API."
 url: "https://github.com/GreenhillEfka/pilotsuite"
@@ -28,6 +28,7 @@ breaking_versions:
   - 0.1.0-alpha.179
   - 0.1.0-alpha.180
   - 0.1.0-alpha.181
+  - 0.1.0-alpha.182
   - 0.1.0-alpha.171
   - 0.1.0-alpha.170
   - 0.1.0-alpha.169

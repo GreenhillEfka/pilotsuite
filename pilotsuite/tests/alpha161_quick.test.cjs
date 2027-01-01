@@ -1066,3 +1066,111 @@ test('Player-Schnellaktion erfordert zur verfügbaren Funktion den aktuellen pas
   for(const [state,op] of [['paused','media_pause'],['playing','media_play'],['idle','media_play'],['off','media_pause'],['unknown','media_pause']])
     assert.equal(intent(state,op),null);
 });
+
+test('Long light modules keep one direct card per member, grouped by type and independent from aliases',async()=>{
+  const extra=[
+    ...Array.from({length:9},(_,i)=>['switch.additional_'+i,['a'],i===0?'unavailable':i%2?'off':'on',{friendly_name:'Licht'}]),
+    ...Array.from({length:23},(_,i)=>['input_boolean.aux_'+i,['a'],'off',{friendly_name:'Freigabe'}])
+  ];
+  const shown=[];
+  const {host,panel,calls,doc,toggle,list}=await mount({extra,showMember:(id,b)=>shown.push([id,b])});
+  const groups=walk(panel).filter(n=>n.dataset.controlSet);
+  assert.deepEqual(groups.map(g=>g.dataset.controlSet),['light','switch','input_boolean']);
+  assert.deepEqual(groups.map(g=>g.open),[true,false,false]);
+  assert.equal(names(panel).length,new Set(names(panel)).size);
+  assert.ok(!names(panel).includes('light.remote'));
+  assert.equal(names(groups[1]).length,10);
+  assert.equal(names(groups[2]).length,23);
+  assert.equal(cls(groups[1],'ps-set-count').textContent,'5 an · 4 aus · 1 offen');
+  const lamp=cards(panel).find(c=>cls(c,'ps-z-name').title==='light.one');
+  const slider=part(lamp,'brightness'),before=names(panel);
+  assert.ok(slider);
+  toggle.onclick();
+  assert.equal(cards(list)[0],lamp);
+  assert.equal(part(list,'brightness'),slider);
+  assert.equal(new Set(names(host)).size,names(host).length);
+  cls(panel,'ps-quick-here').onclick();
+  assert.equal(doc.focus,cls(lamp,'ps-z-name'));
+  assert.deepEqual(names(panel),before);
+  const old=cards(groups[1]).find(c=>cls(c,'ps-z-name').title==='switch.additional_0');
+  assert.equal(part(old,'switch'),undefined);
+  groups[1].open=true;
+  const target=cards(groups[1]).find(c=>cls(c,'ps-z-name').title==='switch.additional_8');
+  const named=cls(target,'ps-z-name');
+  named.onclick();
+  assert.deepEqual(shown,[[target.dataset.directMember,named]]);
+  assert.deepEqual(calls,[]);
+  part(target,'switch').onclick();
+  assert.deepEqual(calls,[['switch.additional_8','switch.turn_off',{}]]);
+});
+test('Small light modules retain the direct layout and mixed helper panels stay in their own module',async()=>{
+  const {moduleCollections}=await import(web+'ha-zone-controls.mjs');
+  const rows=Array.from({length:9},(_,i)=>({row:{domain:'input_boolean',member_id:String(i)}}));
+  assert.equal(moduleCollections({},'light',rows.slice(1)),null);
+  assert.equal(moduleCollections({},'more',rows),null);
+  const [section]=moduleCollections({},'switches',rows);
+  assert.equal(section.title,'Schalthelfer');
+  assert.deepEqual(section.rows,rows);
+  assert.equal(section.rows[8],rows[8]);
+});
+
+test('Group meters follow one live local reading without opening the group or replacing the dimmer',async()=>{
+  const {acceptReadings}=await import(web+'ha-zone-data.mjs');
+  const extra=Array.from({length:9},(_,i)=>['switch.bank_'+i,['a'],'off',{friendly_name:'Licht'}]);
+  const {host,panel,doc,activity,zones,zone,calls}=await mount({extra});
+  const group=walk(panel).find(n=>n.dataset.controlSet==='switch');
+  const note=cls(group,'ps-set-count');
+  assert.equal(note.textContent,'1 an · 9 aus');
+  const row=zone.input.deviceContent.entity_metadata.find(r=>r.entity_id==='switch.bank_8');
+  const origin=cards(group).find(c=>c.dataset.directMember===row.member_id);
+  const switchButton=part(origin,'switch');
+  const dimmer=part(panel,'brightness');
+  const change=(state,n)=>activity.readings(acceptReadings(zones,[{
+    member_id:row.member_id,entity_id:row.entity_id,device_id:null,state,attributes:{},
+    last_updated:'2026-12-20T10:00:0'+n+'Z'
+  }]));
+  change('on',5);
+  assert.equal(note.textContent,'2 an · 8 aus');
+  assert.equal(switchButton.textContent,'Ausschalten');
+  assert.equal(group.open,false);
+  const jump=walk(host).find(n=>n.attrs['aria-label']==='Zur Gruppe Schalter');
+  jump.onclick();
+  assert.equal(doc.focus,group.querySelector('summary'));
+  assert.equal(group.open,true);
+  change('unavailable',6);
+  assert.equal(note.textContent,'1 an · 8 aus · 1 offen');
+  assert.equal(part(origin,'switch'),switchButton);
+  assert.equal(switchButton.hidden,true);
+  assert.ok(dimmer);
+  assert.equal(part(panel,'brightness'),dimmer);
+  assert.deepEqual(calls,[]);
+});
+
+test('Compact lighting preserves the linked rule, exact return target and separate live signal',async()=>{
+  const id='automation.test_light',revision='1'.repeat(64);
+  const extra=[...[1,2,3,4].map(k=>['input_boolean.aux_'+k,['a'],'on']),[id,['a'],'on']];
+  const {doc,panel,activity,calls}=await mount({extra,snapshot:()=>({programs:{
+    [id]:{revision,managed:false,partial:false,steps:[
+      {kind:'trigger',label:'state',entity:'binary_sensor.a',references:['binary_sensor.a']},
+      {kind:'action',label:'light.turn_on',entity:'light.one',references:['light.one']}
+    ],edges:[[0,1]]}
+  }})});
+  const box=walk(panel).find(n=>n.className?.includes('ps-linked-rules'));
+  assert.ok(box);
+  const status=cls(box,'ps-set-count');
+  assert.ok(status.hidden);
+  assert.equal(walk(box).filter(n=>n.dataset.rule===id).length,1);
+  activity(new Map(),new Map([[id,{revision,text:'Laufend'}]]));
+  assert.equal(status.textContent,'Laufend laut HA · 1 Regel');
+  assert.ok(!box.open);
+  activity(new Map(),new Map([[id,{revision:'2'.repeat(64),text:'Laufend'}]]));
+  assert.ok(status.hidden);
+  const card=()=>cards(panel).find(c=>cls(c,'ps-z-name').title==='light.one');
+  const wires=()=>pick173(card(),'Verbindungen · 1');
+  assert.equal(cls(card(),'ps-entity-information').querySelector('summary').textContent,'Details · 1 Verbindung');
+  wires().onclick();
+  assert.equal(panel.dataset.active,'rules');
+  pick173(panel,'Zurück zu Licht & Schalter').onclick();
+  assert.equal(doc.focus,wires());
+  assert.deepEqual(calls,[]);
+});
