@@ -1,5 +1,11 @@
 # Current state — public baseline and a separate candidate
 
+## 2027-01-01 · Alpha 186
+
+- Der Zonenkopf führt bei einer unvollständigen hausweiten Labelprüfung direkt zum Prüfbericht. Über den Modulplan erreichst du die Hinweise für deine Zone.
+- Nach einer vertieften Prüfung bleiben Sterne für dieselbe Zuordnung erhalten. Geänderte Zuordnungen prüft PilotSuite neu.
+- Die Zonensteuerung hält Namen und Zähler lesbar. Beim erneuten Öffnen findet PilotSuite auch Schalthelfer, HomeKit, Nachrichten, Lernen und die weiteren HA-Ansichten wieder.
+
 ## 2027-01-01 · Alpha 185
 
 - Im Brain erhält ein Gerät mit vielen Entitäten beim Öffnen mehr Platz. Gemischte Schaltzustände bleiben vom Zustand der einzelnen Leuchte getrennt.

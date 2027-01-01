@@ -1,8 +1,8 @@
 # PilotSuite für Home Assistant
 
-> Dokumentation für PilotSuite 0.1.0-alpha.185.
+> Dokumentation für PilotSuite 0.1.0-alpha.186.
 
-- Release: `0.1.0-alpha.185`
+- Release: `0.1.0-alpha.186`
 
 ## Was ist gerade los?
 
@@ -84,6 +84,12 @@ Unter **Zonenlabel prüfen** führt dich das Modul direkt zum Vorschlag für die
 Unter **Verbindungen** siehst du die Regelpfade der Zone. **Tageszeit** zeigt ausdrücklich konfigurierte Zeitfenster. Hat ein Zeitfenster genau einen benannten eingehenden Zweig, siehst du auch dessen Namen. Vergleiche bei einem gebundenen Nachlaufhelfer die Varianten um eine oder zwei Minuten mit dem gemeldeten Wert. Das ändert keine Einstellung. Fest eingetragene Werte einer passenden Bestandsregel kannst du getrennt von Helfern prüfen.
 
 **Während du einen Helfer bearbeitest**, bleiben neue Meldungen zu Licht, Binärsensoren, Schaltern, Playern und Zahlenhelfern in der offenen Ansicht sichtbar, sofern die Verbindung und die Zuordnung in HA gültig bleiben. Änderst du beispielsweise einen Nachlauf von 5 auf 15 Minuten und meldet HA inzwischen 7 Minuten, bleibt dein Entwurf von 15 Minuten stehen. Prüfe ihn neu oder wähle **Entwurf verwerfen**, um die 7 Minuten zu übernehmen. Dabei sendet PilotSuite keinen Befehl. Ein fester Wert und ein früherer Lauf bleiben unverändert.
+
+Wenn im Zonenkopf **Labelprüfung im Haus offen** steht, kannst du direkt zum Prüfbericht springen. Er betrifft das gesamte Haus. Auch wenn in der aktuellen Zone keine Regel direkt zugeordnet ist, kann es passende vorhandene Regeln geben. Der Sprung allein startet keinen Abruf.
+
+**Zuordnung prüfen** zeigt die Zahl unterschiedlicher Entitäten mit einem Hinweis für diese Zone. Öffne den Modulplan, wähle etwa den Nachlauftimer und kehre mit **Zurück zum Modulplan** zum selben Eintrag zurück. Bei der vertieften Prüfung bleiben angeheftete Geräte innerhalb der Sitzung erhalten, wenn Nutzer, Zonenbezug und Geräteidentität übereinstimmen.
+
+Beim erneuten Öffnen innerhalb von 90 Sekunden kann PilotSuite auch Schalthelfer, HomeKit, Nachrichten, Lernen und weitere HA-Ansichten nach einem frischen Abgleich wieder anzeigen. Dienstansichten rufen erst auf deine Auswahl weitere Daten ab. Fehlt der letzte Schalthelfer, öffnet sich ein verfügbares Modul.
 
 **Hausweite Labelprüfung unvollständig** erscheint unter **Verwalten** und **Verbindungen**, wenn ein Teil der Daten fehlt. Der Hinweis nennt die erreichte Abruf- oder Zeitgrenze und weist getrennt auf nicht auswertbare Daten hin. Jeder Abruf einer Regelkonfiguration und jeder zusätzliche Abruf einer gespeicherten Definition zählt einzeln. Die Grenze von 256 gilt für alle diese Abrufe im Haus zusammen. Eine Regel kann zwei Abrufe benötigen. PilotSuite überspringt das Nachlesen der gespeicherten Vorlage, wenn die Zonenbezüge einen Treffer bereits ausschließen. Bei noch nicht zugeordneten Regeln kann das passende Licht erst in der Vorlage stehen.
 
