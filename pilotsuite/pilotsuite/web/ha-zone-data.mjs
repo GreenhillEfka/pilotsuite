@@ -748,7 +748,8 @@ function checkedDiagnostics(data,limits){
   const sourceNote=issues.some(issue=>issue.reason==='source')
     ?'Eine nicht lesbare Definition kann etwa aus einem YAML-Paket stammen. Der Hinweis belegt weder eine fehlende Regel noch einen fehlerhaften Blueprint.'
     :'';
-  return {rows,skipped_time,skipped_budget,sourceNote};
+  const sourceTimedOut=limits.source_reads>0&&issues.some(issue=>issue.reason==='source_timeout');
+  return {rows,skipped_time,skipped_budget,sourceNote,sourceTimedOut};
 }
 
 export function prepareHaZones({labels,entities,areas,devices,states,programs,automation_hints,helper_hints,hints_incomplete,hint_limits,hint_diagnostics,sensor_groups,zone_ends,discovery_areas:relations,incomplete=false},snapshot_id,marker='habitus_zone'){

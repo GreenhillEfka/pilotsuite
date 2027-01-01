@@ -1,8 +1,8 @@
 # PilotSuite für Home Assistant
 
-> Dokumentation für PilotSuite 0.1.0-alpha.176.
+> Dokumentation für PilotSuite 0.1.0-alpha.177.
 
-- Release: `0.1.0-alpha.176`
+- Release: `0.1.0-alpha.177`
 
 ## Vom Sensor zur Wirkung
 
@@ -53,7 +53,7 @@ Unter **Verbindungen** siehst du die Regelpfade der Zone. **Tageszeit** zeigt au
 
 Klappe **Nicht auswertbar** auf, um die betroffenen Regel-IDs und den jeweiligen Grund zu sehen. Diese Liste gilt für das ganze Haus. Ein Timeout beim Lesen einer einzelnen gespeicherten Definition betrifft diesen Abruf. Bei einer unlesbaren Antwort bleibt der zugehörige Vorlagenbezug offen. **Nicht geprüft** zählt separat die wegen der Abruf- oder Zeitgrenze offenen Regeln. Ein Hinweis auf eine ungeklärte Regel bleibt von bestätigten Vorschlägen für die Zone getrennt.
 
-Wenn die Zeit abgelaufen ist und noch Abrufe übrig sind, kannst du **Labelprüfung vertiefen** wählen. PilotSuite liest die Zonen neu ein und gibt der Regelprüfung einmal bis zu 25 statt 7 Sekunden. Das Laden des Inventars kann zusätzliche Zeit beanspruchen. Die vertiefte Prüfung ersetzt den vorherigen Stand. Eine verbleibende Grenze oder nicht auswertbare Meldung wird angezeigt. Labels, Helfer und Regeln bleiben unverändert.
+Wenn die gesamte Prüfung oder das Lesen einer einzelnen gespeicherten Definition zu lange dauert und noch Abrufe frei sind, kannst du **Labelprüfung vertiefen** wählen. PilotSuite liest die Zonen neu ein. Die Regelprüfung erhält einmal bis zu 25 statt 7 Sekunden, jede gespeicherte Definition höchstens 5 statt 2 Sekunden innerhalb dieser Zeit. Das Laden des Inventars kann zusätzliche Zeit beanspruchen. Die vertiefte Prüfung ersetzt den vorherigen Stand. Eine verbleibende Grenze oder nicht auswertbare Meldung wird angezeigt. Labels, Helfer und Regeln bleiben unverändert.
 
 Bei der Prüfung gespeicherter Definitionen haben Regeln ohne Zonenzuordnung Vorrang. Unter ihnen kommen zuerst solche mit direkten Bezügen zu Melder, Licht und Helfern. Nur bestätigte Zuordnungsbelege führen zu Vorschlägen. Eine Zone kann deshalb gleichzeitig **0 Regeln** und **Zuordnung prüfen** anzeigen. Prüfe die vorhandene Automation und ihre Helfer in HA, bevor du etwas neu anlegst.
 
@@ -69,7 +69,7 @@ Der vorherige Eintrag für die Adresse bleibt beim Update zulässig und wird ign
 
 ### Vom Haus zum Gerät
 
-**Habituszonen** öffnet die Hausübersicht mit allen Zonen. Wähle oben eine Region im Brain, eine Kachel darunter oder eine Zone im Dropdown unter dem Menüpunkt. Alle drei Wege öffnen dieselbe Zone mit ihren Modulen und ihrem steuerbaren Brain-Segment. Falls die 3D-Ansicht fehlt, bleiben Dropdown und Kacheln verfügbar. Mit dem Pfeil daneben öffnest du die bereits ausgewählte Zone. Auf schmalen Bildschirmen steht die Auswahl neben **Menü**. **Alle Habituszonen** führt zurück zur selben Kachel. Im Menü markiert ein seitlicher Strich den aktuellen Bereich. Über **Zum Inhalt** erreichst du mit der Tastatur die zugehörige Überschrift. Unter **Verwalten** bestimmst du das Startmodul für die aktuelle Sitzung. HA bleibt für die Zonenlabels zuständig. Ein mehrfach zugeordnetes Gerät ist in jeder seiner Zonen sichtbar.
+**Habituszonen** öffnet die Hausübersicht mit allen Zonen. Wähle eine Kachel oder eine Zone im Dropdown unter dem Menüpunkt. Im Reiter **Brain** kannst du auch direkt in die gewünschte Region zoomen. Alle drei Wege führen zur selben Zone mit ihren Modulen und ihrem steuerbaren Brain-Segment. Falls die 3D-Ansicht fehlt, bleiben Dropdown und Kacheln verfügbar. Mit dem Pfeil daneben öffnest du die bereits ausgewählte Zone. Auf schmalen Bildschirmen steht die Auswahl neben **Menü**. **Alle Habituszonen** führt zurück zur selben Kachel. Im Menü markiert ein seitlicher Strich den aktuellen Bereich. Über **Zum Inhalt** erreichst du mit der Tastatur die zugehörige Überschrift. Unter **Verwalten** bestimmst du das Startmodul für die aktuelle Sitzung. HA bleibt für die Zonenlabels zuständig. Ein mehrfach zugeordnetes Gerät ist in jeder seiner Zonen sichtbar.
 
 **Einschalten**, **Ausschalten**, **Pause** und **Fortsetzen** senden für ein unterstütztes Einzelgerät sofort den angezeigten Befehl. Auf der Gerätekarte bedienst du Licht, Schalter, Ventilatoren und Ein/Aus-Helfer direkt. Unterstützte Mediaplayer zeigen dort auch Pause oder Fortsetzen und einen Lautstärkeregler, sofern HA diese Funktionen meldet. Unter **Technische Details** findest du Kennungen, Herkunft und Aliasse. Die Entitäts-ID und die aktuelle Meldung bleiben sichtbar. Für eingeschaltete, dimmbare Lichter zeigt der Regler beim Ziehen den Zielwert. Loslassen übernimmt ihn direkt in der Zone, der Gerätekarte und im Brain. Pfeiltasten ändern die Helligkeit in Einerschritten. Escape bricht eine laufende Eingabe ab. Zum Ausschalten dient der eigene Schalter. Für die Lautstärke wählst du **Lautstärke einstellen**. Das Öffnen eines Geräts schaltet nichts. Bei einer Szene unter **Stimmung** prüfst du die Vorschau und bestätigst gesondert. Eine HA-Rückmeldung kann der tatsächlichen Gerätewirkung vorausgehen. Die persönliche Stimmungsauswahl startet keine Szene und keine Musik.
 

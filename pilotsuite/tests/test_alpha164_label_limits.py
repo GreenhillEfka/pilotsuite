@@ -2,8 +2,12 @@
 import json
 from threading import Event, Lock
 import unittest
+from unittest.mock import patch
 
-from tests.test_alpha157_automation_hints import MOTION, RULE, LIGHT
+import ha_gateway as gateway
+import ha_rules
+
+from tests.test_alpha157_automation_hints import MARKER, MOTION, RULE, LIGHT
 from tests.test_alpha163_tag_coverage import Wire
 
 
@@ -146,6 +150,48 @@ class Limits(unittest.TestCase):
                                                   read=False, count=False, time=True))
         self.assertEqual(view["hint_diagnostics"], dict(skipped_time=6, skipped_budget=0, issues=[]))
         self.assertEqual([x["entity_id"] for x in view["automation_hints"]], [RULE])
+
+    def test_only_explicit_review_can_finish_slow_definitions_without_retries(self):
+        slow = {"rule-1", "r_145", "r_146", "r_147", "r_148"}
+        for review in (False, True, 1, False):
+            with self.subTest(review=review):
+                wire = BusyInventory(8)
+
+                def exchange(_, uid, config, timeout):
+                    self.assertIsNone(config)
+                    result = wire.fixture.source(uid, timeout)
+                    if uid in slow and timeout < 3:
+                        raise TimeoutError
+                    return result
+
+                with patch.object(ha_rules, "_config_exchange", side_effect=exchange), \
+                     patch.object(gateway, "now", side_effect=lambda: wire.clock):
+                    view = gateway.zone_programs(gateway.Link(wire), MARKER, review=review,
+                        source=lambda uid, timeout: ha_rules.blueprint_source("fixture", uid, timeout))
+                extended = review is True
+                self.assertEqual(len(wire.configs()), 201)
+                self.assertEqual(len(wire.fixture.calls), 9)
+                self.assertEqual(len(dict(wire.fixture.calls)), 9)
+                self.assertEqual({t for _, t in wire.fixture.calls}, {5 if extended else 2})
+                self.assertEqual(view["hint_limits"], dict(config_reads=201, source_reads=9,
+                    read=not extended, count=False, time=False, **({"extended": True} if extended else {})))
+                if extended:
+                    self.assertNotIn("hint_diagnostics", view)
+                    self.assertEqual([h["entity_id"] for h in view["automation_hints"]], [RULE])
+                    self.assertEqual(len(view["helper_hints"]), 2)
+                else:
+                    self.assertEqual([issue["reason"] for issue in view["hint_diagnostics"]["issues"]],
+                                     ["source_timeout"] * 5)
+                    self.assertFalse(view["automation_hints"] or view["helper_hints"])
+
+    def test_review_source_uses_only_remaining_time_and_transport_caps_at_five(self):
+        wire = Wire(extra=0, latency=24.75)
+        with patch.object(gateway, "now", side_effect=lambda: wire.clock):
+            gateway.zone_programs(gateway.Link(wire), MARKER, source=wire.fixture.source, review=True)
+        self.assertEqual(wire.fixture.calls, [("rule-1", .25)])
+        with patch.object(ha_rules, "_config_exchange", return_value=None) as exchange:
+            ha_rules.blueprint_source("fixture", "rule-1", 25)
+            exchange.assert_called_once_with("fixture", "rule-1", None, 5)
 
     def test_partial_201_plus_9_identifies_only_failed_steps(self):
         w = BusyInventory(8)

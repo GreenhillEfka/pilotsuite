@@ -19,6 +19,7 @@ class ReviewRequest(unittest.TestCase):
 
     def setUp(self):
         workshop = Workshop()
+        self.source_calls = workshop.calls
         self.client = stock.Client()
         self.client.home = workshop.rows
         self.client.rules[RULE] = workshop.cfg
@@ -36,6 +37,7 @@ class ReviewRequest(unittest.TestCase):
             extended = self.request("/snapshot", extra={**window, HEADER: "extended"})["rows"]
             again = self.request("/snapshot", extra=window)["rows"]
         self.assertEqual([c.kwargs for c in read.call_args_list], [{}, {"review": True}, {}])
+        self.assertEqual([timeout for _, timeout in self.source_calls], [2, 5, 2])
         self.assertNotIn("hint_limits", normal)
         self.assertFalse(extended["hints_incomplete"])
         self.assertEqual(extended.pop("hint_limits"), dict(extended=True, count=False, time=False,
@@ -62,13 +64,14 @@ class ReviewBudget(unittest.TestCase):
             view = gateway.zone_programs(gateway.Link(wire), MARKER, source=wire.fixture.source, review=True)
         self.assertFalse(wire.pending)
         self.assertLessEqual(wire.peak, 8)
-        self.assertTrue(all(0 < timeout <= 2 for _, timeout in wire.fixture.calls))
+        self.assertTrue(all(0 < timeout <= 5 for _, timeout in wire.fixture.calls))
         self.assertNotIn("search/related", {m["type"] for m in wire.requests})
         return view
 
     def test_longer_review_finishes_slow_sources_in_the_same_priority_order(self):
         normal = BusyInventory(12, slow=True)
         before = normal.read()
+        self.assertTrue(all(0 < timeout <= 2 for _, timeout in normal.fixture.calls))
         self.assertTrue(before["hint_limits"]["time"])
         self.assertNotIn("extended", before["hint_limits"])
         wire = BusyInventory(12, slow=True)
