@@ -167,7 +167,7 @@ test('Nicht zugeordnete ausgewählte Region wird beim Namen genannt, ohne fremde
   const {brainRegionTitle}=await import(web+'brain-scene-renderer.mjs');
   const zone={zone_id:'z1'},format=id=>id==='z1'?'Bad':'Gang';
   assert.equal(brainRegionTitle(null,zone,format),'Bad · nicht zugeordnet');
-  assert.equal(brainRegionTitle({scope:zone},zone,format),'Mini-Brain · Bad');
+  assert.equal(brainRegionTitle({scope:zone},zone,format),'Zone · Bad');
   assert.equal(brainRegionTitle(null,null,format),'Region zuordnen');
 });
 test('Gegensätzliche Lichtmeldungen sind von fehlenden unterscheidbar, unabhängig von der Zonenreihenfolge',async()=>{

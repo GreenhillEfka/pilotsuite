@@ -164,9 +164,16 @@ module.exports=async function directJourney(browser){
         return Boolean(gl?.getContextAttributes()?.depth);
       });
       const brain=page.locator('.ps-brain-3d');
+      assert.equal(await brain.isVisible(),false,'the zone detail does not duplicate the Brain tab');
+      assert.equal(await page.locator('.ps-mini, .ps-zone-map').count(),0);
+      if(spatial)await page.locator('.ps-segment-view').waitFor();
+      await page.locator('#ps-jumps [data-brain-jump]').press('Enter');
+      assert.ok(await brain.isVisible());
+      assert.equal(await page.locator('.ps-segment-view:visible').count(),0);
       if(spatial){
         await page.locator('.ps-brain-3d[data-geometry="anatomy-v1"]').waitFor();
-        const dots=brain.locator('.ps-mini button[aria-pressed]');
+        const dots=brain.locator('.ps-brain-inspector button[aria-pressed]');
+        assert.doesNotMatch(await brain.innerText(),/Mini-Brain/i);
         await dots.press('Enter');
         assert.equal(await dots.getAttribute('aria-pressed'),'false');
         assert.ok(await dots.evaluate(node=>document.activeElement===node));
@@ -175,7 +182,8 @@ module.exports=async function directJourney(browser){
         await page.locator('.ps-brain-3d[data-geometry="anatomy-v1"]').waitFor();
         const shapes=brain.locator('[data-shape-id]');
         assert.equal(await shapes.count(),13);
-        assert.equal(await brain.locator('.ps-mini canvas:visible').count(),1);
+        assert.equal(await brain.locator('canvas:visible').count(),1);
+        assert.equal(await brain.locator('.ps-brain-inspector canvas').count(),0);
         const camera=brain.locator('.ps-brain-3d__canvas');
         await camera.press('ArrowLeft');
         await camera.press('=');
@@ -221,7 +229,7 @@ module.exports=async function directJourney(browser){
         assert.match(await brain.innerText(),/3D-Darstellung nicht verfügbar/);
         assert.ok(await picker.isEnabled());
       }
-      console.log(width,spatial?'Full, Mini, zoom, zone/member/card, return, A/B/A':'no WebGL, list fallback');
+      console.log(width,spatial?'Single Brain, segment, zoom, zone/member/card, return, A/B/A':'no WebGL, list fallback');
       assert.deepEqual(trips,spatial?['snapshot','history','catalog','history']:['snapshot','history','catalog']);
       assert.deepEqual(faults,[]);
       console.log('PilotSuite installed page',width,'13 zones A/B/A, 3 edges, Brain, scene target, focus, no service call');

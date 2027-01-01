@@ -178,6 +178,19 @@ function spreadSupport(support,rows,buckets){
   }
   if(rows.length===1){include(0,0,data.length);buckets[0].patches.push(data);return;}
   const graph=supportNeighbours(data),skin=new Map();
+  // Spread only the unclaimed support. Use physical surface area, not
+  // triangle count: highly tessellated small folds should get room too.
+  // sqrt(area) gives a length cost per ring. Larger regions expand more
+  // slowly; real skins, identity, point generation and picking stay shared.
+  const costs=rows.map(({data:a})=>{
+    let area=0;
+    for(let i=0;i<a.length;i+=18){
+      const u=a[i+6]-a[i],v=a[i+7]-a[i+1],w=a[i+8]-a[i+2];
+      const x=a[i+12]-a[i],y=a[i+13]-a[i+1],z=a[i+14]-a[i+2];
+      area+=Math.hypot(v*z-w*y,w*x-u*z,u*y-v*x);
+    }
+    return Math.sqrt(area||1);
+  });
   const scale=32/(Math.max(...support.extent)||1);
   const cell=(x,y,z)=>(Math.floor(x*scale)*256+Math.floor(y*scale))*256+Math.floor(z*scale);
   function inside(owner,triangle){
@@ -230,9 +243,24 @@ function spreadSupport(support,rows,buckets){
     // Grow inside each original region's bounds first. A small contact
     // across a fold must not take over a neighbouring hemisphere. Then
     // fill uncovered edges, always from an already connected triangle.
-    for(const bounded of [true,false])for(const t of queue)for(const n of graph[t]){
-      if(owners[n]!==-1||(bounded&&!inside(owners[t],n)))continue;
-      owners[n]=owners[t];queue.push(n);
+    for(const bounded of [true,false]){
+      const waves=new Map();
+      for(const t of queue){
+        const owner=owners[t];
+        if(!waves.has(owner))waves.set(owner,{owner,front:[],next:costs[owner]});
+        waves.get(owner).front.push(t);
+      }
+      while(waves.size){
+        let firstWave;
+        for(const wave of waves.values())if(!firstWave||wave.next<firstWave.next)firstWave=wave;
+        const {owner,front}=firstWave;
+        firstWave.front=[];firstWave.next+=costs[owner];
+        for(const t of front)for(const n of graph[t]){
+          if(owners[n]!==-1||(bounded&&!inside(owner,n)))continue;
+          owners[n]=owner;firstWave.front.push(n);queue.push(n);
+        }
+        if(!firstWave.front.length)waves.delete(owner);
+      }
     }
     // Freeze the camera bounds before smoothing. Both shared edges already
     // put all three vertices inside the receiving neighbour's bounds.
@@ -550,7 +578,7 @@ export function volumeMarkers(region,positions,deviceFor,zoneId){
   const {data,shape,extent}=region;
   const count=(region.surfaceLength??data.length)/18;
   const line=count&&extent?.every(v=>v>0)?volumeLines(region):null;
-  const anchors=new Map(),placed=new Map(),used=new Set(),pending=[];
+  const placed=new Map(),used=new Set(),pending=[];
   const ordered=[...positions].sort((a,b)=>a.member_id<b.member_id?-1:a.member_id>b.member_id?1:0);
   // Check all three axes at GPU precision. This also rejects a phantom
   // interval between open sheets instead of silently filling the gap.
@@ -563,9 +591,22 @@ export function volumeMarkers(region,positions,deviceFor,zoneId){
     }
     return margin;
   }
+  // Best-candidate sampling, once per zone binding. Prefer visible separation
+  // on the initial lateral view while also filling depth. Do not spread an
+  // entity into a different device cluster just because the user turns it.
+  const centres=[];
+  function separation(p,others){
+    let nearest=Infinity;
+    for(const q of others){
+      const dx=p[0]-q[0],dy=p[1]-q[1],dz=p[2]-q[2];
+      nearest=Math.min(nearest,dx*dx+dy*dy+.18*dz*dz);
+    }
+    return nearest;
+  }
   function anchor(random){
     if(!line)return null;
     let best=null;
+    const inset=.037*Math.min(...extent);
     for(let t=0;t<16;t++){
       // Sample a real skin triangle to find even very thin or isolated pieces.
       const i=Math.floor(random()*count)*18,k=t%3;
@@ -576,35 +617,55 @@ export function volumeMarkers(region,positions,deviceFor,zoneId){
       let j=0;
       for(let l=1;l<z.length;l++)if(Math.abs(z[l]-p[k])<Math.abs(z[j]-p[k]))j=l;
       p[k]=Math.fround(z[j]+(.16+.68*random())*(z[j^1]-z[j]));
+      const room=separation(p,centres);
+      if(best&&room<=best.score)continue;
       const margin=clearance(p);
-      if(margin>(best?.margin??1e-7))best={p,margin};
-      if(margin>.02*Math.min(...extent))break;
+      if(margin<=1e-7||used.has(p.join()))continue;
+      const score=centres.length?room*Math.min(1,margin/inset):margin;
+      if(!best||score>best.score)best={p,score,children:[]};
+    }
+    if(best)centres.push(best.p);
+    return best;
+  }
+  function sibling(spot,random){
+    let best=null,score=0;
+    const radius=.037*Math.max(...extent);
+    // Keep siblings on the same side of a fold. In a thin sliver, shrink
+    // the sampling ball rather than projecting children onto the skin.
+    for(let t=0;t<36&&(!best||t<12);t++){
+      const r=radius*(t<12?1:2**(-1-Math.floor((t-12)/3)));
+      const v=[random()-.5,random()-.5,random()-.5];
+      const scale=r*Math.cbrt(random())/(Math.hypot(...v)||1);
+      const p=spot.p.map((x,k)=>Math.fround(x+scale*v[k]));
+      const distance=separation(p,spot.children.length?spot.children:[spot.p]);
+      if(distance<=score||clearance(p)<=1e-8||used.has(p.join()))continue;
+      if(!clearance(p.map((x,k)=>(x+spot.p[k])/2)))continue;
+      best=p;score=distance;
     }
     return best;
   }
+  // Place physical devices in stable ID order before loose helpers. A
+  // filter, change of label, new reading or a sort cannot move their origins.
+  const families=new Map();
   for(const item of ordered){
     const id=item.member_id,device=deviceFor?.(item);
     const grouped=typeof device==='string'&&device!==''&&device.trim()===device;
     const key=JSON.stringify([zoneId,shape,grouped?'device':'member',grouped?device:id]);
-    if(!anchors.has(key))anchors.set(key,anchor(markerRandom(key)));
-    const spot=anchors.get(key);
-    if(!spot){pending.push(item);continue;}
-    let position=spot.p;
-    // Float32 can collapse neighbouring markers in a thin cut. Resolve
-    // collisions in member-ID order, independently of the rendered order.
-    if(grouped||used.has(position.join())){
-      const random=markerRandom(JSON.stringify([key,id]));
-      let radius=Math.min(.035*Math.max(...extent),spot.margin*.8);
-      for(let t=0;t<12;t++){
-        const p=spot.p.map(v=>Math.fround(v+(random()-.5)*radius));
-        if(used.has(p.join()))continue;
-        if(clearance(p)>1e-8){position=p;break;}
-        radius*=.5;
-      }
+    if(!families.has(key))families.set(key,[]);
+    families.get(key).push(item);
+  }
+  for(const key of [...families.keys()].sort()){
+    const family=families.get(key),spot=anchor(markerRandom(key));
+    for(const item of family){
+      const id=item.member_id;
+      // Use both sides of the actual device centre. A two-entity device
+      // thus gets the full local diameter instead of just half the space.
+      const offset=spot&&family.length>1?sibling(spot,markerRandom(JSON.stringify([key,id]))):null;
+      const position=offset??(spot&&!used.has(spot.p.join())?spot.p:null);
+      if(!position){pending.push(item);continue;}
+      used.add(position.join());spot.children.push(position);
+      placed.set(id,position);
     }
-    if(used.has(position.join())){pending.push(item);continue;}
-    used.add(position.join());
-    placed.set(id,position);
   }
   // With no demonstrable interior, keep the exact local skin and identities.
   if(pending.length)for(const p of regionMarkers(region,pending,deviceFor))placed.set(p.member_id,p.position);

@@ -171,6 +171,51 @@ class EventRevision(unittest.TestCase):
         new = dict(row, state=state, last_updated=stamp, attributes=attrs)
         self.send("state_changed", entity_id=row["entity_id"], old_state=row, new_state=new)
 
+    def test_174_anchor_is_read_only_without_becoming_a_member(self):
+        row=next(x for x in self.client.home["states"] if x["entity_id"]=="binary_sensor.anchor")
+        row.update(state="off",last_updated="2026-01-01T09:00:00Z")
+        ref=self.request("/snapshot")["layout_ref"]
+        layout=self.app.layouts[stock.USER]
+        self.assertNotIn(row["entity_id"],{k[-1] for k in layout.members})
+        self.change(row,"2026-01-01T09:00:01Z","on",device_class="occupancy")
+        change,=self.request("/events",{"ref":ref})["readings"]
+        self.assertEqual((change["entity_id"],change["state"],change["attributes"]),(row["entity_id"],"on",{}))
+        self.assertFalse(self.client.writes)
+
+    def test_174_activity_only_local_states_no_action_or_media_payload(self):
+        members = [self.add_member(eid, rid, "off", {}) for eid, rid in [
+            ("binary_sensor.entry", "b"), ("input_boolean.present", "c"),
+            ("switch.music", "d"), ("media_player.desk", "e")]]
+        other = self.add_member("switch.away", "f", "off", {}, labels=["other"])
+        view = self.request("/snapshot")
+        ref = view["layout_ref"]
+        for row in [*members, other]:
+            self.change(row, "2026-01-01T09:00:01Z",
+                        "playing" if row is members[-1] else "on",
+                        media_title="not for transmission", brightness=123)
+        payload = self.request("/events", {"ref":ref})
+        readings = payload.get("readings", [])
+        self.assertEqual({r["entity_id"] for r in readings}, {m["entity_id"] for m in members})
+        self.assertTrue(all(not r["attributes"] for r in readings))
+        self.assertEqual(payload["running"], [])
+        self.assertEqual(payload["starts"], [])
+        signal = payload["events"]["signal"]
+        self.change(members[-1], "2026-01-01T09:00:02Z", "playing", media_title="new title")
+        self.assertNotEqual(self.events.summary()["signal"], signal)
+        recent = self.request("/events", {"ref":ref,"after":signal})["readings"]
+        self.assertEqual([(r["state"],r["attributes"]) for r in recent], [("playing",{})])
+        self.assertFalse(self.client.writes)
+
+    def test_174_stale_and_out_of_contract_are_not_active(self):
+        row = self.add_member("binary_sensor.gate", "d", "off", {})
+        ref = self.request("/snapshot")["layout_ref"]
+        self.change(row, "2026-01-01T09:00:03Z", "unavailable")
+        self.change(row, "2026-01-01T09:00:02Z", "on")
+        self.assertEqual(self.request("/events", {"ref":ref})["readings"][0]["state"],"unavailable")
+        self.change(row, "2026-01-01T09:00:04Z", "playing")
+        self.assertFalse(self.request("/events", {"ref":ref}).get("readings"))
+        self.assertFalse(self.client.writes)
+
     def test_scoped_light_wakes_without_rules_only_new_reports_and_no_extra_read(self):
         lamp = self.add_member("light.desk", "b", "off", {}, device="dev1")
         self.client.home["labels"].append({"label_id":"Room"})

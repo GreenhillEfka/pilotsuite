@@ -233,8 +233,9 @@ class HelperHints(unittest.TestCase):
         self.assertEqual(len(f.calls), 1)
         program = view["programs"][RULE]
         self.assertEqual(program["blueprint_inputs"], sorted([MOTION, LIGHT, TIMER, LIMIT, LUX]))
-        self.assertEqual({k:v for k, v in program.items() if k != "blueprint_inputs"},
-                         dict(gateway.configured_flow(f.cfg, set(f.registry)), managed=False))
+        self.assertEqual(program, dict(gateway.configured_flow(f.cfg, set(f.registry)), managed=False,
+            blueprint_inputs=sorted([MOTION, LIGHT, TIMER, LIMIT, LUX]),
+            blueprint_roles=[dict(role=role, entity_id=eid) for role,eid in ROLES.items()]))
         self.assertTrue(program["partial"])
         self.assertEqual(program["steps"], [])
         self.assertEqual(program["edges"], [])

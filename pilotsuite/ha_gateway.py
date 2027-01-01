@@ -191,15 +191,27 @@ def _report_time(value):
         return None
 
 
-def _reading_base(layout, rows):
+def _reading_base(layout, rows, marker="habitus_zone"):
     """Use only the admitted registry bindings. A shared light still has one report."""
     devices = {d["id"] for d in rows["devices"]}
     states = {s["entity_id"]: s for s in rows["states"]}
     base, zones = {}, {}
-    for zone, tag, _, eid in layout.members:
-        if eid.startswith(("light.", "input_number.")):
+    # Presence anchors participate only in the read stream. They are never
+    # appended to layout.members, the selection/command inventory.
+    readable = dict(layout.members)
+    for row in rows["entities"]:
+        rid, eid = row.get("id"), row["entity_id"]
+        if not isinstance(rid,str) or not eid.startswith("binary_sensor.") or marker not in row["labels"]:
+            continue
+        zone = "ha-zone-" + rid
+        for tag in row["labels"]:
+            if tag != marker and (zone, tag) in layout.allowed:
+                readable[zone, tag, "registry:"+rid, eid] = (row.get("device_id"),row.get("platform"),None)
+    for zone, tag, _, eid in readable:
+        if eid.startswith(("light.", "input_number.", "input_boolean.", "binary_sensor.",
+                           "switch.", "media_player.")):
             zones.setdefault(eid, set()).add((zone, tag))
-    for (_, _, member, eid), (device, platform, unit) in layout.members.items():
+    for (_, _, member, eid), (device, platform, unit) in readable.items():
         if eid not in zones or eid in base:
             continue
         if device is not None and (device not in devices or len(device) > 192):
@@ -228,7 +240,13 @@ def _live_reading(eid, binding, state):
         return None
     fields = {}
     if value not in ("unknown", "unavailable"):
-        if limits is None:
+        if eid.startswith("media_player."):
+            if value not in ("on", "off", "idle", "playing", "paused", "buffering", "standby"):
+                return None
+        elif eid.startswith(("input_boolean.", "binary_sensor.", "switch.")):
+            if value not in ("on", "off"):
+                return None
+        elif limits is None:
             if value not in ("on", "off"):
                 return None
             brightness = attrs.get("brightness")
@@ -419,7 +437,9 @@ class Events:
         # Keep the timestamp even when a newer untrusted report retires an old one.
         if report is None:
             sequence = 0
-        elif not _same_reading(report, prior):
+        # A player may change tracks without leaving "playing". Refresh the
+        # state and expire old metadata, never transmit titles or service data.
+        elif not _same_reading(report, prior) or eid.startswith("media_player."):
             self._wake()
             sequence = self._signal
         self._readings[eid] = binding, stamp, report, sequence, None
@@ -453,7 +473,7 @@ class Events:
         with self.lock:
             if self._structure == structure:
                 self._members = admitted
-                # One slot per admitted light/helper, independent of event volume and tab count.
+                # One slot per admitted live member, independent of event volume and tab count.
                 # Preserve newer events in flight only for exactly the same registry binding.
                 readings = {}
                 for eid, (binding, stamp, baseline) in (reading_base or {}).items():
@@ -870,11 +890,58 @@ def _blueprint_ids(inputs, field, domain):
     return set(values)
 
 
-def configured_flow(config, local, *, managed=False):
+def _controller_inventory(raw, view):
+    """Stable explicitly classified controllers, never exposed as control targets."""
+    known = {r["label_id"] for r in raw["labels"]}
+    controllers = {}
+    if "sound_cloud" in known:
+        for r in raw["entities"]:
+            eid = r["entity_id"]
+            labels = r.get("labels")
+            if (eid.startswith("script.") and isinstance(labels,list)
+                    and all(isinstance(t,str) and t in known for t in labels)
+                    and len(labels)==len(set(labels)) and "sound_cloud" in labels
+                    and r.get("disabled_by",True) is None and r.get("hidden_by",True) is None
+                    and isinstance(r.get("id"),str) and re.fullmatch("[a-f0-9]{32}",r["id"])):
+                controllers[eid] = (r["id"],r.get("modified_at"))
+    indexes = {r["entity_id"]:(r.get("id"),tuple(sorted(r["labels"])),r.get("device_id"))
+               for r in view["entities"] if r["entity_id"].startswith(("binary_sensor.","input_boolean."))}
+    return controllers, indexes
+
+
+def _sun_bounds(value):
+    """Keep only complete, literal HA solar conditions. No evaluation or entity lookup."""
+    meta = {"condition", "alias", "enabled", "note"}
+    if value["condition"] != "sun":
+        return {} if value.keys() <= meta else None
+    bounds = {}
+    for key in ("after", "before"):
+        if key not in value:
+            continue
+        if value[key] not in ("sunrise", "sunset"):
+            return None
+        bounds[key] = value[key]
+        offset = key + "_offset"
+        if offset in value:
+            delta = value[offset]
+            if type(delta) is int and abs(delta) < 86400:
+                minutes, seconds = divmod(abs(delta), 60)
+                hours, minutes = divmod(minutes, 60)
+                delta = ("-" if delta < 0 else "") + f"{hours:02}:{minutes:02}:{seconds:02}"
+            if not isinstance(delta, str) or not re.fullmatch(r"[+-]?(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]", delta):
+                return None
+            bounds[offset] = delta
+    return bounds if bounds and value.keys() - meta == bounds.keys() else None
+
+
+def configured_flow(config, local, *, managed=False, controller_scope=None):
     """Project literal configuration links, never template results, traces or action data."""
     from ha_rules import HELPERS, NUMBER_ID, helper_links, _helper_template
     helpers = helper_links(config, local) if managed is True else {}
     steps, edges = [], []
+    trigger_ids = {}
+    media_calls = []
+    controllers, role_ids = controller_scope or (set(),set())
     partial = False
 
     # A missing receipt never converts an App rule into a legacy proposal.
@@ -936,7 +1003,7 @@ def configured_flow(config, local, *, managed=False):
 
     def visit(value, kind, before, path=()):
         nonlocal partial
-        if not isinstance(value,dict) or len(path) > 7 or len(steps) >= 96:
+        if not isinstance(value,dict) or len(path) > 7 or len(steps) >= 128:
             partial = True
             return []
         if value.get("enabled",True) is not True:
@@ -965,6 +1032,33 @@ def configured_flow(config, local, *, managed=False):
                     partial = True
         if key == "scene":
             targets += items(value[key])
+        if kind == "trigger" and title == "event" and value.get("event_type") == "timer.finished":
+            # The legacy event and native timer trigger reference the same
+            # local object. Never copy other event data or infer a timeout.
+            data = value.get("event_data")
+            timer = data.get("entity_id") if isinstance(data, dict) else None
+            if (not selectors and isinstance(timer, str) and timer.startswith("timer.")
+                    and timer in local and set(data) == {"entity_id"}):
+                title, targets = "timer.finished", [timer]
+            else:
+                targets, partial = [], True
+        if kind == "trigger" and title == "timer.finished":
+            if not targets or not all(isinstance(t, str) and t.startswith("timer.") and t in local for t in targets):
+                targets, partial = [], True
+        media_call = None
+        if (kind == "action" and title in controllers and not selectors and not value.get("target")
+                and isinstance(value.get("data"),dict) and key in ("action","service")
+                and not ("service" in value and "action" in value)):
+            d = value["data"]
+            room, intent = d.get("raum"), d.get("aktion")
+            sensor, gate = d.get("automatik_prasenz"), d.get("automatik_freigabe")
+            if isinstance(room,str) and re.fullmatch(r"[a-z0-9_]{1,128}",room):
+                if (intent == "ein" and isinstance(sensor,str) and sensor.startswith("binary_sensor.")
+                        and isinstance(gate,str) and gate.startswith("input_boolean.")
+                        and {sensor,gate} <= role_ids and {sensor,gate} <= local):
+                    media_call = ((title,room), intent, sorted([sensor,gate]))
+                elif intent == "aus" and sensor is None and gate is None:
+                    media_call = ((title,room), intent, [])
         if kind == "action" and title == "script.turn_on":
             # Never collapse mixed selectors to a seemingly exact script identity.
             if (selectors != 1 or not targets or not all(isinstance(e, str)
@@ -978,7 +1072,7 @@ def configured_flow(config, local, *, managed=False):
             else:
                 partial = True
                 title, targets = "script", []
-        if key == "parallel" or (kind == "condition" and title == "time"):
+        if key == "parallel" or (kind == "condition" and title in ("time", "sun", "sun.is_up", "sun.is_set")):
             targets = []
         literal = {x for x in targets if isinstance(x,str) and x in local}
         if len(literal) != len(targets):
@@ -986,6 +1080,16 @@ def configured_flow(config, local, *, managed=False):
         entity = next(iter(literal)) if len(literal)==1 else None
         index = len(steps)
         step = {"kind":kind,"label":title,"entity":entity,"references":sorted(literal)}
+        if media_call:
+            media_calls.append((step,*media_call))
+        if kind == "condition" and title == "trigger":
+            # Preserve the configured branch restriction as step indices.
+            # Multiple triggers may use the same ID. The ID itself stays in HA.
+            ids = items(value.get("id"))
+            if ids and all(isinstance(k, str) and k in trigger_ids for k in ids):
+                step["trigger_nodes"] = sorted({n for k in set(ids) for n in trigger_ids[k]})
+            else:
+                step["trigger_nodes"], partial = [], True
         role = {"trigger":"duration","condition":"threshold","action":"brightness"}[kind]
         declaration(step, value, key, role)
         if kind == "condition" and title == "time":
@@ -996,6 +1100,12 @@ def configured_flow(config, local, *, managed=False):
                 step.update(bounds)
             else:
                 partial = True
+        if kind == "condition" and title in ("sun", "sun.is_up", "sun.is_set"):
+            solar = _sun_bounds(value)
+            if solar is None:
+                step["label"], partial = "sun", True
+            else:
+                step.update(solar)
         # Expose only the category of a literal configured media reference.
         # Neither the content identifier nor a claim of playback belongs to the graph.
         if (kind == "action" and entity and entity.startswith("media_player.")
@@ -1056,6 +1166,12 @@ def configured_flow(config, local, *, managed=False):
             partial = True
             if key=="if":
                 chain(value[key],"condition",[index],path+("Wenn",))
+                # The graph keeps Wenn/Dann/Sonst as siblings. Record an
+                # exact, complete condition chain without inventing edges.
+                checks = list(range(index + 1, len(steps)))
+                if len(checks) != len(items(value[key])) or not all(steps[i]["kind"] == "condition" for i in checks):
+                    checks = []
+                step["if_tests"] = checks
                 for k, caption in (("then","Dann"), ("else","Sonst")):
                     chain(value.get(k,[]),"action",[index],path+(caption,))
             else:
@@ -1093,17 +1209,32 @@ def configured_flow(config, local, *, managed=False):
     def chain(raw,kind,prev,path=()):
         nonlocal partial
         for item in items(raw):
-            if len(steps)>=96:
+            if len(steps)>=128:
                 partial = True
                 break
             prev = visit(item,kind,prev,path)
         return prev
 
     exits = []
-    for trigger in items(config.get("triggers",config.get("trigger",[]))):
-        exits += visit(trigger,"trigger",[])
+    for position, trigger in enumerate(items(config.get("triggers",config.get("trigger",[])))):
+        nodes = visit(trigger,"trigger",[])
+        exits += nodes
+        if nodes:
+            identity = trigger.get("id", str(position))
+            if isinstance(identity, str) and identity and identity.strip() == identity:
+                trigger_ids.setdefault(identity, []).extend(nodes)
     exits = chain(config.get("conditions",config.get("condition",[])),"condition",exits)
     chain(config.get("actions",config.get("action",[])),"action",exits)
+    # Pair only exact literal controller + room. Script and room stay server-side.
+    # Inputs describe configuration, not a command, execution or playback target.
+    explicit = {pair for _, pair, intent, _ in media_calls if intent=="ein"}
+    if len(explicit)==1:
+        for step,pair,intent,refs in media_calls:
+            if pair in explicit:
+                if pair[0] in local:
+                    step["controller_entity"] = pair[0]
+                step.update(label="script",media_via="controller",media_source="SoundCloud",media_intent=intent,
+                            references=refs,entity=None)
     result = dict(revision=digest(config), steps=steps, edges=edges,
                   partial=partial or not steps or "use_blueprint" in config)
     # A configured blueprint selector is an association, not a resolved
@@ -1254,7 +1385,7 @@ def _helper_scope(snapshot, view, marker):
         eid, rid = row["entity_id"], row.get("id")
         domain = eid.partition(".")[0]
         assigned = row.get("labels")
-        if (domain not in ("timer", "input_number", "sensor") or not isinstance(assigned, list)
+        if (domain not in ("timer", "input_number", "sensor", "input_boolean") or not isinstance(assigned, list)
                 or any(not isinstance(t, str) or t not in known for t in assigned)
                 or len(assigned) != len(set(assigned)) or (assigned and tags.isdisjoint(assigned))):
             continue
@@ -1283,7 +1414,15 @@ def _helper_scope(snapshot, view, marker):
             continue
         kind = attrs.get("device_class") or row.get("device_class") or row.get("original_device_class")
         unit = attrs.get("unit_of_measurement")
-        if domain == "timer":
+        if domain == "input_boolean":
+            if (platform != domain or kind is not None or unit is not None
+                    or state.get("state") not in ("on","off")):
+                continue
+        elif domain == "input_number" and unit == "min":
+            _, value = member_view.reading({"s":state.get("state"), "a":attrs}, "min")
+            if platform != domain or kind not in (None, "duration") or value is None or value < 0:
+                continue
+        elif domain == "timer":
             if (platform != "timer" or unit is not None or kind is not None
                     or state.get("state") not in ("active", "idle", "paused")):
                 continue
@@ -1300,12 +1439,29 @@ def _helper_scope(snapshot, view, marker):
 def _helper_inputs(cfg, hint, matched, before, after):
     """Intersect the stored input with the loaded literal references and both inventories."""
     inputs = cfg["use_blueprint"]["input"]
-    for role, domain in (("nachlauf", "timer"), ("lux_grenze_entitaet", "input_number"), ("lux", "sensor")):
+    duration = inputs.get("gestufte_dauer")
+    # Only the named literal in this nested input can qualify a maximum.
+    # Never promote a similarly named number or a reference in arbitrary text.
+    roles = (("nachlauf","timer",None), ("lux_grenze_entitaet","input_number","lx"),
+             ("lux","sensor","lx"), ("erlauben","input_boolean",None),
+             ("sperre","input_boolean",None), ("maximalnachlauf","input_number","min"))
+    for role, domain, unit in roles:
         try:
-            eid, = _blueprint_ids(inputs, role, domain)
+            if role == "maximalnachlauf":
+                if not isinstance(duration,dict):
+                    continue
+                eid, = _blueprint_ids(duration, "maximum", domain)
+            else:
+                eid, = _blueprint_ids(inputs, role, domain)
+            if domain == "input_boolean":
+                other = "sperre" if role == "erlauben" else "erlauben"
+                if inputs.get(other) is not None and eid in _blueprint_ids(inputs, other, domain):
+                    continue
         except ValueError:
             continue
         proof = before.get(eid)
+        if not proof or proof[-1] != unit:
+            continue
         if (eid in matched and proof and after.get(eid) == proof
                 and (hint["label_id"] in proof[0] or (not proof[0] and proof[1] in ([], [hint["label_id"]])))):
             yield role, eid, bool(proof[0])
@@ -1441,10 +1597,11 @@ def zone_programs(link, marker, managed=lambda _: False, *, source=None, observe
                 for r in projected["entities"] if r["entity_id"].startswith("automation.")}
 
     ids = bindings(raw,view)
+    controller_before, inputs_before = _controller_inventory(raw,view)
     ends = _zone_ends(raw, view, marker)
     possible, members = _hint_scope(raw, view, marker)
     deadline = now() + (25 if review is True else 7)
-    configs, blueprints, expanded, inputs_by_rule = {}, {}, {}, {}
+    configs, blueprints, expanded, inputs_by_rule, roles_by_rule = {}, {}, {}, {}, {}
     helpers = _helper_scope(raw, view, marker) if possible else {}
     motion = {eid for _, eid in members if eid.startswith("binary_sensor.")}
     lights = {eid for _, eid in members if eid.startswith("light.")}
@@ -1554,6 +1711,14 @@ def zone_programs(link, marker, managed=lambda _: False, *, source=None, observe
         raw = fetch({eid: ids[eid][1] for eid in configs})
         view = ha.narrow(raw,marker)
     current = bindings(raw,view)
+    available, inputs_after = _controller_inventory(raw,view)
+    controllers = {k for k,v in available.items() if controller_before.get(k)==v}
+    by_tag = {}
+    for key, proof in inputs_after.items():
+        if proof[0] and inputs_before.get(key)==proof:
+            for tag in proof[1]:
+                if tag!=marker:
+                    by_tag.setdefault(tag,set()).add(key)
     view["automation_hints"], view["helper_hints"] = [], []
     latest = {}
     if blueprints or issues.keys() - ids.keys():
@@ -1578,6 +1743,7 @@ def zone_programs(link, marker, managed=lambda _: False, *, source=None, observe
                 for role, key, assigned in _helper_inputs(cfg, hint, expanded[eid], helpers, checked):
                     if assigned:
                         linked.add(key)
+                        roles_by_rule.setdefault(eid, []).append(dict(role=role, entity_id=key))
                     else:
                         view["helper_hints"].append(dict(zone=hint["zone_id"], automation=eid, role=role, entity_id=key))
                 if eid in ids:
@@ -1605,10 +1771,15 @@ def zone_programs(link, marker, managed=lambda _: False, *, source=None, observe
         if ids[eid] == current.get(eid):
             try:
                 owned = managed(cfg)
-                programs[eid] = dict(configured_flow(cfg,local,managed=owned),managed=owned)
+                tags = current[eid][2]
+                qualified = by_tag.get(tags[0],set()) if len(tags)==1 else set()
+                programs[eid] = dict(configured_flow(cfg,local,managed=owned,
+                    controller_scope=(controllers,qualified)),managed=owned)
                 if eid in inputs_by_rule:
                     # Configuration links only. Keep the loaded revision, steps and evidence.
                     programs[eid]["blueprint_inputs"] = inputs_by_rule[eid]
+                    if eid in roles_by_rule:
+                        programs[eid]["blueprint_roles"] = roles_by_rule[eid]
             except (TypeError, ValueError, RecursionError):
                 continue
     for state in raw["states"]:
@@ -1729,7 +1900,7 @@ class InstalledApp(ha.HomeAssistant):
             readers[slot] = (layout, structure)
             layout.program_keys = result["rows"].pop("_program_keys", {})
             counts = result["rows"].pop("_running_counts", {})
-            base = _reading_base(layout, result["rows"])
+            base = _reading_base(layout, result["rows"], self.marker)
             layout.reading_base = {eid: (binding, stamp) for eid, (binding, stamp, _) in base.items()}
             layout.reading_cursor = (None, 0)
             connected, gap = self.events.bind(structure, result["rows"]["entities"], layout.program_keys,

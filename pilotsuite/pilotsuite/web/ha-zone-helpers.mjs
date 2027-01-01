@@ -99,7 +99,7 @@ function reference(zone,local,key){
   if(key==='presence'){
     const anchor=p.anchor_registry_row,alias=a?.alias;
     if(!anchor||anchor!==a?.anchor_registry_row||alias?.entity_id!==p.scope.anchor||
-       alias.member_id!=='registry:'+anchor.id)return {caption:'Zonenanker · Zuordnung offen',hold:true};
+       alias.member_id!=='registry:'+anchor.id)return {caption:'Zonenanker · Zuordnung offen',hold:true,unresolved:true};
     const group=grouped(zone,alias);
     const state=a.record?.snapshot_id===p.scope.snapshot_id&&a.record.entity?.entity_id===p.scope.anchor?
       a.record.entity.state:null;
@@ -128,6 +128,15 @@ function reference(zone,local,key){
 // Only prefill a whole, unambiguous set. Leave the method and HA preview to the user.
 function proposals(zone,local,key){
   const spec=kinds[key],sets=new Map();
+  if(key==='scene'){
+    // This is a draft from currently usable individual lamps, never a
+    // conclusion that no other scene exists outside the labelled zone.
+    if(zone.incomplete!==false||
+       zone.input.deviceContent.entity_metadata.some(r=>r.domain==='scene'))return sets;
+    const lamps=Array.from(local.keys()).filter(row=>!grouped(zone,row)&&suitable(spec,row));
+    if(lamps.length&&lamps.length<=32&&lamps.every(row=>available(local.get(row))))sets.set(null,lamps);
+    return sets;
+  }
   if(reference(zone,local,key).hold||[...(zone.aggregates?.values()??[])].some(a=>a.kind===key))return sets;
   for(const [row,value] of local){
     if(!matches(spec,row))continue;
@@ -144,14 +153,34 @@ function proposals(zone,local,key){
 // Keep the module shortcut and the editor on exactly the same set of local
 // rows. The room reference is context, never an extra source.
 export function moduleProposals(zone,view,module){
-  const keys={presence:['presence'],lux:['lux'],climate:['temperature','humidity']}[module];
+  const keys={presence:['presence'],lux:['lux'],climate:['temperature','humidity'],
+    plan:['presence','lux','temperature','humidity','scene']}[module];
   if(!keys)return [];
   const local=members(zone,view),result=[];
   for(const kind of keys)for(const [unit,rows] of proposals(zone,local,kind)){
-    const title=kinds[kind].title.split(' · ')[1]+(unit?' ('+unit+')':'');
-    result.push({kind,unit,rows,caption:title+' · '+rows.length+' Quellen'});
+    const lamps=rows.length+(rows.length===1?' Lampe':' Lampen');
+    const caption=kind!=='scene'?kinds[kind].title.split(' · ')[1]+(unit?' ('+unit+')':'')+' · '+rows.length+' Quellen':
+      zone.hintsIncomplete||zone.hints?.length||zone.helperHints?.length?lamps+' für Szenenvorlage auswählen':'Lichtszene aus '+lamps+' vorbereiten';
+    result.push({kind,unit,rows,caption});
   }
   return result;
+}
+
+// Only propose the unambiguous single-lamp/single-sensor case. Keep
+// time, brightness, extra scripts and the actual threshold for the user.
+export function presenceLightDraft(zone,view){
+  if(zone.incomplete!==false||
+     !['on','off'].includes(view.presence)||view.groups.lux.length!==1)return null;
+  const local=members(zone,view),lamps=view.groups.light.filter(e=>e.row.domain==='light');
+  const {preparation:p}=zone.input.scopeAliasInput;
+  if(lamps.length!==1||p.status!=='prepared'||reference(zone,local,'presence').unresolved||
+     !['anchor','tag','zone_id','revision','snapshot_id'].every(k=>p.scope?.[k]===zone.scope[k]))return null;
+  const {row:light}=lamps[0],{row:lux}=view.groups.lux[0];
+  if(!local.has(light)||!local.has(lux)||!available(local.get(light))||!available(local.get(lux))||
+     !suitable(kinds.lux,lux,local.get(lux)))return null;
+  const group=zone.aggregates?.get(lux);
+  if(grouped(zone,lux)&&(!group||group.kind!=='lux'||group.total!==group.reported))return null;
+  return {target:light.entity_id,action:'light.turn_on',when:'entered',minutes:0,lux:lux.entity_id,below:''};
 }
 function sameProposal(zone,local,{kind,unit,rows}){
   const now=proposals(zone,local,kind).get(unit);
@@ -293,6 +322,8 @@ export function bindZoneHelpers({panel,zone,view,ref,current,refresh,visit,initi
       add(options,'p',scene?'Wähle 1 bis 32 Lampen. Die Vorschau liest ihre aktuellen Zustände für eine Vorlage im HA-Szeneneditor. Keine Lampe wird geschaltet.':
         method?'Wähle 2 bis 128 Quellen mit derselben Einheit.':
         'Wähle 2 bis 128 Melder. Mindestens ein aktiver Melder genügt für Präsenz.','ps-z-meta');
+      if(scene&&(zone.hintsIncomplete||zone.incomplete||zone.hints?.length||zone.helperHints?.length))
+        add(options,'p','Weitere Szenen sind möglich. Prüfe vor dem Speichern die vorhandenen Szenen in HA.','ps-z-meta');
       if(scene&&[...local.keys()].some(row=>row.domain==='light'&&grouped(zone,row)))
         add(options,'small','Lichtgruppen sind für die Vorlage ausgenommen. Wähle die einzelnen Lampen.');
       for(const [row,value] of local){
@@ -336,6 +367,20 @@ export function bindZoneHelpers({panel,zone,view,ref,current,refresh,visit,initi
       number.value=String(value);reset();
       add(options,'p',id+' · Fest eingestellt: '+value+' '+spec.unit+
         '. Der neue Helfer wird nicht automatisch mit der Regel verbunden.','ps-z-meta');
+      if(kind.value==='duration'){
+        const row=add(options,'div','','ps-z-actions'),field=number;
+        add(row,'small','Auslöserdauer vorab vergleichen · Nur der Entwurf ändert sich.','ps-z-meta');
+        for(const delta of [-2,-1,1,2]){
+          const next=value+delta;
+          if(next<spec.min||next>spec.max)continue;
+          const b=add(row,'button',(delta<0?'−':'+')+Math.abs(delta)+' min → '+next+' min');
+          b.type='button';
+          b.onclick=()=>{
+            if(!active()||!b.isConnected||locked||number!==field||kind.value!=='duration')return;
+            field.value=String(next);reset();
+          };
+        }
+      }
     }else add(options,'p',id+' · Mehrere Einstellungen. Bitte den Anfangswert selbst wählen.','ps-z-meta');
   }
   cancel.onclick=()=>{if(!locked&&active()){reset();visit(check);}};

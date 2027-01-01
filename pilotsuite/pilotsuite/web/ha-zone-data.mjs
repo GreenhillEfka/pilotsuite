@@ -10,6 +10,8 @@ const domains=new Set(['binary_sensor','sensor','light','switch','media_player',
   'fan','cover','input_boolean','input_number','number','select','input_select',
   'timer','automation','scene','script','camera','humidifier','vacuum']);
 const domain=eid=>eid.split('.')[0];
+const liveBinary=new Set(['switch','input_boolean','binary_sensor']);
+const liveMedia=new Set(['on','off','idle','playing','paused','buffering','standby']);
 function index(rows,key){
   const found=new Map();
   if(!Array.isArray(rows))throw new Error('HA_LIST_MISSING');
@@ -248,6 +250,72 @@ export function standardReview(zone,program){
   return {rule_id:graph.rule_id,rule_revision:revision,fixed,bound};
 }
 
+// One vocabulary on both sides of the HA label boundary. A role on a
+// labelled helper needs the same input in the loaded, revision-bound rule.
+const blueprintDomains=new Map([['nachlauf','timer'],['lux','sensor'],['lux_grenze_entitaet','input_number'],
+  ['erlauben','input_boolean'],['sperre','input_boolean'],['maximalnachlauf','input_number']]);
+function confirmedRoles(entries,inputs,refs,local,links){
+  if(!Array.isArray(entries)||entries.length>blueprintDomains.size)return [];
+  const result=[];
+  for(const entry of entries){
+    const {role,entity_id:id}=entry??{};
+    const row=local.get(id),link=links.get(id);
+    if(!row||!link||!refs.has(id)||blueprintDomains.get(role)!==row.domain||
+       link.member_id!==row.member_id||inputs.indexOf(id)!==inputs.lastIndexOf(id)||
+       entries.filter(other=>other?.role===role||other?.entity_id===id).length!==1)continue;
+    const {unit}=link.stock_member;
+    if(role==='lux'&&row.device_class!=='illuminance')continue;
+    const expected=role==='lux'||role==='lux_grenze_entitaet'?'lx':role==='maximalnachlauf'?'min':undefined;
+    if(unit!==expected)continue;
+    result.push({role,row});
+  }
+  return result;
+}
+
+// A global controller can be identified by the server, but it is not
+// a local speaker. Keep its input selectors separate from action targets.
+function controllerIntent(step,scope,local){
+  if(step.kind!=='action'||step.label!=='script'||step.entity!==null||
+     step.media_source!=='SoundCloud'||step.media_via!=='controller'||
+     !['ein','aus'].includes(step.media_intent))return null;
+  const refs=step.references;
+  if(!refs.length&&step.media_intent==='aus')return 'aus';
+  if(refs.length!==2||!refs.some(id=>id===scope.anchor||local.get(id)?.domain==='binary_sensor')||
+     !refs.some(id=>local.get(id)?.domain==='input_boolean'))return null;
+  return step.media_intent;
+}
+
+// Calendar and solar checks are configuration, not an evaluation against
+// the browser clock. Never display one valid half of an unresolved window.
+function timeCaption(step){
+  if(step.kind!=='condition'||step.references.length||step.entity!=null)return null;
+  const solar=step.label==='sun',horizon=['sun.is_up','sun.is_set'].includes(step.label);
+  if(!solar&&!horizon&&step.label!=='time')return null;
+  const parts=[];
+  for(const key of ['after','before']){
+    const offset=key+'_offset';
+    if(Object.hasOwn(step,offset)&&(!solar||!Object.hasOwn(step,key)))return null;
+    if(!Object.hasOwn(step,key))continue;
+    const bound=step[key];
+    if(horizon||typeof bound!=='string')return null;
+    if(solar){
+      if(!['sunrise','sunset'].includes(bound))return null;
+      let label=(key==='after'?'Nach ':'Vor ')+(bound==='sunrise'?'Sonnenaufgang':'Sonnenuntergang');
+      if(Object.hasOwn(step,offset)){
+        const delta=step[offset];
+        if(typeof delta!=='string'||!/^[-+]?(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d$/.test(delta))return null;
+        label+=(delta.startsWith('-')?' −':' +')+delta.slice(-8);
+      }
+      parts.push(label);
+    }else{
+      if(!/^(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$/.test(bound))return null;
+      parts.push((key==='after'?'Ab ':'Vor ')+bound);
+    }
+  }
+  if(horizon)return 'HA-Sonnenstand · Sonne '+(step.label==='sun.is_up'?'über':'unter')+' Horizont';
+  return parts.length?(solar?'HA-Sonnenstand · ':'HA-Ortszeit · ')+parts.join(' · '):null;
+}
+
 function nativePrograms(scope,input,programs,aggregates,unreportedLux,liveReports){
   const {zone_id,revision,snapshot_id}=scope;
   const zone={zone_id,revision,snapshot_id},module_id='Automationen';
@@ -261,8 +329,8 @@ function nativePrograms(scope,input,programs,aggregates,unreportedLux,liveReport
     if(!['scene','automation','script'].includes(kind))continue;
     const {stock_member}=links.get(native_id);
     const state=stock_member.state??null;
-    const detail=programs?.[native_id],refs=new Set(),parameters=[],roles=new Set();
-    let partial=false,graph=null,anchor=false;
+    const detail=programs?.[native_id],refs=new Set(),parameters=[],roles=new Set(),moduleSteps=[];
+    let partial=false,graph=null,anchor=false,blueprintRoles=[];
     const native={snapshot_id,kind,native_id,native_revision:null,label,aliases:[],
       reported_state:state,original_target:null};
     if(kind==='scene'){
@@ -281,7 +349,7 @@ function nativePrograms(scope,input,programs,aggregates,unreportedLux,liveReport
       const inputs=detail?.blueprint_inputs;
       if(revisionKnown&&detail.managed!==true&&Array.isArray(inputs)&&inputs.length<=384){
         for(const eid of inputs){
-          if(typeof eid!=='string'||!/^(binary_sensor|sensor|light|timer|input_number)\.[a-z0-9_]+$/.test(eid))continue;
+          if(typeof eid!=='string'||!/^(binary_sensor|sensor|light|timer|input_number|input_boolean)\.[a-z0-9_]{1,192}$/.test(eid))continue;
           if(eid===scope.anchor){anchor=true;roles.add('presence');}
           else if(local.has(eid)){
             refs.add(eid);
@@ -291,9 +359,10 @@ function nativePrograms(scope,input,programs,aggregates,unreportedLux,liveReport
             if(m.domain==='binary_sensor'&&['motion','occupancy','presence'].includes(m.device_class))roles.add('presence');
           }
         }
+        blueprintRoles=confirmedRoles(detail.blueprint_roles,inputs,refs,local,links);
       }
       if(revisionKnown&&Array.isArray(detail.steps)&&
-         detail.steps.length>0&&detail.steps.length<=96&&Array.isArray(detail.edges)&&
+         detail.steps.length>0&&detail.steps.length<=128&&Array.isArray(detail.edges)&&
          detail.steps.every(s=>['trigger','condition','action'].includes(s?.kind)&&text(s.label)&&Array.isArray(s.references))&&
          detail.edges.every(pair=>Array.isArray(pair)&&pair.length===2&&pair.every(i=>Number.isSafeInteger(i)&&i>=0&&i<detail.steps.length))){
         partial=detail.partial!==false;
@@ -301,8 +370,12 @@ function nativePrograms(scope,input,programs,aggregates,unreportedLux,liveReport
         const nodes=detail.steps.map((step,i)=>{
           // Use only literal references for this step. The zone anchor is a
           // report-only alias, never a device, marker or module assignment.
-          const members=[];
-          for(const eid of new Set(step.references)){
+          const members=[],intent=controllerIntent(step,scope,local);
+          const indirect=step.kind==='action'&&(step.label==='script'||Object.hasOwn(step,'media_via'));
+          if(indirect)partial=true;
+          // Keep the admitted script visible, but do not turn an input into a player target.
+          if(intent&&local.get(step.controller_entity)?.domain==='script')refs.add(step.controller_entity);
+          for(const eid of new Set(indirect&&!intent?[]:step.references)){
             const member=local.get(eid);
             if(member){refs.add(eid);members.push(member);}
             else if(eid===scope.anchor){
@@ -316,7 +389,9 @@ function nativePrograms(scope,input,programs,aggregates,unreportedLux,liveReport
           if(step.kind==='trigger'&&(step.entity===scope.anchor||members.some(m=>
               aggregates.get(m)?.kind==='presence'||m.domain==='binary_sensor'&&
               ['motion','occupancy','presence'].includes(m.device_class))))roles.add('presence');
-          if(step.kind==='condition'&&step.label==='time')roles.add('time');
+          const caption=timeCaption(step);
+          const timed=!!caption||step.kind==='condition'&&step.label==='time';
+          if(timed)roles.add('time');
           for(const m of members){
             if(m.domain==='sensor'&&m.device_class==='illuminance')roles.add('lux');
             if(m.domain==='timer')roles.add('timer');
@@ -326,19 +401,14 @@ function nativePrograms(scope,input,programs,aggregates,unreportedLux,liveReport
           const names=members.map(m=>m.label.normalize('NFC').trim().toLowerCase());
           const distinguish=new Set(names).size!==names.length;
           const ids=[];
-          const timed=step.kind==='condition'&&step.label==='time';
           const wait=step.kind==='action'&&(step.label==='delay'||step.label==='wait_template');
           let dynamic=null;
-          let label=step.label==='parallel'?'Parallel':step.label;
-          if(timed&&(step.after||step.before)){
-            const parts=['after','before'].map(k=>/^(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$/.test(step[k])?
-              (k==='after'?'Ab ':'Vor ')+step[k]:null).filter(Boolean);
-            if(parts.length)label='HA-Ortszeit · '+parts.join(' · ');
-          }
-          if(step.kind==='action'&&step.media_source==='SoundCloud'&&
+          let label=caption??(step.label==='parallel'?'Parallel':step.label);
+          const soundcloud=!indirect&&step.kind==='action'&&step.media_source==='SoundCloud'&&
             ['media_player.select_source','media_player.play_media'].includes(step.label)&&
-            step.references.length===1&&step.references[0]===step.entity&&local.get(step.entity)?.domain==='media_player')
-            {label+=' · SoundCloud vorgesehen';roles.add('soundcloud');}
+            step.references.length===1&&step.references[0]===step.entity&&local.get(step.entity)?.domain==='media_player';
+          if(soundcloud){label+=' · SoundCloud vorgesehen';roles.add('soundcloud');}
+          if(intent){label='SoundCloud · Steuerung vorgesehen · '+intent;roles.add('soundcloud');}
           if((timed||wait||step.label==='parallel')&&step.references.length&&!members.length)label+=' · Bezug unklar';
           if(detail.managed===true&&step.references.length===1&&step.references[0]===step.entity){
             const member=local.get(step.entity);
@@ -377,7 +447,7 @@ function nativePrograms(scope,input,programs,aggregates,unreportedLux,liveReport
              Array.from(step.branch).every(s=>text(s)&&/^(Wenn|Dann|Sonst|(?:Variante|Parallel) ([1-9]|[12][0-9]|3[0-2]))$/.test(s))){
             const path=step.branch.join(' › ');
             // A text-only step keeps its literal kind, with the branch on its incoming edge.
-            if((timed||wait)&&!step.references.length&&detail.edges.some(pair=>pair[1]===i))
+            if((intent||(timed||wait)&&!step.references.length)&&detail.edges.some(pair=>pair[1]===i))
               stepBranches.set(i,path);
             else{
               const prefix=path+' · ';
@@ -385,7 +455,7 @@ function nativePrograms(scope,input,programs,aggregates,unreportedLux,liveReport
               label=prefix+label;
             }
           }
-          for(const member of members){
+          for(const member of indirect?[]:members){
             const name=distinguish?member.label+' ('+member.entity_id+')':member.label;
             const next=label+(ids.length?', ':' · ')+name;
             // Keep the existing RuleFlow text/array bounds without dropping
@@ -396,6 +466,19 @@ function nativePrograms(scope,input,programs,aggregates,unreportedLux,liveReport
           }
           const node={node_id:'n'+i,kind:step.kind,label,member_id:ids.length===1?ids[0]:null,
             ...(ids.length>1?{member_ids:ids}:{})};
+          // Retain the typed operation behind the translated caption. This is
+          // presentation metadata, not another graph, editor or execution path.
+          const primary=step.entity==null?null:members.find(m=>m.entity_id===step.entity)?.member_id??false;
+          const selector=step.kind==='condition'&&step.label==='trigger';
+          const selected=selector&&Array.isArray(step.trigger_nodes)&&step.trigger_nodes.length<=i&&
+            step.trigger_nodes.every(n=>Number.isSafeInteger(n)&&n>=0&&n<i&&detail.steps[n].kind==='trigger')
+            ?step.trigger_nodes.map(n=>'n'+n):[];
+          const tests=step.label==='if'&&Array.isArray(step.if_tests)&&step.if_tests.length<=128&&
+            step.if_tests.every((n,j)=>n===i+j+1&&detail.steps[n]?.kind==='condition')?step.if_tests.slice():[];
+          moduleSteps.push({operation:step.label,kind:step.kind,soundcloud,ids:ids.slice(),
+            primary,clock:!!caption,arm:Array.isArray(step.branch)?step.branch.at(-1):null,
+            ...(intent?{mediaIntent:intent,controllerIds:members.map(m=>m.member_id)}:{}),
+            ...(step.label==='if'?{tests}:{}),...(selector?{selected}:{})});
           if(dynamic){
             // Only the measured part changes. Neither aliases nor other
             // numbers in a branch are ever searched for or substituted.
@@ -434,7 +517,7 @@ function nativePrograms(scope,input,programs,aggregates,unreportedLux,liveReport
       if(s.label==='time')return i===steps.length-2&&!s.references.length&&!!(s.after||s.before);
       return i===1&&s.label==='numeric_state'&&parameters.some(p=>p.role==='threshold'&&p.node==='n1');
     });
-    items.push({row,partial,graph,parameters,...(directLight?{directLight}:{}),moduleRoles:[...roles],revision:graph?.rule_revision??null,
+    items.push({row,partial,graph,parameters,moduleSteps,blueprintRoles,...(directLight?{directLight}:{}),moduleRoles:[...roles],revision:graph?.rule_revision??null,
       startRevision:kind==='automation'&&/^[a-f0-9]{64}$/.test(detail?.revision)?detail.revision:null,
       recipe:graph&&!partial?managedRecipe(detail,scope.anchor,[...aggregates].filter(([,v])=>v.kind==='presence').map(([r])=>r.entity_id)):null,managed:kind==='automation'&&!!graph&&detail.managed===true,hasGraph:!!graph,anchor,references:[...refs].map(eid=>local.get(eid))});
   }
@@ -456,6 +539,150 @@ function nativePrograms(scope,input,programs,aggregates,unreportedLux,liveReport
     }
   }
   return items;
+}
+
+// Use the original local rows as join keys. A matching title, an untyped
+// blueprint input or a scene member is never an inferred action target.
+export function zoneModuleLinks(zone){
+  const {scope,input,programs}=zone??{},inventory=input?.appRequests?.nativeInventoryRequests?.[0];
+  const rules=input?.companions?.ruleInputs?.[0]?.rules;
+  if(!scope||!Array.isArray(programs)||!Array.isArray(rules)||!Array.isArray(inventory?.records))return [];
+  const {anchor,groups,singles}=zoneDeviceGroups(zone);
+  if(!anchor)return [];
+  const local=new Set([...singles,...groups.flatMap(g=>g.members)]);
+  const byId=new Map([[anchor.member_id,anchor],...[...local].map(m=>[m.member_id,m])]);
+  if(byId.size!==local.size+1)return [];
+  const indexUnique=(rows,id)=>{
+    const out=new Map();
+    for(const row of rows){
+      const key=id(row);
+      out.set(key,out.has(key)?null:row);
+    }
+    return out;
+  };
+  const natives=indexUnique(inventory.records,r=>r.native_id),items=indexUnique(programs,p=>p.row.entity_id);
+  const graphs=indexUnique(rules,g=>g.rule_id),links=[];
+  for(const [id,program] of items){
+    const graph=graphs.get(id),native=natives.get(id);
+    if(!program||!local.has(program.row)||program.row.domain!=='automation'||!graph||program.graph!==graph||
+       !/^[a-f0-9]{64}$/.test(program.revision)||program.revision!==program.startRevision||
+       program.revision!==graph.rule_revision||native?.kind!=='automation'||native.native_revision!==program.revision||
+       native.snapshot_id!==scope.snapshot_id||!['zone_id','revision','snapshot_id'].every(k=>graph.scope?.[k]===scope[k])||
+       !Array.isArray(program.moduleSteps)||program.moduleSteps.length!==graph.nodes.length||
+       !program.references.every(row=>local.has(row)))continue;
+    const refs=new Set(program.references);
+    if(program.anchor)refs.add(anchor);
+    const predecessors=new Map(),bound=graph.nodes.map((node,i)=>{
+      const step=program.moduleSteps[i],ids=node.member_ids??(node.member_id?[node.member_id]:[]);
+      if(node.node_id!=='n'+i||step?.kind!==node.kind||!Array.isArray(ids)||ids.length!==step.ids.length||
+         ids.some((id,j)=>id!==step.ids[j]||!refs.has(byId.get(id))))return null;
+      predecessors.set(node.node_id,[]);
+      return {...step,node,rows:ids.map(id=>byId.get(id))};
+    });
+    if(bound.includes(null))continue;
+    // The HA projection emits a forward DAG. A cycle or unknown node is not
+    // evidence of a path. Never join sibling actions in array order.
+    const order=new Map(bound.map((s,i)=>[s.node.node_id,i]));
+    for(const {from_node_id:a,to_node_id:b} of graph.edges){
+      if(!(order.get(a)<order.get(b))){predecessors.clear();break;}
+      predecessors.get(b).push(bound[order.get(a)]);
+    }
+    if(!predecessors.size)continue;
+    for(const step of bound){
+      const {node,operation,rows,kind,soundcloud,primary}=step;
+      const before=predecessors.get(node.node_id);
+      step.triggers=new Set(before.flatMap(s=>[...s.triggers]));
+      // Only gates shared by *all* incoming paths survive a join.
+      step.conditions=new Set([...(before[0]?.conditions??[])].filter(c=>before.every(s=>s.conditions.has(c))));
+      // HA's if keeps condition and both arms separate in the graph. Use
+      // the exact condition chain for Dann only. Sonst inverts a pure
+      // trigger selector, never an unknown or compound state condition.
+      if(before.length===1&&before[0].tests){
+        const fork=before[0],tests=fork.tests.map(i=>bound[i]);
+        const valid=tests.length&&tests.every((c,i)=>{
+          const prev=predecessors.get(c.node.node_id);
+          return c.arm==='Wenn'&&prev.length===1&&prev[0]===(i?tests[i-1]:fork)&&
+            (!c.selected||c.selected.length);
+        });
+        if(!valid)step.triggers.clear();
+        else if(step.arm==='Dann'){
+          step.triggers=new Set(tests.at(-1).triggers);
+          step.conditions=new Set(tests.at(-1).conditions);
+        }else if(step.arm==='Sonst'&&tests.every(c=>c.selected)){
+          for(const t of tests.at(-1).triggers)step.triggers.delete(t);
+        }
+      }
+      if(step.selected){
+        step.triggers=new Set([...step.triggers].filter(t=>step.selected.includes(t.node.node_id)));
+        continue;
+      }
+      if(primary!=null&&!rows.some(r=>r.member_id===primary))continue;
+      if(kind==='trigger'){
+        if(['state','numeric_state','timer.finished','switch.turned_on','switch.turned_off'].includes(operation))
+          step.triggers.add(step);
+        continue;
+      }
+      if(kind==='condition'){
+        if(step.clock)step.gate='time';
+        else if(operation==='numeric_state'&&rows.some(r=>r.domain==='sensor'&&r.device_class==='illuminance'))
+          step.gate='lux';
+        else if(['state','switch.is_on','switch.is_off'].includes(operation)&&
+          rows.some(r=>['input_boolean','switch'].includes(r.domain)))step.gate='helper';
+        else if((operation==='state'||operation.startsWith('media_player.is_'))&&
+          rows.some(r=>r.domain==='media_player'))step.gate='media_player';
+        if(step.gate)step.conditions.add(step);
+        continue;
+      }
+      const targets=rows.filter(r=>['light','input_boolean','switch','media_player','script','scene','timer'].includes(r.domain)&&
+        (operation.startsWith(r.domain+'.')||['homeassistant.turn_on','homeassistant.turn_off','homeassistant.toggle'].includes(operation)));
+      const inputs=step.controllerIds?.map(id=>byId.get(id));
+      if(inputs){
+        if(rows.length||operation!=='script'||inputs.some(r=>!refs.has(r)))continue;
+      }else if(!targets.length||targets.some(r=>r.domain!==targets[0].domain))continue;
+      const to=soundcloud||inputs?'soundcloud':['input_boolean','switch'].includes(targets[0].domain)?'helper':targets[0].domain;
+      const roles=new Map();
+      for(const trigger of step.triggers)for(const r of trigger.rows){
+        if(r.domain==='input_number'||trigger.primary&&trigger.primary!==r.member_id)continue;
+        const role=r===anchor||zone.aggregates?.get(r)?.kind==='presence'||r.domain==='binary_sensor'&&
+          ['motion','occupancy','presence'].includes(r.device_class)?'presence':
+          ['binary_sensor','sensor'].includes(r.domain)?'sensor':
+          ['input_boolean','switch'].includes(r.domain)?'helper':r.domain==='timer'?'timer':null;
+        if(!role)continue;
+        if(!roles.has(role))roles.set(role,{sources:new Set(),nodes:new Set()});
+        roles.get(role).sources.add(r);
+        roles.get(role).nodes.add(trigger.node.node_id);
+      }
+      const conditions=[...step.conditions];
+      for(const [from,{sources,nodes}] of roles){
+        nodes.add(node.node_id);
+        for(const c of conditions)nodes.add(c.node.node_id);
+        links.push({program,from,to,sources:[...sources],targets,node:node.node_id,
+          ...(inputs?{mediaVia:'controller',mediaIntent:step.mediaIntent,controllerRows:inputs}:{}),
+          gates:[...new Set(conditions.map(c=>c.gate))],
+          gateRows:[...new Set(conditions.flatMap(c=>c.rows.filter(r=>r.domain!=='input_number')))],
+          parameters:program.parameters.filter(p=>nodes.has(p.node)),
+          partial:program.partial,enabled:native.enabled});
+      }
+    }
+  }
+  // A helper written in one automation and referenced as the literal trigger
+  // of another is a configuration connection, never proof the other ran.
+  const writers=new Map(),readers=new Map();
+  function remember(map,rows,program){
+    for(const row of rows){
+      if(!map.has(row))map.set(row,new Set());
+      map.get(row).add(program);
+    }
+  }
+  for(const {sources,targets,program} of links){
+    remember(writers,targets,program);remember(readers,sources,program);
+  }
+  const others=(map,rows,p)=>[...new Set(rows.flatMap(r=>[...(map.get(r)??[])]))].filter(q=>q!==p);
+  for(const link of links){
+    link.previous=others(writers,link.sources,link.program);
+    link.next=others(readers,link.targets,link.program);
+  }
+  return links;
 }
 
 
@@ -536,8 +763,13 @@ export function prepareHaZones({labels,entities,areas,devices,states,programs,au
       alias:{member_id:'registry:'+a.id,entity_id:anchor}};
     const state=stateIndex.get(anchor),report=observation(snapshot_id,a,state,reading(state));
     if(report)presenceAnchor.record=report;
+    // The presence anchor has no stock member, control or device card.
+    // Bind only its existing, separately scoped native observation.
+    const anchorReport=report&&(a.device_id==null||deviceIndex.has(a.device_id))?
+      {member_id:presenceAnchor.alias.member_id,device_id:a.device_id??null,source:presenceAnchor,
+       alias:presenceAnchor.alias,report,stamp:readingStamp(state.last_updated)}:null;
     const liveReports=new Map();
-    const records=[],entity_metadata=[],reporter_metadata=[],cardReadings=new Map(),platforms=new Map(),sounds=new Map();
+    const records=[],entity_metadata=[],reporter_metadata=[],cardReadings=new Map(),platforms=new Map(),sounds=new Map(),climateTargets=new Map();
     const area=areaIndex.get(areaOf(a));
     // Keep confirmed configuration metadata separate from measured values.
     const unreportedLux=new Set(),deviceLinks=new Map(),limits=new Map(),idleMinutes=new Map();
@@ -572,13 +804,23 @@ export function prepareHaZones({labels,entities,areas,devices,states,programs,au
           if(minutes>0)idleMinutes.set(row,minutes);
         }
       }
-      if((row.domain==='light'||row.domain==='input_number')&&record){
+      if((row.domain==='light'||row.domain==='input_number'||row.domain==='media_player'||liveBinary.has(row.domain))&&record){
         liveReports.set(member_id,{link,row,report:records.at(-1),unit:stock_member.unit,
+          ...(row.domain==='media_player'?{features:s.attributes.supported_features}:{}),
           stamp:readingStamp(s.last_updated)});
       }
       const card=cardReading(domain(entity_id),stock_member.state,s.attributes);
       if(domain(entity_id)==='sensor'||['binary_sensor','light'].includes(domain(entity_id))&&e.value_origin==='group')platforms.set(member_id,e.value_origin);
       if(domain(entity_id)==='media_player')sounds.set(member_id,mediaOptions(stock_member.state,s.attributes));
+      // Only a native single target can open the corresponding HA service.
+      // This snapshot supplies neither climate feature flags nor min/max/step.
+      // Never estimate bounds or turn a dual target into one temperature.
+      if(row.domain==='climate'&&['heat','cool','auto'].includes(stock_member.state)&&
+         ['°C','°F'].includes(s.attributes.temperature_unit)&&
+         (!Object.hasOwn(s.attributes,'unit_of_measurement')||s.attributes.unit_of_measurement===s.attributes.temperature_unit)&&
+         Number.isFinite(s.attributes.temperature)&&s.attributes.temperature>=(s.attributes.temperature_unit==='°C'?-273.15:-459.67)&&
+         s.attributes.target_temp_low==null&&s.attributes.target_temp_high==null)
+        climateTargets.set(member_id,{target:s.attributes.temperature,unit:s.attributes.temperature_unit});
       if(card)cardReadings.set(row,card);
       if(area&&areaOf(e)===area.area_id&&domain(entity_id)==='sensor')
         reporter_metadata.push({snapshot_id,member_id,entity_id,registry_id:e.id,
@@ -628,7 +870,7 @@ export function prepareHaZones({labels,entities,areas,devices,states,programs,au
     const endScript=end?.zone_id===zone_id&&end.label_id===tag?
       entity_metadata.find(row=>row.domain==='script'&&row.entity_id===end.entity_id&&row.member_id===end.member_id&&
         registry.get(row.entity_id)?.labels.length===1)??null:null;
-    zones.push({name,scope,input,liveReports,endScript,incomplete,deviceLinks,parts,limits,idleMinutes,aggregates,cardReadings,platforms,sounds,unreportedLux,discovery_areas,
+    zones.push({name,scope,input,liveReports,anchorReport,endScript,incomplete,deviceLinks,parts,limits,idleMinutes,aggregates,cardReadings,platforms,sounds,climateTargets,unreportedLux,discovery_areas,
       hints,helperHints,hintsIncomplete:hints_incomplete===true,hintLimits,hintDiagnostics,programs:native});
   }
   for(const z of zones)z.title=zones.some(other=>other!==z&&other.name===z.name)?z.name+' · '+z.scope.tag:z.name;
@@ -661,6 +903,19 @@ export function acceptReadings(zones,samples){
     if(!next.state)continue;
     const known=!['unknown','unavailable'].includes(next.state);
     for(const zone of zones){
+      const anchor=zone.anchorReport;
+      if(anchor?.member_id===id){
+        const {source,alias,report}=anchor;
+        if(anchor.stamp===null||stamp<=anchor.stamp||s.device_id!==anchor.device_id||
+           zone.input.scopeAliasInput.presenceAnchor!==source||source.record!==report||
+           currentAnchor(zone)!==alias||alias.member_id!==id||alias.entity_id!==s.entity_id||
+           report.snapshot_id!==zone.scope.snapshot_id||report.entity?.entity_id!==s.entity_id||
+           Object.keys(s.attributes).length||(known&&!['on','off'].includes(next.state)))continue;
+        source.record=anchor.report=observation(zone.scope.snapshot_id,alias,{last_updated:s.last_updated},next);
+        anchor.stamp=stamp;
+        changed.set(id,next);
+        continue;
+      }
       const binding=zone.liveReports?.get(id);
       if(!binding||binding.stamp===null||stamp<=binding.stamp)continue;
       const {link,row,report,unit}=binding;
@@ -677,6 +932,19 @@ export function acceptReadings(zones,samples){
             ['min','max','step'].some(key=>range[key]!==s.attributes[key])||
             next.numeric<range.min||next.numeric>range.max)continue;
         }
+      }else if(row.domain==='media_player'||liveBinary.has(row.domain)){
+        // State-only channel. A newer report, even playing → playing, cannot
+        // confirm a track, source or volume from the preceding snapshot.
+        if(Object.keys(s.attributes).length)continue;
+        if(row.domain==='media_player'){
+          if(known&&!liveMedia.has(next.state))continue;
+          const title=cardReading(row.domain,next.state,{});
+          if(title)zone.cardReadings.set(row,title);
+          else zone.cardReadings.delete(row);
+          const options=zone.sounds.get(id);
+          for(const k of Object.keys(options))delete options[k];
+          Object.assign(options,mediaOptions(next.state,{supported_features:binding.features}));
+        }else if(known&&!['on','off'].includes(next.state))continue;
       }else continue;
       const value=link.stock_member;
       for(const k of ['state','brightnessPct','unit','numeric'])delete value[k];
@@ -690,17 +958,23 @@ export function acceptReadings(zones,samples){
   return changed;
 }
 
+const sameScope=(left,right)=>right&&['anchor','tag','zone_id','revision','snapshot_id'].every(k=>left?.[k]===right[k]);
+function currentAnchor(zone){
+  const {scope,input}=zone??{};
+  const {preparation:p,presenceAnchor:a}=input?.scopeAliasInput??{};
+  if(!scope||p?.status!=='prepared'||!sameScope(scope,p.scope))return null;
+  const anchor=p.anchor_registry_row;
+  return anchor&&a?.anchor_registry_row===anchor&&sameScope(a.scope,p.scope)&&anchor.entity_id===scope.anchor&&
+    a.alias?.entity_id===scope.anchor&&a.alias.member_id==='registry:'+anchor.id?a.alias:null;
+}
+
 // Only group original rows from this zone's current registry join. Keep the
 // existing entity objects so controls and card readings retain their keys.
 export function zoneDeviceGroups(zone){
-  const result={anchor:null,groups:[],singles:[]};
+  const result={anchor:currentAnchor(zone),groups:[],singles:[]};
   const {scope,input,deviceLinks}=zone??{};
-  const {preparation:p,presenceAnchor:a}=input?.scopeAliasInput??{};
-  const sameScope=s=>['anchor','tag','zone_id','revision','snapshot_id'].every(k=>s?.[k]===p.scope[k]);
-  if(!scope||p?.status!=='prepared'||!p.scope||!sameScope(scope))return result;
-  const anchor=p.anchor_registry_row;
-  if(anchor&&a?.anchor_registry_row===anchor&&sameScope(a.scope)&&anchor.entity_id===scope.anchor&&
-     a.alias?.entity_id===scope.anchor&&a.alias.member_id==='registry:'+anchor.id)result.anchor=a.alias;
+  const {preparation:p}=input?.scopeAliasInput??{};
+  if(!scope||p?.status!=='prepared'||!sameScope(scope,p.scope))return result;
   const rows=input.deviceContent?.entity_metadata;
   if(!Array.isArray(rows)||!Array.isArray(p.registry_member_links)||!(deviceLinks instanceof Map))return result;
   const current=new Set(rows),groups=new Map();
@@ -778,15 +1052,14 @@ export function tagHints(scope,members,items){
 
 export function helperTagHints(scope,members,hints,programs,entries){
   if(!Array.isArray(entries))return [];
-  const domains=new Map([['nachlauf','timer'],['lux','sensor'],['lux_grenze_entitaet','input_number']]);
   const rules=new Set(hints.map(h=>h.entity_id));
   for(const p of programs)if(p.row.domain==='automation'&&p.row.snapshot_id===scope.snapshot_id&&
     /^[a-f0-9]{64}$/.test(p.startRevision))rules.add(p.row.entity_id);
   const local=new Set(members.map(r=>r.entity_id)),result=new Map();
   for(const item of entries){
-    if(item?.zone!==scope.zone_id||!rules.has(item.automation)||!domains.has(item.role)||
-      typeof item.entity_id!=='string'||!/^[a-z_]+\.[a-z0-9_]+$/.test(item.entity_id)||
-      domain(item.entity_id)!==domains.get(item.role)||local.has(item.entity_id))continue;
+    if(item?.zone!==scope.zone_id||!rules.has(item.automation)||!blueprintDomains.has(item.role)||
+      typeof item.entity_id!=='string'||!/^[a-z_]+\.[a-z0-9_]{1,192}$/.test(item.entity_id)||
+      domain(item.entity_id)!==blueprintDomains.get(item.role)||local.has(item.entity_id))continue;
     const key=item.automation+'|'+item.role;
     result.set(key,result.has(key)?null:item);
   }
