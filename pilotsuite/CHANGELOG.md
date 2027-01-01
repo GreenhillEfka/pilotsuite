@@ -4,6 +4,12 @@
 
 Weitere Änderungen nach dieser Fassung folgen hier.
 
+## [0.1.0-alpha.185] - 2027-01-01
+
+- Im Brain erhält ein Gerät mit vielen Entitäten beim Öffnen mehr Platz. Gemischte Schaltzustände bleiben vom Zustand der einzelnen Leuchte getrennt.
+- Meldet HA einen Lampenzustand als wiederhergestellt oder geschätzt, erlischt die bisherige Aktivmarkierung. Eine verlässliche Folgemeldung aktualisiert den Punkt.
+- Der Nachlaufvergleich weist Rückkehrmeldungen genau an der Zeitgrenze getrennt aus. Die Vorschau einer verzögerten Ausschaltregel erklärt, was bei erneutem Einschalten passieren kann.
+
 ## [0.1.0-alpha.184] - 2027-01-01
 
 - Das Brain öffnet schräg von vorn. Geräte einer Zone nutzen auch geeignete untere Teilvolumen. Ihre Entitäten bleiben um einen gemeinsamen Mittelpunkt angeordnet. Favoriten, Licht, Player und Regelziele sind bei genügend Platz größer.

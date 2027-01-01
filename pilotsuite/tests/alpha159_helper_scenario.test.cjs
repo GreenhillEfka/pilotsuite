@@ -385,6 +385,23 @@ test('Kein Verlaufssprung aus einer anderen Regel, für fremde Lichter oder ohne
   }
 });
 
+test('Genau am Ablauf bleibt die Reihenfolge offen, im Modul, freien Vergleich und Styx',async t=>{
+  const f=await fixture({state:'5'});
+  const report={...sample,starts:3,reference:0,with_light:0,return_seconds:[239.999999,240,240.000001],
+    timeline:[[1e6,'presence','off'],[241e6-1,'presence','on'],[250e6,'presence','off'],
+      [490e6,'presence','on'],[500e6,'presence','off'],[740e6+1,'presence','on']]};
+  const ui=await compareLight(t,f,report),context=ui.evidence;
+  assert.match(ui.text(),/4 Min\. · 1 von 3 Abständen · 1 genau an der Grenze/);
+  assert.match(context,/4 min 1\/3 \(1 genau an der Grenze\)/);
+  assert.match(context,/5 min 3\/3/);
+  assert.match(context,/Reihenfolge am Grenzwert offen/);
+  const input=ui.rows().find(n=>n.type==='number');
+  input.value='4';input.oninput();
+  assert.match(ui.text(),/4 Min\. · 1 von 3 Abständen · Vergleichswert · 1 genau an der Grenze/);
+  assert.equal(ui.evidence,context);
+  assert.equal(ui.requests.length,1);
+});
+
 test('Gebundener 7-min-Nachlauf und freie Rechnung nutzen dieselben beiden Rückkehrabstände',async t=>{
   const f=await fixture({state:'7'}),before=JSON.stringify(f.zone.input);
   const ui=await compareLight(t,f);

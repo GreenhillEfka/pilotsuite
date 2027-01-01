@@ -42,6 +42,34 @@ test('One newer physical HA reading updates both local reports, stale and ambigu
   assert.equal(value(1,0).state,'off');
   assert.equal(value(0,0).brightnessPct,undefined);
 });
+test('A neutral live light report clears shared Brain endpoints until a newer confirmed reading',async()=>{
+  const {brainRuleNetwork}=await import(web+'brain-scene-renderer.mjs');
+  const {zones,submit,value}=await setup();
+  const networks=zones.map((zone,i)=>{
+    const ref=zone.liveReports.get(light.member_id).row;
+    const points=['rule',ref.member_id].map((member_id,j)=>({descriptor:{member_id},position:[j,0,0]}));
+    const rule={member:'rule',row:{snapshot_id:ref.snapshot_id},refs:[ref],samples:new Map([[ref,value(i,0)]])};
+    return ()=>brainRuleNetwork([rule],points,new Map());
+  });
+  const check=on=>{
+    for(const run of networks){
+      const n=run();
+      assert.equal(n.lit.length,on?1:0);
+      assert.equal(n.stateLinks.length,on?2:0);
+    }
+  };
+  assert.equal(submit([light]).size,1);
+  check(true);
+  assert.equal(submit([{...light,state:'unknown',attributes:{},last_updated:ts(3)}]).size,1);
+  assert.equal(submit([light]).size,0);
+  check(false);
+  for(const i of [0,1]){
+    assert.equal(value(i,0).state,'unknown');
+    assert.equal(value(i,0).brightnessPct,undefined);
+  }
+  assert.equal(submit([{...light,last_updated:ts(4)}]).size,1);
+  check(true);
+});
 test('Reported minutes stay separate from configured bounds, zero and unavailable do not alias',async()=>{
   const {zones,submit,value}=await setup();
   assert.equal(value(0,1).numeric,5);

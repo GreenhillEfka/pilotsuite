@@ -56,6 +56,35 @@ async function form(create,{recreate=false,withExisting=false,parallelRefs,fixtu
     note:nodes.find(n=>n.role==='status'),refreshes:()=>refreshes};
 }
 
+test('Vorschau und Simulation erklären erneutes Einschalten nur bei Licht-Aus nach anhaltender Abwesenheit',async()=>{
+  const f=await form(null,{parallelRefs:[]});
+  const when=f.all('select')[0],transition=f.all('select').find(s=>s.parentElement.text==='Beispiel für Präsenz');
+  const elapsed=f.all('input').find(i=>i.parentElement.text==='Dauer des Zustands in Minuten');
+  const simulate=f.all('button').find(b=>b.text==='Beispiel durchspielen'),[verdict]=f.all('output');
+  const hint=/Erneutes Einschalten des Lichts unterbricht den Nachlauf nicht/;
+  for(const [event,target,minutes,warn] of [
+    ['left','1',7,true],['left','1',0,false],['entered','1',7,false],
+    ['left','0',7,false],['left','4',7,false]
+  ]){
+    when.value=transition.value=event;f.target.value=target;f.minutes.value=elapsed.value=minutes;
+    f.fields.oninput();
+    await f.check.onclick();
+    assert.equal(f.save.hidden,false);
+    assert.equal(hint.test(f.note.textContent),warn);
+    simulate.onclick();
+    assert.equal(verdict.dataset.outcome,'would_run');
+    assert.match(verdict.textContent,/Keine Aktion ausgeführt/);
+    assert.equal(hint.test(verdict.textContent),warn);
+    if(warn){
+      assert.match(verdict.textContent,/alle Bedingungen erfüllt.*kann die Regel das Licht trotzdem ausschalten/);
+      elapsed.value=4;simulate.onclick();
+      assert.equal(verdict.dataset.outcome,'waiting');
+      assert.match(verdict.textContent,hint);
+    }
+  }
+  assert.deepEqual(f.calls.map(([path])=>path),Array(5).fill('rule-preview'));
+});
+
 test('expired rule keeps the draft and allows only a fresh manual preview and confirmation',async()=>{
   let sends=0;
   const f=await form(()=>{if(++sends===1)throw Error('expired');return {status:'rule_created'};});

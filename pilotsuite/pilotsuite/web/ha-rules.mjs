@@ -116,6 +116,12 @@ export function ruleInput(zone,ref,selection){
     ...(Object.keys(helpers).length?{helpers}:{})};
 }
 
+function afterrunHint({when,action,minutes}){
+  return when==='left'&&action==='light.turn_off'&&minutes>0
+    ? ' Erneutes Einschalten des Lichts unterbricht den Nachlauf nicht. Meldet die Zone weiter keine Präsenz und sind alle Bedingungen erfüllt, kann die Regel das Licht trotzdem ausschalten.'
+    : '';
+}
+
 // Use the sample's local clock at condition evaluation, after the trigger delay.
 export function ruleWalk(zone,fields,sample){
   const stages=['pending','pending','pending','pending'];
@@ -426,7 +432,7 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
     if(verdict.dataset)verdict.dataset.outcome=result;
     if(editing)projection?.({item:editing,data,result,message:message[result]});
     verdict.textContent='Simulation · '+zone.title+' · '+targets[target.value].name+' — '+message[result]+
-      ' Keine Aktion ausgeführt. Aktivierung und laufende Automationen sind im Beispiel nicht berücksichtigt.';
+      ' Keine Aktion ausgeführt. Aktivierung und laufende Automationen sind im Beispiel nicht berücksichtigt.'+afterrunHint(data);
   });
   simulate.className='ps-simulate';
   sample.oninput=sample.onchange=clearWalk;
@@ -571,6 +577,7 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
         save.textContent='Änderung in HA speichern';
         note.textContent='Änderung an '+editing.row.entity_id+'. Nicht gleichzeitig in HA bearbeiten. Beim Neuladen können Wartezeiten enden.';
       }
+      note.textContent+=afterrunHint(data);
       save.hidden=confirmed.hidden=false;
     }catch(error){if(valid(n))note.textContent=failure(error);}
   }

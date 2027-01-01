@@ -161,10 +161,14 @@ function showLearning(box,r,chosen,reveal,previous,answerQuestion,afterrun){
   if(r.return_seconds.length){
     const sim=el(box,'details');
     el(sim,'summary','Nachlauf vergleichen · '+r.return_seconds.length+' beobachtete Aus–Ein-Abstände der Zonenpräsenz');
+    el(sim,'p','Gezählt werden Rückkehrmeldungen vor Ablauf der Vergleichszeit. Genau an der Grenze bleibt die Reihenfolge offen.');
     const compare=(list,n,caption='')=>{
-      const covered=r.return_seconds.filter(g=>g<=n*60).length;
-      el(list,'li',n+' Min. · '+covered+' von '+r.return_seconds.length+' Abständen'+caption);
-      return covered;
+      const limit=n*60;
+      const covered=r.return_seconds.filter(g=>g<limit).length;
+      const boundary=r.return_seconds.filter(g=>g===limit).length;
+      el(list,'li',n+' Min. · '+covered+' von '+r.return_seconds.length+' Abständen'+caption+
+        (boundary?' · '+boundary+' genau an der Grenze':''));
+      return {covered,boundary};
     };
     const bound=r.coverage==='limited'&&r.first_common_us!=null&&!r.timeline.some(([,kind])=>kind==='gap')&&afterrun?.(light);
     if(bound){
@@ -172,13 +176,15 @@ function showLearning(box,r,chosen,reveal,previous,answerQuestion,afterrun){
       el(sim,'p','Nachlauf ab Freimeldung · '+bound.rule+' ('+status+') · '+bound.helper+' · beim Vergleich gemeldet '+bound.minutes+' min');
       const list=el(sim,'ul');
       const values=[bound.minutes,...bound.variants.filter(v=>v.valid).map(v=>v.minutes)];
+      let tied=false;
       const counts=values.sort((a,b)=>a-b).map(n=>{
-        const covered=compare(list,n,n===bound.minutes?' · beim Vergleich gemeldeter Wert':'');
-        return n+' min '+covered+'/'+r.return_seconds.length;
+        const {covered,boundary}=compare(list,n,n===bound.minutes?' · beim Vergleich gemeldeter Wert':'');
+        if(boundary)tied=true;
+        return n+' min '+covered+'/'+r.return_seconds.length+(boundary?' ('+boundary+' genau an der Grenze)':'');
       });
       comparison=' Nachlauf beim Vergleich · '+bound.helper+' · gemeldet '+bound.minutes+' min · '+
         bound.rule+' ('+status+'). Hypothetisch ab Freimeldung für die Präsenzabstände · '+
-        counts.join(', ')+'. Keine Wirkung belegt.';
+        counts.join(', ')+(tied?'. Reihenfolge am Grenzwert offen':'')+'. Keine Wirkung belegt.';
     }
     const label=el(sim,'label',bound?'Freier Vergleichswert in Minuten':'Vergleichswert in Minuten');
     const minutes=el(label,'input');

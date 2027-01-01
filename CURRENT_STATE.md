@@ -1,5 +1,11 @@
 # Current state — public baseline and a separate candidate
 
+## 2027-01-01 · Alpha 185
+
+- Im Brain erhält ein Gerät mit vielen Entitäten beim Öffnen mehr Platz. Gemischte Schaltzustände bleiben vom Zustand der einzelnen Leuchte getrennt.
+- Meldet HA einen Lampenzustand als wiederhergestellt oder geschätzt, erlischt die bisherige Aktivmarkierung. Eine verlässliche Folgemeldung aktualisiert den Punkt.
+- Der Nachlaufvergleich weist Rückkehrmeldungen genau an der Zeitgrenze getrennt aus. Die Vorschau einer verzögerten Ausschaltregel erklärt, was bei erneutem Einschalten passieren kann.
+
 ## 2027-01-01 · Alpha 184
 
 - Das Brain öffnet schräg von vorn. Geräte einer Zone nutzen auch geeignete untere Teilvolumen. Ihre Entitäten bleiben um einen gemeinsamen Mittelpunkt angeordnet. Favoriten, Licht, Player und Regelziele sind bei genügend Platz größer.
