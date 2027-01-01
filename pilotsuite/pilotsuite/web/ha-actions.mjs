@@ -4,6 +4,7 @@ const paths=new Set(['camera-still','camera-live','insights','zone-services','ca
 export async function exchange(path,body,signal){
   if(!paths.has(path))throw Error('invalid_request');
   const r=await fetch('./'+path,{method:'POST',credentials:'same-origin',mode:'same-origin',
+    referrerPolicy:globalThis.location?.protocol==='http:'?'strict-origin':'',
     headers:{'X-PilotSuite-View':'zones','Content-Type':'application/json'},
     body:JSON.stringify(body),redirect:'error',cache:'no-store',signal});
   const data=await r.json();

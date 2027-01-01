@@ -1,4 +1,4 @@
-import {zoneFacts,lightAfterrun,showZoneControls,quickIntent,stepLinks,attachDimmer} from './ha-zone-controls.mjs';
+import {zoneFacts,lightAfterrun,showZoneControls,quickIntent,climateIntent,stepLinks,attachDimmer,attachVolume,volumeAvailable} from './ha-zone-controls.mjs';
 import {cameraView} from './ha-camera.mjs';
 import {profileFor} from './ha-profile.mjs';
 import {refreshRuleLabels} from './rule-flow-visual.mjs';
@@ -14,7 +14,7 @@ import {BRAIN_DESIGN_MESH} from './brain-semantic-mesh.mjs';
 
 const view_id='selected-stock-zone-pane';
 const names=new Map([['on','Ein'],['off','Aus'],['playing','Wiedergabe'],['paused','Pausiert'],
-  ['unavailable','Nicht verfügbar'],['unknown','Unbekannt'],['standby','Standby'],['idle','Inaktiv']]);
+  ['unavailable','Nicht verfügbar'],['unknown','Unbekannt'],['standby','Standby'],['idle','Inaktiv'],['buffering','Lädt']]);
 export function reportText(member){
   const value=names.get(member.state)??member.state;
   if(!value)return 'Keine Meldung';
@@ -57,7 +57,11 @@ export async function post(path, signal, review=false){
     windowKey??=Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');
     headers['X-PilotSuite-Window']=windowKey;
   }
+  // Core serves the embedded document with no-referrer. For our own
+  // same-origin POSTs let the browser supply just the origin, never an
+  // ingress path. This also covers WebKit on local HTTP without Fetch Metadata.
   const r=await fetch(path,{method:'POST',credentials:'same-origin',mode:'same-origin',
+    referrerPolicy:globalThis.location?.protocol==='http:'?'strict-origin':'',
     headers,redirect:'error',cache:'no-store',signal});
   const data=await r.json();
   if(!r.ok)throw new Error(messages.has(data?.status)?data.status:'ha_unavailable');
@@ -119,6 +123,7 @@ export function designFor({zones,slots},showMembers=false){
 
 export async function saveLayout(data,signal){
   const res=await fetch('./layout',{method:'POST',credentials:'same-origin',mode:'same-origin',
+    referrerPolicy:globalThis.location?.protocol==='http:'?'strict-origin':'',
     headers:{'X-PilotSuite-View':'zones','Content-Type':'application/json'},
     body:JSON.stringify(data),redirect:'error',cache:'no-store',signal});
   const result=await res.json();
@@ -264,7 +269,7 @@ export function otherZoneView(doc,input,plan){
 export function startHaPresentation({root,status,picker,connect,disconnect,refresh,plan,request=post,editor=null,save=saveLayout,readSeries=readMeasurement,actions=null}){
   const doc=root.ownerDocument;
   let active=null,session=null,choice=null,selected=null,seq=0,stopped=false,disconnecting=false;
-  let dockZone=null,openRegion=null,visibleView=null,parked=null;
+  let dockZone=null,visibleView=null,parked=null;
   const preferences={section:'house',module:null,defaults:new Map()};
   let interacted=false,interaction=0,paused=false,closeCameras=()=>{},refreshStarts=null,endStarts=null,refreshValues=null;
   const live=doc.getElementById?.('ps-live');
@@ -274,7 +279,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
     clearView();
   };
   function clearView(){
-    dockZone?.(false);dockZone=openRegion=null;
+    dockZone?.(false);dockZone=null;
     endStarts?.();endStarts=refreshStarts=refreshValues=null;
     closeCameras();closeCameras=()=>{};
     notify('');
@@ -333,7 +338,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
       if(item.row.domain==='automation'&&(item.hasGraph||item.startRevision))
         programs.set(item.row.entity_id,item);
     result.hasRules=programs.size>0;
-    result.hasReadings=zones.some(z=>z.liveReports.size>0);
+    result.hasReadings=zones.some(z=>z.liveReports.size>0||z.anchorReport?.stamp!=null);
     const formatZone=id=>titles.get(id)??id;
     const labels=new Map();
     const generationId=active;
@@ -345,7 +350,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
     let detailSeq=0;
     function choose(id,history=null){
       if(generationId!==active||stopped||!root.isConnected)return;
-      dockZone?.(false);dockZone=openRegion=null;
+      dockZone?.(false);dockZone=null;
       const zone=zones.find(z=>z.scope.zone_id===id);
       if(!zone)throw new Error('display');
       // A shared player's name may be unique in the next zone but collide here.
@@ -411,7 +416,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
           visit(opener);
         }
       }
-      const inspector=root.querySelector?.('.ps-anatomical .ps-mini');
+      const inspector=root.querySelector?.('.ps-anatomical .ps-brain-inspector');
       if(inspector&&markers&&brainLayout?.zones.length){
         const toggle=button(inspector,markers.checked?'Gerätepunkte ausblenden':'Gerätepunkte einblenden',()=>{
           if(!current()||!toggle.isConnected||!markers.isConnected||markers.disabled)return;
@@ -421,7 +426,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
           markers.click();
           const updated=root.querySelector('.ps-anatomical');
           if(updated){
-            updated.querySelector('.ps-mini button[aria-pressed]')?.focus({preventScroll:true});
+            updated.querySelector('.ps-brain-inspector button[aria-pressed]')?.focus({preventScroll:true});
             updated.scrollIntoView({block:'start'});
           }
         });
@@ -516,11 +521,11 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
                   return land(card,card.querySelector('.ps-tools button:not([hidden])')??card);
                 }
               }
-              if(part==='brain-brightness'&&restored&&saved.member_id===row.member_id){
-                const control=panel.querySelector('[data-direct-part="brain-brightness"]');
+              if(['brain-brightness','brain-volume'].includes(part)&&restored&&saved.member_id===row.member_id){
+                const control=panel.querySelector('[data-direct-part="'+part+'"]');
                 if(control)return land(control);
               }
-              if((part==='segment'||part==='segment-brightness')&&restored&&saved.segmentMember===row.member_id){
+              if(['segment','segment-brightness','segment-volume'].includes(part)&&restored&&saved.segmentMember===row.member_id){
                 const dock=zoneHost?.querySelector('.ps-zone-segment');
                 const pick=dock?.querySelector('select');
                 if(pick?.value===row.member_id)return land(dock.querySelector('[data-direct-part="'+part+'"]')??pick);
@@ -632,16 +637,19 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
             choice(next);visit(doc.getElementById('ps-zone-title'));
           }});
         draft=null;
-        dockZone=activity?.dock;openRegion=activity?.openRegion;
+        dockZone=activity?.dock;
         const local=facts.get(zone);
         const entries=new Map(Object.values(local.groups).flat().map(x=>[x.row.member_id,x]));
+        const volumePoint=member=>!!(current()&&actions?.openQuick&&cards.get(member)?.isConnected&&volumeAvailable(entries.get(member)));
         const legend=connectBrainRules(root.querySelector('.ps-anatomical'),open,
           new Map([...rules].map(([id,item])=>[id,item.row.member_id])),
           new Map(rows.map(row=>{
             const entry=entries.get(row.member_id);
             const status=zone.cardReadings?.get(row)??(entry?reportText(entry.value):local.rules.find(x=>x.member===row.member_id)?.state);
             return [row.member_id,{...row,status,state:entry?.value.state,
-              quickTitle:entry&&cards.get(row.member_id)?.isConnected&&actions?.openQuick?quickIntent(entry)?.title:null}];
+              quickTitle:entry&&cards.get(row.member_id)?.isConnected?
+                (actions?.openQuick&&quickIntent(entry)?.title)||(actions?.openEntity&&climateIntent(entry)?.title)||null:null,
+              volume:volumePoint(row.member_id)}];
           })),preview=>editorLink?.onSimulation(sample=>{
             if(!current())return;
             const item=sample?.item,recipe=item?.recipe;
@@ -662,6 +670,11 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
                 invoke:origin=>open(rule.id,origin)};
             }
             const entry=entries.get(member),card=cards.get(member);
+            const climate=climateIntent(entry);
+            if(card?.isConnected&&climate&&actions?.openEntity)return {title:climate.title,invoke:origin=>{
+              if(current()&&card.isConnected&&origin?.isConnected&&climateIntent(entry)?.action===climate.action)
+                actions.openEntity(entry.row,current,origin,climate.action,climate.parameters);
+            }};
             const intent=entry&&quickIntent(entry);
             if(!card?.isConnected||!intent||!actions?.openQuick)return null;
             return {title:intent.title,
@@ -674,6 +687,22 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
                 {name:labels.get(member),title:intent.title,state:entry.value.state});
             }};
           },{host:doc.getElementById('ps-zones')?.querySelector('.ps-zone-segment'),devices,original,
+             volumeAvailable:volumePoint,
+             volume:(member,host,part,selected)=>volumePoint(member)?
+               attachVolume(host,entries.get(member),actions,
+                 ()=>current()&&cards.get(member)?.isConnected&&selected()===member,
+                 labels.get(member)??entries.get(member).row.label,part):null,
+             // Reuse the card's HA action catalog for points without a
+             // shortcut too. Opening the catalog never executes an action.
+             more:member=>{
+               const entry=entries.get(member),card=cards.get(member);
+               if(!actions?.openEntity||!current()||!entry||!card?.isConnected||
+                  entry.row.snapshot_id!==zone.scope.snapshot_id)return null;
+               return origin=>{
+                 if(current()&&card.isConnected&&origin?.isConnected)
+                   actions.openEntity(entry.row,current,origin);
+               };
+             },
              targets:(id,revision,nodeId)=>{
                if(!current())return [];
                const rule=local.rules.find(x=>x.id===id&&x.revision===revision);
@@ -749,14 +778,15 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
             const report=card?.querySelector('.ps-device-inventory__report-value');
             if(report)report.textContent=text;
             const tools=card?.querySelector('.ps-tools');
-            if(tools&&entry.row.domain==='light'&&actions){
+            if(tools&&['light','switch','input_boolean'].includes(entry.row.domain)&&actions){
               syncDetailSwitch(tools,entry.row,entry.value,actions,current,labels.get(id));
-              if(!tools.querySelector('[data-live-dimmer]'))
+              if(entry.row.domain==='light'&&!tools.querySelector('[data-live-dimmer]'))
                 attachDimmer(tools,entry.row,entry.value,actions,current,labels.get(id)??entry.row.label,'detail-brightness');
             }
           }
           activity?.readings?.(changes);
-          if(!localChanges.size)return;
+          const anchorUpdated=zone.anchorReport&&changes.has(zone.anchorReport.member_id);
+          if(!localChanges.size&&!anchorUpdated)return;
           const labelsByRule=new Map();
           for(const member of localChanges.keys()){
             for(const {rule,revision,node} of zone.liveReports.get(member).captions??[]){
@@ -810,7 +840,6 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
           return;
         }
         if(intent.kind!=='zone')return;
-        if(openRegion?.(intent.scope.zone_id))return;
         if(intent.scope.zone_id===selected){dockZone?.(true);return;}
         picker.focus({preventScroll:true});
         if(doc.activeElement===picker){
@@ -897,8 +926,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
       if(restored){
         if(surface==='segment')target=board?.querySelector('.ps-segment-select');
         if(surface==='original')target=panel.querySelector('[data-brain-original]');
-        if(surface==='brain')target=panel.querySelector('.ps-brain-3d__canvas')??
-          board?.querySelector('.ps-zone-map .ps-brain-3d__canvas');
+        if(surface==='brain')target=panel.querySelector('.ps-brain-3d__canvas');
       }
       if(target?.isConnected&&!target.closest('[hidden]')&&target.checkVisibility?.()!==false)
         target.focus({preventScroll:true});
@@ -923,7 +951,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
   // A register event can expire the server's view while HA is still online.
   // One fresh, independent snapshot per minute at most. No operation, form
   // contents, old callback or expired reference crosses this boundary.
-  let renewedAt=-Infinity;
+  let renewedAt=-Infinity,automaticAt=-Infinity;
   function watch(view,local,current){
     const events=view.events;
     if(!events)return;
@@ -938,7 +966,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
     const live=!!((view.hasRules||view.hasReadings)&&view.layout_ref&&validCursor(events.signal));
     // Keep the original snapshot revision for revalidation on tab return.
     // A timeout at an already applied revision must not rebuild this view.
-    let after=events.signal,applied=events.revision,timer;
+    let after=events.signal,applied=events.revision,pendingAt=null,timer;
     notify((live&&view.hasRules?'Automationsstarts werden live gemeldet.':'Zustandsabgleich aktiv.')+
       (events.gap?' Frühere Unterbrechung.':''));
     local.signal.addEventListener('abort',()=>win.clearTimeout(timer),{once:true});
@@ -968,11 +996,29 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
         // Only time actually spent waiting for HA precedes the sample.
         refreshStarts?.(reply.starts,Math.max(0,performance.now()-t-(live?reply.waited_ms:0)),reply.running,signaled);
         if(reply.events.revision!==applied){
-          if(updated)applied=reply.events.revision;
-          if(!signaled&&!updated&&quiet())return read(true);
+          // Only a matching snapshot cursor certifies that a new run count
+          // didn't also bring an unstreamed change. Revalidate tabs against
+          // the full, original revision even after a successful live update.
+          const tracked=live&&validCursor(events.snapshot_revision)&&validCursor(reply.events.snapshot_revision);
+          const streamed=tracked&&events.snapshot_revision===reply.events.snapshot_revision;
+          const counts=signaled&&reply.readings===undefined&&Array.isArray(reply.running);
+          if(tracked?streamed&&(updated||counts):updated)applied=reply.events.revision;
+          // A busy player may prevent an idle poll indefinitely. Measure
+          // from the first pending snapshot change, never the latest wake.
+          const at=performance.now();
+          if(tracked&&!streamed)pendingAt??=at;
+          const due=pendingAt!==null&&at-pendingAt>=60000;
+          if(reply.events.revision!==applied&&((!signaled&&!updated)||due)&&quiet()){
+            if(at-automaticAt>=60000){
+              automaticAt=at;
+              return read(true);
+            }
+            notify('Weitere Änderungen vorgemerkt. „Zonen aktualisieren“ liest sie sofort ein.');
+            schedule();return;
+          }
           if(!quiet())interacted=true;
           notify(live&&view.hasReadings?
-            'Licht und Zahlenhelfer werden abgeglichen. Weitere Daten über „Zonen aktualisieren“.':
+            'Licht, Binärsensoren, Schalter, Helfer und Player werden abgeglichen. Weitere Daten über „Zonen aktualisieren“.':
             live?'Automationsstarts live · '+manual:manual);
         }
         schedule();
@@ -1174,9 +1220,12 @@ function visit(target){
   if(!target?.isConnected)return;
   const path=target.closest?.('article[data-rule-id]')?.querySelector('details.ps-rule-flow__path');
   if(path)path.open=true;
-  // A return target can still be mounted below the closed house overview.
-  const detail=target.closest?.('#ps-zones .ps-zone-detail[hidden]');
-  if(detail)detail.dispatchEvent(new target.ownerDocument.defaultView.Event('ps-reveal-detail'));
+  // Open the owning tab before focusing its still-mounted return target.
+  const detail=target.closest?.('#ps-zones .ps-zone-detail');
+  if(detail&&(detail.hidden||target.closest('#ps-zones[hidden],.ps-zone-segment[hidden]')))
+    detail.dispatchEvent(new target.ownerDocument.defaultView.Event('ps-reveal-detail'));
+  const brain=target.closest?.('.ps-brain-3d[hidden]');
+  if(brain)brain.dispatchEvent(new target.ownerDocument.defaultView.Event('ps-reveal-brain'));
   for(let parent=target.parentElement;parent;parent=parent.parentElement)
     if(parent.tagName==='DETAILS')parent.open=true;
   if(!target.matches('button,input,select,summary,a[href],canvas[tabindex]'))target.tabIndex=-1;
@@ -1340,9 +1389,7 @@ function bindZoneNavigation(doc,root,zone,current,actions,history,cards,own,nati
       if(title==='Brain'&&setup)continue;
       const jumpButton=button(jump,title,()=>{
         if(!current())return;
-        if(title==='Brain'&&target.dataset.overview==='true')
-          doc.querySelector('#ps-navigation [data-brain-entry]')?.click();
-        else visit(target);
+        visit(target);
       });
       if(title==='Brain')jumpButton.setAttribute('data-brain-jump','');
     }

@@ -310,8 +310,9 @@ async function mount(t,grouped,{snapshot='s',device='dev',reducedMotion=true,sta
   beforeAtlas?.(doc,refresh);
   await new Promise(resolve=>out.element.addEventListener('ps-atlas-ready',resolve,{once:true}));
   const mirror=find(host,'ps-segment-view'),select=find(host,'ps-segment-select');
-  const main=find(out.element,'ps-brain-3d__canvas'),mini=find(out.element,'ps-mini__view');
-  return {mirror,select,main,mini,host,gl,doc,calls,out,walk,find,element:out.element,refresh,scene};
+  const main=find(out.element,'ps-brain-3d__canvas');
+  assert.equal(find(out.element,'ps-mini__view'),undefined,'no third viewport');
+  return {mirror,select,main,host,gl,doc,calls,out,walk,find,element:out.element,refresh,scene};
 }
 
 test('External brain readings repaint existing group, entity and helper without resetting either camera or acting',async t=>{
@@ -434,8 +435,8 @@ test('External brain readings cannot attach to stale metadata or a detached or d
 
 for(const grouped of [false,true])test(grouped?
   'wheel over a physical device enters its entities and zooming out collapses them without actuation':
-  'embedded zone camera turns and continuously zooms without moving the main or mini camera',async t=>{
-  const {mirror,select,main,mini,host,gl,doc}=await mount(t,grouped);
+  'embedded zone camera turns and continuously zooms without moving the main camera',async t=>{
+  const {mirror,select,main,host,gl,doc}=await mount(t,grouped);
   const home=mirror.matrix,wide=gl.matrices.at(-1);
   assert.ok(home&&mirror.point);
   assert.equal(mirror.tabIndex,0);
@@ -471,14 +472,14 @@ for(const grouped of [false,true])test(grouped?
   assert.equal(mirror.emit('wheel',{deltaY:-.5}),false);
   assert.notDeepEqual(mirror.matrix,rotated);
   assert.deepEqual(gl.matrices.at(-1),wide);
-  assert.deepEqual(mini.matrix,home);
+  assert.notDeepEqual(mirror.matrix,home);
   const point={...mouse,...mirror.point};
   mirror.emit('pointerdown',point);mirror.emit('pointerup',point);mirror.emit('click',point);
   assert.equal(select.value,'m');
   const detail=mirror.matrix;
   main.emit('keydown',{key:'ArrowRight'});
   assert.deepEqual(mirror.matrix,detail);
-  assert.notDeepEqual(mini.matrix,home);
+  assert.notDeepEqual(mirror.matrix,home);
   assert.notDeepEqual(gl.matrices.at(-1),wide);
   mirror.emit('keydown',{key:'Home'});
   assert.deepEqual(mirror.matrix,home);
@@ -649,7 +650,7 @@ test('Returning to the overview exposes region names only at the settled camera 
 });
 
 test('device zoom keeps the actual segment in front of both cameras and the visible entity pickable',async t=>{
-  const {mirror,select,host,walk,element,gl,mini}=await mount(t,true);
+  const {mirror,select,host,walk,element,gl}=await mount(t,true);
   const surface=[...gl.buffers.values()].sort((a,b)=>b.length-a.length)[0];
   assert.ok(surface.length>100000);
   function visible(matrix){
@@ -663,13 +664,13 @@ test('device zoom keeps the actual segment in front of both cameras and the visi
     }
     return inside/(surface.length/6);
   }
-  const overview=mini.matrix;
+  const overview=mirror.matrix,wide=gl.matrices.at(-1);
   select.value='m';select.emit('change');
   assert.equal(host.dataset.level,'device');
   const device=mirror.matrix;
   assert.ok(visible(device)>.8,'retain the surrounding volume at device entry');
   assert.notDeepEqual(device,overview);
-  assert.deepEqual(mini.matrix,overview);
+  assert.deepEqual(gl.matrices.at(-1),wide);
   mirror.emit('click',mirror.point);
   assert.equal(select.value,'m');
   mirror.emit('keydown',{key:'ArrowRight'});
@@ -688,19 +689,18 @@ test('device zoom keeps the actual segment in front of both cameras and the visi
   assert.ok(visible(gl.matrices.at(-1))>.5);
 });
 
-test('Overview skips hidden miniature readback, reveal at unchanged canvas size restores exact segment and zoom',async t=>{
-  const {element,mini,mirror,gl,doc,calls,out}=await mount(t,false,{overview:true});
+test('Overview skips hidden segment readback, reveal at unchanged canvas size restores exact segment and zoom',async t=>{
+  const {element,main,mirror,gl,doc,calls,out}=await mount(t,false,{overview:true});
   assert.ok(gl.matrices.length,'main brain painted');
-  assert.equal(mini.matrix,undefined);
   assert.equal(mirror.matrix,undefined);
-  assert.ok(doc.observed.includes(mini));
+  assert.deepEqual(doc.observed,[main,mirror]);
   doc.resize();
-  assert.equal(mini.matrix,undefined);
+  assert.equal(mirror.matrix,undefined);
   delete element.dataset.overview;
   doc.resize();
   const home=mirror.matrix;
   assert.ok(home&&mirror.point);
-  assert.deepEqual(mini.matrix,home);
+  assert.notDeepEqual(gl.matrices.at(-1),home,'main and zone projections are distinct');
   const frames=gl.matrices.length;
   doc.resize();
   assert.equal(gl.matrices.length,frames);
@@ -770,6 +770,19 @@ for(const overview of [true,false])test('Full Brain lights all and only the zone
   assert.deepEqual(labels('pulse'),both);
   refresh(empty,empty);
   assert.equal(frame,null);assert.deepEqual(colors(),base);assert.deepEqual(labels('pulse'),none);
+  refresh(start(8),empty,true);
+  assert.ok(frame);
+  element.dataset.surface='none';element.emit('ps-brain-surface');
+  assert.equal(frame,null,'a nonspatial tab ends active animation');
+  const before=gl.draws.length;
+  refresh(start(9),runs,true);
+  assert.equal(frame,null,'hidden tabs do not run a pulse clock');
+  assert.equal(gl.draws.length,before);
+  element.dataset.surface='full';element.emit('ps-brain-surface');
+  refresh(start(9),runs,true);
+  assert.equal(frame,null,'return retains evidence without replaying a start');
+  assert.deepEqual(labels('started'),both);assert.deepEqual(labels('running'),both);
+  assert.deepEqual(labels('pulse'),none);assert.deepEqual(colors(),steady);
   assert.deepEqual(calls,[]);
 });
 
@@ -863,12 +876,15 @@ for(const count of [1,13])test('Brain overview retains every configured link and
   const start={revision,started:7,remaining:19900,linear:true};
   const live=render(new Map([['automation.r0_0',start],['automation.r1_0',{...start,revision:'foreign'}]]),
     new Map([['automation.r0_1',{revision,current:1}]]));
-  assert.equal(total(live,gl.LINES),(count-1)*2*4*9*2);
+  // Only the explicit linear start gets thick spokes. A simultaneous count
+  // keeps all four configured alternatives visible at their normal weight.
+  assert.equal(total(live,gl.LINES),(count*2-1)*4*9*2);
   const signal=live.findIndex(d=>d.mode===gl.TRIANGLES);
   assert.ok(signal>0&&live.slice(0,signal).every(d=>d.blend&&d.color[3]<1));
   assert.ok(live.slice(signal).every(d=>!d.blend&&d.color[3]===1));
   assert.equal(total(live.slice(signal),gl.POINTS),2);
-  assert.equal(total(live.slice(signal),gl.TRIANGLES),2*4*9*6*2);
+  assert.equal(total(live.slice(signal),gl.TRIANGLES),4*9*6*2);
+  assert.equal(live.filter(d=>d.mode===gl.POINTS&&d.color[2]===1&&d.size>15).length,1);
   assert.equal(live.at(-1).mode,gl.POINTS);
   assert.equal(walk(element).filter(n=>n.dataset.pulse==='true').length,0);
   assert.match(find(element,'ps-brain-3d__legend').textContent,/dezent.*konfiguriert/i);

@@ -1,0 +1,245 @@
+'use strict';
+const test=require('node:test');
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const path=require('node:path');
+const renderer=()=>import('../pilotsuite/web/brain-scene-renderer.mjs');
+const scope={zone_id:'z',snapshot_id:'s',revision:'r'};
+const entities=[
+  ['battery','sensor','fixture'],['lamp','light','fixture'],['timer','input_number'],
+  ['diagnostic','sensor'],['report','binary_sensor','probe'],['other','sensor','probe']
+];
+function inventory(items){
+  const rows=new Map(),devices=new Map();
+  for(const [member_id,domain,device_id] of items){
+    const row={member_id,domain,device_id,entity_id:domain+'.'+member_id,snapshot_id:scope.snapshot_id,
+      label:member_id,status:'Aus',state:'off',quickTitle:domain==='light'?'Einschalten':null};
+    rows.set(member_id,row);
+    if(!device_id)continue;
+    if(!devices.has(device_id))devices.set(device_id,{device_id,label:device_id,members:[]});
+    devices.get(device_id).members.push(row);
+  }
+  return {rows,devices:[...devices.values()]};
+}
+
+// Use the existing renderer entry, delivered anatomy and both of its camera
+// surfaces. Only the DOM, GL driver and HA action owner are test doubles.
+async function mount(t,items=entities,change=()=>{}){
+  const {renderBrainScene3D,connectBrainRules}=await renderer();
+  const {BRAIN_DESIGN_MESH}=await import('../pilotsuite/web/brain-semantic-mesh.mjs');
+  const {makeBrainGLProtocolFixture}=await import('./new_domain/brain-scene-renderer.test.mjs');
+  const {rows,devices}=inventory(items);
+  const gl=makeBrainGLProtocolFixture(assert),calls=[];
+  const geometry=BRAIN_DESIGN_MESH.slots[0].geometry;
+  const memberships=[...rows.keys()].map(id=>({id,basis:['direct']}));
+  const scene={schema:'pilotsuite.passive-brain-scene/1',snapshot_id:'s',
+    members:memberships.map(({id,basis})=>({id,snapshot_id:'s',memberships:[{...scope,basis}]})),
+    zones:[{scope,zone:{...scope,memberships},geometry,geometry_status:'supplied',
+      placements:memberships.map(membership=>({member_id:membership.id,membership,
+        position_status:'supplied',position:geometry.center}))}]};
+  t.mock.method(globalThis,'fetch',async url=>{
+    const file=path.basename(url.pathname);
+    assert.match(file,/^brain-anatomy-(?:indices-v1\.bin|vertices-v1\.bin|segments-v1\.json)$/);
+    return new Response(fs.readFileSync(path.join(__dirname,'../pilotsuite/web/app-panel',file)));
+  });
+  class Element extends EventTarget{
+    children=[];style={setProperty(){}};dataset={};attrs={};value='';isConnected=true;
+    scrollIntoView(){}
+    get lastElementChild(){return this.children.at(-1);}
+    append(...items){for(const i of items){i.parentElement=this;this.children.push(i);}}
+    replaceChildren(...items){this.children=[];this.append(...items);}
+    remove(){this.parentElement.children=this.parentElement.children.filter(i=>i!==this);}
+    removeAttribute(k){delete this.attrs[k];}
+    setAttribute(k,v){this.attrs[k]=v;}
+    getBoundingClientRect(){return {width:600,height:500,left:0,top:0};}
+    getContext(type){
+      if(type==='webgl')return gl;
+      return {clearRect(){},drawImage(){},beginPath(){},arc(){},fillRect(){},
+        moveTo(){},lineTo(){},fill(){},stroke(){}};
+    }
+    emit(type,args){this.dispatchEvent(Object.assign(new Event(type),args));}
+    focus(){doc.activeElement=this;this.emit('focus');}
+  }
+  const doc={documentElement:{dataset:{brainAtlas:'anatomy-v1'}},
+    defaultView:{Event,requestAnimationFrame(f){f();return 1;},cancelAnimationFrame(){}},
+    createElement:()=>new Element()};
+  const out=renderBrainScene3D(doc,scene,{selectedScope:scope,reducedMotion:true});
+  t.after(()=>out.dispose());
+  const host=new Element(),main=out.element;
+  const walk=n=>[n,...n.children.flatMap(walk)],find=(n,cls)=>walk(n).find(e=>e.className===cls);
+  const activate=id=>rows.get(id)?.quickTitle?{title:rows.get(id).quickTitle,invoke:()=>calls.push(id)}:null;
+  change(rows);
+  connectBrainRules(main,null,new Map(),rows,null,new Map([['z',[{id:'automation.x',refs:[rows.get('report')]}]]]),
+    activate,{host,devices,visit:id=>calls.push('card:'+id),original:id=>calls.push('original:'+id),
+      more:id=>()=>calls.push('actions:'+id)});
+  await new Promise(resolve=>main.addEventListener('ps-atlas-ready',resolve,{once:true}));
+  walk(main).find(e=>e.attrs['data-shape-id']).emit('click');
+  return {walk,find,host,main,calls,rows,segment:find(host,'ps-segment-view'),
+    canvas:find(main,'ps-brain-3d__canvas'),select:find(host,'ps-segment-select')};
+}
+
+test('Zone and Brain open with key groups and helpers, then reveal all local entities at 120%',async t=>{
+  const {host,main,segment,canvas,walk,calls,select}=await mount(t);
+  const markers=()=>walk(main).filter(x=>x.className==='ps-brain-symbol');
+  assert.equal(host.dataset.points,'3'); // Fixture, referenced probe and timer. No diagnostic.
+  assert.equal(markers().length,3);
+  for(const screen of [segment,canvas])screen.emit('keydown',{key:'+'});
+  assert.equal(host.dataset.points,'6');
+  assert.equal(markers().length,6);
+  assert.equal(select.children.length,7);
+  for(const screen of [segment,canvas])screen.emit('keydown',{key:'Home'});
+  assert.equal(host.dataset.points,'3');
+  assert.equal(markers().length,3);
+  assert.deepEqual(calls,[]);
+});
+
+test('A group with a single quick control selects the actual actuator, not its first sensor',async t=>{
+  const {captureBrainView}=await renderer();
+  const {host,main,walk,select,calls}=await mount(t);
+  walk(host).find(x=>x.dataset.segmentDevice==='fixture').onclick();
+  assert.equal(select.value,'lamp');
+  const marker=walk(main).find(x=>x.className==='ps-brain-symbol'&&x.dataset.operable==='true');
+  const canvas=walk(main).find(x=>x.className==='ps-brain-3d__canvas');
+  canvas.emit('click',{clientX:parseFloat(marker.style.left)*6,clientY:parseFloat(marker.style.top)*5});
+  assert.equal(captureBrainView(main).member_id,'lamp');
+  assert.deepEqual(calls,[]);
+  const quick=walk(main).find(x=>x.dataset.brainQuick==='');
+  assert.equal(quick.hidden,false);
+  quick.emit('click');
+  assert.deepEqual(calls,['lamp']);
+  walk(host).find(x=>x.dataset.directPart==='segment').onclick();
+  assert.deepEqual(calls,['lamp','lamp']);
+});
+
+test('Ambiguous device requires a choice; expanded selection preserves the exact entity and action scope',async t=>{
+  const {host,select,segment,walk,calls,find}=await mount(t,[...entities,['lamp2','light','fixture']]);
+  walk(host).find(x=>x.dataset.segmentDevice==='fixture').onclick();
+  assert.equal(select.value,'');
+  assert.equal(walk(host).some(x=>x.dataset.directPart==='segment'),false);
+  find(host,'ps-segment-up').emit('click');
+  segment.emit('keydown',{key:'+'});
+  assert.ok(select.children.some(x=>x.value==='lamp2'));
+  select.value='lamp2';select.emit('change');
+  assert.equal(select.value,'lamp2');
+  assert.equal(host.dataset.selectedDevice,'fixture');
+  assert.deepEqual(calls,[]);
+  walk(host).find(x=>x.dataset.directPart==='segment').onclick();
+  assert.deepEqual(calls,['lamp2']);
+  select.value='battery';select.emit('change');
+  assert.equal(walk(host).some(x=>x.dataset.directPart==='segment'),false);
+  walk(host).find(x=>x.dataset.cardOrigin==='segment').onclick();
+  assert.deepEqual(calls,['lamp2','card:battery']);
+});
+
+test('A stale actuator cannot acquire controls via a group or the Brain point list',async t=>{
+  const {main,walk,calls}=await mount(t,entities,rows=>rows.set('lamp',{...rows.get('lamp'),snapshot_id:'old'}));
+  const quick=walk(main).find(x=>x.dataset.brainQuick==='');
+  walk(main).find(x=>x.dataset.brainDevice==='fixture').emit('click');
+  assert.equal(quick.hidden,true);
+  walk(main).find(x=>x.attrs['data-brain-member']==='lamp').emit('click');
+  assert.equal(quick.hidden,true);
+  quick.emit('click');
+  assert.deepEqual(calls,[]);
+});
+
+test('A retained shortcut cannot become the opposite action when the target state changes',async t=>{
+  const {main,host,walk,calls,rows}=await mount(t);
+  walk(host).find(x=>x.dataset.segmentDevice==='fixture').onclick();
+  walk(main).find(x=>x.dataset.brainDevice==='fixture').emit('click');
+  rows.get('lamp').quickTitle='Ausschalten';
+  walk(main).find(x=>x.dataset.brainQuick==='').emit('click');
+  walk(host).find(x=>x.dataset.directPart==='segment').onclick();
+  assert.deepEqual(calls,[]);
+});
+
+test('Exact helper selection enters the existing HA catalog only on demand',async t=>{
+  const {main,host,walk,calls,segment,select}=await mount(t);
+  const more=root=>walk(root).find(x=>x.textContent==='Weitere HA-Aktionen');
+  walk(host).find(x=>x.dataset.segmentMember==='timer').onclick();
+  segment.emit('keydown',{key:'+'});
+  assert.equal(select.value,'timer');
+  walk(main).find(x=>x.attrs['data-brain-member']==='timer').emit('click');
+  assert.deepEqual(calls,[]);
+  more(main).emit('click');
+  more(host).onclick();
+  assert.deepEqual(calls,['actions:timer','actions:timer']);
+});
+
+test('Compact priority affects no link endpoints, and an explicit filter never shows a hidden sibling',async()=>{
+  const {brainDeviceLayer}=await renderer();
+  const {rows,devices}=inventory(entities);
+  const points=[...rows.keys()].map((member_id,i)=>({member_id,position:[i/10,0,0]}));
+  const groups=new Map(devices.flatMap(g=>g.members.map(m=>[m.member_id,g])));
+  const highlights=new Set(['lamp','timer']);
+  const layer=(visible,expanded=false)=>brainDeviceLayer(points,groups,null,visible,
+    new Set(['lamp']),{highlights,expanded});
+  const summary=layer(null);
+  assert.deepEqual(summary.markers,[points[0],points[2]]);
+  assert.equal(summary.links.length,6);
+  assert.equal(summary.links[1].position,points[0].position);
+  assert.deepEqual(layer(null,true).links,points);
+  assert.deepEqual(layer(null,true).markers,points);
+  const filtered=layer(new Set(['battery']));
+  assert.deepEqual(filtered.markers,[points[0]]);
+  assert.deepEqual(filtered.links,[points[0]]);
+  assert.equal(filtered.large.size,0);
+});
+
+test('A native single climate target links to the existing HA command; sensor and ambiguous climate have no shortcut',async()=>{
+  const {prepareHaZones}=await import('../pilotsuite/web/ha-zone-data.mjs');
+  const {zoneFacts,climateIntent}=await import('../pilotsuite/web/ha-zone-controls.mjs');
+  const labels=['habitus_zone','z'].map(label_id=>({label_id,name:label_id}));
+  const states=[],entities=[],add=(entity_id,state,attributes,anchor=false)=>{
+    entities.push({entity_id,id:entities.length.toString(16).padStart(32,'0'),
+      labels:anchor?['habitus_zone','z']:['z'],hidden_by:null,disabled_by:null,area_id:null});
+    states.push({entity_id,state,attributes});
+  };
+  add('binary_sensor.z','on',{device_class:'occupancy'},true);
+  add('climate.valid','heat',{temperature_unit:'°C',temperature:21});
+  add('climate.range','heat_cool',{temperature_unit:'°C',target_temp_low:18,target_temp_high:21,temperature:20});
+  add('climate.uncertain','heat',{temperature_unit:'°F',temperature:69,assumed_state:true});
+  add('climate.wrongunit','heat',{temperature_unit:'°F',temperature:69,unit_of_measurement:'°C'});
+  add('climate.unavailable','unavailable',{temperature_unit:'°C',temperature:21});
+  add('sensor.room','21',{device_class:'temperature',unit_of_measurement:'°C',temperature:21});
+  const {zones}=prepareHaZones({labels,entities,areas:[],devices:[],states,programs:{}},'r1');
+  const entries=zoneFacts(zones[0]).groups.climate;
+  assert.equal(entries.length,6);
+  for(const entry of entries){
+    const intended=climateIntent(entry);
+    if(entry.row.entity_id==='climate.valid'){
+      assert.deepEqual(intended,{action:'climate.set_temperature',title:'Solltemperatur in HA einstellen',
+        parameters:{temperature:21}});
+    }else assert.equal(intended,null,entry.row.entity_id);
+  }
+});
+
+test('The shared volume control requires a native capability and explicit apply; a stale or retired point cannot send',async()=>{
+  const {mediaOptions}=await import('../pilotsuite/web/ha-profile.mjs');
+  const {attachVolume}=await import('../pilotsuite/web/ha-zone-controls.mjs');
+  class Element{
+    children=[];style={};dataset={};isConnected=true;
+    setAttribute(){}
+    append(...items){this.children.push(...items);}
+  }
+  const host=new Element();host.ownerDocument={createElement:()=>new Element()};
+  const row={entity_id:'media_player.test',domain:'media_player'},value={state:'playing'};
+  const entry={row,value,options:mediaOptions(value.state,{supported_features:1,volume_level:.4})};
+  const calls=[],actions={openQuick:(...args)=>{calls.push(args);}};
+  let selected=true;
+  const current=()=>selected;
+  assert.equal(attachVolume(host,entry,actions,current,'Test'),null);
+  entry.options=mediaOptions(value.state,{supported_features:4,volume_level:.4});
+  const control=attachVolume(host,entry,actions,current,'Test','segment-volume');
+  const [label,button]=control.box.children,[,slider]=label.children;
+  assert.equal(slider.value,'40');
+  slider.value='55';slider.oninput();
+  assert.equal(calls.length,0);
+  await button.onclick();
+  assert.equal(calls.length,1);assert.equal(calls[0][0],row);
+  assert.equal(calls[0][3],'media_player.volume_set');assert.deepEqual(calls[0][4],{volume_level:.55});
+  slider.value='60';selected=false;await button.onclick();
+  assert.equal(calls.length,1);
+  selected=true;entry.options=mediaOptions('paused',{supported_features:4});control.refresh();
+  assert.ok(control.box.hidden&&button.disabled&&slider.disabled);
+  await button.onclick();assert.equal(calls.length,1);
+});

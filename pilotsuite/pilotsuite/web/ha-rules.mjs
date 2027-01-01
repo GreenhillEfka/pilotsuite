@@ -34,8 +34,9 @@ export function helperAvailability(zone,role,rule=null,choices=ruleHelperChoices
     if(rule.partial||!p.parameters.some(field=>field.role===role))return 'uncertain';
   }
   if(choices[role].size)return 'present';
+  const unresolved={duration:['nachlauf','maximalnachlauf'],threshold:['lux_grenze_entitaet']};
   if(zone.incomplete||zone.hintsIncomplete||
-     zone.helperHints?.some(h=>h.role===({duration:'nachlauf',threshold:'lux_grenze_entitaet'})[role]))return 'uncertain';
+     zone.helperHints?.some(h=>unresolved[role]?.includes(h.role)))return 'uncertain';
   const rows=zone.input.deviceContent.entity_metadata;
   const links=zone.input.scopeAliasInput.preparation.registry_member_links;
   for(const row of rows){
@@ -158,7 +159,7 @@ export function windowRuns(programs,rows,elapsed){
     if(!local.has(id)||typeof item?.revision!=='string'||!/^[a-f0-9]{64}$/.test(item.revision)||
        local.get(id)!==item.revision||!Number.isSafeInteger(item.current)||item.current<=0)continue;
     runs.set(id,{revision:item.revision,current:item.current,remaining:35000-elapsed,
-      text:'Laufend laut HA · '+item.current+(item.current===1?' Ausführung':' Ausführungen')});
+      text:'Laufend laut HA · '+item.current+(item.current===1?' Lauf':' Läufe · ggf. inklusive Warteschlange')});
   }
   return runs;
 }
@@ -278,6 +279,7 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
   const music=scripts.length?select(effect,'Parallel zum Einschalten des Lichts',[
     ['','Kein zusätzliches Skript'],...scripts.map(t=>[t.target,t.name])]):null;
   const scriptInfo=el(effect,'small','Wähle z. B. dein SoundCloud-Skript. Prüfe seine Ziele in HA. Beide Zweige starten unabhängig voneinander.');
+  const musicContext=el(effect,'small');
   const describe=(r,role,fallback='')=>{
     const id=r.helpers?.[role],option=choices[role].get(id);
     return id?option?.text??id+' · Wert offen':fallback;
@@ -297,31 +299,61 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
   }
   const existing=el(panel,'div');existing.className='ps-rule-existing';
   const byMember=new Map(zone.input.scopeAliasInput.preparation.registry_member_links.map(link=>[link.member_id,link.stock_member]));
+  // The zone view already qualifies the reverse scene memberships. Never
+  // expand an indirect reference into another target or synthetic graph edge.
+  let localLamps=[],controllers=[];
+  function onModules(entries,routes=[]){
+    localLamps=entries;
+    // This is a reference for comparison, never a new executable target.
+    // A controller call with HA parameters is not a bare script.turn_on.
+    controllers=[...new Set(routes.filter(r=>r.to==='soundcloud'&&r.mediaVia==='controller').map(r=>r.program))];
+    compareTarget();
+  }
   function compareTarget(){
     existing.textContent='';existing.hidden=true;
+    musicContext.textContent='';musicContext.hidden=true;
     const selected=targets[target.value]?.target;
     if(!selected)return;
     const parallel=music&&!music.parentElement.hidden&&scripts.some(s=>s.target===music.value)?music.value:null;
+    if(when.value==='entered'&&targets[target.value]?.action==='light.turn_on'&&controllers.length){
+      musicContext.hidden=false;
+      const references=controllers.map(r=>{
+        const state=byMember.get(r.row.member_id)?.state;
+        return r.row.entity_id+' ('+(state==='on'?'aktiviert':state==='off'?'deaktiviert':'Status offen')+')';
+      });
+      musicContext.textContent='Zentrale SoundCloud-Steuerung in dieser Zone: '+references.join(', ')+
+        '. Bestehende Automationen bleiben getrennt.'+(parallel?' Zusätzlichen Skriptstart auf Doppelsteuerung prüfen.':
+          ' Kein zusätzliches Musikskript im Entwurf.');
+    }
     const lightRef=parallel?' · Licht '+selected:'';
+    const scenes=localLamps.find(e=>e.row.entity_id===selected)?.scenes??[];
     const related=[];
     for(const rule of rules){
       if(rule===editing)continue;
       const main=rule.references?.some(r=>r.entity_id===selected);
       const extra=parallel&&rule.references?.some(r=>r.entity_id===parallel);
-      if(!main&&!extra)continue;
+      const via=scenes.filter(s=>s.rules.includes(rule.row)&&rule.references.includes(s.row))
+        .map(s=>s.row.entity_id+(s.partial?' (Ausschnitt)':''));
+      if(!main&&!extra&&!via.length)continue;
       const state=byMember.get(rule.row.member_id)?.state;
       related.push((rule.managed?'PilotSuite':'HA-Bestand')+' · '+rule.row.entity_id+' · '+
         (state==='on'?'aktiviert':state==='off'?'deaktiviert':'Status offen')+
-        (main?lightRef:'')+(extra?' · Paralleles Skript '+parallel:''));
+        (main?lightRef:'')+(via.length?' · '+(main?'auch ':'')+'über Szene · '+via.join(', '):'')+
+        (extra?' · Paralleles Skript '+parallel:''));
     }
     for(const hint of zone.hints??[])if(hint.lights.some(r=>r.entity_id===selected))
       related.push('Zonenzuordnung prüfen · '+hint.entity_id+' · '+(hint.state==='on'?'aktiviert':'deaktiviert')+lightRef);
-    if(!related.length)return;
+    const partial=zone.hintsIncomplete||zone.incomplete||rules.some(r=>r.partial)||
+      zone.programs.some(p=>p.row.domain==='scene'&&p.partial);
+    if(!related.length&&!partial)return;
     existing.hidden=false;
-    el(existing,'strong',parallel?'Vorhandene Bezüge im Entwurf':'Vorhandene Bezüge zu '+selected);
-    const list=el(existing,'ul');
-    for(const text of related)el(list,'li',text);
-    el(existing,'small','Prüfe zuerst die vorhandenen Regelpfade und Helfer. Der Bezug allein belegt keine Schaltung.');
+    if(related.length){
+      el(existing,'strong',parallel?'Vorhandene Bezüge im Entwurf':'Vorhandene Bezüge zu '+selected);
+      const list=el(existing,'ul');
+      for(const text of related)el(list,'li',text);
+      el(existing,'small','Prüfe zuerst die vorhandenen Regelpfade und Helfer. Der Bezug allein belegt keine Schaltung.');
+    }
+    if(partial)el(existing,'small','Vergleich unvollständig. Weitere Regeln oder Szenen sind möglich.');
   }
   const note=el(panel,'p');note.setAttribute('role','status');
   const pre=el(panel,'pre');
@@ -458,7 +490,7 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
     if(sampleTime.parentElement.hidden)sampleTime.value='';
     const light=targets[target.value]?.action==='light.turn_on'?targets[target.value].target:null;
     const parallel=when.value==='entered'?light:null;
-    scriptInfo.hidden=!music||!parallel;
+    scriptInfo.hidden=!music||!parallel||controllers.length>0;
     showOption(music,parallel);
     showOption(controls.threshold,lux.value||null);
     showOption(controls.brightness,light);
@@ -478,7 +510,7 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
     const fields=ruleInput(zone,view.layout_ref,{...targets[target.value],when:when.value,
       minutes:minutes.valueAsNumber,lux:lux.value||null,below:below.valueAsNumber,
       ...(trigger?.value?{presence_source:trigger.value}:{}),
-      ...(!scriptInfo.hidden&&music?.value?{music_script:music.value}:{}),
+      ...(music&&!music.parentElement.hidden&&music.value?{music_script:music.value}:{}),
       ...(after.value||before.value?{time_window:{after:after.value,before:before.value}}:{}),
       ...(Object.keys(helpers).length?{helpers}:{})});
     if(editing)fields.edit={entity_id:editing.row.entity_id,revision:editing.revision};
@@ -631,5 +663,5 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
     }
     updateOffers();
   }
-  return {open,canEdit,offerDraft,onSimulation:fn=>{projection=fn;},onHelpers};
+  return {open,canEdit,offerDraft,onSimulation:fn=>{projection=fn;},onHelpers,onModules};
 }

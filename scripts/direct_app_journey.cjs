@@ -33,8 +33,47 @@ finally:
     case.doCleanups()
 `],{cwd:root,encoding:'utf8'}));
 
+// HA Core adds no-referrer to its small HTML responses. Reproduce this
+// on an intercepted, fictional LAN origin. No request goes to a network.
+async function localEntry(browser,samples){
+  const origin='http://192.168.3.8:8123',ingress=origin+'/api/hassio_ingress/fictitious/';
+  const page=await browser.newPage({viewport:{width:393,height:852},serviceWorkers:'block'});
+  const faults=[],reads=[];
+  try{
+    await page.routeWebSocket('**/*',ws=>{faults.push('unexpected socket');ws.close()});
+    await page.route('**/*',async route=>{
+      const req=route.request(),url=req.url();
+      const headers={'Referrer-Policy':'no-referrer'};
+      if(url===origin+'/app'&&req.method()==='GET')return route.fulfill({contentType:'text/html',
+        headers,body:'<link rel="icon" href="data:,"><iframe src="'+ingress+'"></iframe>'});
+      const name=url.startsWith(ingress)?url.slice(ingress.length):null;
+      if(req.method()==='POST'&&['snapshot','events'].includes(name)){
+        const h=await req.allHeaders();
+        reads.push([name,h.origin===origin,h.referer===origin+'/',h['x-pilotsuite-view']==='zones']);
+        if(name==='events')return route.fulfill({json:{status:'events',events:{connected:false}}});
+        const events={connected:true,signal:'a'.repeat(64),structure:'b'.repeat(64),revision:'c'.repeat(64)};
+        return route.fulfill({json:{...samples.snapshot,events}});
+      }
+      const file=name===''?'index.html':name;
+      if(req.method()==='GET'&&samples.assets.includes(file)){
+        const source=file==='index.html'?'ha-index.html':
+          samples.anatomy.includes(file)?path.join('app-panel',file):file;
+        return route.fulfill({contentType:samples.contentTypes[path.extname(file)],
+          headers,body:await fs.readFile(path.join(web,source))});
+      }
+      faults.push('unexpected request');return route.abort();
+    });
+    const checked=page.waitForResponse(ingress+'events',{timeout:15000});
+    await Promise.all([page.goto(origin+'/app'),checked]);
+    assert.deepEqual(reads,[['snapshot',true,true,true],['events',true,true,true]]);
+    assert.deepEqual(faults,[]);
+    console.log('Local HA panel: snapshot and watch carry the browser origin only');
+  }finally{await page.close();}
+}
+
 module.exports=async function directJourney(browser){
   const samples=fixture();
+  await localEntry(browser,samples);
   for(const width of [320,393,1280]){
     const page=await browser.newPage({viewport:{width,height:800},serviceWorkers:'block'});
     const trips=[],faults=[];
@@ -164,9 +203,16 @@ module.exports=async function directJourney(browser){
         return Boolean(gl?.getContextAttributes()?.depth);
       });
       const brain=page.locator('.ps-brain-3d');
+      assert.equal(await brain.isVisible(),false,'the zone detail does not duplicate the Brain tab');
+      assert.equal(await page.locator('.ps-mini, .ps-zone-map').count(),0);
+      if(spatial)await page.locator('.ps-segment-view').waitFor();
+      await page.locator('#ps-jumps [data-brain-jump]').press('Enter');
+      assert.ok(await brain.isVisible());
+      assert.equal(await page.locator('.ps-segment-view:visible').count(),0);
       if(spatial){
         await page.locator('.ps-brain-3d[data-geometry="anatomy-v1"]').waitFor();
-        const dots=brain.locator('.ps-mini button[aria-pressed]');
+        const dots=brain.locator('.ps-brain-inspector button[aria-pressed]');
+        assert.doesNotMatch(await brain.innerText(),/Mini-Brain/i);
         await dots.press('Enter');
         assert.equal(await dots.getAttribute('aria-pressed'),'false');
         assert.ok(await dots.evaluate(node=>document.activeElement===node));
@@ -175,7 +221,8 @@ module.exports=async function directJourney(browser){
         await page.locator('.ps-brain-3d[data-geometry="anatomy-v1"]').waitFor();
         const shapes=brain.locator('[data-shape-id]');
         assert.equal(await shapes.count(),13);
-        assert.equal(await brain.locator('.ps-mini canvas:visible').count(),1);
+        assert.equal(await brain.locator('canvas:visible').count(),1);
+        assert.equal(await brain.locator('.ps-brain-inspector canvas').count(),0);
         const camera=brain.locator('.ps-brain-3d__canvas');
         await camera.press('ArrowLeft');
         await camera.press('=');
@@ -221,7 +268,7 @@ module.exports=async function directJourney(browser){
         assert.match(await brain.innerText(),/3D-Darstellung nicht verfügbar/);
         assert.ok(await picker.isEnabled());
       }
-      console.log(width,spatial?'Full, Mini, zoom, zone/member/card, return, A/B/A':'no WebGL, list fallback');
+      console.log(width,spatial?'Single Brain, segment, zoom, zone/member/card, return, A/B/A':'no WebGL, list fallback');
       assert.deepEqual(trips,spatial?['snapshot','history','catalog','history']:['snapshot','history','catalog']);
       assert.deepEqual(faults,[]);
       console.log('PilotSuite installed page',width,'13 zones A/B/A, 3 edges, Brain, scene target, focus, no service call');

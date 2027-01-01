@@ -50,6 +50,33 @@ class Running(TestCase):
     def expected(self, view, current):
         return [dict(entity_id=RULE, revision=view["rows"]["programs"][RULE]["revision"], current=current)]
 
+    def test_activity_refresh_is_separate_from_changes_not_in_the_stream(self):
+        view = self.request("/snapshot")
+        initial = view["events"]
+        for before, after in [(2, 1), (1, 0)]:
+            old, new = report(before, "off"), report(after, "off", last_triggered="later")
+            self.send("state_changed", entity_id=RULE, old_state=old, new_state=new)
+            reply = self.poll(view)
+            event = reply["events"]
+            self.assertNotEqual(initial["revision"], event["revision"])
+            self.assertNotEqual(initial["signal"], event["signal"])
+            self.assertEqual(initial["snapshot_revision"], event["snapshot_revision"])
+            self.assertEqual(reply["running"], self.expected(view, after) if after else [])
+            initial = event
+        for eid, old, new in [
+            ("sensor.temp", {}, {"state": "20"}),
+            (RULE, report(0, "off"), report(1, "on")),
+            (RULE, report(1), report(2, friendly_name="New name")),
+            (RULE, report(2), report(1, id="other")),
+            (RULE, report(2), report(True)),
+            (RULE, {}, report(0)),
+        ]:
+            self.send("state_changed", entity_id=eid, old_state=old, new_state=new)
+            event = self.poll(view)["events"]
+            self.assertNotEqual(initial["snapshot_revision"], event["snapshot_revision"])
+            initial = event
+        self.assertEqual([], self.client.writes)
+
     def test_existing_run_before_binding_no_start_or_extra_reads(self):
         view = self.request("/snapshot")
         self.assertEqual(self.expected(view, 2), view["running"])
