@@ -58,6 +58,58 @@ test('Reported minutes stay separate from configured bounds, zero and unavailabl
   assert.equal(zones[1].input.deviceContent.entity_metadata.length,1);
 });
 
+test('A script updates the exact local Brain reference and inventory without fabricating an automation run',async()=>{
+  const {prepareHaZones,acceptReadings}=await import(web+'ha-zone-data.mjs');
+  const {zoneFacts}=await import(web+'ha-zone-controls.mjs');
+  const labels=['habitus_zone','a','b'].map(label_id=>({label_id}));
+  const ids=['binary_sensor.a','binary_sensor.b','script.music','script.other','automation.start'];
+  const entities=ids.map((entity_id,i)=>({entity_id,id:id(i+1),hidden_by:null,disabled_by:null,
+    labels:i<2?['habitus_zone',i?'b':'a']:i===2?['a','b']:['a']}));
+  const states=ids.map((entity_id,i)=>({entity_id,state:'off',last_updated:ts(0),
+    attributes:i<2?{device_class:'presence'}:{friendly_name:'Musik'}}));
+  const programs={'automation.start':{revision:'a'.repeat(64),partial:false,managed:false,edges:[[0,1]],
+    steps:[{kind:'trigger',label:'state',entity:ids[0],references:[ids[0]]},
+      {kind:'action',label:'script.turn_on',entity:ids[2],references:[ids[2]]}]}};
+  const {zones}=prepareHaZones({labels,entities,states,programs,areas:[],devices:[]},'one');
+  const [a,b]=zones.map(zoneFacts),[rule]=a.rules,[ref]=rule.refs;
+  const sample=rule.samples.get(ref);
+  const {brainRuleNetwork}=await import(web+'brain-scene-renderer.mjs');
+  const points=[rule.row,ref].map(({member_id},i)=>({descriptor:{member_id},position:[i,0,0]}));
+  const run=(current,revision=rule.revision)=>brainRuleNetwork([rule],points,new Map(),
+    new Map([[rule.id,{current,revision}]]));
+  assert.equal(run(1).routeLinks.length,18,'one active automation highlights its linear configuration');
+  assert.deepEqual(run(1).runLinks,[],'activity alone supplies no step evidence');
+  for(const count of [0,2,null])assert.deepEqual(run(count).routeLinks,[]);
+  assert.deepEqual(run(1,'x').routeLinks,[]);
+  rule.partial=true;
+  assert.deepEqual(run(1).routeLinks,[]);
+  rule.partial=false;
+  const entry=(facts,eid)=>facts.groups.more.find(e=>e.row.entity_id===eid)?.value;
+  const inventory=z=>z.input.appRequests.nativeInventoryRequests[0].records.find(r=>r.native_id===ids[2]);
+  assert.equal(sample,entry(a,ids[2]));
+  assert.equal(sample.state,'off');
+  const reading={member_id:ref.member_id,entity_id:ids[2],device_id:null,attributes:{},last_updated:ts(1),state:'on'};
+  const send=changes=>acceptReadings(zones,[{...reading,...changes}]);
+  for(const bad of [{entity_id:ids[3]},{device_id:'other'},{attributes:{action:'omitted'}},{state:'playing'}])
+    assert.equal(send(bad).size,0);
+  for(const [i,state] of ['on','off','on','unavailable','unknown'].entries()){
+    assert.equal(send({state,last_updated:ts(i+1)}).size,1);
+    assert.equal(sample.state,state);
+    assert.equal(entry(b,ids[2]).state,state);
+    const network=run(0);
+    assert.deepEqual(network.scripts,state==='on'?[points[1].position]:[]);
+    assert.deepEqual(network.running,[]);
+    assert.deepEqual(network.stateLinks,[]);
+    assert.deepEqual(network.routeLinks,[]);
+    for(const zone of zones)assert.equal(inventory(zone).reported_state,state);
+    assert.equal(entry(a,ids[3]).state,'off');
+    assert.equal(send({}).size,0);
+    assert.equal(sample.state,state);
+    assert.equal(rule.state,'off');
+    assert.equal(b.rules.length,0);
+  }
+});
+
 test('A new report cannot be ordered against a missing snapshot timestamp',async()=>{
   const {submit,value}=await setup(null);
   assert.equal(submit([light,num]).size,0);

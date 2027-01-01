@@ -90,6 +90,21 @@ class Running(TestCase):
         self.assertEqual({"config/auth/list"}, {c["type"] for c in self.client.commands})
         self.assertEqual([], self.client.writes)
 
+    def test_184_quiet_long_polls_repeat_count_without_replaying_or_retaining_a_start(self):
+        view = self.request("/snapshot")
+        cursor = view["events"]["signal"]
+        with patch.object(self.events.changed, "wait_for", return_value=False) as wait:
+            for _ in range(3):
+                result = self.request("/events", {"ref": view["layout_ref"], "after": cursor})
+                self.assertEqual(wait.call_args.kwargs["timeout"], 15)
+                self.assertEqual(result["events"]["signal"], cursor)
+                self.assertEqual(result["running"], self.expected(view, 2))
+                self.assertFalse(result["starts"])
+            self.assertEqual(wait.call_count, 3)
+        self.change(report(0))
+        self.assertFalse(self.poll(view)["running"])
+        self.assertFalse(self.client.writes)
+
     def test_count_changes_wake_once_and_zero_keeps_independent_start(self):
         view = self.request("/snapshot")
         self.send("automation_triggered", entity_id=RULE, item_id=UID, run_id="run-a")

@@ -14,7 +14,7 @@ const rule=(rev,...steps)=>({revision:rev.repeat(64),managed:false,partial:false
 const anchor='binary_sensor.anchor',lamp='light.desk',lux='sensor.sun',scene='scene.late';
 const presence=step('trigger','state',anchor,{from:'on',to:'off',declared:{role:'duration',value:5}});
 const light=step('action','light.turn_off',lamp);
-async function mount({programs={},extra=[],incomplete=false,hints=false,helperHints=[],view='rules',sensor='0',lampState='on',added=[],scope='a',draft}={}){
+async function mount({programs={},extra=[],incomplete=false,hints=false,helperHints=[],automationHints,view='rules',sensor='0',lampState='on',added=[],scope='a',draft}={}){
   const {prepareHaZones,acceptReadings}=await import(web+'ha-zone-data.mjs');
   const {showZoneControls,zoneFacts}=await import(web+'ha-zone-controls.mjs');
   const {bindRules}=await import(web+'ha-rules.mjs');
@@ -31,7 +31,8 @@ async function mount({programs={},extra=[],incomplete=false,hints=false,helperHi
   for(const id of Object.keys(programs))add(id);
   for(const args of added)add(...args);
   const helper_hints=helperHints.map(([role,entity_id,automation])=>({role,entity_id,automation,zone:'ha-zone-'+entities[0].id}));
-  const {zones}=prepareHaZones({labels,entities,areas:[],devices:[],states,programs,incomplete,hints_incomplete:hints,helper_hints},'snapshot');
+  const {zones}=prepareHaZones({labels,entities,areas:[],devices:[],states,programs,incomplete,hints_incomplete:hints,
+    helper_hints,automation_hints:automationHints?.(entities)},'snapshot');
   const [zone]=zones,facts=new Map([[zone,zoneFacts(zone)]]);
   const doc={getElementById:id=>id==='ps-rules'?editor:null,createElement:tag=>({
     tag,dataset:{},children:[],ownerDocument:doc,attributes:{},setAttribute(k,v){this.attributes[k]=v;},
@@ -77,6 +78,104 @@ test('Modulplan verbindet echte Regeln am identischen Helfer und hält die Sonde
   button(panel,'Zurück zu Anwesenheit').onclick();
   assert.equal(panel.dataset.active,'presence');assert.equal(doc.focus,button(panel,'Modulplan ansehen'));
   open('light');jump.onclick();assert.equal(panel.dataset.active,'light');assert.deepEqual(calls,[]);
+});
+
+test('Angleichen zeigt Festwerte einmal je Regel und kehrt zum genauen Ursprung zurück',async()=>{
+  const a='automation.first',b='automation.second',limit='input_number.sun';
+  const threshold=step('condition','numeric_state',lux,{declared:{role:'threshold',helper:limit},references:[lux,limit]});
+  const on=step('action','light.turn_on',lamp,{declared:{role:'brightness',value:60}});
+  const zero={...presence,declared:{role:'duration',value:0}};
+  const {panel,doc,calls,editor,open}=await mount({extra:[[limit,'41',{unit_of_measurement:'lx'}]],
+    programs:{[a]:rule('a',zero,threshold,on),[b]:rule('b',presence,light)}});
+  const plan=find(panel,n=>n.className==='ps-z-item ps-module-plan');
+  const fold=find(plan,n=>n.textContent==='Bestehende Regeln angleichen').parentElement;
+  assert.equal(fold.tag,'details');assert.ok(!fold.open);fold.open=plan.open=true;
+  assert.deepEqual(all(fold).filter(n=>n.dataset.reviewRule).map(n=>n.dataset.reviewRule),[a,b]);
+  const first=attr(fold,'reviewRule',a),second=attr(fold,'reviewRule',b);
+  assert.match(first.textContent,/automation.first · Deaktiviert/);
+  const line=words(first.parentElement);
+  assert.match(line,/Auslöserdauer · 0 min fest · Helfer kann vorbereitet werden/);
+  assert.match(line,/Helligkeit · 60 % fest/);
+  assert.match(line,/Luxgrenze · Gebunden an input_number.sun/);
+  assert.doesNotMatch(line,/Nachlauf|41 lx fest|5 min/);
+  assert.match(words(second.parentElement),/5 min fest/);
+  const path=find(attr(panel,'rule',a),n=>n.className==='ps-path');
+  const back=button(path,'Zurück zu „Module verbinden“');
+  const original=button(attr(plan,'moduleRule',a),'Zum Regelpfad');
+  for(const [trigger,prior] of [[first,false],[original,true]]){
+    path.open=prior;trigger.onclick();
+    assert.ok(path.open&&!back.hidden);assert.equal(doc.focus,path.querySelector('summary'));
+    back.onclick();assert.equal(doc.focus,trigger);assert.equal(path.open,prior);
+    assert.ok(back.hidden&&fold.open&&plan.open);
+  }
+  open('light');const focus=doc.focus;first.onclick();
+  assert.equal(doc.focus,focus);assert.ok(!editor.open);assert.deepEqual(calls,[]);
+});
+
+test('Angleichen lässt Teilpfade, Sonderregeln und ausschließlich gebundene Werte unverändert',async()=>{
+  const helper='input_number.duration';
+  const bound={...presence,declared:{role:'duration',helper},references:[anchor,helper]};
+  const {panel,calls}=await mount({extra:[[helper,'unavailable',{unit_of_measurement:'min'}]],programs:{
+    'automation.partial':{...rule('a',presence,light),partial:true},
+    'automation.special':rule('b',presence,{...light,branch:['Sonst']}),
+    'automation.bound':rule('c',bound,light)
+  }});
+  assert.doesNotMatch(words(panel),/Bestehende Regeln angleichen|Keine direkt verknüpfte Regel/);
+  assert.match(words(attr(panel,'rule','automation.partial')),/Bezüge unvollständig/);
+  assert.match(words(attr(panel,'rule','automation.bound')),/input_number.duration/);
+  assert.deepEqual(calls,[]);
+});
+
+test('Angleichen priorisiert belegte Labelhinweise und trennt passende Einheit von unklarer Helferlage',async()=>{
+  const id='automation.fixed',programs={[id]:rule('a',presence,light)};
+  const {panel,doc,calls}=await mount({programs,helperHints:[['nachlauf','timer.family',id]]});
+  const plan=find(panel,n=>n.className==='ps-z-item ps-module-plan');
+  const first=attr(plan,'reviewTag','nachlauf');
+  const review=attr(plan,'reviewRule',id);
+  assert.ok(all(plan).indexOf(first)<all(plan).indexOf(review));
+  first.onclick();assert.equal(doc.focus.textContent,'Nachlauftimer · timer.family');
+  assert.match(words(review.parentElement),/5 min fest · Helferbezug offen/);
+  assert.ok(!button(panel,'Dauer als Helfer vorbereiten'));assert.deepEqual(calls,[]);
+  for(const [options,expected] of [[{hints:true},'Helferbezug offen'],
+    [{extra:[['input_number.local','7',{unit_of_measurement:'min'}]]},'Zahlenhelfer mit passender Einheit vorhanden']]){
+    const other=await mount({programs,...options});
+    const line=words(attr(other.panel,'reviewRule',id).parentElement);
+    assert.ok(line.includes('5 min fest · '+expected));
+    assert.doesNotMatch(line,/Gebunden|7 min|vorbereitet/);
+    assert.deepEqual(other.calls,[]);
+  }
+});
+
+test('Modulplan verlinkt Regel, Timer und Luxgrenze vor dem lokalen Vergleich nur mit gültigem Labelhinweis',async()=>{
+  const id='automation.reading',motion='binary_sensor.motion',timer='timer.delay',threshold='input_number.threshold';
+  for(const stale of [false,true]){
+    const {panel,zone,doc,calls}=await mount({extra:[[motion,'off',{device_class:'motion'}]],
+      helperHints:[['nachlauf',timer,id],['lux_grenze_entitaet',threshold,id]],
+      automationHints:entities=>{
+        const ref=entity_id=>({entity_id,member_id:'registry:'+entities.find(r=>r.entity_id===entity_id).id});
+        return [{entity_id:id,member_id:'registry:'+'f'.repeat(32),revision:'a'.repeat(64),state:'on',
+          zone_id:'ha-zone-'+entities[0].id,label_id:'room',motion:[ref(motion)],
+          lights:[stale?{...ref(lamp),member_id:ref('light.far').member_id}:ref(lamp)]}];
+      }});
+    const plan=find(panel,n=>n.className==='ps-z-item ps-module-plan');
+    const links=all(plan).filter(n=>n.dataset.reviewTag);
+    assert.deepEqual(links.map(n=>n.dataset.reviewTag),stale?[]:['rule','nachlauf','lux_grenze_entitaet']);
+    assert.equal(zone.programs.length,0);
+    if(stale)continue;
+    assert.doesNotMatch(words(plan),/Keine direkt verknüpfte Regel|Bestehende Regeln angleichen/);
+    assert.ok(!button(plan,'Präsenzlicht mit Luxgrenze planen'));
+    const compare=button(plan,'Lokales Licht mit Luxgrenze vergleichen');
+    assert.ok(compare);plan.open=true;
+    for(const [i,origin] of links.entries()){
+      assert.ok(all(plan).indexOf(origin)<all(plan).indexOf(compare));
+      origin.onclick();const target=doc.focus;
+      assert.ok(words(target).includes([id,timer,threshold][i]));
+      const back=button(target,'Zurück zum Modulplan');
+      assert.ok(!back.hidden);back.onclick();assert.equal(doc.focus,origin);assert.ok(plan.open);
+    }
+    assert.equal(all(panel).filter(n=>n.tag==='a').length,3);
+    assert.deepEqual(calls,[]);
+  }
 });
 
 test('Vorschläge gehen in die vorhandene Vorschau, ohne Lücken oder Sollwerte zu erfinden',async()=>{

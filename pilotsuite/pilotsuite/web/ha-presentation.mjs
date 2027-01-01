@@ -16,6 +16,10 @@ const view_id='selected-stock-zone-pane';
 const names=new Map([['on','Ein'],['off','Aus'],['playing','Wiedergabe'],['paused','Pausiert'],
   ['unavailable','Nicht verfügbar'],['unknown','Unbekannt'],['standby','Standby'],['no_warning','Keine Warnung gemeldet'],['idle','Inaktiv'],['buffering','Lädt']]);
 export function reportText(member){
+  if(typeof member.id==='string'&&member.id.startsWith('script.')){
+    if(member.state==='on')return 'Läuft';
+    if(member.state==='off')return 'Inaktiv';
+  }
   const value=names.get(member.state)??member.state;
   if(!value)return 'Keine Meldung';
   if(member.state==='on'&&Number.isFinite(member.brightnessPct))return value+' · '+member.brightnessPct+' %';
@@ -314,7 +318,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
     if(disconnect)disconnect.hidden=!['marker_missing','no_matching_zones','owner_mismatch','read_unavailable','inconsistent_data','display'].includes(code);
   }
 
-  function display(result,received=performance.now(),draft=null){
+  function display(result,received=performance.now(),draft=null,previousPins=null){
     const {zones}=result;
     if(!zones.length){inform(result.reason);return;}
     const markers=doc.getElementById?.('brain-markers');
@@ -334,6 +338,13 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
     // Reuse the exact live anchor shown on each zone tile, including when
     // another zone is selected. Never infer occupancy from a light or a run.
     const byZone=new Map(zones.map(z=>[z.scope.zone_id,z]));
+    // The overview and the selected segment must use the same local
+    // membership, even for a physical device shared across several zones.
+    const regionInventory=scope=>{
+      const owner=byZone.get(scope?.zone_id);
+      return owner&&owner.scope.revision===scope.revision&&owner.scope.snapshot_id===scope.snapshot_id?
+        {scope:owner.scope,rows:owner.input.deviceContent.entity_metadata,devices:grouped.get(owner)}:null;
+    };
     const zonePresence=scope=>{
       const owner=byZone.get(scope?.zone_id);
       if(!owner||owner.scope.revision!==scope.revision||owner.scope.snapshot_id!==scope.snapshot_id)return 'unknown';
@@ -352,7 +363,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
       const row=houseRows.get(id);
       return row?(houseNames.get(row)??row.label):id;
     };
-    const otherViews=new Map(),profile=profileFor(result);
+    const otherViews=new Map(),profile=profileFor(result,previousPins);
     let observed=received;
     let restoreReport;
     const programs=new Map();
@@ -553,7 +564,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
             const link=card?.querySelector('.ps-return-link button');
             const back=link&&{surface:link.dataset.cardOrigin,shape:link.dataset.returnShape,
               search:link.dataset.searchOrigin===row.member_id?doc.querySelector('#ps-jumps .ps-member-search input')?.value:null};
-            const transition={origin,back,technical:!!card?.querySelector('.ps-device-technical')?.open};
+            const transition={origin,back,pins:profile.pinSelection(),technical:!!card?.querySelector('.ps-device-technical')?.open};
             return await read(false,null,transition)?transition.view:null;
           },
           resume:({brain,part,attach,view})=>{
@@ -799,7 +810,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
                 {name:labels.get(member),title:intent.title,state:entry.value.state});
             }};
           },{host:doc.getElementById('ps-zones')?.querySelector('.ps-zone-segment'),devices,original,
-             zonePresence,pin,helpers:activity?.helpers,openHelper:activity?.openHelper,volumeAvailable:volumePoint,
+             regionInventory,zonePresence,pin,watchPins:localProfile?.watchPins,helpers:activity?.helpers,openHelper:activity?.openHelper,volumeAvailable:volumePoint,
              volume:(member,host,part,selected)=>volumePoint(member)?
                attachVolume(host,entries.get(member),actions,
                  ()=>current()&&cards.get(member)?.isConnected&&selected()===member,
@@ -889,6 +900,10 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
             localChanges.set(id,{...value,text});
             const report=card?.querySelector('.ps-device-inventory__report-value');
             if(report)report.textContent=text;
+            if(entry.row.domain==='script'){
+              const state=nativeRows.get(entry.row.entity_id)?.querySelector('.ps-house-overview__native-state');
+              if(state)state.textContent=text;
+            }
             const tools=card?.querySelector('.ps-tools');
             if(tools&&['light','switch','input_boolean','media_player'].includes(entry.row.domain)&&actions){
               syncDetailSwitch(tools,entry,actions,current,labels.get(id));
@@ -1187,7 +1202,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
           }
           if(!quiet())interacted=true;
           notify(live&&view.hasReadings?
-            'Licht, Binärsensoren, Schalter, Helfer und Player werden abgeglichen. Weitere Daten über „Zonen aktualisieren“.':
+            'Licht, Binärsensoren, Schalter, Helfer, Player und Skripte werden abgeglichen. Weitere Daten über „Zonen aktualisieren“.':
             live?'Automationsstarts live · '+manual:manual);
         }
         schedule();
@@ -1292,7 +1307,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
           preferences.section=saved.section;
         }
       }
-      display(data,received,interaction===initialInput?draft:null);
+      display(data,received,interaction===initialInput?draft:null,transition?.pins);
       if(current()&&data.zones.length){
         if(review&&selected===review.zone_id&&data.zones.some(({scope:s})=>
             s.zone_id===selected&&s.anchor===review.anchor&&s.tag===review.tag)){
@@ -1654,6 +1669,10 @@ function bindZoneNavigation(doc,root,zone,current,actions,history,cards,own,nati
   for(const {row,references,partial,hasGraph,managed} of items){
     const target=nativeRows.get(row.entity_id);
     if(!target)continue;
+    if(row.domain==='script'){
+      const state=target.querySelector('.ps-house-overview__native-state');
+      if(state)state.textContent=reportText(links.get(row.entity_id).stock_member);
+    }
     const tools=controls(target);
     if(row.domain==='automation'){
       const label=doc.createElement('strong');

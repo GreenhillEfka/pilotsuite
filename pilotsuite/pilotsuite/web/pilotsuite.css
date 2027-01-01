@@ -907,7 +907,8 @@ html[data-brain-atlas] .ps-presentation-root__brain{grid-row:1;grid-template-col
 .ps-zone-segment{display:grid;grid-template-columns:min(56%,40rem) minmax(0,1fr);align-items:center;gap:1.15rem;
   padding:.8rem;margin:.75rem 0 1rem;background:radial-gradient(ellipse at 12%,#284459,#0d1e30 70%);color:#eaf6ff;border-radius:1rem;color-scheme:dark;min-width:0}
 .ps-zone-segment[hidden]{display:none}
-.ps-segment-view{display:block;width:100%;height:auto;cursor:grab;touch-action:pan-y;user-select:none;border-radius:.55rem}
+/* A wrapping hint next to the canvas must not move the target under the pointer. */
+.ps-segment-view{display:block;align-self:start;width:100%;height:auto;cursor:grab;touch-action:pan-y;user-select:none;border-radius:.55rem}
 .ps-segment-view:active{cursor:grabbing}
 #ps-zones .ps-segment-view:focus,#ps-zones .ps-segment-tools :focus-visible{outline:3px solid #93f0e2;outline-offset:3px}
 .ps-segment-tools [data-direct-part="segment"],.ps-brain-inspector [data-brain-quick]{font-weight:700;box-shadow:inset 0 0 0 1px #89ecdf;background:#175853;color:#f1fffa}
@@ -1115,6 +1116,9 @@ html[data-brain-atlas] .ps-presentation-root__brain{grid-row:1;grid-template-col
 /* One outline per type, with a separate status and keyboard focus. */
 .ps-device-symbol{vertical-align:middle;flex:none;width:1.18em;height:1.18em;margin-inline-end:.45em;pointer-events:none}
 .ps-brain-symbol .ps-device-symbol{width:90%;height:90%;margin:0}
+.ps-brain-symbol[data-favorite=true]::before{content:"★";position:absolute;top:-.48rem;left:-.48rem;
+  width:.9rem;height:.9rem;display:grid;place-items:center;line-height:1;border-radius:50%;
+  background:#152845;color:#fff1ae;font-size:.72rem;text-shadow:0 1px #101828}
 .ps-brain-symbol[data-power=on]{background:#fff3a8;color:#10293d;border-color:#ffe182}
 .ps-brain-symbol[data-power=off]{background:#24374c;border-color:#a9bbcb;color:#deebf6}
 .ps-brain-symbol[data-operable=true]::after{content:"";position:absolute;bottom:-2px;right:-2px;width:5px;height:5px;border:1px solid #10293d;border-radius:50%;background:#57edd9}

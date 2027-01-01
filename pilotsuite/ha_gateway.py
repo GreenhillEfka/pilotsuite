@@ -192,6 +192,19 @@ def _report_time(value):
         return None
 
 
+def _script_state(value, attrs):
+    """Only the script's own on/off report. A count cannot start it or identify its caller."""
+    if not isinstance(attrs, dict) or any(attrs.get(k, False) is not False for k in ("restored", "assumed_state")):
+        return "unknown"
+    if value not in ("on", "off"):
+        return "unavailable" if value == "unavailable" else "unknown"
+    if "current" in attrs:
+        count = attrs["current"]
+        if type(count) is not int or not 0 <= count <= 9007199254740991 or (count > 0) != (value == "on"):
+            return "unknown"
+    return value
+
+
 def _reading_base(layout, rows, marker="habitus_zone"):
     """Use only the admitted registry bindings. A shared light still has one report."""
     devices = {d["id"] for d in rows["devices"]}
@@ -210,9 +223,9 @@ def _reading_base(layout, rows, marker="habitus_zone"):
             if tag != marker and (zone, tag) in layout.allowed:
                 anchors.add(eid)
                 readable[zone, tag, "registry:"+rid, eid] = (row.get("device_id"),row.get("platform"),None)
-    for zone, tag, _, eid in readable:
+    for (zone, tag, _, eid), (_, platform, _) in readable.items():
         if eid.startswith(("light.", "input_number.", "input_boolean.", "binary_sensor.",
-                           "switch.", "media_player.")):
+                           "switch.", "media_player.")) or (eid.startswith("script.") and platform == "script"):
             zones.setdefault(eid, set()).add((zone, tag))
     for (_, _, member, eid), (device, platform, unit) in readable.items():
         if eid not in zones or eid in base:
@@ -238,6 +251,12 @@ def _reading_base(layout, rows, marker="habitus_zone"):
 def _live_reading(eid, binding, state):
     member, device, _, unit, limits, _, anchor = binding
     value, attrs = state.get("state"), state.get("attributes")
+    if eid.startswith("script."):
+        # Withdraw a stale active indication even if the next report is uncertain.
+        # Script variables, action data and run counts never enter the reading.
+        value = _script_state(value, attrs)
+        return dict(entity_id=eid, member_id=member, device_id=device, state=value,
+                    last_updated=state["last_updated"], attributes={})
     if not isinstance(value, str) or not isinstance(attrs, dict):
         return None
     flags = attrs.get("restored", False), attrs.get("assumed_state", False)
@@ -1894,8 +1913,24 @@ def zone_programs(link, marker, managed=lambda _: False, *, source=None, observe
                         programs[eid]["blueprint_roles"] = roles_by_rule[eid]
             except (TypeError, ValueError, RecursionError):
                 continue
+    # The narrowed snapshot deliberately omits current. Check consistency
+    # against that same native sample before handing off its state alone.
+    scripts = {s["entity_id"]: s for s in view["states"] if s["entity_id"].startswith("script.")}
+    native_scripts = {r["entity_id"] for r in view["entities"] if r.get("platform") == "script"}
     for state in raw["states"]:
         eid = state["entity_id"]
+        if eid in scripts:
+            report = scripts[eid]
+            report["state"] = (_script_state(state.get("state"), state.get("attributes"))
+                               if eid in native_scripts else "unknown")
+            # The client drops flagged samples entirely. Bind a neutral timestamp
+            # for the next native event without reviving the pre-restart value.
+            if eid in native_scripts and report["state"] == "unknown":
+                attrs = report.get("attributes")
+                if isinstance(attrs, dict):
+                    attrs.pop("restored", None)
+                    attrs.pop("assumed_state", None)
+            continue
         if eid not in local or not eid.startswith("scene."):
             continue
         a = state.get("attributes") or {}

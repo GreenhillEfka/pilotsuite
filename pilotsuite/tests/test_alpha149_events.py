@@ -251,6 +251,59 @@ class EventRevision(unittest.TestCase):
         self.assertNotIn("readings", self.request("/events", {"ref": view["layout_ref"]}))
         self.assertFalse(self.client.writes)
 
+    def test_184_script_state_is_local_ordered_and_never_a_rule_run(self):
+        script = self.add_member("script.lounge", "b", "off", {"current": 0})
+        other = self.add_member("script.elsewhere", "c", "off", {}, labels=["other"])
+        view = self.request("/snapshot")
+        ref = view["layout_ref"]
+        self.change(other, "2026-01-01T09:00:01Z", "on", current=1)
+        self.change(script, "2026-01-01T09:00:02Z", "on", current=2, variables="omit-me")
+        first = self.request("/events", {"ref": ref})
+        self.assertEqual(first.get("readings"), [dict(entity_id="script.lounge", member_id="registry:"+"b"*32,
+                         device_id=None, state="on", attributes={}, last_updated="2026-01-01T09:00:02Z")])
+        self.assertFalse(first["running"] or first["starts"])
+        self.assertEqual(view["events"]["snapshot_revision"], first["events"]["snapshot_revision"])
+        for i, (state, attrs, expected) in enumerate([
+            ("off", {"current": 0}, "off"), ("on", {}, "on"),
+            ("on", {"current": 0}, "unknown"), ("on", {"current": 1}, "on"),
+            ("on", {"restored": True}, "unknown"), ("on", {"current": 1}, "on"),
+            ("off", {"current": 1}, "unknown"), ("unavailable", {}, "unavailable")
+        ], 3):
+            self.change(script, f"2026-01-01T09:00:{i:02}Z", state, **attrs)
+            self.change(script, "2026-01-01T09:00:01Z", "on", current=1)
+            result = self.request("/events", {"ref": ref})
+            self.assertEqual([r["state"] for r in result["readings"]], [expected])
+            self.assertFalse(result["running"] or result["starts"])
+        self.assertFalse(self.client.writes)
+
+    def test_184_script_unknown_can_recover_after_a_restored_or_assumed_snapshot(self):
+        restored = self.add_member("script.first", "b", "on", {"restored": True, "current": 1})
+        assumed = self.add_member("script.second", "c", "off", {"assumed_state": True, "current": 0})
+        light = self.add_member("light.hidden_value", "d", "on", {"restored": True})
+        view = self.request("/snapshot")
+        states = {row["entity_id"]: row for row in view["rows"]["states"]}
+        self.assertTrue(states[light["entity_id"]]["attributes"]["restored"])
+        for source in (restored, assumed):
+            report = states[source["entity_id"]]
+            self.assertEqual(report["state"], "unknown")
+            self.assertFalse({"restored", "assumed_state", "current"}.intersection(report["attributes"]))
+            self.assertEqual(report["last_updated"], source["last_updated"])
+            self.change(source, "2026-01-01T09:00:01Z", "on", current=1)
+        update = self.request("/events", {"ref": view["layout_ref"], "after": view["events"]["signal"]})
+        self.assertEqual({row["entity_id"]: row["state"] for row in update["readings"]},
+                         {"script.first": "on", "script.second": "on"})
+        self.assertFalse(update["running"] or update["starts"] or self.client.writes)
+
+    def test_184_script_snapshot_counts_are_checked_before_redaction(self):
+        script = self.add_member("script.mood", "b", "on", {})
+        for current, expected in [(1, "on"), (0, "unknown"), (True, "unknown"), ("1", "unknown")]:
+            script["attributes"] = {"current": current}
+            rows = self.request("/snapshot")["rows"]
+            projected, = [s for s in rows["states"] if s["entity_id"] == script["entity_id"]]
+            self.assertEqual(projected["state"], expected)
+            self.assertNotIn("current", projected["attributes"])
+        self.assertFalse(self.client.writes)
+
     def test_174_activity_only_local_states_no_action_or_media_payload(self):
         members = [self.add_member(eid, rid, "off", {}) for eid, rid in [
             ("binary_sensor.entry", "b"), ("input_boolean.present", "c"),
