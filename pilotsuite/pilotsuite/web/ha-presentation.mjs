@@ -1,4 +1,4 @@
-import {controlSetKey,restoreControlSet,zoneFacts,lightAfterrun,showZoneControls,quickIntent,climateIntent,stepLinks,attachDimmer,attachVolume,volumeAvailable} from './ha-zone-controls.mjs';
+import {zoneModuleNames,zonePages,controlSetKey,restoreControlSet,zoneFacts,lightAfterrun,showZoneControls,quickIntent,climateIntent,stepLinks,attachDimmer,attachVolume,volumeAvailable} from './ha-zone-controls.mjs';
 import {cameraView} from './ha-camera.mjs';
 import {profileFor} from './ha-profile.mjs';
 import {refreshRuleLabels} from './rule-flow-visual.mjs';
@@ -234,14 +234,18 @@ export function editLayout(doc,editor,view,current,save,apply){
 // request, dialog, draft, command or layout reference. A fresh HA read and
 // a unique match in its current scope are required even for this hint.
 const paneKey='pilotsuite:reading-position:v1';
-const paneTabs=new Set(['light','presence','lux','time','mood','climate','more','rules','manage']);
+const paneTabs=new Set([...Object.keys(zoneModuleNames()),...Object.keys(zonePages)]);
+const paneSections=new Set(['detail','brain',...Object.keys(zonePages)]);
+function matchingPane(section,tab){
+  return paneSections.has(section)&&(!Object.hasOwn(zonePages,section)||section===tab);
+}
 export function rememberPane(doc,view,id,prefs,now=Date.now()){
   try{
     const store=doc.defaultView?.sessionStorage;
     store?.removeItem(paneKey);
     const key=view?.view_keys?.[id];
     if(!store||!view?.events?.connected||typeof key!=='string'||!/^[0-9a-f]{64}$/.test(key)||
-        !['detail','rules','mood','brain'].includes(prefs.section))return;
+        !matchingPane(prefs.section,prefs.module))return;
     const tab=paneTabs.has(prefs.module)?prefs.module:null;
     store.setItem(paneKey,JSON.stringify({key,at:now,tab,section:prefs.section}));
   }catch{} // Private storage may be disabled.
@@ -254,7 +258,7 @@ export function takePane(doc,view,now=Date.now()){
     const {key,at,tab,section}=JSON.parse(text);
     if(!Number.isSafeInteger(at)||!Number.isSafeInteger(now)||now<at||now-at>=90000||
         typeof key!=='string'||!/^[0-9a-f]{64}$/.test(key)||
-        !['detail','rules','mood','brain'].includes(section)||!(tab===null||paneTabs.has(tab)))return null;
+        !matchingPane(section,tab)||!(tab===null||paneTabs.has(tab)))return null;
     const hits=view.zones.filter(z=>view.view_keys?.[z.scope.zone_id]===key);
     if(hits.length===1)return {zone_id:hits[0].scope.zone_id,module:tab,section};
   }catch{}
@@ -751,7 +755,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
         const attention=reports?.querySelector?.('details[data-group="attention"]');
         const activity=showZoneControls({deviceSymbol,moodPanel,pin,presentHere,insights,attention,chooser:picker.closest?.('label'),openOriginal:original,cameraFor,ref:result.layout_ref,
           draft,refresh:resume=>read(false,null,null,null,resume),devices,grouped,house:out.result.appView.houseState,host:doc.getElementById?.('ps-zones'),zones,zone,facts,
-          reviewLabels:()=>{if(current())void read(false,null,null,zone.scope);},
+          reviewLabels:()=>{if(current())void read(false,null,null,{...zone.scope,pins:profile.pinSelection()});},
           selected:!!chosen,current,labels,index:profile.index,preferences,goBrain,goRule:open,edit:editorLink,actions,format:reportText,visit,
           brain:root.querySelector('.ps-brain-3d'),firstMember:[...cards].find(([,card])=>card)?.[0],
           showMember:(member,b)=>revealMember(root,member,b),
@@ -1307,7 +1311,9 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
           preferences.section=saved.section;
         }
       }
-      display(data,received,interaction===initialInput?draft:null,transition?.pins);
+      // A voluntary label review also rotates the snapshot. profileFor
+      // rechecks owner, view, zone and native identity before rebinding stars.
+      display(data,received,interaction===initialInput?draft:null,transition?.pins??review?.pins);
       if(current()&&data.zones.length){
         if(review&&selected===review.zone_id&&data.zones.some(({scope:s})=>
             s.zone_id===selected&&s.anchor===review.anchor&&s.tag===review.tag)){

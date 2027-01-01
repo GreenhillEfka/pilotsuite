@@ -1084,7 +1084,8 @@ html[data-brain-atlas] .ps-presentation-root__brain{grid-row:1;grid-template-col
 .ps-z-tile .ps-z-light-count{font-variant-numeric:tabular-nums}
 .ps-zone-command{padding:.75rem;border-radius:.9rem;background:var(--ps-panel);border:1px solid var(--ps-line);margin-block:.7rem}
 #ps-zones .ps-zone-command h3{margin:0 0 .55rem}
-#ps-zones .ps-zone-command .ps-z-tabs button{flex:1 1 8rem;min-height:44px}
+.ps-zone-command .ps-z-tabs{align-items:stretch}
+#ps-zones .ps-zone-command .ps-z-tabs button{flex:1 1 auto;min-height:44px}
 .ps-zone-command .ps-zone-quick{padding:.55rem 0 0;border:0;border-top:1px solid var(--ps-line);border-radius:0;margin:.6rem 0 0}
 .ps-z-quantity{display:inline-block;font-variant-numeric:tabular-nums;margin-inline-start:.35rem;min-width:1.35rem;
  padding:.04rem .25rem;border-radius:.48rem;background:var(--ps-alt);color:var(--ps-text);font-size:.84rem}
@@ -1110,7 +1111,7 @@ html[data-brain-atlas] .ps-presentation-root__brain{grid-row:1;grid-template-col
 .ps-anatomical .ps-brain-3d__members [data-brain-device]{border-color:#6fd6c9;font-weight:650}
 @media (max-width:560px){
  #ps-zones .ps-zone-command{padding:.55rem}
- #ps-zones .ps-zone-command .ps-z-tabs button{flex-basis:44%}
+ #ps-zones .ps-zone-command .ps-z-tabs button{flex-basis:44%;flex-wrap:wrap;align-content:center}
 }
 
 /* One outline per type, with a separate status and keyboard focus. */
@@ -1163,8 +1164,8 @@ html[data-brain-atlas] .ps-presentation-root__brain{grid-row:1;grid-template-col
 .ps-reading .ps-device-symbol{width:1.05rem;height:1.05rem;color:var(--ps-accent)}
 #ps-zones .ps-z-tabs button[data-module]{
  display:flex;justify-content:center;align-items:center;gap:.36rem;font-size:.89rem;
- min-height:44px;padding:.5rem .54rem;line-height:1.18;min-width:0;overflow-wrap:anywhere}
-#ps-zones .ps-z-tabs button[data-module] .ps-z-quantity{margin:0}
+ min-height:44px;padding:.5rem .54rem;line-height:1.18;min-width:min-content;overflow-wrap:normal}
+#ps-zones .ps-z-tabs button[data-module] .ps-z-quantity{margin:0;flex:none;white-space:nowrap}
 #ps-zones .ps-z-tabs button[data-module][aria-pressed=false]:hover{background:var(--ps-accent-soft)}
 #ps-zones .ps-z-tabs[data-group=modules]{display:grid;gap:.42rem;
  grid-template-columns:repeat(auto-fit,minmax(min(100%,8.9rem),1fr))}

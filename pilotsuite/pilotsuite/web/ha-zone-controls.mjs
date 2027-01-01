@@ -475,6 +475,20 @@ export function restoreControlSet(box,open){
   else box.open=false;
 }
 
+// Navigation hints and the rendered menu share a vocabulary. Only the
+// current snapshot decides which of these modules may actually be shown.
+export const zonePages=Object.freeze({rules:'Automationen',mood:'Szenen',learn:'Lernen & Styx',
+  communication:'Nachrichten & Sprache',dashboards:'Weitere HA-Ansichten'});
+export function zoneModuleNames(ref=true,hasSwitches=true){
+  const names={light:'Licht & Schalter',presence:'Anwesenheit',lux:'Helligkeit',time:'Tageszeit',mood:'Stimmung & Musik',climate:'Raumklima',rules:'Verbindungen',more:'Geräte',manage:'Verwalten'};
+  if(ref){
+    names.homekit='HomeKit';
+    names.communication=zonePages.communication;
+  }
+  if(hasSwitches)names.switches='Schalthelfer';
+  return names;
+}
+
 export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,facts,selected,labels,index,visit,current,showMember,
   goZone,goBrain,goRule,edit,actions,format,preferences,brain,firstMember,devices=[],grouped,openOriginal,cameraFor,moodPanel,pin,presentHere,insights,attention,ref,reviewLabels,draft,refresh:reloadZone,serviceRequest=exchange}){
   if(!host?.replaceChildren)return;
@@ -791,16 +805,14 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
   options.setAttribute('role','group');options.setAttribute('aria-labelledby',moduleHeading.id);
   options.dataset.group='modules';
   const buttons=new Map();
-  const names={light:'Licht & Schalter',presence:'Anwesenheit',lux:'Helligkeit',time:'Tageszeit',mood:'Stimmung & Musik',climate:'Raumklima',rules:'Verbindungen',more:'Geräte',manage:'Verwalten'};
-  if(ref){
-    names.homekit='HomeKit';
-    names.communication='Nachrichten & Sprache';
-  }
-  if(switches.length)names.switches='Schalthelfer';
+  const names=zoneModuleNames(!!ref,switches.length>0);
   const primaryLabels=new Map([['light','Licht & Schalter'],['switches','Schalthelfer'],['more','Geräte'],
     ['rules','Automationen'],['manage','Verwalten']]);
   const counts={more:devices.length,rules:view.rules.length,switches:switches.length};
-  const defaultTab=()=>storage.get(key)??(view.groups.light.length?'light':view.rules.length?'rules':'presence');
+  const defaultTab=()=>{
+    const saved=storage.get(key);
+    return buttons.has(saved)?saved:view.groups.light.length?'light':view.rules.length?'rules':'presence';
+  };
   for(const id of new Set([...primaryLabels.keys(),...Object.keys(names)])){
     if(!names[id])continue;
     const label=primaryLabels.get(id)??names[id];
@@ -818,7 +830,26 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
   const plan=modulePlan(zone,view);
   edit?.onModules?.(plan.lights,view.moduleRoutes);
   const openTags=new Set([...(zone.hints??[]),...(zone.helperHints??[])].map(h=>h.entity_id)).size;
-  if(openTags)make(primary,'Zuordnung prüfen · '+openTags,()=>draw('rules',true),'ps-tag-open');
+  // A partial house-wide read is not evidence of a missing local rule.
+  // A jump into the existing review is navigation only. Never request a
+  // second snapshot implicitly or discard a mounted management form here.
+  let labelReport,reviewButton;
+  if(openTags||zone.hintsIncomplete){
+    const title=openTags?'Zuordnung prüfen · '+openTags:'Labelprüfung im Haus offen';
+    const jump=make(primary,title,()=>{
+      if(ruleFilter||!['rules','manage'].includes(panel.dataset.active))draw('rules',true);
+      if(openTags&&planView?.box.isConnected){
+        planView.box.open=true;
+        visit(planView.summary);
+      }else{
+        const target=openTags?hintTargets.values().next().value:reviewButton??labelReport;
+        if(target?.isConnected)visit(target);
+      }
+    },'ps-tag-open');
+    jump.title=openTags?'Vorhandene Regeln und Quellen dieser Zone prüfen':
+      'Die hausweite Labelprüfung ist unvollständig. Details zu den offenen Zuordnungen anzeigen.';
+    jump.setAttribute('aria-controls','ps-module-body');
+  }
   // Navigate to the existing card only. Neither a script name nor a sole
   // script in a zone establishes the dedicated zone-end role.
   const captionFor=row=>row.label===row.entity_id?row.entity_id:row.label+' · '+row.entity_id;
@@ -993,6 +1024,12 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
       if(zone.hintsIncomplete)message.push('Weitere Zuordnungen sind möglich.');
       const note=append(panel,'p','ps-z-item',message.join(' '));
       note.dataset.labelReport='';
+      labelReport=note;
+      if(openTags&&!filter&&panel.dataset.active==='rules')make(panel,'Hinweise im Modulplan · '+openTags,()=>{
+        if(!planView?.box.isConnected)return;
+        planView.box.open=true;
+        visit(planView.summary);
+      });
       const report=zone.hintDiagnostics;
       if(report){
         if(report.skipped_budget)append(panel,'p','ps-z-meta',(limits.count?'Nicht geprüft · Abrufgrenze · ':'Nicht geprüft · außerhalb der ersten 256 Regeln · ')+report.skipped_budget);
@@ -1007,7 +1044,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
       const timedOut=limits?.time||report?.sourceTimedOut;
       if(limits&&timedOut&&!limits.count&&!limits.extended&&limits.config_reads+limits.source_reads<256&&typeof reviewLabels==='function'){
         const bar=tools(panel);
-        make(bar,'Labelprüfung vertiefen',b=>{
+        reviewButton=make(bar,'Labelprüfung vertiefen',b=>{
           if(b.disabled)return;
           b.disabled=true;
           reviewLabels();
@@ -1691,13 +1728,13 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
     links.get('brain').dataset.brainEntry='';
     const context=append(pages,'span','ps-nav-context',zone.title);
     context.id='ps-zone-context';context.title=zone.title;
-    jump('rules','Automationen',()=>draw('rules',true));
-    jump('mood','Szenen',()=>draw('mood',true));
-    jump('learn','Lernen & Styx',()=>draw('learn',true));
+    jump('rules',zonePages.rules,()=>draw('rules',true));
+    jump('mood',zonePages.mood,()=>draw('mood',true));
+    jump('learn',zonePages.learn,()=>draw('learn',true));
     if(ref){
-      jump('communication','Nachrichten & Sprache',()=>draw('communication',true));
+      jump('communication',zonePages.communication,()=>draw('communication',true));
       append(pages,'span','ps-nav-caption','Home Assistant');
-      jump('dashboards','Weitere HA-Ansichten',()=>draw('dashboards',true));
+      jump('dashboards',zonePages.dashboards,()=>draw('dashboards',true));
     }
     nav.onkeydown=e=>{
       if(e.key==='Escape'&&nav.dataset.expanded==='true'){setMenu(false);menu.focus();e.preventDefault();}
@@ -1834,6 +1871,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
     presenceModule=null;
     helperOrigins.clear();
     planView=planOrigin=null;
+    labelReport=reviewButton=null;
     ruleFilter=connection;
     const filter=connection?.entry.row;
     if(!buttons.has(id)&&id!=='learn'&&!(ref&&id==='dashboards'))id=defaultTab();
@@ -1928,6 +1966,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
     paint();if(move)visit(h);
     if(move&&(initialKind||entry))editor?.focus();
   }
+  if(!ref&&['dashboards','communication'].includes(preferences.section))preferences.section='detail';
   section(preferences.section??'house');
   draw(preferences.module);
   draft=null;

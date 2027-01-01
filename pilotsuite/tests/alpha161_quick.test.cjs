@@ -158,7 +158,7 @@ test('Workshop · incomplete label checks keep proven links in both views, never
   const rule='automation.workshop',timer='timer.workshop',limit='input_number.workshop',motion='binary_sensor.motion';
   const extra=[[motion,['a'],'off',{device_class:'motion'}]];
   for(const module of ['rules','manage'])for(const incomplete of [false,true])for(const stale of [false,true]){
-    const {panel,calls,zone}=await mount({module,extra,snapshot:entities=>{
+    const {panel,calls,zone,host,doc}=await mount({module,extra,snapshot:entities=>{
       const id=eid=>entities.find(r=>r.entity_id===eid).id;
       const ref=eid=>({entity_id:eid,member_id:'registry:'+id(eid)});
       const key='ha-zone-'+id('binary_sensor.a');
@@ -179,6 +179,13 @@ test('Workshop · incomplete label checks keep proven links in both views, never
       assert.equal(warnings[0].textContent.includes('Angezeigte Vorschläge bleiben gültig.'),!stale);
     }
     assert.equal(zone.programs.some(p=>p.row.entity_id===rule),false);
+    if(module==='manage'&&!stale){
+      const field=walk(panel).find(el=>el.tag==='select');
+      cls(host,'ps-tag-open').onclick();
+      assert.equal(panel.dataset.active,'manage');
+      assert.ok(field.isConnected);
+      assert.equal(doc.focus,cls(panel,'ps-z-item ps-tag-hint'));
+    }
     assert.deepEqual(calls,[]);
   }
 });
@@ -808,6 +815,14 @@ test('Workshop · module overview separates proposed rule, timer and lux tags fr
     open('rules');
     const plan=cls(panel,'ps-z-item ps-module-plan');
     if(!stale&&sensor)assert.match(text(plan),/Helligkeitssensor.*Label prüfen/);
+    const jump=cls(host,'ps-tag-open');
+    if(stale)assert.equal(jump,undefined);
+    else{
+      jump.onclick();
+      assert.equal(plan.open,true);
+      assert.equal(doc.focus,walk(plan).find(e=>e.tag==='summary'));
+      assert.equal(walk(plan).filter(e=>e.dataset.reviewTag).length,sensor?4:3);
+    }
     assert.doesNotMatch(text(plan),/ohne Luxbedingung planen/);
     assert.deepEqual(calls,[]);
   }
@@ -1247,4 +1262,87 @@ test('Returning from a linked rule remounts the exact switch helper before resto
   assert.equal(doc.focus.isConnected,true);
   assert.equal(walk(panel).filter(n=>n.dataset.controlSet==='switch').flatMap(cards).length,0);
   assert.deepEqual(calls,[]);
+});
+
+test('House scan in the zone head focuses one explicit review and distinguishes deadlines from other limits',async()=>{
+  for(const [reason,time,extended,count] of [
+    ['source_timeout',true,false,false],['source_timeout',false,false,false],
+    ['source_format',false,false,false],['source_timeout',true,true,false],
+    ['source_timeout',true,false,true]]){
+    const issues=Array.from('abcdefg',id=>({entity_id:'automation.'+id,reason}));
+    let reads=0;
+    const {panel,host,doc,calls,retire}=await mount({reviewLabels:()=>reads++,snapshot:()=>({
+      hints_incomplete:true,hint_limits:{count,time,...(extended?{extended:true}:{}),read:true,config_reads:201,source_reads:count?55:8},
+      hint_diagnostics:{issues,skipped_time:time?1:0,skipped_budget:count?1:0}
+    })});
+    const jump=cls(host,'ps-tag-open');
+    assert.equal(jump.textContent,'Labelprüfung im Haus offen');
+    jump.onclick();
+    assert.equal(panel.dataset.active,'rules');
+    assert.equal(reads,0);
+    assert.equal(walk(panel).some(n=>n.dataset.reviewTag),false);
+    const allowed=!extended&&!count&&(time||reason==='source_timeout');
+    const focus=doc.focus;
+    if(allowed){
+      assert.equal(focus.textContent,'Labelprüfung vertiefen');
+      assert.equal(walk(host).filter(n=>n.textContent===focus.textContent).length,1);
+      jump.onclick();
+      assert.equal(doc.focus,focus);
+      focus.onclick();focus.onclick();
+      assert.equal(reads,1);
+    }else{
+      assert.equal(focus.dataset.labelReport,'');
+      assert.ok(!walk(host).some(n=>n.textContent==='Labelprüfung vertiefen'));
+    }
+    assert.deepEqual(calls,[]);
+    retire();jump.onclick();
+    assert.equal(reads,Number(allowed));
+  }
+  const {host}=await mount();
+  assert.equal(cls(host,'ps-tag-open'),undefined);
+});
+
+test('A label jump keeps the mounted settings and isolates local suggestions from house-wide gaps',async()=>{
+  const {panel,host,doc,calls}=await mount({module:'manage',reviewLabels:()=>assert.fail('unexpected read'),
+    snapshot:()=>({hints_incomplete:true,hint_limits:{count:false,time:true,read:false,config_reads:201,source_reads:2}})});
+  const existing=walk(panel).find(n=>n.tag==='select');
+  assert.ok(existing);
+  cls(host,'ps-tag-open').onclick();
+  assert.equal(panel.dataset.active,'manage');
+  assert.equal(doc.focus.textContent,'Labelprüfung vertiefen');
+  assert.ok(existing.isConnected);
+  assert.deepEqual(calls,[]);
+});
+
+test('Restoring existing modules reads no service and falls back when the last switch helper is removed',async()=>{
+  const {rememberPane,takePane}=await import(web+'ha-presentation.mjs');
+  const memory=new Map(),doc={defaultView:{sessionStorage:{
+    setItem:(k,v)=>memory.set(k,v),getItem:k=>memory.get(k),removeItem:k=>memory.delete(k)}}};
+  const zone_id='local',view={events:{connected:true},view_keys:{local:'d'.repeat(64)},zones:[{scope:{zone_id}}]};
+  let reads=0;
+  const request=async()=>{reads++;};
+  const extra=[['input_boolean.automatic',['a'],'off']];
+  const first=await mount({request,extra});
+  const options=walk(first.host).map(e=>e.dataset.module).filter(Boolean);
+  for(const module of new Set([...options,'learn','dashboards'])){
+    const section=['rules','mood','learn','communication','dashboards'].includes(module)?module:'detail';
+    rememberPane(doc,view,zone_id,{module,section},100);
+    const saved=takePane(doc,view,200);
+    assert.deepEqual(saved,{zone_id,module,section});
+    assert.equal(takePane(doc,view,201),null);
+    const {panel,calls}=await mount({extra,request,preferences:{...saved,defaults:new Map()}});
+    assert.equal(panel.dataset.active,module);
+    assert.deepEqual(calls,[]);
+  }
+  assert.equal(reads,0);
+  rememberPane(doc,view,zone_id,{section:'communication',module:'homekit'},100);
+  assert.equal(memory.size,0);
+  const {zone,preferences}=first;
+  const key=JSON.stringify([zone.scope.zone_id,zone.scope.anchor,zone.scope.tag]);
+  preferences.defaults.set(key,'switches');
+  preferences.module='switches';
+  const fresh=await mount({preferences,request});
+  assert.equal(fresh.panel.dataset.active,'light');
+  assert.equal(walk(fresh.host).find(e=>e.dataset.module==='light').attrs['aria-pressed'],'true');
+  assert.equal(reads,0);
 });

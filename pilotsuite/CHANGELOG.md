@@ -4,6 +4,12 @@
 
 Weitere Änderungen nach dieser Fassung folgen hier.
 
+## [0.1.0-alpha.186] - 2027-01-01
+
+- Der Zonenkopf führt bei einer unvollständigen hausweiten Labelprüfung direkt zum Prüfbericht. Über den Modulplan erreichst du die Hinweise für deine Zone.
+- Nach einer vertieften Prüfung bleiben Sterne für dieselbe Zuordnung erhalten. Geänderte Zuordnungen prüft PilotSuite neu.
+- Die Zonensteuerung hält Namen und Zähler lesbar. Beim erneuten Öffnen findet PilotSuite auch Schalthelfer, HomeKit, Nachrichten, Lernen und die weiteren HA-Ansichten wieder.
+
 ## [0.1.0-alpha.185] - 2027-01-01
 
 - Im Brain erhält ein Gerät mit vielen Entitäten beim Öffnen mehr Platz. Gemischte Schaltzustände bleiben vom Zustand der einzelnen Leuchte getrennt.
