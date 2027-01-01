@@ -1020,6 +1020,19 @@ function currentAnchor(zone){
     a.alias?.entity_id===scope.anchor&&a.alias.member_id==='registry:'+anchor.id?a.alias:null;
 }
 
+// A projection is immutable. Only the exact record accepted by this zone's
+// live binding can supersede its original occupancy. A reported unknown must
+// also supersede an earlier on/off value.
+export function anchorReading(zone,memberId,initial){
+  const anchor=zone.anchorReport;
+  if(!anchor||!acceptedLive.has(anchor.report))return initial;
+  const {alias,source,report}=anchor;
+  if(!alias||currentAnchor(zone)!==alias||alias.member_id!==memberId||anchor.member_id!==memberId||
+     zone.input.scopeAliasInput.presenceAnchor!==source||source.record!==report||
+     report.snapshot_id!==zone.scope.snapshot_id||report.entity?.entity_id!==zone.scope.anchor)return null;
+  return report.entity.state;
+}
+
 // Only group original rows from this zone's current registry join. Keep the
 // existing entity objects so controls and card readings retain their keys.
 export function zoneDeviceGroups(zone){

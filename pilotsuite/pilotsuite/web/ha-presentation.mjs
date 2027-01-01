@@ -7,7 +7,7 @@ import {bindRules,windowStarts,windowRuns} from './ha-rules.mjs';
 import {deviceSymbol,brainShapeKeys,brainVolumeSlot,connectBrainRules,refreshBrainReadings,releasedBrainZoom,captureBrainView,restoreBrainView} from './brain-scene-renderer.mjs';
 import {exchange} from './ha-actions.mjs';
 import {cardLabels,memberTools,readMeasurement,selectedMeasurement} from './ha-member.mjs';
-import {collectHaZones,zoneDeviceGroups,acceptReadings} from './ha-zone-data.mjs';
+import {collectHaZones,zoneDeviceGroups,acceptReadings,anchorReading} from './ha-zone-data.mjs';
 import {composeSelectedStockZonePane} from './stock-selected-zone-pane.mjs';
 import {mountPilotSuitePresentation} from './passive-presentation-entry.mjs';
 import {BRAIN_DESIGN_MESH} from './brain-semantic-mesh.mjs';
@@ -737,7 +737,8 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
             visit(camera);
           }};
         };
-        const activity=showZoneControls({deviceSymbol,moodPanel,pin,presentHere,chooser:picker.closest?.('label'),openOriginal:original,cameraFor,ref:result.layout_ref,
+        const attention=reports?.querySelector?.('details[data-group="attention"]');
+        const activity=showZoneControls({deviceSymbol,moodPanel,pin,presentHere,attention,chooser:picker.closest?.('label'),openOriginal:original,cameraFor,ref:result.layout_ref,
           draft,refresh:resume=>read(false,null,null,null,resume),devices,grouped,house:out.result.appView.houseState,host:doc.getElementById?.('ps-zones'),zones,zone,facts,
           reviewLabels:()=>{if(current())void read(false,null,null,zone.scope);},
           selected:!!chosen,current,labels,index:profile.index,preferences,goBrain,goRule:open,edit:editorLink,actions,format:reportText,visit,
@@ -1855,9 +1856,13 @@ export function zoneEvidence(zone,view){
     view.houseState.zones.filter(row=>row.zone_id===scope.zone_id):[];
   const occupancy=rows.length===1&&same(rows[0])?rows[0].native_zone_occupancy:null;
   const report=occupancy?.report;
-  const state=occupancy?.source==='native_anchor'&&occupancy.status==='reported'&&
-    report?.id===zone.input.scopeAliasInput.presenceAnchor.alias.member_id&&
-    report.snapshot_id===scope.snapshot_id&&report.state===occupancy.display_state?report.state:null;
+  const member=zone.input.scopeAliasInput.presenceAnchor?.alias.member_id;
+  const supplied=occupancy?.status==='reported'&&report?.id===member&&
+    report.snapshot_id===scope.snapshot_id&&report.state===occupancy.display_state;
+  const open=['unknown','unavailable'].includes(occupancy?.status)&&report===null&&occupancy.display_state===null;
+  const projection=view.zoneViews.find(v=>same(v.projection))?.projection;
+  const state=member&&occupancy?.source==='native_anchor'&&(supplied||open)&&
+    projection?.presence_anchor_report?.id===member?anchorReading(zone,member,report?.state):null;
   facts.push('Zonenpräsenz · '+(state==='on'?'Ein gemeldet':state==='off'?'Aus gemeldet':'unbekannt'));
   if(same(ctx?.scope)){
     const h=ctx.history_knowledge;

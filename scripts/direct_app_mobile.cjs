@@ -39,9 +39,10 @@ module.exports=async function mobileEntry(browser,samples=require('./direct_app_
           if(mode==='held')await pending;
           if(mode==='missing')return route.fulfill({status:404,body:''});
         }
-        const body=await fs.readFile(path.join(web,file==='index.html'?'ha-index.html':file));
-        const contentType=file.endsWith('.html')?'text/html; charset=utf-8':
-          file.endsWith('.css')?'text/css':'text/javascript; charset=utf-8';
+        const source=file==='index.html'?'ha-index.html':
+          samples.anatomy.includes(file)?path.join('app-panel',file):file;
+        const body=await fs.readFile(path.join(web,source));
+        const contentType=samples.contentTypes[path.extname(file)];
         return route.fulfill({contentType,body});
       });
       const requested=page.waitForRequest(base+'bootstrap.mjs');

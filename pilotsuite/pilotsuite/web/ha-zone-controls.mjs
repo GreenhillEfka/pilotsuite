@@ -456,7 +456,7 @@ export function attachDimmer(host,row,reading,actions,current,name,part='brightn
 }
 
 export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,facts,selected,labels,index,visit,current,showMember,
-  goZone,goBrain,goRule,edit,actions,format,preferences,brain,firstMember,devices=[],grouped,openOriginal,cameraFor,moodPanel,pin,presentHere,ref,reviewLabels,draft,refresh:reloadZone,serviceRequest=exchange}){
+  goZone,goBrain,goRule,edit,actions,format,preferences,brain,firstMember,devices=[],grouped,openOriginal,cameraFor,moodPanel,pin,presentHere,attention,ref,reviewLabels,draft,refresh:reloadZone,serviceRequest=exchange}){
   if(!host?.replaceChildren)return;
   host.replaceChildren();host.hidden=false;
   const doc=host.ownerDocument,view=facts.get(zone),allCards=new Map(),badges=new Map();
@@ -646,6 +646,23 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
   const title=append(caption,'h2','',zone.title);title.id='ps-zone-title';
   detail.setAttribute('aria-labelledby',title.id);
   make(caption,selected?'Im Brain öffnen':'Brain einrichten',enterBrain,'ps-z-brain');
+  // House-wide, as of the snapshot. Use the existing rows and the same
+  // detail tools, including the exact zone link for each shared device.
+  const warningTitle=attention?.querySelector('summary');
+  if(warningTitle){
+    const close=make(attention,'Schließen',()=>attention.hidePopover?.(),'ps-attention-close');
+    warningTitle.after(close);
+    const show=b=>{
+      if(!attention.isConnected)return;
+      attention.open=true;
+      presentHere(attention,b,warningTitle);
+    };
+    for(const box of [home,caption]){
+      const b=make(box,'Haus · '+warningTitle.textContent,show,'ps-z-attention');
+      b.title='Hausmeldungen beim letzten Abruf ansehen';
+    }
+    close.before(append(attention,'small','ps-attention-when','Hausweit · Stand beim Abruf'));
+  }
   const readings=append(detail,'div','ps-zone-readings');
   readings.setAttribute('aria-label','Aktuelle Meldungen');readings.setAttribute('role','group');
   let lightField,presenceField,presenceModule;

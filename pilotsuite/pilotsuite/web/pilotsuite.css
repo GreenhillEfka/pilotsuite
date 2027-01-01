@@ -1360,3 +1360,10 @@ html[data-brain-atlas] .ps-presentation-root__brain{grid-row:1;grid-template-col
 [data-in-place]::backdrop{background:rgba(3,17,34,.32)}
 [data-in-place]>.ps-return-link{position:sticky;top:0;z-index:1;background:var(--ps-panel)}
 .ps-brain-3d [data-brain-helper]{font-size:.89rem;border-color:#519d9d;color:#bbf3eb}
+
+#ps-zones button.ps-z-attention{
+  background:#ffe7b4;color:#5b3300;border:1px solid #c17b12;font-weight:650;
+  max-width:100%;min-height:44px;justify-self:start;white-space:normal;overflow-wrap:anywhere
+}
+.ps-presentation-root .ps-house-overview__report-group:not([data-in-place])>:is(.ps-attention-close,.ps-attention-when){display:none}
+.ps-presentation-root .ps-attention-when{display:inline-block;margin:.25rem .75rem .5rem 0}

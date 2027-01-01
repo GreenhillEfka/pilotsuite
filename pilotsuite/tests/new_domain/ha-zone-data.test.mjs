@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {prepareHaZones,collectHaZones} from '../../pilotsuite/web/ha-zone-data.mjs';
+import {prepareHaZones,collectHaZones,acceptReadings} from '../../pilotsuite/web/ha-zone-data.mjs';
 import {makeStockPresentationDocument} from './independent-selected-stock-apprequests.test.mjs';
 import planner from '../../pilotsuite/web/native-habitus-layout.js';
 import {composeSelectedStockZonePane} from '../../pilotsuite/web/stock-selected-zone-pane.mjs';
@@ -95,7 +95,7 @@ test('one mounted House and Brain use exactly one snapshot for A → B → A',()
 });
 
 import {BRAIN_DESIGN_MESH} from '../../pilotsuite/web/brain-semantic-mesh.mjs';
-import {startHaPresentation,designFor,zoneEvidence,editLayout} from '../../pilotsuite/web/ha-presentation.mjs';
+import {startHaPresentation,designFor,zoneEvidence,bindStyx,editLayout} from '../../pilotsuite/web/ha-presentation.mjs';
 
 function ui(request,setup){
   const doc=makeStockPresentationDocument();
@@ -291,6 +291,44 @@ test('Styx with rule context never merges a second presence claim, a stale house
     const facts=zoneEvidence(a,{...view,houseState:{...view.houseState,zones}});
     assert.match(facts,/Zonenpräsenz · unbekannt/);
     assert.doesNotMatch(facts,/Zonenpräsenz · (Ein|Aus)/);
+  }
+});
+
+test('Styx follows the accepted local anchor in the open preview without changing the house snapshot',()=>{
+  for(const initial of ['off','unknown','unavailable']){
+    const f=fixture();f.states[0].state=initial;
+    const [a,b]=prepare(f).zones,view=compose(a).appView;
+    const doc=makeStockPresentationDocument(),area=doc.createElement('details');
+    doc.body.append(area);
+    doc.getElementById=id=>id==='ps-styx'?area:null;
+    const note=bindStyx(doc,a,view,'view',()=>true,{ready:false});
+    area.open=true;
+    const preview=area.children.find(n=>n.tagName==='pre');
+    const original=preview.textContent,base=view.houseState.zones[0];
+    const occupancy=base.native_zone_occupancy;
+    const sample=(z,state,t)=>({...z.input.scopeAliasInput.presenceAnchor.alias,device_id:null,
+      state,attributes:{},last_updated:'2026-01-02T03:04:0'+t+'Z'});
+    const apply=(e,n,label)=>{
+      assert.equal(acceptReadings([a,b],[e]).size,n);
+      note.refresh();
+      const facts=zoneEvidence(a,view);
+      assert.deepEqual(facts.split('\n').filter(l=>l.startsWith('Zonenpräsenz · ')),['Zonenpräsenz · '+label]);
+      assert.equal(preview.textContent,facts);
+    };
+    apply(sample(a,'on',6),1,'Ein gemeldet');
+    assert.notEqual(preview.textContent,original);
+    apply(sample(b,'off',7),1,'Ein gemeldet');
+    apply({...sample(a,'off',7),device_id:'foreign'},0,'Ein gemeldet');
+    apply(sample(a,'off',6),0,'Ein gemeldet');
+    for(const zones of [[base,base],[{...base,revision:'old'}],[{...base,native_zone_occupancy:{
+      ...occupancy,status:'reported',report:{...occupancy.report,id:'other'}}}]]){
+      assert.match(zoneEvidence(a,{...view,houseState:{...view.houseState,zones}}),/Zonenpräsenz · unbekannt/);
+    }
+    apply(sample(a,'off',7),1,'Aus gemeldet');
+    apply(sample(a,'unavailable',8),1,'unbekannt');
+    apply(sample(a,'on',7),0,'unbekannt');
+    apply(sample(a,'on',9),1,'Ein gemeldet');
+    assert.equal(occupancy.display_state,initial==='off'?'off':null);
   }
 });
 

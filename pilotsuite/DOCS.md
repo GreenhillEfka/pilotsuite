@@ -8,9 +8,9 @@
 
 Grün markierte **Habituszonen** melden Anwesenheit. Die Markierung bleibt auf der Übersicht und im **Brain** sichtbar, solange der Zonenmelder „Belegt“ meldet. Bei fehlender Meldung bleibt die Präsenz offen. Der kurze goldene Impuls zeigt separat einen gemeldeten Automationsstart.
 
-Unter **Hausmeldungen** findest du Warnungen und widersprüchliche Meldungen ganz oben. Öffne **Unklar** für fehlende oder unvollständige Meldungen. In langen Gruppen kannst du nach Name, Zone, Wert oder Entitäts-ID suchen. Klappe eine Zeile auf, um die genaue Herkunft und die Zuordnung zu sehen. Bei gemeinsam genutzten Geräten wählst du dort die passende Zone aus. **Zur Gerätekarte** öffnet die Bedienung in PilotSuite. **Original in HA** öffnet die Entität in Home Assistant.
+**Haus · Warnungen und Konflikte** erscheint bei entsprechenden Meldungen direkt in der Übersicht und der Zone. Ein Klick öffnet die hausweite Liste vom letzten Abruf. Bei **Schließen** kehrst du zur Auswahl zurück. Unter **Hausmeldungen** findest du dieselben Einträge. Öffne **Unklar** für fehlende oder unvollständige Meldungen. In langen Gruppen kannst du nach Name, Zone, Wert oder Entitäts-ID suchen. Klappe eine Zeile auf, um die genaue Herkunft und die Zuordnung zu sehen. Bei gemeinsam genutzten Geräten wählst du dort die passende Zone aus. **Zur Gerätekarte** öffnet die Bedienung in PilotSuite. **Original in HA** öffnet die Entität in Home Assistant.
 
-Die Hausmeldungen und **Moduldetails** zeigen den Stand beim Abruf. Für den aktuellen Zonenstatus nutze die Zonenkarte. Im **Brain** erreichst du die **Zonensteuerung** direkt im geöffneten Segment. Die Gerätesuche öffnet die passende Gruppe im Zoneninventar.
+Die Hausmeldungen und **Moduldetails** zeigen den Stand beim Abruf. Für den aktuellen Zonenstatus nutze die Zonenkarte. Die Präsenz in der offenen Styx-Vorschau folgt derselben bestätigten Meldung. Eine zurückgezogene Meldung lässt die Präsenz offen. Im **Brain** erreichst du die **Zonensteuerung** direkt im geöffneten Segment. Die Gerätesuche öffnet die passende Gruppe im Zoneninventar.
 
 ### Direkt an der Auswahl bleiben
 
