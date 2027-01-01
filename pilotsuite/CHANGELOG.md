@@ -4,6 +4,12 @@
 
 Weitere Änderungen nach dieser Fassung folgen hier.
 
+## [0.1.0-alpha.188] - 2027-01-01
+
+- Bei mehreren Leuchten zeigt der Modulplan für das gewählte Ziel die zugehörigen Regeln und Szenen. Präsenzbeginn und Präsenzende erscheinen nur bei eindeutigem Schaltpfad. Der Rückweg führt zum selben Eintrag.
+- Die vertiefte Labelprüfung erkennt zusätzlich direkte Lichtregeln mit passendem Zonenanker. Sie berücksichtigt auch Zonen ohne zweiten Bewegungsmelder. Das Öffnen der Zone benötigt dafür keine weiteren Konfigurationsabrufe.
+- Fehlt für ein lokales Licht ein bekannter Bezug, lässt sich bei eindeutiger Luxquelle ein Entwurf vergleichen. Die Luxgrenze bleibt zur Eingabe offen. Geteilte Ziele und unvollständige Prüfungen erhalten keine solche Vorwahl.
+
 ## [0.1.0-alpha.187] - 2027-01-01
 
 - Im Modulplan führt ein passender Präsenzlicht-Pfad zur bestehenden Regel. Eine bearbeitbare aktive PilotSuite-Regel lässt sich von dort öffnen. Der Entwurf für dieselbe Regel entfällt.

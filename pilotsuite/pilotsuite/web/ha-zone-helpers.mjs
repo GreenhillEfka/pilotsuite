@@ -169,16 +169,17 @@ export function moduleProposals(zone,view,module){
   return result;
 }
 
-// Only propose the unambiguous single-lamp/single-sensor case. Keep
-// time, brightness, extra scripts and the actual threshold for the user.
-export function presenceLightDraft(zone,view){
+// With several lamps only an explicit current row is eligible. Keep
+// time, brightness, extra scripts and the threshold for the user.
+export function presenceLightDraft(zone,view,target=null){
   if(zone.incomplete!==false||
      !['on','off'].includes(view.presence)||view.groups.lux.length!==1)return null;
   const local=members(zone,view),lamps=view.groups.light.filter(e=>e.row.domain==='light');
   const {preparation:p}=zone.input.scopeAliasInput;
-  if(lamps.length!==1||p.status!=='prepared'||reference(zone,local,'presence').unresolved||
+  const matches=target===null?lamps:lamps.filter(({row})=>row===target);
+  if(matches.length!==1||p.status!=='prepared'||reference(zone,local,'presence').unresolved||
      !['anchor','tag','zone_id','revision','snapshot_id'].every(k=>p.scope?.[k]===zone.scope[k]))return null;
-  const {row:light}=lamps[0],{row:lux}=view.groups.lux[0];
+  const {row:light}=matches[0],{row:lux}=view.groups.lux[0];
   if(!local.has(light)||!local.has(lux)||!available(local.get(light))||!available(local.get(lux))||
      !suitable(kinds.lux,lux,local.get(lux)))return null;
   const group=zone.aggregates?.get(lux);

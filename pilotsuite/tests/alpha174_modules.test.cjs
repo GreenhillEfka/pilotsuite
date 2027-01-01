@@ -33,7 +33,7 @@ async function mount({programs={},enabled=[],extra=[],incomplete=false,hints=fal
   const helper_hints=helperHints.map(([role,entity_id,automation])=>({role,entity_id,automation,zone:'ha-zone-'+entities[0].id}));
   const {zones}=prepareHaZones({labels,entities,areas:[],devices:[],states,programs,incomplete,hints_incomplete:hints,
     helper_hints,automation_hints:automationHints?.(entities)},'snapshot');
-  const [zone]=zones,facts=new Map([[zone,zoneFacts(zone)]]);
+  const zone=zones.find(z=>z.scope.anchor===anchor),facts=new Map(zones.map(z=>[z,zoneFacts(z)]));
   const doc={getElementById:id=>id==='ps-rules'?editor:null,createElement:tag=>({
     tag,dataset:{},children:[],ownerDocument:doc,attributes:{},setAttribute(k,v){this.attributes[k]=v;},
     removeAttribute(k){delete this.attributes[k];},get isConnected(){return this===host||this===editor||!!this.parentElement?.isConnected;},
@@ -245,6 +245,120 @@ test('Präsenzlicht erkennt die belegte Regel-ID auch bei anderer Aktion und lä
     assert.ok(!attr(panel,'presenceEdit',id));
     assert.equal(!!button(panel,'Lokales Licht mit Luxgrenze vergleichen'),!entered);
     assert.ok(!editor.open);assert.deepEqual(calls,[]);
+  }
+});
+
+test('Der direkte Ankerhinweis ist kein Blueprint, kein Regelpfad und niemals eine neue Zuordnung',async()=>{
+  const id='automation.loose_entry';
+  for(const kind of ['entered','left','foreign','stale','mixed','conflict','unknown']){
+    const {zone,panel,calls}=await mount({automationHints:entities=>{
+      const ref=entity_id=>({entity_id,member_id:'registry:'+entities.find(e=>e.entity_id===entity_id).id});
+      const hint={kind:'anchor_light',when:kind==='left'?'left':'entered',
+        operation:['left','mixed'].includes(kind)?'light.turn_off':'light.turn_on',
+        zone_id:'ha-zone-'+entities[0].id,label_id:'room',entity_id:id,
+        member_id:'registry:'+'f'.repeat(32),revision:'a'.repeat(64),state:'off',
+        motion:[ref(anchor)],lights:[ref(lamp)]};
+      if(kind==='foreign')hint.zone_id+='x';
+      if(kind==='stale')hint.motion[0].member_id=ref(lamp).member_id;
+      if(kind==='unknown')hint.kind='other';
+      return kind==='conflict'?[hint,{...hint,revision:'b'.repeat(64)}]:[hint];
+    }});
+    const positive=['entered','left'].includes(kind);
+    assert.equal(zone.hints.length,positive?1:0);
+    assert.equal(zone.programs.length,0);assert.equal(calls.length,0);
+    if(!positive)continue;
+    assert.match(words(panel),kind==='entered'?/Präsenzbeginn → Licht ein/:/Präsenzende → Licht aus/);
+    assert.match(words(panel),/automation.loose_entry · Deaktiviert/);
+    assert.ok(attr(panel,'reviewTag','rule'));
+    assert.ok(!attr(panel,'presenceEdit',id));
+    assert.ok(!button(panel,'Präsenzlicht mit Luxgrenze planen'));
+  }
+});
+
+test('Lichtabgleich ist zielbezogen und unterscheidet vorhandene, unklare und freie lokale Pfade',async()=>{
+  const second='light.shelf',third='light.spot',r='automation.first',s='automation.via';
+  const start=step('trigger','state',anchor,{from:'off',to:'on',minutes:0});
+  const on=step('action','light.turn_on',lamp);
+  const programs={[r]:{...rule('a',start,on),managed:true},[s]:rule('b',start,step('action','scene.turn_on',scene)),
+    [scene]:{members:[third],partial:false}};
+  const {panel,editor,doc,calls}=await mount({extra:[[second,'off'],[third,'on']],enabled:[r],programs});
+  const pick=find(panel,n=>n.dataset.lightTarget!==undefined);
+  const details=find(panel,n=>n.dataset.lightReview!==undefined);
+  assert.ok(pick&&details);details.open=true;
+  assert.equal(pick.value,'');
+  const select=value=>{pick.value=value;pick.onchange();};
+  const compare=()=>find(details,n=>n.dataset.lightCompare!==undefined);
+  select(lamp);
+  assert.match(words(details),/Präsenzbeginn → Licht ein · Aktiviert/);
+  assert.ok(!compare());assert.ok(!editor.open);
+  const go=attr(details,'lightRule',r);go.onclick();
+  assert.ok(attr(panel,'moduleRule',r).open);
+  assert.equal(doc.focus,attr(panel,'moduleRule',r).querySelector('summary'));
+  const back=button(attr(panel,'moduleRule',r),'Zurück zum Lichtziel');
+  details.open=false;back.onclick();
+  assert.equal(doc.focus,go);assert.ok(details.open&&back.hidden);
+  go.onclick();assert.ok(!back.hidden);
+  select(third);
+  assert.ok(back.hidden);
+  assert.match(words(details),/Szenenbezug/);
+  assert.doesNotMatch(words(details),/Präsenzbeginn → Licht ein · Aktiviert/);
+  assert.ok(!compare());
+  select(second);const old=compare();assert.ok(old);assert.ok(!editor.open);
+  select(lamp);old.onclick();assert.ok(!editor.open);
+  select('light.far');assert.ok(!compare());
+  select(second);compare().onclick();assert.ok(editor.open);
+  assert.equal(find(editor,n=>n.parentElement?.textContent==='Helligkeit').value,lux);
+  assert.deepEqual(calls,[]);
+});
+
+test('Gemeinsames Licht und Hinweis gelten je Zone und führen nicht zur Doppelanlage',async()=>{
+  const shared='light.room',other='binary_sensor.second';
+  const {panel,editor,calls,zone}=await mount({extra:[
+    [other,'on',{device_class:'occupancy'},['far','habitus_zone']],
+    [shared,'off',{},['room','far']]
+  ],automationHints:entities=>{
+    const ref=entity_id=>({entity_id,member_id:'registry:'+entities.find(e=>e.entity_id===entity_id).id});
+    return [{kind:'anchor_light',when:'entered',operation:'light.turn_on',
+      zone_id:'ha-zone-'+entities[0].id,label_id:'room',entity_id:'automation.entry',
+      member_id:'registry:'+'f'.repeat(32),revision:'a'.repeat(64),state:'on',
+      motion:[ref(anchor)],lights:[ref(lamp)]}];
+  }});
+  assert.equal(zone.scope.anchor,anchor);
+  const box=find(panel,n=>n.dataset.lightReview!==undefined);
+  const pick=find(box,n=>n.dataset.lightTarget!==undefined);
+  for(const id of [lamp,shared,lamp]){
+    pick.value=id;pick.onchange();
+    assert.equal(/Mehrere Zonen/.test(words(box)),id===shared);
+    assert.equal(/Zonenlabel prüfen · automation.entry/.test(words(box)),id===lamp);
+    assert.ok(!find(box,n=>n.dataset.lightCompare!==undefined));
+  }
+  assert.ok(!editor.open);assert.deepEqual(calls,[]);
+});
+
+test('Lichtbezug, Richtung und Zustand bleiben getrennt, unvollständige Prüfungen sperren die Vorwahl',async()=>{
+  const second='light.shelf',id='automation.stock';
+  const action=step('action','light.turn_on',lamp);
+  const trigger=step('trigger','state',anchor);
+  for(const mode of ['unknown','foreign','partial','other','hints','two']){
+    let a=mode==='unknown'?trigger:{...trigger,from:'off',to:'on'};
+    const p=rule('a',a,action);
+    const programs={[id]:mode==='partial'?{...p,partial:true}:p};
+    if(mode==='two')programs['automation.other']=rule('b',a,action);
+    const {panel,editor,calls}=await mount({extra:[[second,'off']],programs,hints:mode==='hints',incomplete:mode==='other'});
+    const target=find(panel,n=>n.dataset.lightTarget!==undefined);
+    const box=find(panel,n=>n.dataset.lightReview!==undefined);
+    target.value=lamp;target.onchange();
+    assert.ok(!find(box,n=>n.dataset.lightCompare!==undefined));
+    if(mode==='unknown')assert.doesNotMatch(words(box),/Präsenzbeginn → Licht ein/);
+    if(mode==='two')assert.match(words(box),/Mehrere Regeln/);
+    if(mode==='foreign')assert.match(words(box),/Präsenzbeginn → Licht ein · Deaktiviert/);
+    if(mode==='partial')assert.match(words(box),/Ausschnitt|unvollständig/);
+    target.value=second;target.onchange();
+    if(['partial','other','hints'].includes(mode)){
+      assert.ok(!find(box,n=>n.dataset.lightCompare!==undefined));
+      assert.match(words(box),/unvollständig/);
+    }
+    assert.deepEqual(calls,[]);assert.ok(!editor.open);
   }
 });
 
