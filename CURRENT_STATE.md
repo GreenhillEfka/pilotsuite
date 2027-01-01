@@ -5,6 +5,7 @@
 - Beim Zurückkehren können bereits bekannte Meldungen zusammen mit neuen Ereignissen verarbeitet werden, ohne den gesamten Hausstand erneut zu laden. Bei unklaren Daten prüft PilotSuite den Hausstand neu.
 - Die HA-Originalkarte erhält auch bei Mausklick einen eindeutigen Rückweg zum auslösenden Knopf in der Geräteansicht, der Zone oder im Brain.
 - In **Styx** kannst du den gemeldeten Nachlauf und dieselben hypothetischen Varianten wie im geöffneten **Habitus**-Vergleich sehen. Eine freie Eingabe oder deine Bewertung bleibt in der Ansicht.
+- Nach der Anlage eines Zahlenhelfers aus einem festen Regelschritt führt **Verwalten** zum neuen Helfer und zur bestehenden Regel zurück. Die Zuordnung bleibt eine eigene Entscheidung.
 
 ## 2027-01-01 · Alpha 178
 

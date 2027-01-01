@@ -610,31 +610,65 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
     note.textContent=result?.status==='rule_saved_unverified'?
       'In HA gespeichert. Aktivierung oder Zonenlabel ausstehend. Bitte in HA prüfen · '+result.rule_id:uncertain;
   }
-  function handoff(role){
+  // Shared one-refresh receipt. Neither a success message nor a matching
+  // display name can substitute for the new registry member in the next view.
+  function createdReturn(role,context){
     const n=seq;
+    return created=>{
+      if(!current()||saving||n!==seq||created?.status!=='helper_created'||created.kind!==role||
+         !/^input_number\.[a-z0-9_]+$/.test(created.entity_id)||!/^registry:[a-f0-9]{32}$/.test(created.member_id)||
+         zone.input.deviceContent.entity_metadata.some(r=>r.entity_id===created.entity_id||r.member_id===created.member_id))return;
+      return {...context,role,id:created.entity_id,member:created.member_id};
+    };
+  }
+  function returnedHelper({role,id,member}){
+    const helper=draftMember(zone,id),limits=zone.limits?.get(helper);
+    const [,min,max]=helperRoles[role]??[];
+    if(choices[role]?.has(id)&&helper?.member_id===member&&
+       limits?.min===min&&limits?.max===max&&limits?.step===1)return helper;
+  }
+  // A fixed step is not an editable draft. Re-read its exact revision,
+  // parameter and local registry identities before showing either shortcut.
+  function fixedContext(rule,role){
+    const item=rule?.program;
+    if(!item||!rules.includes(item)||!rule.revision||rule.revision!==item.revision||
+       !['offer','present'].includes(helperAvailability(zone,role,rule,choices)))return;
+    const entries=item.parameters.filter(p=>p.role===role);
+    const field=entries[0];
+    if(entries.length!==1||field.helper||!Number.isSafeInteger(field.value))return;
+    const key=draftKey(zone,view,{edit:{entity_id:rule.id}});
+    if(key)return {key:JSON.stringify([key,rule.id,rule.revision,field.node,field.entity,field.value]),field};
+  }
+  function fixedHandoff(rule,role){
+    if(!current()||helperAvailability(zone,role,rule,choices)!=='offer')return;
+    const origin=fixedContext(rule,role);
+    if(origin)return createdReturn(role,{fixed:rule.id,key:origin.key});
+  }
+  function fixedReturn(receipt,localRules){
+    if(!current()||!receipt?.fixed)return;
+    const matches=localRules.filter(r=>r.id===receipt.fixed);
+    if(matches.length!==1)return;
+    const rule=matches[0],context=fixedContext(rule,receipt.role);
+    if(!context||receipt.key!==context.key)return;
+    const helper=returnedHelper(receipt);
+    if(helper&&!rule.refs.includes(helper))return {rule,helper,field:context.field};
+  }
+  function handoff(role){
     let data;
     try{data=input();}catch{return;}
     const key=draftKey(zone,view,data);
     if(!key)return;
     delete data.ref;
-    return created=>{
-      if(!current()||saving||n!==seq||created?.status!=='helper_created'||created.kind!==role||
-         !/^input_number\.[a-z0-9_]+$/.test(created.entity_id)||!/^registry:[a-f0-9]{32}$/.test(created.member_id)||
-         zone.input.deviceContent.entity_metadata.some(r=>r.entity_id===created.entity_id||r.member_id===created.member_id))return;
-      return {data,key,role,id:created.entity_id,member:created.member_id};
-    };
+    return createdReturn(role,{data,key});
   }
   function offerDraft(host,draft){
     if(!draft||returnButton)return;
-    const {key,data,role,id,member}=draft;
+    const {key,data,role,id}=draft;
     const matches=data.edit?owned.filter(p=>p.row.entity_id===data.edit.entity_id):[];
     const item=matches[0]??null;
     const ready=()=>{
-      const helper=draftMember(zone,id),limits=zone.limits?.get(helper);
-      const [,min,max]=helperRoles[role]??[];
       if(!current()||dirty||editing||saving||panel.open||!key||key!==draftKey(zone,view,data)||
-         !choices[role]?.has(id)||helper?.member_id!==member||
-         limits?.min!==min||limits?.max!==max||limits?.step!==1||
+         !returnedHelper(draft)||
          (data.edit&&(matches.length!==1||!canEdit(item)||!item.revision||item.revision!==data.edit.revision)))return false;
       try{ruleInput(zone,null,data);return true;}catch{return false;}
     };
@@ -663,5 +697,5 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
     }
     updateOffers();
   }
-  return {open,canEdit,offerDraft,onSimulation:fn=>{projection=fn;},onHelpers,onModules};
+  return {open,canEdit,offerDraft,fixedHandoff,fixedReturn,onSimulation:fn=>{projection=fn;},onHelpers,onModules};
 }

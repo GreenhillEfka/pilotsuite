@@ -587,7 +587,9 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
             const tools=controls(target);
             const path=target.querySelector('details.ps-rule-flow__path');
             if(path)target.insertBefore(tools,path);
-            const returnTo=button(tools,origin?.closest?.('.ps-z-rule')?'Zurück zur Regel':'Zurück zum Brain',()=>{if(current()&&visit(origin))tools.remove();});
+            const caption=origin?.closest?.('[data-fixed-return]')?'Zurück zu Verwalten':
+              origin?.closest?.('.ps-z-rule')?'Zurück zur Regel':'Zurück zum Brain';
+            const returnTo=button(tools,caption,()=>{if(current()&&visit(origin))tools.remove();});
             tools.classList.add('ps-rule-return');
             for(const old of target.querySelectorAll('.ps-rule-return'))if(old!==tools)old.remove();
             // Keep the rule name and revision above the focused return link.
