@@ -1045,7 +1045,8 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
             if(!entry||!zone.liveReports.has(id))continue;
             const metric=entry.row.domain==='sensor';
             if(metric&&!liveMetric(zone,id))continue;
-            const text=playerLabels.get(id)??reportText(entry.value),card=cards.get(id);
+            const detail=entry.row.domain==='timer'?zone.cardReadings.get(entry.row):playerLabels.get(id);
+            const text=detail??reportText(entry.value),card=cards.get(id);
             localChanges.set(id,{...value,text,metric,brainTime:brainMemberInfo(zone,entry.row).brainTime});
             refreshInventoryReport(card,id,entry.value.state,text);
             if(entry.row.domain==='script'){

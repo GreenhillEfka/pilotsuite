@@ -1,5 +1,13 @@
 # Current state — public baseline and a separate candidate
 
+## 2027-01-01 · Alpha 195
+
+- **Warum?** zeigt zu einer Leuchte die zugehörige Präsenzquelle, den gebundenen Timer und den maximalen Nachlauf, soweit in der Regel vorhanden.
+- Die Helferkarte trennt geplantes Ende, pausierte Restdauer und gemeldete Dauer im Ruhezustand. Beim Timerstart verschwinden die alten Vergleichswerte. Sobald HA wieder eine Ruhedauer meldet, basieren die Varianten auf diesem neuen Wert.
+- Bei einem geteilten Mediaplayer folgt die Quelle in beiden Zonen der aktuellen HA-Meldung. Bei einer fehlenden Quelle verschwindet der alte Name.
+- Die Labelprüfung zeigt bekannte leere Zuweisungen und unbekannte Herkunft getrennt. Bei mehr als 256 Aktionszielen werden die eigenen Zonenlabels der Regeln bevorzugt und der Ausschnitt gekennzeichnet.
+- Für „Licht am Durchgang“ können Zuordnungshinweise für die bestehenden Helfer Automatikbesitz und Impulsbuch erscheinen. Sie zeigen nur den Bezug zur Regel. Die Textinhalte werden nicht angezeigt.
+
 ## 2027-01-01 · Alpha 194
 
 - In Brain und Zonensegment kannst du Gerätetyp, HA-Label und Suchtext kombinieren. Namen, Werte, Labels, Regelpfade und Schnellsteuerung blendest du unabhängig davon ein.

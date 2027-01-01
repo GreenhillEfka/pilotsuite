@@ -262,6 +262,9 @@ def _player_info(eid, state, players):
     if not sonos and not known:
         return None
     info = {}
+    source = ha.media_source(attrs.get("source"))
+    if source:
+        info["source"] = source
     for key in ("title","artist"):
         value = attrs.get("media_"+key)
         if (isinstance(value,str) and 0 < len(value) <= 160 and value.strip() and value.isprintable()
@@ -323,8 +326,10 @@ def _reading_base(layout, rows, marker="habitus_zone"):
                 anchors.add(eid)
                 readable[zone, tag, "registry:"+rid, eid] = (row.get("device_id"),row.get("platform"),None)
     for (zone, tag, _, eid), (_, platform, _) in readable.items():
-        if eid.startswith(("light.", "input_number.", "input_boolean.", "binary_sensor.", "sensor.",
-                           "switch.", "fan.", "media_player.")) or (eid.startswith("script.") and platform == "script"):
+        if (eid.startswith(("light.", "input_number.", "input_boolean.", "binary_sensor.", "sensor.",
+                            "switch.", "fan.", "media_player."))
+                or (eid.startswith("script.") and platform == "script")
+                or (eid.startswith("timer.") and platform == "timer")):
             zones.setdefault(eid, set()).add((zone, tag))
     for (_, _, member, eid), (device, platform, unit) in readable.items():
         if eid not in zones or eid in base:
@@ -334,6 +339,11 @@ def _reading_base(layout, rows, marker="habitus_zone"):
         state = states.get(eid, {})
         stamp = _report_time(state.get("last_updated"))
         if stamp is None:
+            continue
+        if eid.startswith("timer.") and (platform != "timer" or unit is not None or not all(
+                (z, tag) in layout.allowed and
+                layout.members.get((z, tag, member, eid)) == (device, platform, unit)
+                for z, tag in zones[eid])):
             continue
         measurement = None
         limits = players if eid in players else None
@@ -374,7 +384,7 @@ def _reading_base(layout, rows, marker="habitus_zone"):
 
 
 def _live_reading(eid, binding, state):
-    member, device, _, unit, limits, _, can_withdraw, measurement = binding
+    member, device, platform, unit, limits, _, can_withdraw, measurement = binding
     value, attrs = state.get("state"), state.get("attributes")
     if measurement is not None:
         if _measurement(state, unit, measurement[2] is not None) != measurement:
@@ -382,6 +392,17 @@ def _live_reading(eid, binding, state):
         return dict(entity_id=eid, member_id=member, device_id=device, state=value,
                     last_updated=state["last_updated"],
                     attributes=dict(device_class=measurement[0], unit_of_measurement=unit))
+    if eid.startswith("timer."):
+        # The registered timer is the sole source. No inferred expiry,
+        # countdown or device effect, even when the expected end is past.
+        if platform != "timer" or unit is not None:
+            return None
+        if (not isinstance(attrs, dict) or value not in ("idle", "active", "paused", "unavailable")
+                or any(attrs.get(k, False) is not False for k in ("assumed_state", "restored"))):
+            value = "unknown"
+        return dict(entity_id=eid, member_id=member, device_id=device, state=value,
+                    last_updated=state["last_updated"],
+                    attributes=ha.timer_fields(value, attrs, "timer") if value != "unknown" else {})
     if eid.startswith("script."):
         # Withdraw a stale active indication even if the next report is uncertain.
         # Script variables, action data and run counts never enter the reading.
@@ -1654,17 +1675,29 @@ def _attach_brain_label_targets(view, members, targets):
         known.update(item["label_id"] for item in devices.get(device, ()))
         if eid in targets:
             scopes.setdefault(eid, set()).add(scope)
-    rows = []
+    # Prioritize the zone label of a local rule. Earlier non-zone labels
+    # must not exhaust the sample before later zone references are seen.
+    limit = 256
+    zone_rows, others = [], []
     for eid in sorted(scopes):
         for label, service in sorted(targets[eid]):
-            if any(label in labels[scope] for scope in scopes[eid]):
-                rows.append(dict(automation=eid, revision=view["programs"][eid]["revision"],
-                                 label_id=label, service=service))
-                if len(rows) == 256:
-                    view["brain_label_targets"] = rows
+            eligible = [scope for scope in scopes[eid] if label in labels[scope]]
+            if not eligible:
+                continue
+            own_tag = any(tag == label for _, tag in eligible)
+            if len(zone_rows) + len(others) == limit:
+                view["brain_label_targets_limited"] = True
+                if not others:
+                    view["brain_label_targets"] = zone_rows
                     return
-    if rows:
-        view["brain_label_targets"] = rows
+                if not own_tag:
+                    continue
+                others.pop()
+            (zone_rows if own_tag else others).append(dict(
+                automation=eid, revision=view["programs"][eid]["revision"],
+                label_id=label, service=service))
+    if zone_rows or others:
+        view["brain_label_targets"] = zone_rows + others
 
 
 def _attach_search_names(link, registry, view, marker):
@@ -1826,7 +1859,7 @@ def _helper_scope(snapshot, view, marker):
         eid, rid = row["entity_id"], row.get("id")
         domain = eid.partition(".")[0]
         assigned = row.get("labels")
-        if (domain not in ("timer", "input_number", "sensor", "input_boolean") or not isinstance(assigned, list)
+        if (domain not in ("timer", "input_number", "sensor", "input_boolean", "input_text") or not isinstance(assigned, list)
                 or any(not isinstance(t, str) or t not in known for t in assigned)
                 or len(assigned) != len(set(assigned)) or (assigned and tags.isdisjoint(assigned))):
             continue
@@ -1855,7 +1888,12 @@ def _helper_scope(snapshot, view, marker):
             continue
         kind = attrs.get("device_class") or row.get("device_class") or row.get("original_device_class")
         unit = attrs.get("unit_of_measurement")
-        if domain == "input_boolean":
+        if domain == "input_text":
+            # Only the registry identity of unassigned bookkeeping inputs.
+            # Never use, copy or parse their text, nor admit a text member.
+            if platform != domain or assigned or kind is not None or unit is not None:
+                continue
+        elif domain == "input_boolean":
             if (platform != domain or kind is not None or unit is not None
                     or state.get("state") not in ("on","off")):
                 continue
@@ -1906,6 +1944,21 @@ def _helper_inputs(cfg, hint, matched, before, after):
         if (eid in matched and proof and after.get(eid) == proof
                 and (hint["label_id"] in proof[0] or (not proof[0] and proof[1] in ([], [hint["label_id"]])))):
             yield role, eid, bool(proof[0])
+
+    # These roles are specific to this blueprint. A second lighting
+    # function's ownership marker cannot identify either of them.
+    if cfg["use_blueprint"].get("path") != "habitus/licht_am_durchgang.yaml":
+        return
+    owner = inputs.get("buch")
+    journal = duration.get("impulsbuch") if isinstance(duration, dict) else None
+    other = inputs.get("anderer_besitz")
+    if owner == journal or (other and not isinstance(other, str)):
+        return
+    for role, eid in (("buch", owner), ("impulsbuch", journal)):
+        if (isinstance(eid, str) and re.fullmatch(r"input_text\.[a-z0-9_]{1,192}", eid)
+                and eid != other and eid in matched and eid in before and before[eid] == after.get(eid)
+                and not before[eid][0] and before[eid][3] == "input_text"):
+            yield role, eid, False
 
 
 def _expanded_refs(cfg, eligible):
@@ -2114,6 +2167,8 @@ def zone_programs(link, marker, managed=lambda _: False, *, source=None, observe
     loaded_revisions = {}
     motion = {eid for _, eid in members if eid.startswith("binary_sensor.")}
     lights = {eid for _, eid in members if eid.startswith("light.")}
+    # Metadata-only inputs cannot cause or prioritize another source read.
+    scheduling_helpers = {key for key in helpers if not key.startswith("input_text.")}
     eligible = motion | lights | helpers.keys()
     tags_by_member = {}
     for tag, member in members:
@@ -2156,7 +2211,7 @@ def zone_programs(link, marker, managed=lambda _: False, *, source=None, observe
         # Already assigned programs need no extra source read unless the
         # loaded definition references an eligible helper or lux sensor.
         if eid in ids and (motion.isdisjoint(matched) or lights.isdisjoint(matched)
-                           or matched.isdisjoint(helpers)):
+                           or matched.isdisjoint(scheduling_helpers)):
             continue
         if eid not in ids:
             loaded_revisions[eid] = digest(cfg)
@@ -2190,7 +2245,7 @@ def zone_programs(link, marker, managed=lambda _: False, *, source=None, observe
         # reach an unlabelled rule in a zone with no direct program first.
         refs = candidates[eid][1]
         local = local_tags[eid]
-        return (eid in ids, not local, lights.isdisjoint(refs), refs.isdisjoint(helpers),
+        return (eid in ids, not local, lights.isdisjoint(refs), refs.isdisjoint(scheduling_helpers),
                 bool(possible[eid][2]), not (local - assigned_tags))
 
     # Core's automation/config returns the expanded steps. Only ask for a
@@ -2206,7 +2261,7 @@ def zone_programs(link, marker, managed=lambda _: False, *, source=None, observe
     if review is not True and len(requests) > 1:
         for eid, _ in requests:
             refs = candidates[eid][1]
-            if eid not in ids and local_tags[eid] and not refs.isdisjoint(helpers):
+            if eid not in ids and local_tags[eid] and not refs.isdisjoint(scheduling_helpers):
                 preferred = eid
                 break
     replies = _stored_reads(source, requests, deadline, review=review, preferred=preferred)

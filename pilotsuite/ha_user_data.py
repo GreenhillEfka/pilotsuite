@@ -155,15 +155,55 @@ def read_view(command, detail):
         raise Problem("history_unavailable") from None
 
 
-def narrow(rows, marker):
-    """Leave only state-backed, directly labelled candidates. JS resolves W02 once."""
-    def take(row, fields):
-        return {key: row[key] for key in fields.split() if key in row}
+def media_source(value):
+    """Only a short source name, never a stream address, URI or file path."""
+    if (isinstance(value, str) and re.fullmatch(r"[\w &()'+–’-]{1,160}", value)
+            and any(c.isalnum() for c in value)):
+        return value.strip()
+    return None
+
+
+def timer_fields(state, attrs, platform):
+    """Project the same state-specific timer facts for snapshot and live updates."""
+    out = {}
 
     def timer_interval(value):
         if isinstance(value, str) and re.fullmatch(r"[0-9]{1,11}:[0-5][0-9]:[0-5][0-9]", value):
             return tuple(map(int, value.split(":")))
         return None
+
+    # An active timer retains its start/resume duration. Only
+    # the paused value represents a frozen remaining interval.
+    end, left = attrs.get("finishes_at"), attrs.get("remaining")
+    if state == "active" and isinstance(end, str) and re.fullmatch(
+            r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-5][0-9]:[0-5][0-9]"
+            r"(?:\.[0-9]{1,6})?(?:Z|[+-](?:(?:0[0-9]|1[0-3]):[0-5][0-9]|14:00))", end):
+        try:
+            datetime.fromisoformat(end)
+        except ValueError:
+            pass
+        else:
+            out["finishes_at"] = end
+    elif state == "paused" and end is None:
+        remaining = timer_interval(left)
+        duration = timer_interval(attrs.get("duration", left))
+        if remaining is not None and duration is not None and remaining <= duration:
+            out["remaining"] = left
+    elif state == "idle" and end is None and left is None:
+        # The idle duration is a report, never a remaining time or a run.
+        duration = timer_interval(attrs.get("duration"))
+        if (platform == "timer" and duration and not duration[2]
+                and (duration[0] or duration[1])):
+            out["duration"] = attrs["duration"]
+        if attrs.get("last_transition") in ("finished", "cancelled"):
+            out["last_transition"] = attrs["last_transition"]
+    return out
+
+
+def narrow(rows, marker):
+    """Leave only state-backed, directly labelled candidates. JS resolves W02 once."""
+    def take(row, fields):
+        return {key: row[key] for key in fields.split() if key in row}
 
     for key, field in (("labels", "label_id"), ("entities", "entity_id"), ("states", "entity_id"),
                        ("areas", "area_id"), ("devices", "id")):
@@ -229,10 +269,12 @@ def narrow(rows, marker):
                 ) and attrs["min"] < attrs["max"] and attrs["step"] > 0:
                     out.update(take(attrs, "min max step"))
                 if eid.startswith("media_player.") and state in ("playing", "paused", "buffering"):
-                    for key in ("media_title", "source"):
-                        value = attrs.get(key)
-                        if isinstance(value, str) and 0 < len(value) <= 160 and value.isprintable():
-                            out[key] = value
+                    value = attrs.get("media_title")
+                    if isinstance(value, str) and 0 < len(value) <= 160 and value.isprintable():
+                        out["media_title"] = value
+                    source = media_source(attrs.get("source"))
+                    if source:
+                        out["source"] = source
                     features = attrs.get("supported_features")
                     if type(features) is int and 0 <= features <= 2147483647:
                         out["supported_features"] = features
@@ -261,31 +303,7 @@ def narrow(rows, marker):
                             if type(value) in (int, float) and abs(value) < float("inf"):
                                 out[key] = value
                 elif eid.startswith("timer."):
-                    # An active timer retains its start/resume duration. Only
-                    # the paused value represents a frozen remaining interval.
-                    end, left = attrs.get("finishes_at"), attrs.get("remaining")
-                    if state == "active" and isinstance(end, str) and re.fullmatch(
-                            r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-5][0-9]:[0-5][0-9]"
-                            r"(?:\.[0-9]{1,6})?(?:Z|[+-](?:(?:0[0-9]|1[0-3]):[0-5][0-9]|14:00))", end):
-                        try:
-                            datetime.fromisoformat(end)
-                        except ValueError:
-                            pass
-                        else:
-                            out["finishes_at"] = end
-                    elif state == "paused" and end is None:
-                        remaining = timer_interval(left)
-                        duration = timer_interval(attrs.get("duration", left))
-                        if remaining is not None and duration is not None and remaining <= duration:
-                            out["remaining"] = left
-                    elif state == "idle" and end is None and left is None:
-                        # The idle duration is a report, never a remaining time or a run.
-                        duration = timer_interval(attrs.get("duration"))
-                        if (r.get("platform") == "timer" and duration and not duration[2]
-                                and (duration[0] or duration[1])):
-                            out["duration"] = attrs["duration"]
-                        if attrs.get("last_transition") in ("finished", "cancelled"):
-                            out["last_transition"] = attrs["last_transition"]
+                    out.update(timer_fields(state, attrs, r.get("platform")))
         reports.append(rpt)
     dids = {e.get("device_id") for e in entities}
     devices = [take(d, "id name name_by_user area_id") for d in rows["devices"] if d["id"] in dids]
@@ -404,6 +422,8 @@ class HomeAssistant:
                 platform = entity.pop("platform", None)
                 # Publish only a recognized derivation type, never registry
                 # internals, related IDs, or assumptions about other sensors.
+                if entity["entity_id"].startswith("timer.") and platform == "timer":
+                    entity["value_origin"] = "timer"
                 if entity["entity_id"].startswith(("binary_sensor.", "light.")) and platform == "group":
                     entity["value_origin"] = platform
                 if (entity["entity_id"].startswith("sensor.")

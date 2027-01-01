@@ -14,7 +14,7 @@ const rule=(rev,...steps)=>({revision:rev.repeat(64),managed:false,partial:false
 const anchor='binary_sensor.anchor',lamp='light.desk',lux='sensor.sun',scene='scene.late';
 const presence=step('trigger','state',anchor,{from:'on',to:'off',declared:{role:'duration',value:5}});
 const light=step('action','light.turn_off',lamp);
-async function mount({programs={},enabled=[],extra=[],devices=[],sensorGroups=[],incomplete=false,hints=false,helperHints=[],automationHints,labelTargets=[],view='rules',sensor='0',lampState='on',added=[],scope='a',draft,withBrain=false}={}){
+async function mount({programs={},enabled=[],extra=[],devices=[],sensorGroups=[],incomplete=false,hints=false,helperHints=[],automationHints,labelTargets=[],labelTargetsLimited=false,view='rules',sensor='0',lampState='on',added=[],scope='a',draft,withBrain=false}={}){
   const {prepareHaZones,acceptReadings}=await import(web+'ha-zone-data.mjs');
   const {showZoneControls,zoneFacts}=await import(web+'ha-zone-controls.mjs');
   const {bindRules}=await import(web+'ha-rules.mjs');
@@ -32,7 +32,7 @@ async function mount({programs={},enabled=[],extra=[],devices=[],sensorGroups=[]
   for(const id of Object.keys(programs))add(id,enabled.includes(id)?'on':'off');
   for(const args of added)add(...args);
   const helper_hints=helperHints.map(([role,entity_id,automation])=>({role,entity_id,automation,zone:'ha-zone-'+entities[0].id}));
-  const {zones}=prepareHaZones({labels,entities,areas:[],devices,states,programs,incomplete,hints_incomplete:hints,brain_label_targets:labelTargets,
+  const {zones}=prepareHaZones({labels,entities,areas:[],devices,states,programs,incomplete,hints_incomplete:hints,brain_label_targets:labelTargets,brain_label_targets_limited:labelTargetsLimited,
     sensor_groups:sensorGroups.map(([entity,reported=2,label_id='room'])=>{
       const row=entities.find(e=>e.entity_id===entity);
       row.value_origin='group';
@@ -358,8 +358,8 @@ test('Zuordnung am vorhandenen Regelhinweis trennt direkte Labels, Geräte und b
 
 test('Ein Gerätebezug allein erzeugt keine Regel und bei fehlenden Daten bleibt die Herkunft offen',async()=>{
   const id='automation.orphan',tag={label_id:'room',name:'room'};
-  for(const mode of ['inherited','missing','unknown','withoutHint','retired']){
-    const {panel,calls,zone,open}=await mount({devices:[{id:'d1',brain_labels:mode==='missing'?null:[tag]}],
+  for(const mode of ['inherited','missing','unknown','empty','withoutHint','retired']){
+    const {panel,calls,zone,open}=await mount({devices:[{id:'d1',brain_labels:mode==='missing'?null:mode==='empty'?[]:[tag]}],
       automationHints:entities=>{
         const row=entities.find(e=>e.entity_id===lamp);
         Object.assign(row,{device_id:'d1',brain_labels:mode==='unknown'?null:[]});
@@ -382,6 +382,10 @@ test('Ein Gerätebezug allein erzeugt keine Regel und bei fehlenden Daten bleibt
     assert.match(words(detail),/Zonenanker · binary_sensor.anchor/);
     if(mode==='inherited')assert.match(words(detail),/Zonenlabel am Gerät/);
     if(mode==='missing')assert.match(words(detail),/Labelherkunft offen/);
+    if(mode==='empty'){
+      assert.match(words(detail),/Kein Zonenlabel an Entität oder Gerät/);
+      assert.doesNotMatch(words(detail),/Labelherkunft offen/);
+    }
     if(mode==='unknown')assert.match(words(detail),/Zonenlabel am Gerät · Entitätslabel offen/);
     assert.doesNotMatch(words(detail),/Fehler|entfernen|falsch|fehlt/);
     assert.equal(zone.hints.length,1);
@@ -459,6 +463,15 @@ test('Bewusst so lassen bleibt pro Regel oder Helfer reversibel und nur in diese
   assert.deepEqual(next.calls,[]);
 });
 
+test('Hausweite Begrenzung der Labelziele sichtbar, auch ohne zugeordneten lokalen Treffer',async()=>{
+  for(const flag of [true,false,'true']){
+    const {panel,zone,calls}=await mount({labelTargetsLimited:flag});
+    assert.equal(words(panel).includes('Labelziele im Haus · Ausschnitt auf 256 Einträge begrenzt'),flag===true);
+    assert.deepEqual(zone.brainLabelTargets,[]);
+    assert.equal(zone.hints.length,0);
+    assert.deepEqual(calls,[]);
+  }
+});
 test('Zonenlabel als Aktionsziel nennt nur örtliche Regelbelege ohne neue Mitglieder oder Vorschläge',async()=>{
   const automation='automation.local',revision='b'.repeat(64);
   const target={automation,revision,label_id:'room',service:'light.turn_on'};
@@ -1210,4 +1223,27 @@ test('Modulsprünge zählen bewusst belassene Zuordnungen und wählen die erste 
   }
   assert.match(total(),/0 offen · 4 belassen/);
   assert.deepEqual(calls,[]);assert.ok(!editor.open);
+});
+
+test('Zwei gebundene Texthelfer bleiben reine Rollenhinweise ohne Status oder Schreibweg',async()=>{
+  const id='automation.fixed',programs={[id]:rule('a',presence,light)};
+  const owner='input_text.owner',journal='input_text.recent';
+  const {panel,doc,calls,zone}=await mount({programs,helperHints:[
+    ['buch',owner,id],['impulsbuch',journal,id],['anderer_besitz','input_text.other',id],
+    ['buch','input_text.not_ours','automation.elsewhere']]});
+  const plan=find(panel,n=>n.className==='ps-z-item ps-module-plan');
+  assert.equal(zone.helperHints.length,2);
+  for(const [role,title,key] of [['buch','Automatikbesitz',owner],['impulsbuch','Impulsbuch für den gestuften Nachlauf',journal]]){
+    const origin=attr(plan,'reviewTag',role);
+    assert.ok(origin);origin.onclick();assert.equal(doc.focus.textContent,title+' · '+key);
+    assert.ok(!zone.input.deviceContent.entity_metadata.some(row=>row.entity_id===key));
+    assert.ok(!zone.programs[0].references.some(row=>row.entity_id===key));
+    assert.ok(!all(panel).some(n=>n.tag==='a'&&String(n.href).includes(key)));
+    const keep=attr(panel,'keepHint',key);
+    keep.onclick();assert.equal(keep.textContent,'Erneut prüfen');
+    keep.onclick();assert.equal(keep.textContent,'Bewusst so lassen');
+  }
+  assert.match(words(panel),/Nur die Zuordnung prüfen/);
+  assert.doesNotMatch(words(panel),/input_text\.other|input_text\.not_ours/);
+  assert.deepEqual(calls,[]);
 });
