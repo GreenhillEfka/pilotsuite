@@ -1598,8 +1598,8 @@ const pins = [
   ],
   [
     "../../pilotsuite/web/ha-member.mjs",
-    14990,
-    "d3d9d1a0ba6299ab79b435716ceeedff4feac71a92fcb7571fde7df83c34fb44"
+    15468,
+    "99cb2374f384484e46beedda7728b89b4a02e1b3d4cd86a26ea4fb47aa0cbf7c"
   ],
   [
     "../../pilotsuite/web/project-wiki.html",
@@ -1923,8 +1923,8 @@ const pins = [
   ],
   [
     "../alpha149_history_endpoint.test.cjs",
-    13309,
-    "96883e24cc3f9dbd832fdfcdc74b5f8c156f811acae2afbec3e816423c2e9887"
+    14295,
+    "df1210587cb5a85797191ce2106c0c08d6341604c7cf7606b7ea9d0352d30b9a"
   ],
   [
     "./test_multiple_areas.py",

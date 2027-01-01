@@ -195,7 +195,8 @@ test('the native dialog returns focus once to the same live opener, without repl
     for(const fn of paint.splice(0))fn();
   };
   const cases=['direct','indirect','different control','pointer','retired','removed','hidden','disabled',
-    'different member','new frame','pagehide','visibilitychange','interrupted return'];
+    'different member','new frame','pagehide','visibilitychange','interrupted return',
+    'transient focus','transient then picker','transient then interaction','transient then stale','focus refused'];
   for(const scenario of cases){
     const button=doc.createElement('button');
     button.dataset.brainOriginal='m';
@@ -219,8 +220,28 @@ test('the native dialog returns focus once to the same live opener, without repl
       view.dispatchEvent(new Event('focus'));
       doc.dispatchEvent(new Event('keydown'));
     }
+    if(scenario.startsWith('transient')){
+      // The host briefly focuses the frame before a second dialog transition.
+      // Only a later return to an empty, still-current document may refocus it.
+      doc.hasFocus=()=>false;
+      view.dispatchEvent(new Event('focus'));
+      view.dispatchEvent(new Event('blur'));
+      for(const fn of paint.splice(0))fn();
+      assert.equal(restored,0);
+      doc.hasFocus=()=>true;
+      if(scenario==='transient then picker')doc.activeElement=launch;
+      if(scenario==='transient then interaction')doc.dispatchEvent(new Event('pointerdown'));
+      if(scenario==='transient then stale')current=false;
+    }
+    if(scenario==='focus refused'){
+      const take=button.focus;
+      button.focus=()=>{};
+      back();
+      button.focus=take;
+      assert.equal(restored,0);
+    }
     back();
-    assert.equal(restored,direct||scenario==='indirect'?1:0,scenario);
+    assert.equal(restored,direct||['indirect','transient focus','focus refused'].includes(scenario)?1:0,scenario);
     if(restored)assert.ok(doc.activeElement===origin);
     current=true;view.frameElement=frame;doc.activeElement=doc.body;
     view.dispatchEvent(new Event('blur'));back();
