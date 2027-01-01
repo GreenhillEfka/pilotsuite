@@ -265,16 +265,17 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
   const target=select(effect,'Ziel und Aktion',[['','Bitte auswählen'],...targets.map((x,i)=>[String(i),x.name])]);
   const lux=select(conditions,'Helligkeit',[['','Ohne Lux-Bedingung'],...sensors.map(s=>[s.eid,s.name])]);
   const below=number(conditions,'Nur unter diesem Luxwert',1,200000,30);below.parentElement.hidden=true;
-  const choices=ruleHelperChoices(zone),controls={};
+  let choices=ruleHelperChoices(zone);
+  const controls={};
   const sections={duration:presence,threshold:conditions,brightness:effect};
-  for(const [role,options] of Object.entries(choices)){
-    if(!options.size)continue;
+  function addPicker(role,options){
     const caption=helperRoles[role][3]+' · Quelle';
     const fallback=role==='brightness'?'Ohne Helligkeitsvorgabe':'Fester Wert';
     const pick=select(sections[role],caption,[['',fallback],...Array.from(options,([id,o])=>[id,o.text])]);
     pick.dataset.ruleHelper=role;
     controls[role]=pick;
   }
+  for(const [role,options] of Object.entries(choices))if(options.size)addPicker(role,options);
   if(Object.keys(controls).length)
     el(fields,'small','Ein verknüpfter Zahlenhelfer liefert den Wert bei der Ausführung in Home Assistant. Die Simulation nutzt die aktuelle Meldung.');
   function clock(parent,label){
@@ -350,7 +351,7 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
     }
     for(const hint of zone.hints??[])if(hint.lights.some(r=>r.entity_id===selected))
       related.push('Zonenzuordnung prüfen · '+hint.entity_id+' · '+(hint.state==='on'?'aktiviert':'deaktiviert')+lightRef);
-    const partial=zone.hintsIncomplete||zone.incomplete||rules.some(r=>r.partial)||
+    const partial=zone.hintsIncomplete||zone.anchorReview||zone.incomplete||rules.some(r=>r.partial)||
       zone.programs.some(p=>p.row.domain==='scene'&&p.partial);
     if(!related.length&&!partial)return;
     existing.hidden=false;
@@ -360,7 +361,9 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
       for(const text of related)el(list,'li',text);
       el(existing,'small','Prüfe zuerst die vorhandenen Regelpfade und Helfer. Der Bezug allein belegt keine Schaltung.');
     }
-    if(partial)el(existing,'small','Vergleich unvollständig. Weitere Regeln oder Szenen sind möglich.');
+    if(partial)el(existing,'small',zone.anchorReview?
+      'Vergleich unvollständig. Die vertiefte Labelprüfung unter Verwalten kann weitere Zonenbezüge zeigen.':
+      'Vergleich unvollständig. Weitere Regeln oder Szenen sind möglich.');
   }
   const note=el(panel,'p');note.setAttribute('role','status');
   const pre=el(panel,'pre');
@@ -397,6 +400,7 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
   function clearWalk(){
     trail.hidden=true;trail.textContent='';
     verdict.textContent='';
+    if(verdict.dataset)delete verdict.dataset.outcome;
     projection?.(null);
   }
   const verdict=el(sim,'output');verdict.setAttribute('aria-live','polite');
@@ -489,6 +493,47 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
   }
   for(const item of owned)if(canEdit(item))
     button(list,'Anpassen und simulieren · '+ruleName(item.row),e=>open(item,e.currentTarget));
+  // Read only from the accepted local bindings. Keep the actual select and
+  // option objects so an unavailable helper never becomes a fixed value.
+  const helperIds=new Map(zone.input.deviceContent.entity_metadata
+    .filter(row=>row.domain==='input_number'&&row.snapshot_id===zone.scope.snapshot_id)
+    .map(row=>[row.member_id,row.entity_id]));
+  function readings(changes){
+    if(!current()||!panel.isConnected||!helperIds.size)return;
+    const changed=new Set();
+    for(const member of changes.keys())if(helperIds.has(member))changed.add(helperIds.get(member));
+    if(!changed.size)return;
+    const next=ruleHelperChoices(zone);
+    // A fresh timestamp alone does not invalidate a matching simulation.
+    for(const id of changed)if(Object.keys(next).every(role=>
+      choices[role].get(id)?.value===next[role].get(id)?.value))changed.delete(id);
+    if(!changed.size)return;
+    choices=next;
+    let affected=false;
+    for(const [role,options] of Object.entries(choices)){
+      if(!controls[role]&&options.size){
+        addPicker(role,options);
+        if(role==='threshold')showOption(controls[role],lux.value||null);
+        if(role==='brightness')showOption(controls[role],
+          targets[target.value]?.action==='light.turn_on'?targets[target.value].target:null);
+      }
+      const pick=controls[role];
+      if(!pick)continue;
+      if((!pick.parentElement.hidden&&changed.has(pick.value))||
+         changed.has(editing?.recipe?.helpers?.[role]))affected=true;
+      for(const id of changed){
+        const choice=options.get(id);
+        let option=Array.from(pick.children).find(o=>o.value===id);
+        if(!option&&!choice)continue;
+        if(!option){option=el(pick,'option');option.value=id;}
+        option.textContent=choice?.text??id+' · Wert offen';
+        option.disabled=!choice;
+      }
+    }
+    if(!affected||saving)return;
+    invalidate();
+    note.textContent='Helfermeldung geändert. Der Entwurf bleibt erhalten. Bitte die Regel erneut prüfen.';
+  }
   function invalidate(){
     if(saving)return;
     ++seq;ticket=null;accept.checked=false;confirmed.hidden=save.hidden=true;
@@ -705,5 +750,5 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
     }
     updateOffers();
   }
-  return {open,canEdit,offerDraft,fixedHandoff,fixedReturn,canLeave:()=>!saving&&(!dirty||doc.defaultView?.confirm?.('Den ungespeicherten Regelentwurf beim Zonenwechsel verwerfen?')===true),onSimulation:fn=>{projection=fn;},onHelpers,onModules};
+  return {open,canEdit,readings,offerDraft,fixedHandoff,fixedReturn,canLeave:()=>!saving&&(!dirty||doc.defaultView?.confirm?.('Den ungespeicherten Regelentwurf beim Zonenwechsel verwerfen?')===true),onSimulation:fn=>{projection=fn;},onHelpers,onModules};
 }

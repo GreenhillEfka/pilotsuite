@@ -1055,6 +1055,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
           activity?.readings?.(updates);
           const anchorUpdated=zone.anchorReport&&changes.has(zone.anchorReport.member_id);
           if(!localChanges.size&&!anchorUpdated)return;
+          editorLink?.readings?.(localChanges);
           const labelsByRule=new Map();
           for(const member of localChanges.keys()){
             for(const {rule,revision,node} of zone.liveReports.get(member).captions??[]){

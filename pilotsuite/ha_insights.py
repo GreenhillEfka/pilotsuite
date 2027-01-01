@@ -256,3 +256,185 @@ def query(link,chosen,mode):
                    entity_ids=list(sensors),include_start_time_state=False, minimal_response=False,
                    no_attributes=False,significant_changes_only=False)
     return project(raw,sensors,start,end,mode)
+
+
+# The revision is the Direct app's digest of HA's loaded config. A stored
+# blueprint, template text or step position cannot substitute for a result.
+_TRACE_OPS = frozenset(('light.turn_on', 'light.turn_off', 'timer.start',
+                        'timer.cancel', 'switch.turn_on', 'switch.turn_off'))
+_TRACE_INDEX = r'(?:0|[1-9][0-9]{0,2})'
+_TRACE_ACTION = re.compile(rf'action/{_TRACE_INDEX}(?:/(?:(?:choose|parallel)/{_TRACE_INDEX}/sequence'
+                           rf'|then|else|default|repeat/sequence|sequence)/{_TRACE_INDEX}){{0,8}}')
+_TRACE_SELECTORS = frozenset(('entity_id', 'area_id', 'device_id', 'floor_id', 'label_id', 'exclude'))
+
+
+def _bounded_config(config):
+    # Check the shape before serializing. JSON type distinctions (true vs 1)
+    # matter here, even when Python equality would erase them.
+    stack = [(config, 0)]
+    nodes, chars = 16384, 512 * 1024
+    while stack:
+        item, depth = stack.pop()
+        nodes -= 1
+        if nodes < 0 or depth > 32:
+            return False
+        if type(item) is str:
+            chars -= len(item)
+            if chars < 0:
+                return False
+        elif type(item) is dict:
+            if 2*len(item) > nodes or any(type(k) is not str for k in item):
+                return False
+            for key, value in item.items():
+                stack.extend(((key, depth+1), (value, depth+1)))
+        elif type(item) is list:
+            if len(item) > nodes:
+                return False
+            stack.extend((v, depth+1) for v in item)
+        elif item is not None and type(item) not in (bool, int, float):
+            return False
+    return True
+
+
+def _trace_config_at(config, name, index):
+    if (name in config) == (name+'s' in config):
+        return None
+    rows = config.get(name, config.get(name+'s'))
+    if type(rows) is dict:
+        rows = [rows]
+    if type(rows) is list and index < len(rows) and type(rows[index]) is dict:
+        return rows[index]
+    return None
+
+
+def _trace_single(value, domains, allowed):
+    if type(value) is list and len(value) == 1:
+        value = value[0]
+    if (type(value) is str and re.fullmatch(r'[a-z_]+\.[a-z0-9_]{1,192}', value)
+            and value.partition('.')[0] in domains and value in allowed):
+        return value
+    return None
+
+
+def _trace_check(config, path, result, allowed, trace):
+    # A false arm of choose/if or an inverted condition is not a stop reason.
+    if (not re.fullmatch(rf'(?:action|condition)/{_TRACE_INDEX}(?:/conditions/{_TRACE_INDEX}){{0,8}}/entity_id/0', path)
+            or result.get('result') is not False):
+        return None
+    # A sibling in an OR may have allowed the whole condition. Never
+    # present its failed neighbour as a terminal check in that case.
+    parts = path.split('/')
+    step = _trace_config_at(config, parts[0], int(parts[1]))
+    for end in range(2, len(parts), 2):
+        parent = '/'.join(parts[:end])
+        if parent in trace:
+            rows = trace[parent]
+            if type(rows) is not list or len(rows) != 1 or type(rows[0]) is not dict:
+                return None
+            previous = rows[0].get('result', {})
+            if (rows[0].get('error') or rows[0].get('path', parent) != parent or
+                    type(previous) is not dict or previous.get('result', False) is not False):
+                return None
+        if parts[end] == 'entity_id':
+            break
+        index = int(parts[end+1])
+        if not step or step.get('condition') not in ('or', 'and') or step.get('enabled', True) is not True:
+            return None
+        children = step.get('conditions')
+        if type(children) is not list or index >= len(children):
+            return None
+        step = children[index]
+        if type(step) is not dict:
+            return None
+    if (not step or step.get('condition') != 'state' or 'attribute' in step or 'for' in step
+            or step.get('enabled', True) is not True):
+        return None
+    entity = _trace_single(step.get('entity_id'), ('binary_sensor','input_boolean'), allowed)
+    state, wanted = result.get('state'), step.get('state')
+    if (entity and state in ('on','off') and wanted in ('on','off') and state != wanted
+            and result.get('wanted_state', wanted) == wanted and result.get('entity_id', entity) == entity):
+        return dict(entity=entity, state=state, wanted=wanted)
+    return None
+
+
+def _trace_command(result, allowed):
+    # Only an explicitly recorded service call. No inference from a definition,
+    # a subsequent state update or an area/group expansion.
+    params = result.get('params')
+    if type(params) is not dict or result.get('running_script', False) is not False:
+        return None
+    domain, service = params.get('domain'), params.get('service')
+    if type(domain) is not str or type(service) is not str or domain+'.'+service not in _TRACE_OPS:
+        return None
+    target, data = params.get('target', {}), params.get('service_data', {})
+    if (type(target) is not dict or type(data) is not dict or _TRACE_SELECTORS.intersection(params)
+            or target.keys()-{'entity_id'} or (_TRACE_SELECTORS.intersection(data)-{'entity_id'})
+            or not ('entity_id' in data or 'entity_id' in target)):
+        return None
+    # Core can mirror a timer's resolved one-element target in service_data.
+    # Do not combine distinct selectors, shapes, entities or groups.
+    if 'entity_id' in data and 'entity_id' in target:
+        if type(target['entity_id']) is not list or target['entity_id'] != data['entity_id']:
+            return None
+    entity = _trace_single(target.get('entity_id', data.get('entity_id')), (domain,), allowed)
+    return dict(entity=entity, operation=domain+'.'+service) if entity else None
+
+
+def trace_observation(raw, uid, run_id, revision, allowed, digest):
+    """Reduce one stopped HA automation trace to local, revision-bound evidence."""
+    if (type(uid) is not str or not re.fullmatch(r'[a-zA-Z0-9_-]{1,128}', uid)
+            or type(run_id) is not str or not re.fullmatch(r'[A-Za-z0-9_.-]{1,128}', run_id)
+            or type(revision) is not str or not re.fullmatch(r'[a-f0-9]{64}', revision)
+            or type(allowed) is not frozenset or type(raw) is not dict
+            or raw.get('domain') != 'automation' or raw.get('item_id') != uid
+            or raw.get('run_id') != run_id or raw.get('state') != 'stopped' or raw.get('not_triggered')):
+        return None
+    config, trace, stamp = raw.get('config'), raw.get('trace'), raw.get('timestamp')
+    if (type(config) is not dict or config.get('id') != uid or not _bounded_config(config)
+            or type(trace) is not dict or not 1 <= len(trace) <= 1024
+            or type(stamp) is not dict or type(stamp.get('start')) is not str
+            or not re.fullmatch(r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)', stamp['start'])):
+        return None
+    try:
+        if digest(config) != revision:
+            return None
+        start = datetime.fromisoformat(stamp['start']).astimezone(timezone.utc)
+    except (OverflowError, TypeError, ValueError, RecursionError):
+        return None
+    status = raw.get('script_execution')
+    if raw.get('error') or status == 'error':
+        outcome = 'error'
+    elif status in ('aborted', 'failed_conditions'):
+        outcome = 'aborted'
+    else:
+        outcome = 'finished' if status == 'finished' else 'stopped'
+    check, actions, triggers = None, [], []
+    for path, rows in trace.items():
+        if type(path) is not str or len(path) > 256 or type(rows) is not list:
+            return None
+        row = rows[0] if len(rows) == 1 and type(rows[0]) is dict else None
+        valid = row is not None and row.get('path', path) == path and not row.get('error')
+        if path.startswith('trigger/'):
+            match = re.fullmatch(rf'trigger/({_TRACE_INDEX})', path)
+            index = int(match[1]) if match else 192
+            changes = row.get('changed_variables') if valid else None
+            trigger = changes.get('trigger') if type(changes) is dict else None
+            if type(trigger) is dict and 'idx' in trigger and trigger['idx'] != str(index):
+                valid = False
+            triggers.append(index+1 if valid and index < 192 and _trace_config_at(config, 'trigger', index) else None)
+            continue
+        if not valid or type(row.get('result')) is not dict:
+            continue
+        # Failed automation preconditions are evaluated before any action.
+        # A later action-level 'aborted' can still follow a valid earlier call.
+        if status == 'failed_conditions' and path.startswith('action/'):
+            continue
+        if outcome == 'aborted' and path == raw.get('last_step'):
+            check = _trace_check(config, path, row['result'], allowed, trace)
+        if len(actions) < 6 and _TRACE_ACTION.fullmatch(path):
+            command = _trace_command(row['result'], allowed)
+            if command:
+                actions.append(command)
+    trigger = triggers[0] if len(triggers) == 1 else None
+    return dict(start=start.isoformat().replace('+00:00', 'Z'), outcome=outcome,
+                trigger=trigger, check=check, actions=actions)

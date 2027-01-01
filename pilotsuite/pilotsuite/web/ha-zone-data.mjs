@@ -865,8 +865,10 @@ function checkedDiagnostics(data,limits){
   const sourceNote=issues.some(issue=>issue.reason==='source')
     ?'Eine nicht lesbare Definition kann etwa aus einem YAML-Paket stammen. Der Hinweis belegt weder eine fehlende Regel noch einen fehlerhaften Blueprint.'
     :'';
-  const sourceTimedOut=limits.source_reads>0&&issues.some(issue=>issue.reason==='source_timeout');
-  return {rows,skipped_time,skipped_budget,sourceNote,sourceTimedOut};
+  const timeouts=issues.filter(issue=>issue.reason==='source_timeout').length;
+  const sourceTimedOut=limits.source_reads>0&&timeouts>0;
+  return {rows,skipped_time,skipped_budget,sourceNote,sourceTimedOut,
+    sourceTimeouts:timeouts<=limits.source_reads?timeouts:0};
 }
 
 export function prepareHaZones({labels,entities,areas,devices,states,programs,automation_hints,helper_hints,hints_incomplete,hint_limits,hint_diagnostics,anchor_review_available,sensor_groups,zone_ends,discovery_areas:relations,incomplete=false},snapshot_id,marker='habitus_zone'){

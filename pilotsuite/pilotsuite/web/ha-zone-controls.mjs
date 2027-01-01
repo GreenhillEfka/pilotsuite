@@ -704,6 +704,58 @@ export function zoneModuleNames(ref=true,hasSwitches=true){
   return names;
 }
 
+// A trace is a bounded excerpt of one HA run. Neither current readings nor
+// the configured graph supply missing steps or prove a device response.
+const runOutcomes={finished:'Beendet',aborted:'Abgebrochen',error:'Fehler',stopped:'Gestoppt'};
+const runCommands={'light.turn_on':'Licht einschalten','light.turn_off':'Licht ausschalten',
+  'switch.turn_on':'Schalter einschalten','switch.turn_off':'Schalter ausschalten',
+  'timer.start':'Timer starten','timer.cancel':'Timer abbrechen'};
+function runExcerpt(zone,name,body,reply){
+  const exact=(item,keys)=>item&&typeof item==='object'&&!Array.isArray(item)&&
+    Object.keys(item).length===keys.length&&keys.every(k=>Object.hasOwn(item,k));
+  const keys=Object.keys(body);
+  if(!exact(reply,[...keys,'status','observation'])||reply.status!=='rule-run'||
+     keys.some(k=>reply[k]!==body[k]))return null;
+  const run=reply.observation;
+  if(run===null)return 'Kein eindeutig zugeordneter Lauf verfügbar.';
+  if(!exact(run,['start','outcome','trigger','check','actions']))return null;
+  const {start,outcome,trigger,check,actions}=run;
+  if(typeof start!=='string'||!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?Z$/.test(start)||
+     !Number.isFinite(Date.parse(start))||new Date(start).toISOString().slice(0,19)!==start.slice(0,19)||
+     typeof outcome!=='string'||!Object.hasOwn(runOutcomes,outcome)||
+     trigger!==null&&(!Number.isSafeInteger(trigger)||trigger<1||trigger>192)||
+     !Array.isArray(actions)||actions.length>6)return null;
+  const {scope,input}=zone;
+  const local=id=>{
+    const rows=input.deviceContent.entity_metadata.filter(r=>r.entity_id===id);
+    const alias=input.scopeAliasInput.presenceAnchor?.alias;
+    if(id===scope.anchor&&alias?.entity_id===id&&alias.member_id==='registry:'+scope.zone_id.slice(8)&&!rows.length)
+      return 'Zonenpräsenz';
+    return rows.length===1&&rows[0].snapshot_id===scope.snapshot_id?name(rows[0]):null;
+  };
+  const parts=['HA-Lauf vom '+new Date(start).toLocaleString('de-DE')+' · '+runOutcomes[outcome]+' · Ausschnitt'];
+  if(trigger!==null)parts.push('Auslöser '+trigger);
+  if(check!==null){
+    if(outcome!=='aborted'||!exact(check,['entity','state','wanted'])||typeof check.entity!=='string'||
+       !/^(?:binary_sensor|input_boolean)\.[a-z0-9_]{1,192}$/.test(check.entity)||
+       !binary(check.state)||!binary(check.wanted)||check.state===check.wanted)return null;
+    const title=local(check.entity);
+    if(!title)return null;
+    const state=v=>v==='on'?'Ein':'Aus';
+    parts.push('Bedingung '+title+' im Lauf · '+state(check.state)+' gemeldet, '+state(check.wanted)+' erwartet (abweichend)');
+  }
+  for(const action of actions){
+    if(!exact(action,['entity','operation'])||typeof action.operation!=='string'||
+       !Object.hasOwn(runCommands,action.operation)||typeof action.entity!=='string'||
+       !action.entity.startsWith(action.operation.split('.')[0]+'.'))return null;
+    const title=local(action.entity);
+    if(!title)return null;
+    parts.push('Befehl · '+title+' · '+runCommands[action.operation]);
+  }
+  if(actions.length)parts.push('Gerätewirkung offen. Die aktuelle Meldung steht am Gerät.');
+  return parts.join('. ')+(actions.length?'':'.');
+}
+
 export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,zones,zone,facts,selected,labels,index,visit,current,showMember,
   goZone,goBrain,goRule,edit,actions,format,preferences,brain,browseMembers,devices=[],grouped,openOriginal,cameraFor,moodPanel,pin,presentHere,insights,attention,ref,reviewLabels,draft,refresh:reloadZone,serviceRequest=exchange}){
   if(!host?.replaceChildren)return;
@@ -831,11 +883,12 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
   // The workspace owns exactly one set of zone controls. Keep the same
   // nodes (including unsent input and focus targets) when the 3D view opens.
   const place=host.parentElement,next=host.nextSibling;
-  let docked,brainPath;
+  let docked,brainPath,closeRun;
   // Borrow the live rule article and keep its exact place in the module.
   // In particular, a helper draft belongs to this node, not a second editor.
   function closeRulePath(){
     if(!brainPath)return;
+    closeRun?.();
     const {line,marker,back,rule}=brainPath;
     brainPath=null;
     back.remove();
@@ -874,6 +927,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
   const links=new Map();
   let openChosen,navContext;
   function section(id){
+    if(id!==preferences.section)closeRun?.();
     const atHome=id==='house';
     if(atHome)quick?.(false);
     if(id!=='brain')dock(false);
@@ -1257,6 +1311,52 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
     return p.blueprintRoles.filter(({role,row})=>Object.hasOwn(helperLabels,role)&&
       row.snapshot_id===zone.scope.snapshot_id&&rule.refs.includes(row)&&p.references.includes(row));
   }
+  function runControl(line,bar,item,rule=null){
+    const {member_id,entity_id}=item,revision=rule?rule.revision:item.revision;
+    const {zone_id,tag:label_id,snapshot_id}=zone.scope;
+    if(!ref||!/^automation\.[a-z0-9_]+$/.test(entity_id)||!/^registry:[a-f0-9]{32}$/.test(member_id)||
+       !/^[a-f0-9]{64}$/.test(revision))return;
+    const bound=()=>zone.scope.zone_id===zone_id&&zone.scope.tag===label_id&&zone.scope.snapshot_id===snapshot_id&&
+      item.member_id===member_id&&item.entity_id===entity_id&&(rule?
+        rule.row===item&&item.snapshot_id===snapshot_id&&rule.program.startRevision===revision&&rule.revision===revision&&
+        zone.programs.includes(rule.program):
+        item.zone_id===zone_id&&item.label_id===label_id&&item.revision===revision&&zone.hints.includes(item)&&
+        !zone.input.deviceContent.entity_metadata.some(r=>r.member_id===member_id||r.entity_id===entity_id)&&
+        !zone.hints.some(other=>other!==item&&(other.member_id===member_id||other.entity_id===entity_id)));
+    if(!bound())return;
+    const body={ref,mode:'rule-run',zone_id,label_id,member_id,entity_id,revision};
+    const title=rule?name(item):entity_id;
+    const toggle=make(bar??tools(line),'',async()=>{
+      if(note&&!note.hidden){closeRun?.();return;}
+      if(!bound())return;
+      closeRun?.();
+      const clear=()=>{
+        note.hidden=true;note.textContent='';
+        label(false);closeRun=null;
+      };
+      closeRun=clear;
+      if(!note){
+        note=append(line,'p','ps-z-meta');
+        note.setAttribute('role','status');
+        note.setAttribute('aria-atomic','true');
+      }
+      note.hidden=false;label(true);
+      note.textContent='Lauf wird geprüft …';
+      let reply;
+      try{reply=await serviceRequest('insights',body,AbortSignal.timeout(30000));}
+      catch{/* A read error says nothing about the outcome. */}
+      if(closeRun!==clear||!current()||!toggle.isConnected||!note.isConnected)return;
+      if(!bound())return clear();
+      note.textContent=runExcerpt(zone,name,body,reply)??'Lauf derzeit nicht prüfbar.';
+    });
+    let note;
+    const label=open=>{
+      toggle.textContent=open?'Lauf schließen':'Letzten Lauf prüfen';
+      toggle.setAttribute('aria-label',toggle.textContent+' · '+title);
+      toggle.setAttribute('aria-expanded',String(open));
+    };
+    label(false);
+  }
   function tagSuggestions(filter){
     const limits=zone.hintLimits;
     if(zone.hintsIncomplete||zone.anchorReview||limits?.extended){
@@ -1266,7 +1366,10 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
       if(limits){
         if(limits.count)message.push('Abrufgrenze erreicht.');
         if(limits.time)message.push('Zeitgrenze erreicht.');
-        if(limits.read)message.push('Einige Daten waren nicht auswertbar.');
+        const slow=zone.hintDiagnostics?.sourceTimeouts;
+        if(slow)message.push(limits.source_reads===1?'Zeitlimit beim Lesen der gespeicherten Definition.':
+          slow+' von '+limits.source_reads+' gespeicherten Definitionen · Zeitlimit beim Lesen.');
+        if(limits.read&&(!slow||zone.hintDiagnostics.rows.size>slow))message.push('Einige Daten waren nicht auswertbar.');
         message.push('Abrufe für Regelkonfigurationen ('+limits.config_reads+') und gespeicherte Definitionen ('+limits.source_reads+').');
       }
       if(openTags)message.push('Angezeigte Vorschläge bleiben gültig.');
@@ -1317,6 +1420,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
       append(card,'p','',basis+' Prüfe in Home Assistant das fehlende Label „'+zone.title+'“ ('+zone.scope.tag+').');
       append(card,'small','ps-z-meta',refs.map(r=>labels.get(r.member_id)??r.entity_id).join(' · '));
       append(card,'small','ps-z-meta','Nur Vorschlag. Es wurde keine Regel angelegt und kein Label geändert.');
+      runControl(card,null,hint);
     }
     const bySource=new Map();
     for(const hint of zone.helperHints??[]){
@@ -2209,6 +2313,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
       if(!r.refs.length&&!r.anchor)append(links,'span','','Keine eindeutigen lokalen Bezüge');
       if(r.partial)append(line,'small','','Bezüge unvollständig');
       const bar=tools(line);
+      runControl(line,bar,r.row,r);
       make(bar,r.managed&&edit?.canEdit(r.program)?'Anpassen und simulieren':r.program.hasGraph?'Regelpfad ansehen':r.refs.length?'Regelbezüge ansehen':'Eintrag ansehen',b=>goRule(r.id,b));
     }
   }
@@ -2437,6 +2542,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
     }
   }
   function draw(id,move=false,connection=null,initialKind=null,carry=null,entry=null){
+    closeRun?.();
     closeRulePath();
     linkedActivity=updateWhy=null;
     groupReadings.clear();
@@ -2651,6 +2757,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
     }
     const path=line?.querySelector('.ps-path');
     if(!path||!line.isConnected||!panel.contains(line)||line.dataset.rule!==id||!origin.isConnected)return false;
+    closeRun?.();
     closeRulePath();
     const marker=doc.createElement('span');
     marker.hidden=true;
