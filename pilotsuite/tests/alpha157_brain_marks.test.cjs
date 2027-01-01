@@ -174,13 +174,15 @@ test('Visible marker keeps a local switch state, correct type and a separate act
   assert.equal(brainPointInfo('m0',group,rows,'s').quick,false);
 });
 
-test('Current executions light the exact automation and its configured connections without inventing a start or step',async()=>{
+test('Current count highlights the exact automation and preserves its configured connections without inventing a start or step',async()=>{
   const {brainRuleNetwork}=await renderer();
   const r={id:'automation.a',member:'auto',state:'on',revision:'v',refs:[{member_id:'target'}]};
   const pts=['auto','target'].map((member_id,i)=>({descriptor:{member_id},position:[i,0,0]}));
   const chart=rev=>brainRuleNetwork([r],pts,new Map(),new Map([[r.id,{revision:rev,current:2}]]));
   const v=chart('v');
-  assert.equal(v.running.length,1);assert.ok(v.runLinks.length>0);
+  assert.deepEqual(v.running,[pts[0].position]);assert.deepEqual(v.runLinks,[]);
+  assert.deepEqual(v.lines,chart('stale').lines);
+  assert.equal(v.lines.length,18);
   assert.deepEqual(v.starts,[]);assert.deepEqual(v.activeLinks,[]);
   assert.equal(chart('stale').running.length,0);
   assert.equal(chart('stale').runLinks.length,0);

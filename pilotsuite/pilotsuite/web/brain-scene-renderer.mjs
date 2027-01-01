@@ -666,7 +666,7 @@ export function brainSignalStrokes(n,remaining=0){
     {points:n.originLinks,rgb:[1,.76,.2],width:3.6},
     {points:n.activeLinks,rgb:[1,.76,.2],width:4},
     {points:n.runLinks,rgb:[.31,.80,1],width:4.6},
-    ...(lift?[{points:n.flashLinks,rgb:n.flashRunning?[.46,.86,1]:[1,.84,.30],width:4.6+lift}]:[]),
+    ...(lift?[{points:n.flashLinks,rgb:[1,.84,.30],width:4.6+lift}]:[]),
     {points:n.stateLinks,rgb:[.45,1,.56],width:3.2}
   ].filter(s=>s.points.length);
 }
@@ -704,7 +704,7 @@ export function brainRuleNetwork(links,points,recent,runs=new Map(),pulse=null){
   const pos=new Map(points.map(p=>[p.descriptor.member_id,p.position]));
   const {spokes,points:junctionPoints}=handoverSpokes(links,pos);
   const result={ready:[],off:[],unknown:[],starts:[],lines:[],dim:[],targets:[],activeLinks:[],running:[],runLinks:[],
-    originLinks:[],lit:[],stateLinks:[],flashLinks:[],flashRunning:false,handoverLinks:[],dimHandoverLinks:[],junctionPoints};
+    originLinks:[],lit:[],stateLinks:[],flashLinks:[],handoverLinks:[],dimHandoverLinks:[],junctionPoints};
   const seen=new Set(),lit=new Set();
   for(const item of links){
     const a=pos.get(item.member);
@@ -714,7 +714,6 @@ export function brainRuleNetwork(links,points,recent,runs=new Map(),pulse=null){
     if(live)result.running.push(a);
     const begun=start&&item.revision&&start.revision===item.revision;
     const fresh=begun&&pulse&&pulse.id===item.id&&pulse.started===start.started;
-    if(fresh)result.flashRunning=!!live;
     if(begun)result.starts.push(a);
     result[item.state==='on'?'ready':item.state==='off'?'off':'unknown'].push(a);
     for(const ref of item.refs){
@@ -723,19 +722,20 @@ export function brainRuleNetwork(links,points,recent,runs=new Map(),pulse=null){
       if(!seen.has(b)){seen.add(b);result.targets.push(b);}
       const on=reportedOn(item,ref);
       if(on&&!lit.has(b)){lit.add(b);result.lit.push(b);}
-      // Blue wins over a simultaneous gold start. Keep a non-linear start
-      // near the rule, never colour all its alternative targets as executed.
+      // HA current can include queued runs and says nothing about a particular step.
+      // Keep the blue halo on the rule. Only independent start or target evidence
+      // changes a spoke. Reserve runLinks for explicitly attributed step evidence.
       const junction=spokes.get(item)?.has(ref);
-      const configuredJunction=junction&&!live&&!(begun&&start.linear===true);
-      const line=live?result.runLinks:begun&&start.linear===true?
+      const configuredJunction=junction&&!(begun&&start.linear===true);
+      const line=begun&&start.linear===true?
         result.activeLinks:configuredJunction?item.state==='on'?result.handoverLinks:result.dimHandoverLinks:
           item.state==='on'?result.lines:result.dim;
-      const origin=begun&&!live&&start.linear!==true&&Number.isSafeInteger(start.started)&&start.started>0;
+      const origin=begun&&start.linear!==true&&Number.isSafeInteger(start.started)&&start.started>0;
       for(let j=0;j<9;j++){
         const x=lerp(a,b,j/9),y=lerp(a,b,(j+(configuredJunction ? .18 : .62))/9);
         line.push(x,y);
         if(origin&&j<3)result.originLinks.push(x,y);
-        if(fresh&&(live||start.linear===true||origin&&j<3))result.flashLinks.push(x,y);
+        if(fresh&&(start.linear===true||origin&&j<3))result.flashLinks.push(x,y);
       }
       // A short terminal cap is the reported endpoint state, not a
       // second rule or a claim that the automation switched the device.
@@ -1624,7 +1624,7 @@ export function renderBrainScene3D(document,scene,options={}){
     // At zone scale an automation can be collapsed while its references
     // remain visible. Show the start/run at that exact junction too.
     const shown=new Set(anchors.values());
-    for(const [marks,tint,radius] of [[junctions,'#f5f8ff',7],[busy,'#50ccff',8],[hot,'#ffc459',5]]){
+    for(const [marks,tint,radius] of [[junctions,'#f5f8ff',7],[busy,'#50ccff',11],[hot,'#ffc459',5]]){
       for(const p of marks){
         const c=shown.has(p)?null:xy(p);
         if(!c)continue;
@@ -1632,7 +1632,7 @@ export function renderBrainScene3D(document,scene,options={}){
         ctx.fillStyle='#081c32';ctx.fill();ctx.strokeStyle=tint;ctx.lineWidth=3*unit;ctx.stroke();
       }
     }
-    const key=[hot.size&&'Gold: HA-Start',busy.size&&'Blau: Regel läuft',
+    const key=[hot.size&&'Gold: HA-Start',busy.size&&'Blau: Regel läuft · Anzahl ggf. mit Warteschlange',
       lit.size&&'Grünes Ende: Ein oder Wiedergabe',
       junctions.size&&'Helle Punkte und Ring: gemeinsamer HA-Auslöser'].filter(Boolean).join(' · ');
     segment.signalKey.hidden=!key;
@@ -1657,8 +1657,14 @@ export function renderBrainScene3D(document,scene,options={}){
         ctx.strokeStyle='#73ff8f';ctx.lineWidth=3*unit;
         ctx.beginPath();ctx.arc(cx,cy,(radius+3)*unit,0,Math.PI*2);ctx.stroke();
       }
-      if(picked||live||info.quick){
-        ctx.strokeStyle=picked?'#ffffff':live?'#60baff':'#5eead4';
+      if(live){
+        // Keep the live ring distinct even while the node also has focus or a start.
+        ctx.beginPath();ctx.arc(cx,cy,(radius+5)*unit,0,Math.PI*2);
+        ctx.strokeStyle='#081c32';ctx.lineWidth=6*unit;ctx.stroke();
+        ctx.strokeStyle='#50ccff';ctx.lineWidth=3.5*unit;ctx.stroke();
+      }
+      if(picked||info.quick){
+        ctx.strokeStyle=picked?'#ffffff':'#5eead4';
         ctx.lineWidth=2*unit;ctx.beginPath();ctx.arc(cx,cy,(radius+1)*unit,0,Math.PI*2);ctx.stroke();
       }
       if(radius<6)continue;
@@ -1932,7 +1938,7 @@ export function renderBrainScene3D(document,scene,options={}){
       legend.textContent=focused?
         'Regelpunkte zeigen den Status. Türkis bedeutet aktiviert, Grau deaktiviert, Weiß unklar. Gestrichelte Linien zeigen konfigurierte Bezüge. Helle Striche markieren historische Zuordnungen, türkise Punkte auf einer Linie eine aktuell belegte Beziehung. Gold markiert einen HA-Start für bis zu 20 Sekunden. Violett zeigt eine Simulation. Zweig und Wirkung bleiben ohne Nachweis offen.':
         (denseOverview?'Dezente Linien':'Linien')+' zeigen die konfigurierten Regelbezüge. Die Schritte siehst du im Segment. Gold markiert einen gemeldeten HA-Start. Bei einem neuen Start leuchtet die Region kurz auf. Die Wirkung bleibt offen.';
-      legend.textContent+=' Blau: Bezüge einer laut HA laufenden Regel. Grünes Ende: Ein oder Wiedergabe laut HA, unabhängig vom Start. Helle Punkte und Ring: eine Regel verwendet denselben HA-Auslöser, der Ziel einer anderen Regel ist. Der ausgeführte Zweig bleibt offen.';
+      legend.textContent+=' Blauer Ring: HA meldet laufende Regel. Die Anzahl kann wartende Läufe enthalten. Grünes Ende: Ein oder Wiedergabe laut HA, unabhängig vom Start. Helle Punkte und Ring: eine Regel verwendet denselben HA-Auslöser, der Ziel einer anderen Regel ist. Der ausgeführte Zweig bleibt offen.';
       legend.hidden=focused?!focused.captions.length&&!linksFor(focused).length:
         !bound.some(s=>linksFor(s.binding).length);
       back.hidden=!focused;

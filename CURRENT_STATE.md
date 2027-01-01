@@ -1,5 +1,11 @@
 # Current state — public baseline and a separate candidate
 
+## 2027-01-01 · Alpha 174
+
+- Im Brain wählst du eine Region und zoomst von den wichtigsten Geräten und Helfern zu den einzelnen Entitäten. In der Habituszone öffnet sich das zugehörige 3D-Segment mit derselben Bedienung.
+- Der Modulplan zeigt, welche Regeln über denselben Helfer verbunden sind und wo Helligkeit, Tageszeit oder Musik ins Spiel kommen. Hinweise auf fehlende Zonenlabels, Vorlagen und Nachlaufvergleiche lassen den Bestand unverändert.
+- Ein blauer Ring markiert die laufende Regel. Wartende Läufe können mitzählen. Ein gemeldeter Start allein zeigt weder den gewählten Zweig noch die Wirkung am Gerät. Regelpfade mit mehr als 128 Schritten erscheinen als Ausschnitt.
+
 ## 2026-12-31 · Alpha 173
 
 - In Anwesenheit, Helligkeit und Raumklima kannst du passende Sammelsensoren direkt aus dem Modul vorbereiten. Die Auswahl trennt unterschiedliche Einheiten.

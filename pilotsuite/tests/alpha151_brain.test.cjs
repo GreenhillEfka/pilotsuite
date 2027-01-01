@@ -186,6 +186,8 @@ test('current HA runs require positive counts and exact revisions, never a new s
   const item={entity_id:id,revision,current:2};
   for(const p of [local,{...local,hasGraph:false,revision:null,startRevision:revision}]){
     assert.equal(windowRuns([p],[item],0).get(id).current,2);
+    assert.match(windowRuns([p],[item],0).get(id).text,/2 Läufe.*Warteschlange/);
+    assert.doesNotMatch(windowRuns([p],[{...item,current:1}],0).get(id).text,/Warteschlange/);
     assert.equal(windowStarts([p],[item],0).size,0);
     assert.equal(windowRuns([p],[item,item],0).size,0);
     for(const bad of [{revision:'b'.repeat(64)},{entity_id:id+'0'},...[0,null,true,'1',NaN,-1,1.1,2**53].map(current=>({current}))])

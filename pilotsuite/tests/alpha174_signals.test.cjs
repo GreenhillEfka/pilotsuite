@@ -46,11 +46,15 @@ test('HA rule with motion, presence, lux, light and SoundCloud: reference ≠ ex
   assert.equal(justStarted.starts.length,1);
   assert.equal(justStarted.activeLinks.length,0,'a native start does not prove a linear route');
   assert.equal(justStarted.originLinks.length,5*3*2,'only the automation end is highlighted');
-  assert.equal(run.runLinks.length,5*9*2);
+  assert.deepEqual(run.runLinks,[],'the count does not prove which target was reached');
+  assert.deepEqual(run.lines,idle.lines,'keep every configured spoke at its original weight');
   assert.equal(run.running.length,1);
-  assert.equal(run.originLinks.length,0);
+  assert.deepEqual(run.originLinks,justStarted.originLinks,'gold stays at the start of each spoke');
   assert.equal(ongoing.starts.length,0);
   assert.deepEqual(run.runLinks,ongoing.runLinks);
+  assert.deepEqual(ongoing.running,run.running);
+  assert.deepEqual(ongoing.lines,idle.lines);
+  assert.deepEqual(ongoing.originLinks,[]);
   assert.deepEqual(network(start,running,35000),idle);
   assert.deepEqual(network([{...start[0],revision:'f'.repeat(64)}],[{...running[0],revision:'f'.repeat(64)}]),idle);
   assert.deepEqual(network([],running.concat(running)),idle);
@@ -129,8 +133,14 @@ test('A single configured HA helper connects the exact two rules through their e
   assert.equal(n.runLinks.length,0);
   assert.ok(n.lit.some(p=>p[0]===6));
   const running=paint(new Map([[a.id,{revision,current:1}]]));
-  assert.equal(running.handoverLinks.length,9*2,'other rule retains configured handover');
-  assert.equal(running.runLinks.length,2*9*2,'only the running rule is blue');
+  assert.deepEqual(running.handoverLinks,n.handoverLinks,'running does not supersede either configured handover');
+  assert.deepEqual(running.running,[[7,0,0]]);
+  assert.deepEqual(running.runLinks,[]);
+  const parallel=paint(new Map([[a.id,{revision,current:1}],[b.id,{revision,current:2}]]));
+  assert.deepEqual(parallel.running,[[7,0,0],[8,0,0]]);
+  assert.deepEqual(parallel.lines,n.lines);
+  assert.deepEqual(parallel.runLinks,[]);
+  assert.deepEqual(parallel.handoverLinks,n.handoverLinks);
   assert.deepEqual(running.junctionPoints,n.junctionPoints);
   assert.deepEqual(paint(empty,points.filter(p=>p.descriptor.member_id!==a.member)).junctionPoints,[],
     'missing writer point must not invent a relation');

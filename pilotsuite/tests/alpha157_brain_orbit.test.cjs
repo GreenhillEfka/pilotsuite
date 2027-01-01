@@ -876,12 +876,15 @@ for(const count of [1,13])test('Brain overview retains every configured link and
   const start={revision,started:7,remaining:19900,linear:true};
   const live=render(new Map([['automation.r0_0',start],['automation.r1_0',{...start,revision:'foreign'}]]),
     new Map([['automation.r0_1',{revision,current:1}]]));
-  assert.equal(total(live,gl.LINES),(count-1)*2*4*9*2);
+  // Only the explicit linear start gets thick spokes. A simultaneous count
+  // keeps all four configured alternatives visible at their normal weight.
+  assert.equal(total(live,gl.LINES),(count*2-1)*4*9*2);
   const signal=live.findIndex(d=>d.mode===gl.TRIANGLES);
   assert.ok(signal>0&&live.slice(0,signal).every(d=>d.blend&&d.color[3]<1));
   assert.ok(live.slice(signal).every(d=>!d.blend&&d.color[3]===1));
   assert.equal(total(live.slice(signal),gl.POINTS),2);
-  assert.equal(total(live.slice(signal),gl.TRIANGLES),2*4*9*6*2);
+  assert.equal(total(live.slice(signal),gl.TRIANGLES),4*9*6*2);
+  assert.equal(live.filter(d=>d.mode===gl.POINTS&&d.color[2]===1&&d.size>15).length,1);
   assert.equal(live.at(-1).mode,gl.POINTS);
   assert.equal(walk(element).filter(n=>n.dataset.pulse==='true').length,0);
   assert.match(find(element,'ps-brain-3d__legend').textContent,/dezent.*konfiguriert/i);

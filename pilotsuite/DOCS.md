@@ -1,8 +1,8 @@
 # PilotSuite für Home Assistant
 
-> Dokumentation für PilotSuite 0.1.0-alpha.173.
+> Dokumentation für PilotSuite 0.1.0-alpha.174.
 
-- Release: `0.1.0-alpha.173`
+- Release: `0.1.0-alpha.174`
 
 ## Vom Sensor zur Wirkung
 
@@ -118,7 +118,7 @@ Das Brain verteilt die sichtbaren Regionen auf die zugeordneten Habituszonen. Je
 
 Blau markiert eine Automation, für die Home Assistant gerade mindestens einen laufenden Durchlauf meldet. Der Hinweis kann schon beim Öffnen sichtbar sein. Fehlt diese Meldung, bleibt offen, ob die Automation noch läuft. Wenn der Tab verborgen ist, pausiert die Ansicht. Bei einer Rückkehr innerhalb von 90 Sekunden prüft PilotSuite zunächst den bisherigen Datenstand und lädt ihn bei Bedarf neu.
 
-Im **Brain** zeigen türkise Regelpunkte eine aktivierte Regel. **Laufend laut HA** nennt die aktuell von HA gemeldeten Ausführungen. Blaue Markierungen zeigen die laufende Regel und ihre konfigurierten Bezüge. Welcher Zweig tatsächlich ausgeführt wurde, bleibt ohne gesonderte Meldung offen. Ein eingeschaltetes Licht trägt das Symbol und den Text **Ein**. **Schaltbar** weist auf eine verfügbare Bedienung hin. Helle gestrichelte Linien zeigen historische Bezüge. Türkis gepunktete Linien kennzeichnen eine aktuell belegte Beziehung. Gold am Regelpfad markiert einen gemeldeten HA-Start. Die tatsächliche Gerätewirkung bleibt offen, bis eine entsprechende Meldung vorliegt.
+Im **Brain** zeigen türkise Regelpunkte eine aktivierte Regel. **Laufend laut HA** zeigt die von Home Assistant gemeldete Anzahl. Bei Regeln mit Warteschlange zählen wartende Läufe mit. Der blaue Ring bleibt am Regelpunkt. Die Linien zeigen weiterhin die konfigurierten Verbindungen. Welcher Zweig tatsächlich ausgeführt wurde, bleibt ohne gesonderte Meldung offen. Ein eingeschaltetes Licht trägt das Symbol und den Text **Ein**. **Schaltbar** weist auf eine verfügbare Bedienung hin. Helle gestrichelte Linien zeigen historische Bezüge. Türkis gepunktete Linien kennzeichnen eine aktuell belegte Beziehung. Gold am Regelpfad markiert einen gemeldeten HA-Start. Die tatsächliche Gerätewirkung bleibt offen, bis eine entsprechende Meldung vorliegt.
 
 Violett kennzeichnet die Simulation. Bei deckungsgleichen Pfeilen bleibt der Regelpfad sichtbar und du liest die Vorschau als Text. Der Text bleibt auch beim Filtern der Modellpunkte erhalten. Zeitbedingungen und Wartezeiten ohne eigenen Ort stehen im Text des Regelpfads.
 

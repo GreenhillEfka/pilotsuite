@@ -159,7 +159,7 @@ export function windowRuns(programs,rows,elapsed){
     if(!local.has(id)||typeof item?.revision!=='string'||!/^[a-f0-9]{64}$/.test(item.revision)||
        local.get(id)!==item.revision||!Number.isSafeInteger(item.current)||item.current<=0)continue;
     runs.set(id,{revision:item.revision,current:item.current,remaining:35000-elapsed,
-      text:'Laufend laut HA · '+item.current+(item.current===1?' Ausführung':' Ausführungen')});
+      text:'Laufend laut HA · '+item.current+(item.current===1?' Lauf':' Läufe · ggf. inklusive Warteschlange')});
   }
   return runs;
 }

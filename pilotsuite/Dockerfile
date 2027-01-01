@@ -26,7 +26,7 @@ RUN python fetch.py
 
 FROM base
 
-ARG BUILD_VERSION="0.1.0-alpha.173"
+ARG BUILD_VERSION="0.1.0-alpha.174"
 ARG BUILD_ARCH="amd64"
 
 LABEL \
