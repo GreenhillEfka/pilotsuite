@@ -46,14 +46,20 @@ const playback={playing:'Wiedergabe',paused:'Pausiert',buffering:'Lädt'};
 const decimal=new Intl.NumberFormat('de-DE',{maximumSignificantDigits:15});
 // HA publishes idle after both expiry and cancellation. The last transition
 // is a timer fact only. Keep an active deadline in HA's supplied offset.
+function timerEnd(end){
+  const match=typeof end==='string'&&/^(\d{4})-(\d\d)-(\d\d)T((?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,6})?)(Z|[+-](?:(?:0\d|1[0-3]):[0-5]\d|14:00))$/.exec(end);
+  if(!match)return null;
+  const [,year,month,day,time,offset]=match;
+  const date=new Date(end.slice(0,10)+'T00:00:00Z');
+  if(year==='0000'||!Number.isFinite(date.getTime())||date.getUTCDate()!==Number(day))return null;
+  return {year,month,day,time,offset};
+}
+
 function timerReading(state,{remaining,finishes_at:end,last_transition:transition}){
   if(state==='active'){
-    const status='Aktiv gemeldet';
-    const match=typeof end==='string'&&/^(\d{4})-(\d\d)-(\d\d)T((?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,6})?)(Z|[+-](?:(?:0\d|1[0-3]):[0-5]\d|14:00))$/.exec(end);
-    if(!match)return status;
-    const [,year,month,day,time,offset]=match;
-    const date=new Date(end.slice(0,10)+'T00:00:00Z');
-    if(year==='0000'||!Number.isFinite(date.getTime())||date.getUTCDate()!==Number(day))return status;
+    const status='Aktiv gemeldet',deadline=timerEnd(end);
+    if(!deadline)return status;
+    const {year,month,day,time,offset}=deadline;
     const zone=offset==='Z'||offset==='+00:00'?'UTC':'UTC'+offset;
     return status+' · Geplantes Ende '+day+'.'+month+'.'+year+' '+time+' '+zone;
   }
@@ -69,12 +75,36 @@ function timerReading(state,{remaining,finishes_at:end,last_transition:transitio
   return 'Timerstatus unklar';
 }
 
+// Match the source-name contract for both initial attributes and live reports.
+const sourceName=value=>text(value)&&/^[\p{L}\p{N}_ &()'+–’-]{1,160}$/u.test(value)&&/[\p{L}\p{N}]/u.test(value);
+
+function setIdleMinutes(minutesByRow,row,state,attrs){
+  minutesByRow.delete(row);
+  if(state!=='idle'||attrs?.remaining!=null||attrs?.finishes_at!=null)return;
+  const parts=typeof attrs?.duration==='string'&&/^(\d{1,11}):([0-5]\d):00$/.exec(attrs.duration);
+  const minutes=parts&&Number(parts[1])*60+Number(parts[2]);
+  if(minutes>0)minutesByRow.set(row,minutes);
+}
+
+function acceptsTimer(s){
+  const fields={active:['finishes_at'],paused:['remaining'],idle:['duration','last_transition'],
+    unknown:[],unavailable:[]};
+  const a=s.attributes;
+  if(Object.keys(s).length!==6||metricStamp(s.last_updated)===null||!Object.hasOwn(fields,s.state)||
+    !Object.keys(a).every(k=>fields[s.state].includes(k)))return false;
+  if('duration' in a&&!(typeof a.duration==='string'&&/^\d{1,11}:[0-5]\d:00$/.test(a.duration)))return false;
+  if('last_transition' in a&&!['finished','cancelled'].includes(a.last_transition))return false;
+  if('remaining' in a&&!(typeof a.remaining==='string'&&/^\d{1,11}:[0-5]\d:[0-5]\d$/.test(a.remaining)))return false;
+  return !('finishes_at' in a)||timerEnd(a.finishes_at)!==null;
+}
+
 function cardReading(kind,state,a){
-  if(kind==='timer'&&state)return timerReading(state,a);
+  if(kind==='timer'&&state&&!['unknown','unavailable'].includes(state))return timerReading(state,a);
   if(kind==='media_player'&&Object.hasOwn(playback,state)){
     const parts=[playback[state]];
     for(const [key,title] of [['media_title','Titel'],['source','Quelle'],['sound_mode','Klangmodus']]){
       const value=a[key];
+      if(key==='source'&&!sourceName(value))continue;
       if(typeof value==='string'&&value.trim()&&value.length<=160&&!/[\x00-\x1f\x7f]/.test(value))
         parts.push(title+' '+value.trim());
     }
@@ -136,6 +166,7 @@ function playerReport(s){
   const raw=s.media_info;
   if(!Object.hasOwn(playback,s.state)||!raw||typeof raw!=='object'||Array.isArray(raw))return null;
   const info={};
+  if(sourceName(raw.source))info.source=raw.source;
   for(const key of ['title','artist']){
     const v=raw[key];
     if(text(v)&&v.length<=160&&!/[\x00-\x1f\x7f-\x9f]|:\/\/|^(?:x-rincon|spotify|data|file):/i.test(v))info[key]=v;
@@ -960,7 +991,7 @@ function localLabelTargets(scope,programs,entries){
   return result;
 }
 
-export function prepareHaZones({labels,entities,areas,devices,states,programs,brain_label_targets,automation_hints,helper_hints,hints_incomplete,hint_limits,hint_diagnostics,anchor_review_available,sensor_groups,zone_ends,discovery_areas:relations,incomplete=false},snapshot_id,marker='habitus_zone'){
+export function prepareHaZones({labels,entities,areas,devices,states,programs,brain_label_targets,brain_label_targets_limited,automation_hints,helper_hints,hints_incomplete,hint_limits,hint_diagnostics,anchor_review_available,sensor_groups,zone_ends,discovery_areas:relations,incomplete=false},snapshot_id,marker='habitus_zone'){
   if(!text(snapshot_id)||!text(marker))throw new Error('HA_CONTEXT_MISSING');
   const hintLimits=typeof hints_incomplete==='boolean'?checkedHintLimits(hint_limits,hints_incomplete,anchor_review_available===true):null;
   const anchorReview=anchor_review_available===true&&!!hintLimits&&!hintLimits.extended&&!hintLimits.count&&
@@ -1000,7 +1031,8 @@ export function prepareHaZones({labels,entities,areas,devices,states,programs,br
       const s=stateIndex.get(e.entity_id),sample=reading(s);
       // A restored output has no current state to show or act on. Keep only
       // its stamped, neutral position for the next strictly newer live event.
-      if(!sample.state&&['light','fan'].includes(domain(e.entity_id))&&readingStamp(s.last_updated)!==null){
+      if(!sample.state&&(['light','fan'].includes(domain(e.entity_id))||
+         domain(e.entity_id)==='timer'&&e.value_origin==='timer')&&readingStamp(s.last_updated)!==null){
         const flags=[s.attributes?.restored??false,s.attributes?.assumed_state??false];
         if(flags.includes(true)&&flags.every(v=>typeof v==='boolean'))sample.state='unknown';
       }
@@ -1053,24 +1085,21 @@ export function prepareHaZones({labels,entities,areas,devices,states,programs,br
         if([min,max,step].every(Number.isFinite)&&min<max&&step>0&&stock_member.numeric>=min&&stock_member.numeric<=max)
           limits.set(row,{min,max,step});
       }
-      if(row.domain==='timer'&&stock_member.state==='idle'){
-        const {duration,remaining,finishes_at}=s.attributes;
-        const parts=typeof duration==='string'&&/^(\d{1,11}):([0-5]\d):00$/.exec(duration);
-        if(parts&&remaining==null&&finishes_at==null){
-          const minutes=Number(parts[1])*60+Number(parts[2]);
-          if(minutes>0)idleMinutes.set(row,minutes);
-        }
-      }
+      const timer=row.domain==='timer'&&e.value_origin==='timer'&&!stock_member.unit;
+      if(row.domain==='timer')setIdleMinutes(idleMinutes,row,stock_member.state,s.attributes);
       if(row.domain==='sensor'&&record){
         const binding=metricBinding(e,s,device,stock_member,preparation);
         if(binding)liveReports.set(member_id,{link,row,report:records.at(-1),recordAt:records.length-1,...binding});
-      }else if((row.domain==='light'||row.domain==='input_number'||row.domain==='media_player'||liveBinary.has(row.domain))&&record){
+      }else if((timer||row.domain==='light'||row.domain==='input_number'||row.domain==='media_player'||liveBinary.has(row.domain))&&record){
         liveReports.set(member_id,{link,row,report:records.at(-1),unit:stock_member.unit,
+          ...(timer?{timer:true,preparation,recordAt:records.length-1}:{}),
           ...(row.domain==='media_player'?{features:s.attributes.supported_features}:{}),
           stamp:readingStamp(s.last_updated)});
       }
       const player=row.domain==='media_player'&&record?playerReport(s):null;
-      const card=cardReading(domain(entity_id),stock_member.state,player?{...s.attributes,media_title:player.title}:s.attributes);
+      const card=cardReading(domain(entity_id),stock_member.state,player?{
+        ...s.attributes,media_title:player.title,source:player.source??s.attributes.source
+      }:s.attributes);
       if(domain(entity_id)==='sensor'||['binary_sensor','light'].includes(domain(entity_id))&&e.value_origin==='group')platforms.set(member_id,e.value_origin);
       if(domain(entity_id)==='media_player')sounds.set(member_id,mediaOptions(stock_member.state,s.attributes));
       // Only a native single target can open the corresponding HA service.
@@ -1138,7 +1167,8 @@ export function prepareHaZones({labels,entities,areas,devices,states,programs,br
       entity_metadata.find(row=>row.domain==='script'&&row.entity_id===end.entity_id&&row.member_id===end.member_id&&
         registry.get(row.entity_id)?.labels.length===1)??null:null;
     zones.push({name,scope,input,liveReports,brainMembers,anchorReport,endScript,incomplete,deviceLinks,parts,limits,idleMinutes,aggregates,cardReadings,mediaInfo:new Map(),platforms,sounds,climateTargets,unreportedLux,discovery_areas,
-      hints,helperHints,brainLabelTargets,hintsIncomplete:hints_incomplete===true,hintLimits,hintDiagnostics,anchorReview,programs:native});
+      hints,helperHints,brainLabelTargets,brainLabelTargetsLimited:brain_label_targets_limited===true,
+      hintsIncomplete:hints_incomplete===true,hintLimits,hintDiagnostics,anchorReview,programs:native});
   }
   refreshPlayerCards(zones);
   for(const z of zones)z.title=zones.some(other=>other!==z&&other.name===z.name)?z.name+' · '+z.scope.tag:z.name;
@@ -1228,6 +1258,11 @@ export function acceptReadings(zones,samples,repeats=null){
            s.attributes.unit_of_measurement!==unit||Object.keys(s.attributes).length!==2||
            Object.keys(s).length!==6||metricStamp(s.last_updated)===null||!validMetric(metric,unit,next))continue;
       }
+      if(row.domain==='timer'&&(!binding.timer||!acceptsTimer(s)||
+         zone.input.scopeAliasInput?.preparation!==binding.preparation||!sameScope(zone.scope,binding.preparation.scope)||
+         zone.input.scopeAliasInput.native_observations?.records?.[binding.recordAt]!==report||
+         link.member_id!==id||link.entity_id!==row.entity_id||id!=='registry:'+link.registry_row?.id||
+         report.record?.snapshot_id!==zone.scope.snapshot_id||report.record.entity?.entity_id!==row.entity_id))continue;
       if(stamp===binding.stamp){
         if(repeats&&acceptedLive.get(report.record)===JSON.stringify(s))repeats.add(id);
         continue;
@@ -1247,6 +1282,11 @@ export function acceptReadings(zones,samples,repeats=null){
             ['min','max','step'].some(key=>range[key]!==s.attributes[key])||
             next.numeric<range.min||next.numeric>range.max)continue;
         }
+      }else if(row.domain==='timer'){
+        setIdleMinutes(zone.idleMinutes,row,next.state,s.attributes);
+        const label=cardReading('timer',next.state,s.attributes);
+        if(label)zone.cardReadings.set(row,label);
+        else zone.cardReadings.delete(row);
       }else if(row.domain==='media_player'||liveBinary.has(row.domain)){
         // State-only channel. A newer report, even playing → playing, cannot
         // confirm a track, source or volume from the preceding snapshot.
@@ -1255,7 +1295,9 @@ export function acceptReadings(zones,samples,repeats=null){
           if(known&&!liveMedia.has(next.state))continue;
           binding.player=playerReport(s);
           mediaChanged=true;
-          const title=binding.summary=cardReading(row.domain,next.state,{media_title:binding.player?.title,volume_level:binding.player?.volume_level});
+          const title=binding.summary=cardReading(row.domain,next.state,{
+            media_title:binding.player?.title,source:binding.player?.source,volume_level:binding.player?.volume_level
+          });
           if(title)zone.cardReadings.set(row,title);
           else zone.cardReadings.delete(row);
           const options=zone.sounds.get(id);
@@ -1394,6 +1436,8 @@ export function tagHints(scope,members,items,anchor){
   return [...result.values()].filter(Boolean);
 }
 
+// Metadata only. Keep text helpers out of confirmedRoles and live members.
+const hintDomains=new Map([...blueprintDomains,['buch','input_text'],['impulsbuch','input_text']]);
 export function helperTagHints(scope,members,hints,programs,entries){
   if(!Array.isArray(entries))return [];
   const rules=new Set(hints.map(h=>h.entity_id));
@@ -1401,9 +1445,10 @@ export function helperTagHints(scope,members,hints,programs,entries){
     /^[a-f0-9]{64}$/.test(p.startRevision))rules.add(p.row.entity_id);
   const local=new Set(members.map(r=>r.entity_id)),result=new Map();
   for(const item of entries){
-    if(item?.zone!==scope.zone_id||!rules.has(item.automation)||!blueprintDomains.has(item.role)||
+    if(item?.zone!==scope.zone_id||!rules.has(item.automation)||!hintDomains.has(item.role)||
       typeof item.entity_id!=='string'||!/^[a-z_]+\.[a-z0-9_]{1,192}$/.test(item.entity_id)||
-      domain(item.entity_id)!==blueprintDomains.get(item.role)||local.has(item.entity_id))continue;
+      domain(item.entity_id)!==hintDomains.get(item.role)||local.has(item.entity_id))continue;
+    if(hintDomains.get(item.role)==='input_text'&&Object.keys(item).length!==4)continue;
     const key=item.automation+'|'+item.role;
     result.set(key,result.has(key)?null:item);
   }

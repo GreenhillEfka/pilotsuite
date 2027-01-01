@@ -629,6 +629,52 @@ class EventRevision(unittest.TestCase):
         self.assertEqual([r["attributes"] for r in out.get("readings", [])], [{"brightness":70}])
         self.assertFalse(self.request("/events", {"ref":b["layout_ref"]}).get("readings"))
 
+    def test_shared_player_source_changes_without_title_state_or_group_change(self):
+        eid = "media_player.desk"
+        self.client.home["labels"].append({"label_id":"Room"})
+        self.add_member("binary_sensor.room", "d", "off", {"device_class":"occupancy"},
+                        labels=["habitus_zone", "Room"])
+        attrs = dict(media_title="Test", group_members=[eid], supported_features=1)
+        player = self.add_member(eid, "b", "playing", dict(attrs, source="SoundCloud"),
+                                 labels=["Room", "Flur"])
+        self.client.home["entities"][-1]["platform"] = "sonos"
+        view = self.request("/snapshot")
+        initial, = [r for r in view["rows"]["states"] if r["entity_id"] == eid]
+        info = dict(title="Test", previous=False, next=False, members=["registry:"+"b"*32])
+        self.assertEqual(initial["media_info"], dict(info, source="SoundCloud"))
+        self.client.commands.clear()
+        cursor = view["events"]["signal"]
+        for n, extra in enumerate([{"source":"TV"}, {}, {"source":"Line-In (Küche)"},
+                                   {"source":"x-rincon:omit-me"}, {"source":"omit-me", "restored":True}], 1):
+            self.change(player, f"2026-01-01T09:00:0{n}Z", "playing", **attrs, **extra)
+            event = self.request("/events", {"ref":view["layout_ref"], "after":cursor})
+            cursor = event["events"]["signal"]
+            row, = event["readings"]
+            self.assertEqual(row["attributes"], {})
+            self.assertNotIn("omit-me", str(event))
+            if n == 5:
+                self.assertNotIn("media_info", row)
+                self.assertEqual(row["state"], "unknown")
+            else:
+                self.assertEqual(row["media_info"], dict(info, **extra) if n in (1,3) else info)
+        self.assertEqual({c["type"] for c in self.client.commands}, {"config/auth/list"})
+        self.assertFalse(self.client.writes)
+
+    def test_same_track_at_snapshot_boundary_must_match_the_new_source(self):
+        attrs = dict(media_title="Test", supported_features=1)
+        player = self.add_member("media_player.desk", "b", "playing", dict(attrs, source="Radio"))
+        a = self.request("/snapshot", extra={"X-PilotSuite-Window":"a"*32})
+        stamp = "2026-01-01T09:00:03Z"
+        player.update(last_updated=stamp, attributes=dict(attrs, source="TV"))
+        b = self.request("/snapshot", extra={"X-PilotSuite-Window":"b"*32})
+        self.change(player, stamp, "playing", **attrs, source="Radio")
+        self.assertFalse(self.request("/events", {"ref":a["layout_ref"]}).get("readings"))
+        self.change(player, stamp, "playing", **attrs, source="TV")
+        row, = self.request("/events", {"ref":a["layout_ref"]})["readings"]
+        self.assertEqual(row["media_info"]["source"], "TV")
+        self.assertFalse(self.request("/events", {"ref":b["layout_ref"]}).get("readings"))
+        self.assertFalse(self.client.writes)
+
     def test_display_metadata_for_verified_players_only(self):
         a, b = "media_player.left", "media_player.right"
         attrs = dict(media_title="Titel", media_artist="Künstler", supported_features=16,

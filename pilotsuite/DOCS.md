@@ -1,8 +1,8 @@
 # PilotSuite für Home Assistant
 
-> Dokumentation für PilotSuite 0.1.0-alpha.194.
+> Dokumentation für PilotSuite 0.1.0-alpha.195.
 
-- Release: `0.1.0-alpha.194`
+- Release: `0.1.0-alpha.195`
 
 ### Beim erneuten Öffnen
 
@@ -55,6 +55,14 @@ Eine eigene Taste am ausgewählten Punkt zeigt die verfügbare Aktion. Bei wenig
 Bei Geräten mit vielen Entitäten öffnet sich ein engerer Ausschnitt. Über die Namensliste erreichst du auch dicht beieinanderliegende Punkte. Prüfe bei gemischten Zuständen die Leuchte selbst. Wenn HA einen Wert als geschätzt oder wiederhergestellt kennzeichnet, bleibt der Lichtzustand bis zur nächsten verlässlichen Meldung offen.
 
 ## Vom Sensor zur Wirkung
+
+Bei einer Leuchte zeigt **Warum?** für den jeweiligen Regelpfad die vorhandenen Präsenzquellen und die zugehörigen Helfer. Der aktuelle Timerstatus, eine gemeldete Dauer im Ruhezustand und der maximale Nachlauf sind verschiedene Angaben. Beim Start wechselt die Anzeige zur gemeldeten Endzeit, beim Pausieren zur gemeldeten Restdauer. Fehlen diese Angaben, bleibt nur der Status. Die Varianten für ±1 oder ±2 Minuten erscheinen erst wieder mit einer passenden Ruhedauer. Die Konfiguration allein verrät nicht, welcher Schritt zuletzt ausgeführt wurde.
+
+Beim Blueprint „Licht am Durchgang“ können zusätzlich zwei vorhandene interne Helfer in der Zuordnungsprüfung erscheinen. **Automatikbesitz** bezeichnet die eigenen Lichtziele der Regel. Das **Impulsbuch** gehört zum gestuften Nachlauf. PilotSuite zeigt die Referenzen ohne die Textinhalte. Ein Besitzmerker einer zweiten Lichtfunktion bleibt davon getrennt. Die Hinweise ändern weder die Zuordnung noch die Steuerung.
+
+Die Zuordnungsprüfung unterscheidet ein nachweislich fehlendes Zonenlabel von einer unbekannten Herkunft. Bei mehr als 256 belegten Labelzielen im Haus haben die eigenen Zonenlabels der Regeln Vorrang. Die Auswahl bleibt ein Ausschnitt. Vor einer Änderung solltest du auch Zielverweise in Skripten und Vorlagen prüfen.
+
+Bei gemeinsam genutzten Mediaplayern folgt die Quellenanzeige in allen zugeordneten Zonen der aktuellen HA-Meldung. Eine laufende Quelle allein belegt keine automatische Teilnahme an SoundCloud.
 
 Prüfe unter **Modulplan ansehen** zuerst die vorgeschlagenen Zuordnungen. Eine unmarkierte Lichtregel kann bereits den passenden Melder und das zugehörige Licht verwenden. Prüfe den Nachlauftimer und die Luxgrenze getrennt. **Bestehende Regeln angleichen** zeigt geeignete Lichtregeln mit festen Werten und bereits zugeordneten Helfern. Öffne die Regel, um die Konfiguration zu prüfen. Das Ansehen ändert keine Zuordnung und startet keine Automation.
 

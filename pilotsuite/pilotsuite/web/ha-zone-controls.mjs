@@ -254,13 +254,17 @@ export function zoneFacts(zone){
   return {presence,lights,lux,groups,rules,helpers,moduleRoutes,junctions,timerReadings:zone.cardReadings};
 }
 
+function timerReport(facts,row,value,format){
+  return known(value.state)?facts.timerReadings?.get(row)??format(value):format(value);
+}
+
 // Only an exact reference in this zone's current definition is a rule helper.
 // A report neither defines the configured parameter nor proves that the rule ran.
 export function helperCaption(facts,row,format){
   const value=facts.helpers.get(row);
   if(!value)return '';
   const timer=row.domain==='timer';
-  const state=timer&&known(value.state)?(facts.timerReadings?.get(row)??format(value)):format(value);
+  const state=timer?timerReport(facts,row,value,format):format(value);
   return (timer?'Timer':'Gemeldet')+' · '+state;
 }
 
@@ -1243,9 +1247,9 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
       const coverage=zone.aggregates.get(row);
       append(detailInfo,'small','ps-z-meta',coverage.reported+' von '+coverage.total+' Quellen mit Messung');
     }
-    const state=row.domain==='scene'?'HA-Szene':
-      row.domain==='timer'&&!known(value.state)?format(value):zone.cardReadings?.get(row)??format(value);
-    const readingLabel=append(card,'span','ps-z-value',state);
+    const currentValue=()=>row.domain==='scene'?'HA-Szene':
+      row.domain==='timer'?timerReport(view,row,value,format):zone.cardReadings?.get(row)??format(value);
+    const readingLabel=append(card,'span','ps-z-value',currentValue());
     const bar=tools(card),intent=quickIntent(entry);
     const extra=compact?tools(detailInfo):bar;
     const direct=(origin,intent,data={})=>actions.openQuick(row,current,origin,intent.action,data,
@@ -1272,7 +1276,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
     if(openOriginal)make(bar,'Original in HA',b=>openOriginal(row.member_id,b)).dataset.originalLaunch='';
     slider=attachDimmer(card,row,value,actions,current,name(row));
     if(zone.liveReports?.has(row.member_id))cardsLive.set(card,()=>{
-      readingLabel.textContent=zone.cardReadings?.get(row)??format(value);
+      readingLabel.textContent=currentValue();
       if(['light','input_boolean','switch','fan'].includes(row.domain))card.dataset.power=binary(value.state)??'unknown';
       updateSwitch();
       refreshVolume?.();
@@ -1331,7 +1335,8 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
   }
   const hintTargets=new Map();
   const helperLabels={nachlauf:'Nachlauftimer',lux_grenze_entitaet:'Luxgrenze',lux:'Helligkeitssensor',
-    erlauben:'Freigabe',sperre:'Sperre',maximalnachlauf:'Maximaler Nachlauf'};
+    erlauben:'Freigabe',sperre:'Sperre',maximalnachlauf:'Maximaler Nachlauf',
+    buch:'Automatikbesitz',impulsbuch:'Impulsbuch für den gestuften Nachlauf'};
   // A loaded blueprint input is a role, not a step or an executed action.
   // Do not infer the role from the entity's name or unit.
   function blueprintBindings(rule){
@@ -1488,6 +1493,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
           origin=onDevice?'Zonenlabel an Entität und Gerät':'Zonenlabel an der Entität';
           if(row.device_id&&onDevice===null)origin+=' · Gerätelabel offen';
         }else if(onDevice)origin='Zonenlabel am Gerät'+(directZone===null?' · Entitätslabel offen':'');
+        else if(directZone===false&&onDevice===false)origin='Kein Zonenlabel an Entität oder Gerät';
         return {directZone,onDevice,origin};
       }
       const describe=(row,role,origin)=>append(fold,'small','ps-z-meta',
@@ -1505,17 +1511,19 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
           describe(row,endpoints.get(row),origin);
           if(onDevice===true&&directZone!==null)directAt.add(directZone);
         }
-        let open=0,other=0;
+        let open=0,other=0,without=0;
         for(const row of family.members){
           if(endpoints.has(row)||row.device_id!==family.device_id)continue;
           const {directZone,onDevice,origin}=assignment(row);
-          if(directZone===null||onDevice===null||!directZone&&!onDevice){open++;continue;}
+          if(directZone===null||onDevice===null){open++;continue;}
+          if(!directZone&&!onDevice){without++;continue;}
           if(onDevice&&directAt.has(!directZone)){
             other++;
             if(other<=3)describe(row,'Anders zugeordnet',origin);
           }
         }
         if(other>3)append(fold,'small','ps-z-meta','Weitere abweichende Zuordnungen · '+(other-3));
+        if(without)append(fold,'small','ps-z-meta','Weitere Entitäten · Kein Zonenlabel an Entität oder Gerät · '+without);
         if(open)append(fold,'small','ps-z-meta','Weitere Entitäten · Herkunft offen · '+open);
         for(const row of linked)endpoints.delete(row);
       }
@@ -1572,6 +1580,8 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
     }
     // A label can be used as an HA action target. Keep this evidence
     // separate from the tag proposals. No recipients are inferred here.
+    if(!filter&&zone.brainLabelTargetsLimited)
+      append(panel,'p','ps-z-meta','Labelziele im Haus · Ausschnitt auf 256 Einträge begrenzt. Weitere Bezüge sind möglich.');
     if(!filter&&zone.brainLabelTargets?.length){
       const local=new Map(view.rules.map(rule=>[rule.id,rule]));
       const references=new Map();
@@ -1640,7 +1650,10 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
           addHintTarget(role,id,caption);
           append(li,'small','ps-z-meta','Genannt in '+[...rules].join(', '));
         }
-        labelLink(hintReview(li,id),id);
+        const review=hintReview(li,id);
+        if(id.startsWith('input_text.'))
+          append(li,'small','ps-z-meta','Interner Helfer der Regel · Nur die Zuordnung prüfen. Der Inhalt bleibt privat.');
+        else labelLink(review,id);
       }
       append(card,'small','ps-z-meta','Prüfe in HA bei der jeweiligen Entität das Label „'+zone.title+'“. Anschließend Zonen aktualisieren. Die Quellen bestehen bereits. Auswirkungen auf andere Regeln und Skripte sind nicht geprüft.');
     }
@@ -1657,9 +1670,9 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
   }
   const gates=['erlauben','sperre'].map(roleHint);
   const moduleHints={
-    light:[ruleHint,...gates],
+    light:[ruleHint,roleHint('buch'),...gates],
     switches:gates,
-    presence:[ruleHint,roleHint('nachlauf'),roleHint('maximalnachlauf'),...gates],
+    presence:[ruleHint,roleHint('nachlauf'),roleHint('maximalnachlauf'),roleHint('impulsbuch'),...gates],
     lux:[luxHint,roleHint('lux_grenze_entitaet')]
   };
   const hintOrigins=new Map();
@@ -1711,6 +1724,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
         const text=read();
         if(line.textContent!==text)line.textContent=text;
       });
+      return line;
     };
     const missing=v=>v?.state==='unavailable'?'Nicht verfügbar':'Unbekannt';
     const state=v=>v?.state==='on'?'Ein':v?.state==='off'?'Aus':missing(v);
@@ -1733,6 +1747,41 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
       const sample=row=>rule.samples.get(row);
       const section=review.related.length>1?append(box,'details','ps-entity-information'):box;
       append(section,section===box?'strong':'summary','',captionFor(rule.row)+(rule.partial?' · Ausschnitt':''));
+      // Only the selected light's paths establish sources. Blueprint inputs
+      // describe the rule as a whole, never which path ran or for how long.
+      const presenceSources=new Set(routes.filter(route=>route.from==='presence').flatMap(route=>route.sources));
+      const anchor=zone.input.scopeAliasInput.presenceAnchor;
+      for(const row of presenceSources){
+        if(row===anchor?.alias&&row.entity_id===zone.scope.anchor){
+          report(section,()=>{
+            const record=anchor.record;
+            const reading=record?.snapshot_id===zone.scope.snapshot_id&&record.entity?.entity_id===row.entity_id?
+              record.entity:null;
+            return 'Präsenzquelle · Zonenanker · '+zone.title+' · '+state(reading);
+          }).title=row.entity_id;
+        }else if(row.domain==='binary_sensor'&&rule.refs.includes(row)){
+          const role=zone.aggregates?.get(row)?.kind==='presence'?'Sammelpräsenz':'Präsenzquelle';
+          report(section,()=>role+' · '+captionFor(row)+' · '+state(sample(row)));
+        }
+      }
+      const bound=role=>{
+        const links=inputs.filter(input=>input.role===role);
+        const row=links.length===1?links[0].row:null;
+        return row&&sample(row)&&sample(row)===view.helpers.get(row)?row:null;
+      };
+      const timer=bound('nachlauf'),maximum=bound('maximalnachlauf');
+      if(timer||maximum){
+        if(!presenceSources.size)append(section,'div','ps-z-meta','Präsenzquelle im Lichtpfad offen');
+        report(section,()=>'Nachlauftimer · '+(timer?
+          captionFor(timer)+' · '+timerReport(view,timer,sample(timer),format):'Zuordnung offen'));
+        report(section,()=>{
+          if(!maximum)return 'Obergrenze · Zuordnung offen';
+          const value=sample(maximum);
+          const limit=known(value.state)&&value.unit==='min'&&Number.isFinite(value.numeric)&&value.numeric>=0?
+            value.numeric+' min':missing(value);
+          return 'Obergrenze · '+captionFor(maximum)+' · '+limit+' · Tatsächliche Dauer offen';
+        });
+      }
       for(const route of routes){
         const sources=route.sources.map(r=>r.entity_id===zone.scope.anchor?'Zonenpräsenz':name(r));
         const action=rule.program.moduleSteps[rule.program.graph.nodes.findIndex(n=>n.node_id===route.node)];
@@ -2203,16 +2252,24 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
     }
     const uses=view.rules.filter(r=>r.refs.includes(row));
     if(uses.length>1)append(details,'p','ps-z-meta','Gemeinsamer Helfer in '+uses.length+' Regeln dieser Zone.');
-    const minutes=zone.idleMinutes?.get(row);
-    const scope=rule.program.graph?.scope;
-    if(row.domain==='timer'&&value?.state==='idle'&&Number.isSafeInteger(minutes)&&minutes>0&&
-       row.snapshot_id===zone.scope.snapshot_id&&rule.refs.includes(row)&&rule.program.references.includes(row)&&
-       ['zone_id','revision','snapshot_id'].every(k=>scope?.[k]===zone.scope[k])){
-      append(details,'strong','','Gemeldete Timer-Dauer im Ruhezustand · '+minutes+' min');
-      const variants=[-2,-1,1,2].filter(d=>minutes+d>0).map(d=>
-        (d<0?'−':'+')+Math.abs(d)+' min → '+(minutes+d)+' min');
-      append(details,'p','ps-z-meta','Entwurfsvergleich · '+variants.join(' · '));
-      append(details,'small','ps-z-meta','Nur zum Vergleich. Start und tatsächliche Laufdauer bleiben offen. Es wird nichts geändert.');
+    if(row.domain==='timer'){
+      const comparison=append(details,'div');
+      const syncTimer=()=>{
+        summary.textContent=name(row)+' · '+helperCaption(view,row,format);
+        comparison.replaceChildren();
+        const minutes=zone.idleMinutes?.get(row),scope=rule.program.graph?.scope;
+        if(value?.state!=='idle'||!Number.isSafeInteger(minutes)||minutes<=0||
+           row.snapshot_id!==zone.scope.snapshot_id||!rule.refs.includes(row)||!rule.program.references.includes(row)||
+           !['zone_id','revision','snapshot_id'].every(k=>scope?.[k]===zone.scope[k]))return;
+        append(comparison,'strong','','Gemeldete Timer-Dauer im Ruhezustand · '+minutes+' min');
+        const variants=[-2,-1,1,2].filter(d=>minutes+d>0).map(d=>
+          (d<0?'−':'+')+Math.abs(d)+' min → '+(minutes+d)+' min');
+        append(comparison,'p','ps-z-meta','Entwurfsvergleich · '+variants.join(' · '));
+        append(comparison,'small','ps-z-meta','Nur zum Vergleich. Start und tatsächliche Laufdauer bleiben offen. Es wird nichts geändert.');
+      };
+      details.dataset.liveCaption=row.member_id;
+      liveLabels.set(details,syncTimer);
+      syncTimer();
     }
     if(limit&&value&&actions?.openEntity){
       // Reopening during an outage can recover only the snapshot's original
@@ -2512,7 +2569,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
           return label+(reading?' · '+reading:'');
         };
         const wire=make(links,caption(),b=>show(row,b));
-        if((row.domain==='input_number'&&view.helpers.has(row))||sensor){
+        if(view.helpers.has(row)||sensor){
           wire.dataset.liveCaption=row.member_id;
           liveLabels.set(wire,()=>{wire.textContent=caption();});
         }
@@ -2912,7 +2969,8 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
     if(lightJump&&view.groups.light.some(e=>changes.has(e.row.member_id)))
       lightJump.hidden=!view.groups.light.some(quickIntent);
     const helpersChanged=[...changes.keys()].some(id=>zone.liveReports?.get(id)?.row.domain==='input_number');
-    if(helpersChanged||view.groups.lux.some(({row})=>changes.has(row.member_id))){
+    const timerChanged=[...changes.keys()].some(id=>zone.liveReports?.get(id)?.row.domain==='timer');
+    if(helpersChanged||timerChanged||view.groups.lux.some(({row})=>changes.has(row.member_id))){
       for(const parent of brainPath?[panel,brainPath.line]:[panel]){
         for(const el of parent.querySelectorAll('[data-live-caption]')){
           if(el.dataset.liveCaption?changes.has(el.dataset.liveCaption):helpersChanged)liveLabels.get(el)?.();

@@ -23,6 +23,13 @@ class CardReadings(unittest.TestCase):
         self.assertEqual(self.detail("media_player.a", "paused", media_title={"key": "omit-me"},
                                      source=["omit-me"], is_volume_muted=1, volume_level=True), {})
 
+    def test_source_is_a_display_name_not_an_address(self):
+        for value in ["https://omit-me.invalid/audio", "x-rincon:omit-me", "radio.invalid",
+                      "192.0.2.1", "user@example.invalid", "/media/file", "a"*161, "  ", "TV\n"]:
+            self.assertEqual(self.detail("media_player.a", "playing", source=value), {})
+        self.assertEqual(self.detail("media_player.a", "paused", source="  Line-In (Küche)  "),
+                         {"source":"Line-In (Küche)"})
+
     def test_climate_capability_unit_and_state_share_one_row(self):
         own = dict(current_temperature=0, temperature_unit="°F", temperature=67.5, hvac_action="idle")
         self.assertEqual(self.detail("climate.a", "heat", **own, source="omit-me"), own)

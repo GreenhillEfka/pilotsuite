@@ -1114,6 +1114,9 @@ body:has(#ps-zones .ps-z-house:not([hidden])) :is(#ps-jumps,#ps-profile,#ps-rule
 #ps-zones .ps-light-pick select{display:block;width:100%;max-width:36rem;min-width:0;min-height:44px;margin:.25rem 0 .5rem;font-size:1rem}
 .ps-module-plan .ps-helper-set[hidden]{display:none}
 .ps-helper-hint{border-inline-start:4px solid var(--ps-accent)}
+.ps-helper-hint ul{padding-inline-start:1.2rem}
+.ps-helper-hint li>small.ps-z-meta{display:block;margin-block:.25rem}
+.ps-helper-hint li+li{padding-block-start:.55rem;border-block-start:1px solid var(--ps-line)}
 .ps-z-panel textarea,#ps-rules input[type=time]{width:100%;min-width:0;max-width:100%;box-sizing:border-box}
 
 /* Existing controls can move here without a second input or a second dispatch. */

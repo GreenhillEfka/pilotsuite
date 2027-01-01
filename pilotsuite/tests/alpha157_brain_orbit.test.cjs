@@ -241,7 +241,7 @@ test('orbit state is local JSON, rejects invalid poses atomically and never repl
 
 // Mount the real segment, inspect its GPU frame and pick its drawn marker.
 // Use the packaged atlas and the inert GL protocol fixture, without a browser.
-async function mount(t,grouped,{snapshot='s',device='dev',reducedMotion=true,status='0 lx',report=snapshot,mixed=false,overview=false,shared=null,light=null,pathRules=null,beforeAtlas=null,configure=null,zonePresence=null}={}){
+async function mount(t,grouped,{snapshot='s',device='dev',reducedMotion=true,status='0 lx',report=snapshot,mixed=false,timer=false,overview=false,shared=null,light=null,pathRules=null,beforeAtlas=null,configure=null,zonePresence=null}={}){
   const {renderBrainScene3D,connectBrainRules}=await import('../pilotsuite/web/brain-scene-renderer.mjs');
   const {BRAIN_DESIGN_MESH}=await import('../pilotsuite/web/brain-semantic-mesh.mjs');
   const {makeBrainGLProtocolFixture}=await import('./new_domain/brain-scene-renderer.test.mjs');
@@ -260,6 +260,7 @@ async function mount(t,grouped,{snapshot='s',device='dev',reducedMotion=true,sta
   const extras=mixed?[
     ['minutes','input_number','0 min'],['lux','sensor','0 lx'],['rule','automation','off'],['prior','sensor','99 lx']
   ]:[];
+  if(timer)extras.push(['after','timer','Inaktiv']);
   for(const [id] of extras){
     const membership={id,basis:['direct']};
     scene.members.push({id,snapshot_id:snapshot,memberships:[{...scope,basis:membership.basis}]});
@@ -345,6 +346,31 @@ async function mount(t,grouped,{snapshot='s',device='dev',reducedMotion=true,sta
   assert.equal(find(out.element,'ps-mini__view'),undefined,'no third viewport');
   return {mirror,select,main,host,gl,doc,calls,out,walk,find,element:out.element,refresh,scene};
 }
+
+test('Live timer captions stay in step on both brain surfaces without a control or camera move',async t=>{
+  const {refreshBrainReadings,captureBrainView}=await import('../pilotsuite/web/brain-scene-renderer.mjs');
+  const {host,element,walk,find,select,calls}=await mount(t,true,{light:{state:'off'},timer:true});
+  const helper=walk(host).find(e=>e.dataset.segmentMember==='after');
+  helper.onclick();
+  walk(element).find(e=>e.attrs['data-shape-id']).emit('click');
+  const point=walk(element).find(e=>e.attrs['data-brain-member']==='after');
+  const reading=find(host,'ps-segment-reading');
+  const camera=captureBrainView(element);
+  calls.length=0;
+  for(const [state,text] of [['active','Aktiv gemeldet · Geplantes Ende 10:20 UTC'],
+      ['paused','Pausiert · Restzeit 0:01:37'],['unknown','Unbekannt'],['idle','Inaktiv']]){
+    assert.equal(refreshBrainReadings(element,new Map([['after',{state,text}]])),true);
+    for(const row of [helper,point,reading]){
+      assert.ok(row.textContent.includes(text),row.textContent);
+      if(state!=='active')assert.doesNotMatch(row.textContent,/Geplantes Ende/);
+      if(state!=='paused')assert.doesNotMatch(row.textContent,/Restzeit/);
+    }
+    assert.equal(select.value,'after');
+    assert.equal(point.dataset.power,'');
+    assert.deepEqual(captureBrainView(element),camera);
+    assert.deepEqual(calls,[]);
+  }
+});
 
 test('External brain readings repaint existing group, entity and helper without resetting either camera or acting',async t=>{
   const {captureBrainView,refreshBrainReadings}=await import('../pilotsuite/web/brain-scene-renderer.mjs');

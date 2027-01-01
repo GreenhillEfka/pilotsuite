@@ -763,7 +763,7 @@ export function brainPointInfo(member,group,details,snapshot,visible=null){
     if(toggles.length===1&&domain==='light'&&displayText(toggles[0].status))caption.push(toggles[0].status);
     else if(toggles.length===1)caption.push(on?'Ein':off?'Aus':'Zustand offen');
     else caption.push(...[on&&on+' ein',off&&off+' aus',open&&open+' offen'].filter(Boolean));
-  }else if(!group&&(domain==='media_player'||domain==='input_number')&&displayText(first.status))caption.push(first.status);
+  }else if(!group&&(domain==='media_player'||domain==='input_number'||domain==='timer')&&displayText(first.status))caption.push(first.status);
   if(quick)caption.push(diverse||toggleDomains.has(domain)?'Schaltbar':'Bedienbar');
   return {domain,power,quick,caption:caption.join(' · ')};
 }
@@ -2598,7 +2598,7 @@ export function renderBrainScene3D(document,scene,options={}){
     for(const {member_id:id} of selection.positions){
       const value=changes.get(id),row=detailsById.get(id);
       if(!displayText(value?.text)||row?.member_id!==id||row.snapshot_id!==snapshot||
-         (!binarySignals.has(row.domain)&&row.domain!=='script'&&row.domain!=='input_number'&&
+         (!binarySignals.has(row.domain)&&row.domain!=='script'&&row.domain!=='input_number'&&row.domain!=='timer'&&
           row.domain!=='media_player'&&!(row.domain==='sensor'&&value.metric===true)))continue;
       const action=chosenAction?.(id);
       detailsById.set(id,{...row,state:value.state,status:value.text,brainTime:value.brainTime??null,quickTitle:action?.title??null,

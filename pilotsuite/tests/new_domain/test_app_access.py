@@ -379,6 +379,34 @@ class AppAccess(unittest.TestCase):
         self.client.rules[eid] = dict(id="review", triggers=[], actions=actions)
         return eid
 
+    def test_brain_label_limit_counts_only_qualified_rows_after_filtering(self):
+        eid = "automation.example"
+        members = {("zone", "local", "member", eid): (None, None, None)}
+        for count in (255, 256, 257, 300):
+            with self.subTest(count=count):
+                view = dict(devices=[], programs={eid: dict(revision="a"*64)}, entities=[
+                    dict(entity_id=eid, brain_labels=[dict(label_id="local")])])
+                targets = {("local", f"script.test_{i:03d}") for i in range(count)}
+                targets.add(("unrelated", "script.other"))
+                gateway._attach_brain_label_targets(view, members, {eid: targets})
+                self.assertEqual(len(view["brain_label_targets"]), min(256, count))
+                self.assertIs(view.get("brain_label_targets_limited", False), count > 256)
+                self.assertEqual({row["label_id"] for row in view["brain_label_targets"]}, {"local"})
+
+    def test_zone_targets_precede_general_labels_in_the_shared_sample(self):
+        eids = [f"automation.case_{i}" for i in range(5)]
+        members = {("zone", "local", eid, eid): (None, None, None) for eid in eids}
+        view = dict(devices=[], programs={eid: dict(revision="a"*64) for eid in eids},
+                    entities=[dict(entity_id=eid, brain_labels=[dict(label_id="local"),
+                                                                dict(label_id="other")]) for eid in eids])
+        targets = {eid: {("other", f"script.test_{i:03d}") for i in range(64)} for eid in eids[:-1]}
+        targets[eids[-1]] = {("local", "light.turn_on")}
+        gateway._attach_brain_label_targets(view, members, targets)
+        self.assertIs(view["brain_label_targets_limited"], True)
+        self.assertEqual(len(view["brain_label_targets"]), 256)
+        self.assertEqual(view["brain_label_targets"][0], dict(
+            automation=eids[-1], revision="a"*64, label_id="local", service="light.turn_on"))
+
     def test_brain_label_targets_are_display_only_on_the_same_existing_revision(self):
         light = dict(action="light.turn_on", target=dict(label_id="desk"), data={"brightness_pct":60})
         rule = self._label_target_rule([light, light, {"parallel":[

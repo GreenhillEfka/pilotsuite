@@ -288,3 +288,49 @@ test('Wiedergabe gilt der angezeigten Sonos-Gruppe. Ein Gruppenwechsel während 
   entry.value.state='unknown';refresh();assert.ok(bar.hidden);
   next.onclick();assert.equal(calls.length,2);
 });
+
+test('Ein geteilter Player behält nur die aktuell gemeldete Quelle, unabhängig von der SoundCloud-Regel',async()=>{
+  const {prepareHaZones,acceptReadings}=await import('../pilotsuite/web/ha-zone-data.mjs');
+  const {zoneFacts,quickIntent}=await import('../pilotsuite/web/ha-zone-controls.mjs');
+  const labels=['habitus_zone','a','b'].map(label_id=>({label_id}));
+  const entity_id='media_player.shared',rule='automation.music',id='registry:'+'c'.repeat(32);
+  const stamp=n=>'2027-01-01T09:00:'+String(n).padStart(2,'0')+'Z';
+  const info={title:'Test',members:[id],previous:false,next:false};
+  const entities=['binary_sensor.a','binary_sensor.b',entity_id,rule].map((entity_id,i)=>({
+    entity_id,id:'abcd'[i].repeat(32),hidden_by:null,disabled_by:null,
+    labels:i<2?['habitus_zone','ab'[i]]:i===2?['a','b']:['a']}));
+  const states=entities.map(({entity_id},i)=>({entity_id,state:i===2?'playing':'off',last_updated:stamp(0),
+    attributes:i===2?{supported_features:1,source:'SoundCloud'}:i<2?{device_class:'occupancy'}:{}}));
+  states[2].media_info={...info,source:'SoundCloud'};
+  const programs={[rule]:{revision:'a'.repeat(64),partial:false,edges:[],steps:[
+    {kind:'action',label:'media_player.select_source',entity:entity_id,references:[entity_id],media_source:'SoundCloud'}]}};
+  const {zones}=prepareHaZones({labels,entities,states,areas:[],devices:[],programs},'snapshot');
+  const caption=z=>z.cardReadings.get(z.liveReports.get(id).row);
+  const entries=zones.map(z=>zoneFacts(z).groups.mood.find(e=>e.row.member_id===id));
+  const original=quickIntent(entries[0]);
+  assert.equal(original.action,'media_player.media_pause');
+  const update=(i,source)=>acceptReadings(zones,[{entity_id,member_id:id,device_id:null,last_updated:stamp(i),
+    state:'playing',attributes:{},media_info:{...info,...(source===undefined?{}:{source})}}]);
+  for(const z of zones)assert.match(caption(z),/Titel Test · Quelle SoundCloud/);
+  assert.equal(update(2,'TV').size,1);
+  assert.equal(update(1,'SoundCloud').size,0);
+  for(const z of zones){
+    assert.match(caption(z),/Titel Test · Quelle TV/);
+    assert.doesNotMatch(caption(z),/SoundCloud/);
+    assert.equal(z.mediaInfo.get(id).source,'TV');
+  }
+  let i=2;
+  for(const absent of [undefined,'x-rincon:private','https://example.invalid','192.0.2.1','TV\n','x'.repeat(161)]){
+    assert.equal(update(++i,absent).size,1);
+    for(const z of zones){
+      assert.match(caption(z),/Titel Test/);
+      assert.doesNotMatch(caption(z),/Quelle/);
+      assert.equal(z.mediaInfo.get(id).source,undefined);
+    }
+    for(const entry of entries)assert.deepEqual(quickIntent(entry),original);
+  }
+  assert.ok(zones[0].programs[0].moduleRoles.includes('soundcloud'));
+  assert.equal(zones[1].programs.length,0);
+  const invalid=await cards([['media_player.a','playing',{source:'file:///test'}]]);
+  assert.equal(invalid['media_player.a'].text,'Wiedergabe');
+});
