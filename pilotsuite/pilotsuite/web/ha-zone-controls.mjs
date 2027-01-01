@@ -946,14 +946,15 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
           if(report.sourceNote)append(list,'p','ps-z-meta',report.sourceNote);
         }
       }
-      if(limits?.time&&!limits.count&&!limits.extended&&limits.config_reads+limits.source_reads<256&&typeof reviewLabels==='function'){
+      const timedOut=limits?.time||report?.sourceTimedOut;
+      if(limits&&timedOut&&!limits.count&&!limits.extended&&limits.config_reads+limits.source_reads<256&&typeof reviewLabels==='function'){
         const bar=tools(panel);
         make(bar,'Labelprüfung vertiefen',b=>{
           if(b.disabled)return;
           b.disabled=true;
           reviewLabels();
         });
-        append(bar,'small','ps-z-meta','Liest die Zonen neu ein und prüft Regeln bis zu 25 Sekunden. Ändert keine Labels.');
+        append(bar,'small','ps-z-meta','Liest die Zonen neu ein und prüft Regeln bis zu 25 Sekunden. Höchstens 5 Sekunden pro gespeicherter Definition. Ändert keine Labels.');
       }
     }
     const visible=new Set();

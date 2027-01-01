@@ -241,6 +241,35 @@ test('Only a timed-out label scan offers one explicit, bounded review in the cur
   }
 });
 
+test('Einzelzeitlimit · vertiefte Prüfung nur für belegte Zeitüberschreitungen mit Restbudget',async()=>{
+  const base={count:false,time:false,read:true,config_reads:201,source_reads:9};
+  const expired=Array.from('abcde',id=>({entity_id:'automation.'+id,reason:'source_timeout'}));
+  const other={entity_id:'automation.f',reason:'source_format'};
+  for(const module of ['manage','rules'])for(const [overrides,issues,expected] of [
+    [{},expired,true],[{},[expired[0],other],true],[{},[other],false],
+    [{},[{...other,reason:'config'}],false],[{},[expired[0],expired[0]],false],
+    [{read:false},expired,false],[{source_reads:0},expired,false],
+    [{source_reads:55},expired,false],[{count:true,source_reads:55},expired,false],
+    [{extended:true},expired,false]]){
+    let clicks=0;
+    const hint_diagnostics={issues,skipped_time:0,skipped_budget:0};
+    const {panel,calls}=await mount({module,reviewLabels:()=>clicks++,
+      snapshot:()=>({hint_limits:{...base,...overrides},hint_diagnostics,hints_incomplete:true})});
+    const buttons=walk(panel).filter(n=>n.tag==='button'&&n.textContent==='Labelprüfung vertiefen');
+    const message=walk(panel).map(n=>n.textContent).join(' ');
+    assert.doesNotMatch(message,/Zeitgrenze erreicht|Nicht geprüft/);
+    assert.equal(buttons.length,Number(expected),module+' '+JSON.stringify(overrides));
+    assert.equal(clicks,0);
+    if(expected){
+      assert.match(message,/5 Sekunden pro gespeicherter Definition/);
+      buttons[0].onclick();buttons[0].onclick();
+      assert.equal(clicks,1);
+      assert.equal(buttons[0].disabled,true);
+    }
+    assert.deepEqual(calls,[]);
+  }
+});
+
 test('An extended review with no limit hit reports the actual counts without inferring coverage',async()=>{
   const hint_limits={count:false,time:false,read:false,config_reads:201,source_reads:28,extended:true};
   for(const module of ['manage','rules']){

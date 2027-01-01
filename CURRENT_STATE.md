@@ -1,5 +1,10 @@
 # Current state — public baseline and a separate candidate
 
+## 2027-01-01 · Alpha 177
+
+- Unter **Verwalten** und **Verbindungen** kannst du die Labelprüfung jetzt auch vertiefen, wenn nur eine einzelne gespeicherte Regeldefinition zu lange braucht und noch Abrufe frei sind.
+- Erst beim Vertiefen wartet PilotSuite je Definition bis zu fünf Sekunden. Beim normalen Öffnen bleiben es zwei. Die Prüfung ändert keine Labels, Helfer oder Automationen.
+
 ## 2027-01-01 · Alpha 176
 
 - Im **Brain** zoomst du über der gewünschten Region direkt in die Zone. Beim Herauszoomen geht es von der Entität über das Gerät und die Zone zurück zur Übersicht. Der Hinweis unter dem Modell lässt die Punkte frei.

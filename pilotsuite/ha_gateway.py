@@ -20,7 +20,7 @@ from styx_chat import Styx
 import member_view
 import ha_insights
 import ha_camera
-from ha_rules import Rules, blueprint_source
+from ha_rules import BLUEPRINT_REVIEW_TIMEOUT, Rules, blueprint_source
 from ha_zone_helpers import ZoneHelpers, group_summaries
 from http.client import HTTPException
 from ha_user_data import Problem
@@ -1627,7 +1627,8 @@ def _rule_reads(link, entities, deadline):
 _SOURCE_SLOTS = BoundedSemaphore(2)
 
 
-def _stored_reads(source, requests, deadline):
+def _stored_reads(source, requests, deadline, *, review=False):
+    per_source = BLUEPRINT_REVIEW_TIMEOUT if review is True else 2
     pending = iter(requests)
     admission = Lock()
 
@@ -1648,7 +1649,7 @@ def _stored_reads(source, requests, deadline):
                 remaining = deadline - now()
                 if remaining <= .05:
                     break
-                replies[eid] = source(uid, min(2, remaining)), None
+                replies[eid] = source(uid, min(per_source, remaining)), None
             except TimeoutError:
                 replies[eid] = None, "source_timeout"
             except (json.JSONDecodeError, UnicodeDecodeError):
@@ -1764,7 +1765,7 @@ def zone_programs(link, marker, managed=lambda _: False, *, source=None, observe
     # Preserve unassigned rule discovery before optional tagged helper hints.
     ranked = sorted(candidates, key=priority)
     requests = [(eid, candidates[eid][0]) for eid in ranked[:256-config_reads]]
-    replies = _stored_reads(source, requests, deadline)
+    replies = _stored_reads(source, requests, deadline, review=review)
     reads += len(replies)
     pending = len(ranked) - len(replies)
     if pending:

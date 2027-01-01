@@ -146,11 +146,15 @@ def config_request(key, uid, config=None):
     return _config_exchange(key, uid, config, 12)
 
 
+# Hard ceiling for an explicit extended review. Ordinary reads pass at most 2 s.
+BLUEPRINT_REVIEW_TIMEOUT = 5
+
+
 def blueprint_source(key, uid, timeout):
     """Read the stored input block only. Never edit a pre-existing automation."""
     if not isinstance(uid, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", uid):
         raise Problem("invalid_request")
-    data = _config_exchange(key, uid, None, min(2, timeout))
+    data = _config_exchange(key, uid, None, min(BLUEPRINT_REVIEW_TIMEOUT, timeout))
     if data and data.get("id") == uid and isinstance(data.get("use_blueprint"), dict):
         return {"id": uid, "use_blueprint": data["use_blueprint"]}
     return None
