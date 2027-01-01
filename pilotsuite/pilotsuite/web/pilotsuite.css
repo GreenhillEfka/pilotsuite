@@ -738,8 +738,53 @@ html[data-brain-atlas] .ps-presentation-root__brain{grid-row:1;grid-template-col
 
 #ps-jumps button[data-brain-setup],#brain-note button {background:#153348;color:#93f0e2}
 #brain-note button {margin:.3rem .6rem}
+
+/* One toolbar per camera view. The control groups always precede the
+   canvas, so changes to the drawing never alter their reading order. */
+.ps-brain-tools{
+  grid-column:1/-1;display:flex;align-items:center;flex-wrap:wrap;gap:.4rem;
+  margin-bottom:.5rem;min-width:0;font-size:.91rem;color:#e1f2fa;
+}
+.ps-brain-tools .ps-brain-kinds{display:flex;flex-wrap:wrap;gap:.3rem;align-items:center}
+:is(#ps-zones,.ps-presentation-root) .ps-brain-tools :is(button,summary){
+  color:#e1f2fa;background:#183248;border:1px solid #55798f;
+  border-radius:.7rem;min-height:44px;font:inherit;padding:.44rem .68rem;
+  line-height:1.3;cursor:pointer;box-sizing:border-box;align-content:center
+}
+:is(#ps-zones,.ps-presentation-root) .ps-brain-tools button[aria-pressed=true]{
+  color:#10363d;background:#aaeade;border-color:#acefdf;font-weight:650
+}
+.ps-brain-tools details{min-width:0}
+.ps-brain-tools details > summary{list-style:none;display:flex;align-items:center;gap:.45rem}
+.ps-brain-tools summary::-webkit-details-marker{display:none}
+.ps-brain-tools details > summary::before{
+  content:"";display:inline-block;width:.44rem;height:.44rem;border:solid currentColor;
+  border-width:0 2px 2px 0;transform:translateY(-.1rem) rotate(45deg)
+}
+.ps-brain-tools details[open] > summary::before{transform:translateY(.1rem) rotate(225deg)}
+.ps-brain-tools details[open]{flex:1 0 100%;border:1px solid #38626f;border-radius:.8rem;padding:.35rem}
+.ps-brain-tools .ps-point-count{font-size:.82rem;color:#b2cfdf;margin-inline-start:auto}
+.ps-brain-tools .ps-brain-show label{
+  display:inline-flex;align-items:center;gap:.4rem;min-height:44px;
+  padding:.35rem .6rem;cursor:pointer;color:#e1f2fa
+}
+.ps-brain-tools input[type=checkbox]{width:1.2rem;height:1.2rem;accent-color:#8cebdd}
+.ps-brain-tools :focus-visible{outline:3px solid #90e4dd;outline-offset:2px}
+.ps-brain-tools .ps-point-info{flex:1 0 100%;color:#d1edea;font-size:.9rem;overflow-wrap:anywhere}
+.ps-brain-tools .ps-point-info:empty{display:none}
+.ps-brain-key[data-muted=true],.ps-brain-3d__zones button[data-muted=true]{opacity:.62}
+.ps-point-notes{position:absolute;inset:0;pointer-events:none;user-select:none;z-index:2;overflow:hidden}
+.ps-point-notes span{position:absolute;max-width:13rem;line-height:1.35;font-size:.8rem;overflow:hidden;
+  white-space:nowrap;text-overflow:ellipsis;box-sizing:border-box;background:#071826ef;
+  color:#e4fbff;border:1px solid #58858b;border-radius:.45rem;padding:.2rem .4rem}
+@media(max-width:530px){
+ .ps-brain-tools .ps-brain-kinds{width:100%;display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+ :is(#ps-zones,.ps-presentation-root) .ps-brain-tools :is(button,summary){font-size:.87rem;padding:.32rem .5rem}
+ .ps-brain-tools .ps-point-count{flex-grow:1;text-align:end}
+}
 .ps-point-filter {margin-top:.7rem;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,12rem),1fr));gap:.5rem}
-.ps-point-filter :is(input,select) {box-sizing:border-box;min-width:0;width:100%;padding:.55rem .65rem;min-height:44px;background:#102338;color:#f1f8ff;border:1px solid #639398;border-radius:.65rem;font:inherit;font-size:1rem}
+#ps-zones .ps-brain-tools .ps-point-filter :is(input,select),.ps-point-filter :is(input,select) {color-scheme:dark;box-sizing:border-box;min-width:0;width:100%;padding:.55rem .65rem;min-height:44px;background:#102338;color:#f1f8ff;border:1px solid #639398;border-radius:.65rem;font:inherit;font-size:1rem}
+#ps-zones .ps-brain-tools .ps-point-filter input::placeholder,.ps-point-filter input::placeholder{color:#c8d9eb;opacity:1}
 .ps-point-filter :focus-visible {outline:3px solid #93f0e2;outline-offset:2px}
 .ps-point-count {font-size:.875rem;grid-column:1/-1;color:#c3d4e5;overflow-wrap:anywhere}
 
@@ -940,10 +985,28 @@ body:has(#ps-zones .ps-z-house:not([hidden])) :is(#ps-jumps,#ps-profile,#ps-rule
 /* A wrapping hint next to the canvas must not move the target under the pointer. */
 .ps-segment-view{display:block;align-self:start;width:100%;height:auto;cursor:grab;touch-action:pan-y;user-select:none;border-radius:.55rem}
 .ps-segment-view:active{cursor:grabbing}
+.ps-anatomical .ps-cortex > button[data-brain-quick]:not([hidden],[data-point-command]){
+  display:block;width:100%;min-height:44px;line-height:1.25;margin:.35rem 0 0;
+}
+.ps-anatomical .ps-cortex > [data-brain-quick]:not([hidden],[data-point-command]) + .ps-cortex__caption{
+  height:max(1.5rem,calc(4.7rem - 44px - .35rem));
+}
+@media(max-width:550px){
+  .ps-anatomical .ps-cortex > [data-brain-quick]:not([hidden],[data-point-command]) + .ps-cortex__caption{
+    height:max(2rem,calc(6.25rem - 44px - .35rem));
+  }
+}
+.ps-presentation-root button.ps-whole-device:not([hidden]){
+  min-height:44px;color:#effffb;background:#175853;border:1px solid #89ecdf;
+  font-weight:650;border-radius:.65rem;padding:.5rem .875rem
+}
+.ps-device-levels:not([hidden]){display:flex;flex-wrap:wrap;gap:.4rem}
+.ps-device-levels button{flex:1 0 auto;max-width:100%}
+:is(.ps-cortex,.ps-segment-tools) .ps-whole-device[hidden]{display:none!important}
 /* Keep the command next to its projected entity, with a clear gap to
    the point. The original button and its accessible name stay intact. */
 #ps-zones .ps-zone-segment .ps-z-actions button[data-point-command],
-.ps-presentation-root .ps-anatomical .ps-brain-inspector button[data-point-command]{
+.ps-presentation-root .ps-anatomical .ps-cortex > button[data-point-command]{
   position:absolute;z-index:4;display:inline-flex;align-items:center;justify-content:center;
   box-sizing:border-box;margin:0;min-height:44px;min-width:44px;max-width:158px;
   padding:7px 12px;border:1px solid #7aebd8;border-radius:16px;
@@ -956,7 +1019,7 @@ body:has(#ps-zones .ps-z-house:not([hidden])) :is(#ps-jumps,#ps-profile,#ps-rule
 }
 .ps-presentation-root button[data-point-command][hidden],#ps-zones button[data-point-command][hidden]{display:none!important}
 #ps-zones .ps-segment-view:focus,#ps-zones .ps-segment-tools :focus-visible{outline:3px solid #93f0e2;outline-offset:3px}
-.ps-segment-tools [data-direct-part="segment"],.ps-brain-inspector [data-brain-quick]{font-weight:700;box-shadow:inset 0 0 0 1px #89ecdf;background:#175853;color:#f1fffa}
+.ps-segment-tools [data-direct-part="segment"],.ps-cortex > [data-brain-quick]{font-weight:700;box-shadow:inset 0 0 0 1px #89ecdf;background:#175853;color:#f1fffa}
 .ps-segment-tools{display:grid;grid-template-columns:minmax(0,1fr);gap:.55rem;min-width:0;overflow-wrap:anywhere}
 /* Keep the selected device and the return focus clear of the viewport edge. */
 #ps-zones .ps-zone-segment .ps-z-actions button{
@@ -1282,7 +1345,10 @@ body:has(#ps-zones .ps-z-house:not([hidden])) :is(#ps-jumps,#ps-profile,#ps-rule
     display:grid;max-width:100%;grid-template-columns:repeat(4,minmax(0,1fr));gap:.3rem;
   }
   :is(.ps-cortex,.ps-segment-tools) .ps-orbit output{grid-column:span 2;min-width:0}
-  :is(.ps-cortex,.ps-segment-tools) .ps-orbit button:last-child{grid-column:1/-1}
+  :is(.ps-cortex,.ps-segment-tools) .ps-orbit button:last-child,
+  .ps-cortex .ps-orbit button:has(+ .ps-whole-device[hidden]){grid-column:1/-1}
+  .ps-cortex .ps-orbit button:has(+ .ps-whole-device:not([hidden])),
+  .ps-cortex .ps-orbit button.ps-whole-device:not([hidden]){grid-column:span 2;line-height:1.2;overflow-wrap:anywhere}
   :is(.ps-cortex,.ps-segment-tools) .ps-orbit button{min-width:44px;min-height:44px}
 }
 

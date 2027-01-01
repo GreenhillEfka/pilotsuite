@@ -86,14 +86,14 @@ function appFrame(doc){
 // The host may restore the iframe but leave its inner focus on BODY.
 // Bridge a single dialog return, including transient frame focus. Any
 // intervening interaction or change of view takes priority over restoration.
-function returnToOpener(doc,origin,current){
+function returnToOpener(doc,origin,current,anchor){
   const win=doc.defaultView;
   if(!origin?.isConnected||!win?.addEventListener)return;
   const lifetime=new AbortController(),{signal}=lifetime;
   let settling=null;
   const stop=()=>{win.clearTimeout(opening);win.clearTimeout(settling);lifetime.abort();};
   const opening=win.setTimeout(stop,5000);
-  for(const name of ['pointerdown','keydown','submit','visibilitychange'])
+  for(const name of ['pointerdown','keydown','wheel','touchstart','submit','visibilitychange'])
     doc.addEventListener(name,stop,{capture:true,signal});
   doc.addEventListener('focusin',event=>{
     if(event.target!==origin&&event.target!==doc.body&&event.target!==doc.documentElement)stop();
@@ -106,15 +106,26 @@ function returnToOpener(doc,origin,current){
     // claim it from a different control, even for a single animation frame.
     const restore=retry=>{
       if(signal.aborted||!doc.hasFocus())return;
-      if((doc.activeElement!==doc.body&&doc.activeElement!==doc.documentElement)||
+      if((doc.activeElement!==doc.body&&doc.activeElement!==doc.documentElement&&doc.activeElement!==origin)||
          !current()||!origin.isConnected||origin.disabled||origin.closest?.('[hidden],[inert]')||
          origin.checkVisibility?.()===false)return stop();
-      origin.focus({preventScroll:true});
+      if(doc.activeElement!==origin)origin.focus({preventScroll:true});
+      if(doc.activeElement===origin&&anchor){
+        // Keep the visible opener at its original height, even if HA moved
+        // the frame or refocused it itself. Recheck once after layout.
+        const y=origin.getBoundingClientRect().top;
+        if(win.innerWidth===anchor.width&&win.innerHeight===anchor.height&&
+           Number.isFinite(y)&&Math.abs(y-anchor.top)>0.5)
+          win.scrollBy?.({top:y-anchor.top,behavior:'instant'});
+        if(retry)return win.requestAnimationFrame(()=>restore(false));
+      }
       if(doc.activeElement===origin||!retry)return stop();
       win.requestAnimationFrame(()=>restore(false));
     };
     win.addEventListener('focus',()=>{
-      settling??=win.setTimeout(stop,600);
+      // A busy WebView can deliver the first paint after the deadline.
+      // Give the very same guards one last chance, then retire this return.
+      settling??=win.setTimeout(()=>{restore(false);stop();},600);
       win.requestAnimationFrame(()=>restore(true));
     },{signal});
   },{once:true,signal});
@@ -136,7 +147,11 @@ export function inlineOriginal(doc,selection,current,origin){
       if(!r.ok)return false;
       const data=await r.json();
       if(data?.status!=='verified'||data.entity_id!==entity_id||!valid())return false;
-      returnToOpener(doc,origin,attached);
+      // Capture only after verification, including any scroll during the request.
+      const win=doc.defaultView,rect=origin?.getBoundingClientRect?.();
+      const anchor=rect&&rect.bottom>0&&rect.top<win.innerHeight?
+        {top:rect.top,width:win.innerWidth,height:win.innerHeight}:null;
+      returnToOpener(doc,origin,attached,anchor);
       frame.dispatchEvent(new CustomEvent('hass-more-info',{bubbles:true,composed:true,
         detail:{entityId:entity_id}}));
       return true;
@@ -189,12 +204,15 @@ export function memberTools(root,zone,view,current,load,selected,pointCheck){
       if(!request)return;
       e.preventDefault();
       const note=doc.getElementById?.('ps-live');
-      const report=text=>{if(note){note.hidden=!text;note.textContent=text;}};
-      const pending='HA-Karte wird geöffnet …';
-      report(pending);
+      // Opening an HA dialog must not collapse the live status above
+      // the zone. Announce progress on the opener, not in that row.
+      const previous=note?.textContent;
+      origin?.setAttribute?.('aria-busy','true');
       request.then(opened=>{
-        if(ticket!==opening||!current()||note?.textContent!==pending)return;
-        report(opened||!valid()?'':'HA-Karte nicht geöffnet. Bitte Zuordnung und Verbindung prüfen.');
+        origin?.removeAttribute?.('aria-busy');
+        if(!note||ticket!==opening||!valid()||opened||note.textContent!==previous)return;
+        note.hidden=false;
+        note.textContent='HA-Karte nicht geöffnet. Bitte Zuordnung und Verbindung prüfen.';
       });
     };
     submit.type='submit';submit.textContent='In Home Assistant öffnen';

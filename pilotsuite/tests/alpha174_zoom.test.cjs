@@ -92,6 +92,75 @@ async function mount(t,items=entities,change=()=>{},tools={},startAtHome=false){
 }
 
 
+test('HA labels are a second constraint and never replace zone membership',async()=>{
+  const {brainPointFilter}=await renderer();
+  const {rows}=inventory(entities);
+  const badge={id:'reading',name:'Lesen'};
+  rows.get('lamp').brainLabels={entity:[],device:[badge],directZone:false};
+  rows.get('timer').brainLabels={entity:[badge],device:null,directZone:true};
+  rows.get('other').brainLabels={entity:null,device:null,directZone:null};
+  const inZone=[...rows.keys()].map(member_id=>({member_id}));
+  const shown=(kind,key,positions=inZone)=>[...brainPointFilter(positions,rows,new Set(['timer']),kind,'',key)];
+  assert.deepEqual(shown('all','id:reading'),['lamp','timer']);
+  assert.deepEqual(shown('light','id:reading'),['lamp']);
+  assert.deepEqual(shown('links','id:reading'),['timer']);
+  assert.deepEqual(shown('all','indirect'),['lamp']);
+  assert.deepEqual(shown('all','id:reading',[{member_id:'other'}]),[]);
+  assert.deepEqual(shown('all','id:Lesen'),[]);
+  const unclear=new Set();
+  brainPointFilter(inZone,rows,new Set(),'all','','id:reading',unclear);
+  assert.ok(unclear.has('other'));
+  assert.ok(!unclear.has('timer')&&!unclear.has('lamp'));
+  const unresolved=new Set();
+  brainPointFilter(inZone,rows,new Set(),'all','','indirect',unresolved);
+  assert.ok(unresolved.has('other')&&!unresolved.has('lamp'));
+});
+
+test('zone and Brain share the filter, point selection and quiet mode without firing actions',async t=>{
+  const {captureBrainView,restoreBrainView}=await renderer();
+  const {main,host,segment,walk,canvas,calls,select}=await mount(t,entities,rows=>{
+    rows.get('lamp').brainLabels={entity:[{id:'reading',name:'Lesen'}],device:[],directZone:true,viaName:'Bridge West'};
+  });
+  const kind=(root,key)=>walk(root).find(e=>e.dataset.kind===key);
+  const box=(root,key)=>walk(root).find(e=>e.dataset.display===key);
+  const label=root=>walk(root).find(e=>e.className==='ps-brain-label');
+  kind(main,'light').emit('click');
+  label(host).value='id:reading';label(host).emit('change');
+  assert.equal(label(main).value,'id:reading');
+  assert.equal(kind(host,'light').attrs['aria-pressed'],'true');
+  assert.equal(select.children.length,2);
+  canvas.emit('keydown',{key:'+'});
+  segment.emit('keydown',{key:'+'});
+  assert.equal(host.dataset.points,'1');
+  const quiet=box(main,'quick');
+  quiet.checked=false;quiet.emit('change');
+  assert.equal(box(host,'quick').checked,false);
+  const point=walk(main).find(e=>e.className==='ps-brain-symbol'&&e.dataset.operable==='true');
+  assert.ok(point);
+  const xy={clientX:parseFloat(point.style.left)*6,clientY:parseFloat(point.style.top)*5};
+  canvas.emit('click',xy);segment.emit('click',xy);
+  assert.deepEqual(calls,['ha:lamp','ha:lamp']);
+  assert.equal(walk(host).some(e=>e.dataset.directPart==='segment'),false);
+  const primary=walk(main).find(e=>e.dataset.brainQuick==='');
+  assert.equal(primary.hidden,true);
+  primary.emit('click');
+  assert.deepEqual(calls,['ha:lamp','ha:lamp']);
+  const tags=box(main,'tags');
+  tags.checked=true;tags.emit('change');
+  assert.match(walk(main).find(e=>e.className==='ps-point-info').textContent,/Verbunden über Bridge West/);
+  const saved=captureBrainView(main);
+  quiet.checked=true;quiet.emit('change');
+  assert.equal(primary.hidden,false);
+  assert.equal(host.dataset.points,'1');
+  kind(host,'all').emit('click');
+  assert.equal(label(main).value,'');
+  assert.equal(restoreBrainView(main,saved),true);
+  assert.equal(captureBrainView(main).orbit.zoom,1.2);
+  assert.equal(label(main).value,'id:reading');
+  assert.equal(primary.hidden,true);
+  assert.deepEqual(calls,['ha:lamp','ha:lamp']);
+});
+
 test('Alle Zonen startet ohne WebGL und Modellabruf, das erste Segment teilt den Kontext mit Brain',async t=>{
   const {main,calls}=await mount(t,entities,()=>{},{},true);
   assert.equal(main.dataset.geometry,'anatomy-v1');
@@ -144,6 +213,11 @@ test('Gemeinsamer Gerätepunkt bleibt beim Wechsel der Entität stabil und folgt
   assert.equal(result.centres.length,1);
   assert.equal(result.centres[0].group,group);
   assert.deepEqual(view('y',['y','f']),{lines:[],centres:[]});
+  const close=brainCameraFrame({target:points[2].position,radius:.05},1,[0,0,1]);
+  const single=brainDeviceSpokes(layer('z'),[{id:'z'}],close,group);
+  assert.deepEqual(single.centres,[],'cropped device centre has no hit area');
+  assert.deepEqual(single.lines,[c,points[0].position,c,points[1].position,c,points[2].position],
+    'only spokes to the zoomed family extend to the viewport edge');
 });
 
 test('Zone and Brain open with key groups and helpers, then reveal all local entities at 120%',async t=>{
@@ -405,6 +479,52 @@ test('Direct refresh carries only a star for the exact scoped identity, never a 
   }
 });
 
+for(const size of [24,40,76])test('Ganzes Gerät preserves a selected child, rotation and every sibling at sizes '+size,async t=>{
+  const {captureBrainView}=await renderer();
+  const rows=Array.from({length:size},(_,i)=>[i?'s'+i:'report',i?'sensor':'light','fixture']);
+  const {walk,main,host,canvas,segment,calls}=await mount(t,rows);
+  walk(host).find(el=>el.dataset.segmentDevice==='fixture').onclick();
+  walk(main).find(el=>el.dataset.brainDevice==='fixture').emit('click');
+  const check=()=>{
+    const all=walk(main).filter(el=>el.className==='ps-brain-symbol');
+    assert.equal(all.length,size);
+    for(const symbol of all){
+      const x=parseFloat(symbol.style.left)*6,y=parseFloat(symbol.style.top)*5;
+      assert.ok(x>=16&&x<=584&&y>=16&&y<=484,'retain border for the symbol');
+    }
+    const snap=captureBrainView(main);
+    assert.equal(snap.member_id,'report');
+    assert.equal(snap.segmentMember,'report');
+    for(const root of [main,host])assert.equal(walk(root).find(el=>el.className==='ps-point-count').textContent,size+' im Gerät');
+    return snap;
+  };
+  for(const surface of [canvas,segment])surface.emit('keydown',{key:'+'});
+  for(let i=0;i<8;i++){
+    for(const surface of [canvas,segment])surface.emit('keydown',{key:'ArrowRight'});
+    check();
+  }
+  for(let i=0;i<8;i++)for(const surface of [canvas,segment])surface.emit('keydown',{key:'+'});
+  const deep=captureBrainView(main);
+  assert.equal(deep.orbit.zoom,3.75);assert.equal(deep.segment.zoom,3.75);
+  for(const id of ['s'+(size-1),'report']){
+    walk(main).find(el=>el.attrs['data-brain-member']===id).emit('click');
+    const list=walk(host).find(el=>el.attrs['aria-label']==='Entität im Gerät');
+    list.value=id;list.emit('change');
+    const chosen=captureBrainView(main);
+    assert.deepEqual(chosen.orbit,deep.orbit);
+    assert.deepEqual(chosen.segment,deep.segment);
+    for(const key of ['member_id','segmentMember','mainAnchor','segmentAnchor'])assert.equal(chosen[key],id,key);
+  }
+  for(const root of [main,host]){
+    const back=walk(root).find(el=>el.className==='ps-whole-device');
+    assert.equal(back.hidden,false);
+    back.emit('click');
+  }
+  const full=check();
+  for(const key of ['orbit','segment'])assert.deepEqual(full[key],{...deep[key],zoom:1});
+  assert.deepEqual(calls,[]);
+});
+
 // Both views draw the actual device family at its original coordinates.
 for(const [size,quick] of [[7,false],[8,false],[24,true]])test('Device entry frames all '+size+
   ' siblings on both surfaces'+(quick?' with one shortcut':''),async t=>{
@@ -462,6 +582,16 @@ test('A lit switch never turns the lamp marker on, even after live changes',asyn
   update('relay','off','Aus');
   update('report','on','Ein');
   check('mixed',/Gemischt.*Licht ein.*Schalter aus/);
+  const kind=walk(host).find(e=>e.className==='ps-point-group');
+  kind.value='switch';kind.emit('change');
+  for(const state of ['off','on']){
+    update('report',state,state==='off'?'Aus':'Ein');
+    for(const button of [walk(host).find(el=>el.dataset.segmentDevice==='fixture'),
+      walk(main).find(el=>el.dataset.brainDevice==='fixture'),walk(main).find(el=>el.className==='ps-brain-symbol')]){
+      assert.equal(button.dataset.power,'off');
+      assert.doesNotMatch(button.textContent||'',/Gemischt|Licht ein/);
+    }
+  }
   assert.deepEqual(calls,[]);
 });
 

@@ -284,8 +284,8 @@ def _player_info(eid, state, players):
     return info or None
 
 
-def _player_snapshot(raw, view, marker):
-    players = _players(member_view.candidates(view,marker), {d["id"] for d in view["devices"]})
+def _player_snapshot(raw, view, members):
+    players = _players(members, {d["id"] for d in view["devices"]})
     if not players:
         return
     source = {s["entity_id"]:s for s in raw["states"] if s["entity_id"] in players}
@@ -1210,7 +1210,28 @@ def _direct_light_change(config, steps, *, for_display=False):
     return change
 
 
-def configured_flow(config, local, *, managed=False, controller_scope=None):
+def _literal_label_target(step, key, service):
+    """One explicit selector on a service action, never a script variable."""
+    if (key not in ("action", "service")
+            or not re.fullmatch(r"[a-z0-9_]{1,48}\.[a-z0-9_]{1,192}", service)
+            or step.keys() - {key, "target", "data", "alias", "metadata", "enabled", "continue_on_error"}):
+        return None
+    target, data = step.get("target"), step.get("data", {})
+    if (not isinstance(target, dict) or set(target) != {"label_id"} or not isinstance(data, dict)
+            or data.keys() & (TARGETS.keys() | {"variables", "target"})
+            or any(type(value) not in (int, float, bool) for value in data.values())):
+        return None
+    if service.startswith("script.") and (data or service not in ("script.turn_on", "script.turn_off", "script.toggle")):
+        return None
+    label = target["label_id"]
+    if isinstance(label, list) and len(label) == 1:
+        label = label[0]
+    if isinstance(label, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", label):
+        return label, service
+    return None
+
+
+def configured_flow(config, local, *, managed=False, controller_scope=None, label_targets=None):
     """Project literal configuration links, never template results, traces or action data."""
     from ha_rules import HELPERS, NUMBER_ID, helper_links, _helper_template
     helpers = helper_links(config, local) if managed is True else {}
@@ -1298,6 +1319,10 @@ def configured_flow(config, local, *, managed=False, controller_scope=None):
         if not isinstance(title,str) or not re.fullmatch(r"[a-z0-9_]+(?:\.[a-z0-9_]+)?",title):
             partial = True
             return []
+        if label_targets is not None and kind == "action":
+            target = _literal_label_target(value, key, title)
+            if target:
+                label_targets.add(target)
         if key == "scene":
             title = "scene.turn_on"
         targets = []
@@ -1554,6 +1579,92 @@ def configured_flow(config, local, *, managed=False, controller_scope=None):
         if refs:
             result["blueprint_inputs"] = sorted(refs)
     return result
+
+
+def _attach_brain_labels(raw, view, members):
+    """Display direct labels only. Never feed them into zone or target selection."""
+    # The zone projection can include inherited device tags. Only the corresponding
+    # original registry row says which labels were assigned directly to this row.
+    names = {r["label_id"]: r.get("name") for r in raw["labels"]}
+
+    def attach(row, labels):
+        # Missing, incomplete or ambiguous lists cannot establish absence.
+        if not isinstance(labels, list) or len(labels) > 64:
+            return
+        direct = {}
+        for tag in labels:
+            if (not isinstance(tag, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", tag)
+                    or tag in direct):
+                return
+            name = names.get(tag)
+            if (not isinstance(name, str) or not 0 < len(name) <= 160
+                    or name != name.strip() or not name.isprintable()):
+                return
+            direct[tag] = dict(label_id=tag, name=name)
+        row["brain_labels"] = list(direct.values())
+
+    admitted = {eid for _, _, _, eid in members}
+    entities = {row["entity_id"]: row for row in view["entities"] if row["entity_id"] in admitted}
+    devices = {row.get("device_id") for row in entities.values()}
+    for source in raw["entities"]:
+        row = entities.get(source["entity_id"])
+        if row is not None and source.get("id") == row["id"]:
+            attach(row, source.get("labels"))
+    visible = {row["id"]: row for row in view["devices"] if row["id"] in devices}
+    zones = {}
+    for (zone, tag, _, _), (device, _, _) in members.items():
+        if isinstance(device, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", device):
+            zones.setdefault(device, set()).add((zone, tag))
+    parents = {}
+    for source in raw["devices"]:
+        key = source["id"]
+        row = visible.get(key)
+        if row is not None and source.get("disabled_by") is None and source.get("hidden_by") is None:
+            attach(row, source.get("labels"))
+            if key in zones:
+                parents[key] = source.get("via_device_id")
+
+    # A transport link cannot admit a device or a zone. Require a resolved,
+    # acyclic chain and expose only the immediate, already co-visible parent.
+    resolved = {}
+    for key, parent in parents.items():
+        if not isinstance(parent, str) or parent not in parents or zones[key].isdisjoint(zones[parent]):
+            continue
+        path, current = [], key
+        while isinstance(current, str) and current in parents and current not in resolved:
+            resolved[current] = False
+            path.append(current)
+            current = parents[current]
+        if current is None or (isinstance(current, str) and resolved.get(current)):
+            resolved.update(dict.fromkeys(path, True))
+            visible[key]["via_device_id"] = parent
+
+
+def _attach_brain_label_targets(view, members, targets):
+    """Expose a bounded sample of configured labels, never expanded endpoints."""
+    if not targets:
+        return
+    devices = {row["id"]: row.get("brain_labels", []) for row in view["devices"]}
+    entities = {row["entity_id"]: row.get("brain_labels", []) for row in view["entities"]}
+    labels, scopes = {}, {}
+    for (zone, tag, _, eid), (device, _, _) in members.items():
+        scope = (zone, tag)
+        known = labels.setdefault(scope, set())
+        known.update(item["label_id"] for item in entities.get(eid, ()))
+        known.update(item["label_id"] for item in devices.get(device, ()))
+        if eid in targets:
+            scopes.setdefault(eid, set()).add(scope)
+    rows = []
+    for eid in sorted(scopes):
+        for label, service in sorted(targets[eid]):
+            if any(label in labels[scope] for scope in scopes[eid]):
+                rows.append(dict(automation=eid, revision=view["programs"][eid]["revision"],
+                                 label_id=label, service=service))
+                if len(rows) == 256:
+                    view["brain_label_targets"] = rows
+                    return
+    if rows:
+        view["brain_label_targets"] = rows
 
 
 def _attach_search_names(link, registry, view, marker):
@@ -2233,15 +2344,20 @@ def zone_programs(link, marker, managed=lambda _: False, *, source=None, observe
         if review is True:
             view["hint_limits"]["extended"] = True
     local = {s["entity_id"] for s in view["states"]}
-    programs = {}
+    programs, label_targets = {}, {}
     for eid,cfg in configs.items():
         if ids[eid] == current.get(eid):
             try:
                 owned = managed(cfg)
                 tags = current[eid][2]
                 qualified = by_tag.get(tags[0],set()) if len(tags)==1 else set()
+                # Observe the same bounded walk without adding anything to the
+                # program, its references, revision, or execution contract.
+                targets = set() if "use_blueprint" not in cfg else None
                 programs[eid] = dict(configured_flow(cfg,local,managed=owned,
-                    controller_scope=(controllers,qualified)),managed=owned)
+                    controller_scope=(controllers,qualified),label_targets=targets),managed=owned)
+                if targets:
+                    label_targets[eid] = targets
                 if eid in inputs_by_rule:
                     # Configuration links only. Keep the loaded revision, steps and evidence.
                     programs[eid]["blueprint_inputs"] = inputs_by_rule[eid]
@@ -2275,7 +2391,8 @@ def zone_programs(link, marker, managed=lambda _: False, *, source=None, observe
                 and all(a.get(k,False) is False for k in ("restored","assumed_state"))):
             matched = sorted(local.intersection(members))
             programs[eid] = dict(members=matched,partial=len(matched)!=len(members))
-    _player_snapshot(raw, view, marker)
+    zone_members = member_view.candidates(view, marker)
+    _player_snapshot(raw, view, zone_members)
     _attach_search_names(link, raw["entities"], view, marker)
     # Keep the measurement-area contract unchanged. Only the installed
     # discovery view needs these explicit HA area label relationships.
@@ -2305,6 +2422,8 @@ def zone_programs(link, marker, managed=lambda _: False, *, source=None, observe
     keys = view["_program_keys"]
     view["_running_counts"] = {eid: _current_runs(eid, keys[eid][0], state)
                                for state in raw["states"] if (eid := state["entity_id"]) in keys}
+    _attach_brain_labels(raw, view, zone_members)
+    _attach_brain_label_targets(view, zone_members, label_targets)
     return view
 
 

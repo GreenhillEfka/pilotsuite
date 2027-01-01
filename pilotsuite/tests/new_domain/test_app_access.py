@@ -305,6 +305,209 @@ class AppAccess(unittest.TestCase):
         self.assertEqual(self.request("/execute",click)["status"],"target_changed")
         self.assertFalse(self.client.writes)
 
+    def test_brain_labels_keep_direct_and_inherited_assignments_separate(self):
+        home = self.client.home
+        home["labels"].extend([dict(label_id="ambient", name="Stimmung", extra="omit-me"),
+                               dict(label_id="ceiling", name="Decke", description="omit-me")])
+        item = home["entities"][1]
+        item.update(device_id="dev1", labels=["ambient"])
+        home["devices"].append(dict(id="dev1", labels=["Flur", "ceiling"]))
+        original = ha.narrow(home, "habitus_zone")
+        rows = self.request("/snapshot")["rows"]
+        current = next(r for r in rows["entities"] if r["entity_id"] == "sensor.temp")
+        self.assertEqual(current["labels"], ["Flur"])
+        self.assertEqual(current["brain_labels"], [dict(label_id="ambient", name="Stimmung")])
+        self.assertEqual(rows["devices"][0]["brain_labels"],
+                         [dict(label_id="Flur", name="Flur"), dict(label_id="ceiling", name="Decke")])
+        self.assertEqual(rows["labels"], original["labels"])
+        self.assertEqual(self.app.layouts[USER].members, gateway.member_view.candidates(original, "habitus_zone"))
+        self.assertEqual([cmd["type"] for cmd in self.client.commands],
+                         ["config/auth/list", *(kind for _, kind in ha.READS), "config/auth/list"])
+        self.assertFalse(self.client.writes)
+        item["labels"] = []
+        current = self.request("/snapshot")["rows"]["entities"][1]
+        self.assertEqual((current["brain_labels"], current["labels"]), ([], ["Flur"]))
+        item["labels"] = ["Flur"]
+        home["devices"][0]["labels"] = []
+        rows = self.request("/snapshot")["rows"]
+        self.assertEqual(rows["entities"][1]["brain_labels"], [dict(label_id="Flur", name="Flur")])
+        self.assertEqual(rows["devices"][0]["brain_labels"], [])
+
+    def test_brain_labels_via_device_only_for_a_visible_local_pair_and_acyclic_chain(self):
+        home = self.client.home
+        home["entities"][1]["device_id"] = "child"
+        home["entities"][2].update(device_id="hub", labels=["Flur"])
+        home["states"][2]["state"] = "ready"
+        child = dict(id="child", via_device_id="hub", name="Thermometer")
+        hub = dict(id="hub", name="Gateway")
+        home["devices"].extend([child, hub])
+
+        def link():
+            rows = self.request("/snapshot")["rows"]
+            return next(d for d in rows["devices"] if d["id"] == "child").get("via_device_id")
+
+        self.assertEqual(link(), "hub")
+        self.assertEqual([cmd["type"] for cmd in self.client.commands],
+                         ["config/auth/list", *(kind for _, kind in ha.READS), "config/auth/list"])
+        for target, fields in [(child, {"via_device_id":"child"}), (hub, {"via_device_id":"child"}),
+                               (hub, {"via_device_id":"hub"}), (hub, {"via_device_id":"missing"}),
+                               (child, {"via_device_id":["hub"]}), (hub, {"disabled_by":"user"}),
+                               (child, {"hidden_by":"user"}), (home["entities"][2], {"hidden_by":"user"})]:
+            with self.subTest(fields=fields), patch.dict(target, fields):
+                self.assertIsNone(link())
+        # A second visible zone's gateway does not qualify this link.
+        home["entities"].append(dict(entity_id="binary_sensor.b", id="b"*32, labels=["habitus_zone", "unrelated"],
+                                     disabled_by=None, hidden_by=None))
+        home["states"].append(dict(entity_id="binary_sensor.b", state="on", attributes=dict(device_class="occupancy")))
+        home["entities"][2]["labels"] = ["unrelated"]
+        self.assertIsNone(link())
+        home["entities"][1]["labels"].append("unrelated")
+        self.assertEqual(link(), "hub")
+        self.assertFalse(self.client.writes)
+
+    def _label_target_rule(self, actions):
+        home = self.client.home
+        home["labels"].extend(dict(label_id=x, name=x) for x in ("desk", "auto", "remote"))
+        home["devices"].append(dict(id="dev1", labels=["desk"]))
+        home["entities"].append(dict(entity_id="light.desk", id="c"*32, labels=["Flur"],
+                                     device_id="dev1", hidden_by=None, disabled_by=None))
+        home["states"].append(dict(entity_id="light.desk", state="off", attributes={}))
+        eid = "automation.review"
+        home["entities"].append(dict(entity_id=eid, id="d"*32, labels=["Flur", "auto"],
+                                     hidden_by=None, disabled_by=None))
+        home["states"].append(dict(entity_id=eid, state="off", attributes={"id":"review"}))
+        self.client.rules[eid] = dict(id="review", triggers=[], actions=actions)
+        return eid
+
+    def test_brain_label_targets_are_display_only_on_the_same_existing_revision(self):
+        light = dict(action="light.turn_on", target=dict(label_id="desk"), data={"brightness_pct":60})
+        rule = self._label_target_rule([light, light, {"parallel":[
+            dict(service="automation.turn_off", target=dict(label_id=["auto"]), data={})]}])
+        rows = self.request("/snapshot")["rows"]
+        cfg = self.client.rules[rule]
+        revision = gateway.digest(cfg)
+        self.assertCountEqual(rows["brain_label_targets"], [
+            dict(automation=rule, revision=revision, label_id="desk", service="light.turn_on"),
+            dict(automation=rule, revision=revision, label_id="auto", service="automation.turn_off")])
+        expected = gateway.configured_flow(cfg, {s["entity_id"] for s in rows["states"]})
+        self.assertEqual(rows["programs"][rule], dict(expected, managed=False))
+        self.assertEqual(expected["revision"], revision)
+        self.assertTrue(expected["partial"])
+        self.assertFalse(any(s["references"] for s in expected["steps"]))
+        self.assertEqual(self.app.layouts[USER].members,
+                         gateway.member_view.candidates(ha.narrow(self.client.home, "habitus_zone"), "habitus_zone"))
+        reads = [kind for _, kind in ha.READS]
+        self.assertEqual([cmd["type"] for cmd in self.client.commands],
+                         ["config/auth/list", *reads, "automation/config", *reads, "config/auth/list"])
+        self.assertFalse(self.client.writes)
+
+    def test_brain_label_targets_omit_ambiguous_dynamic_and_other_zone_selectors(self):
+        home = self.client.home
+        action = dict(action="light.turn_on", target=dict(label_id="desk"))
+        self._label_target_rule([
+            dict(action, target=dict(label_id=value)) for value in
+            ("{{ label }}", "new", "remote", ["auto", "desk"], ["desk", "desk"], ["desk", None], 0)
+        ] + [dict(action, target=dict(label_id="desk", entity_id="light.desk")),
+             dict(action, data=dict(entity_id="light.desk")), dict(action, service="light.turn_on"),
+             dict(action, enabled=False), dict(action, action="light.{{ name }}"),
+             dict(action, data=dict(brightness="{{value}}")), dict(action, variables=dict(x="desk")),
+             dict(action, action="script.example"), dict(action, action="script.turn_on", data={"variables":{}}),
+             dict(action="light.turn_on", data=dict(label_id="desk"))])
+        home["entities"].append(dict(entity_id="binary_sensor.b", id="b"*32, labels=["habitus_zone", "unrelated"],
+                                     disabled_by=None, hidden_by=None))
+        home["states"].append(dict(entity_id="binary_sensor.b", state="on", attributes=dict(device_class="occupancy")))
+        home["entities"][2]["labels"].append("remote")
+        rows = self.request("/snapshot")["rows"]
+        self.assertTrue(any(e.get("brain_labels") and any(k["label_id"] == "remote" for k in e["brain_labels"])
+                            for e in rows["entities"]))
+        self.assertNotIn("brain_label_targets", rows)
+        self.assertFalse(self.client.writes)
+
+    def test_brain_label_targets_recheck_native_identity_and_label_eligibility(self):
+        rule = self._label_target_rule([dict(action="light.turn_on", target=dict(label_id="desk"))])
+        original = self.client.send
+        for item, fields in [(self.client.home["entities"][-1], {"id":"f"*32}),
+                             (self.client.home["devices"][0], {"hidden_by":"user"}),
+                             (self.client.home["devices"][0], {"labels":[]})]:
+            def move(raw):
+                if json.loads(raw)["type"] == "automation/config":
+                    item.update(fields)
+                original(raw)
+
+            with self.subTest(fields=fields), patch.dict(item, {}), patch.object(self.client, "send", move):
+                self.assertNotIn("brain_label_targets", self.request("/snapshot")["rows"])
+        self.client.rules[rule]["id"] = "foreign"
+        self.assertNotIn("brain_label_targets", self.request("/snapshot")["rows"])
+        self.assertFalse(self.client.writes)
+
+    def test_brain_labels_use_the_same_final_inventory_as_the_member(self):
+        home = self.client.home
+        item = home["entities"][1]
+        home["labels"].append(dict(label_id="aux", name="omit-me"))
+        home["devices"].extend([dict(id="old", labels=["aux"]), dict(id="new", labels=["Flur"])])
+        item.update(device_id="old", labels=["Flur", "aux"])
+        rule = "automation.test"
+        home["entities"].append(dict(entity_id=rule, id="d"*32, labels=["Flur"],
+                                     disabled_by=None, hidden_by=None))
+        home["states"].append(dict(entity_id=rule, state="off", attributes=dict(id="test")))
+        self.client.rules[rule] = dict(id="test", triggers=[])
+        original = self.client.send
+
+        def move(raw):
+            if json.loads(raw)["type"] == "automation/config":
+                item.update(device_id="new", labels=[])
+            original(raw)
+
+        with patch.object(self.client, "send", move):
+            rows = self.request("/snapshot")["rows"]
+        self.assertEqual(rows["entities"][1]["brain_labels"], [])
+        self.assertEqual(rows["devices"], [dict(id="new", brain_labels=[dict(label_id="Flur", name="Flur")])])
+        self.assertEqual(sum(cmd["type"] == "get_states" for cmd in self.client.commands), 2)
+        self.assertFalse(self.client.writes)
+
+    def test_brain_labels_incomplete_or_unusable_is_never_empty(self):
+        home = self.client.home
+        item = home["entities"][1]
+        item["device_id"] = "dev1"
+        device = dict(id="dev1")
+        home["devices"].append(device)
+        self.assertNotIn("brain_labels", self.request("/snapshot")["rows"]["devices"][0])
+        home["labels"].extend(dict(label_id="k"+str(i), name="Marke") for i in range(64))
+        home["labels"].append(dict(label_id="bad label", name="Marke"))
+        for invalid in (["unknown"], ["bad label"], ["Flur"], ["k0","k0"],
+                        ["k"+str(i) for i in range(64)]):
+            with self.subTest(invalid=invalid):
+                item["labels"] = device["labels"] = ["Flur", *invalid]
+                rows = self.request("/snapshot")["rows"]
+                self.assertNotIn("brain_labels", rows["entities"][1])
+                self.assertNotIn("brain_labels", rows["devices"][0])
+                self.assertEqual(rows["entities"][1]["labels"], ["Flur"])
+        item["labels"] = device["labels"] = ["Flur", "k0"]
+        for name in (None, True, "", " ", " Foo", "a\nb", "a"*161, "a\u202eb"):
+            with self.subTest(name=name):
+                home["labels"][3]["name"] = name
+                rows = self.request("/snapshot")["rows"]
+                self.assertNotIn("brain_labels", rows["entities"][1])
+                self.assertNotIn("brain_labels", rows["devices"][0])
+
+    def test_brain_labels_exclude_hidden_or_unbound_rows_and_anchors(self):
+        home = self.client.home
+        home["labels"].append(dict(label_id="aux", name="omit-me"))
+        home["entities"][0].update(device_id="anchor")
+        home["entities"][1].update(device_id="dev1")
+        home["entities"][2].update(device_id="other", labels=["aux"])
+        home["devices"].extend(dict(id=key, labels=["aux"]) for key in ("anchor", "dev1", "other"))
+        for flag in ("disabled_by", "hidden_by"):
+            with self.subTest(flag=flag), patch.dict(home["devices"][1], {flag: "user"}):
+                rows = self.request("/snapshot")["rows"]
+                self.assertNotIn("brain_labels", rows["entities"][0])
+                self.assertEqual([d["id"] for d in rows["devices"]], ["anchor", "dev1"])
+                self.assertFalse(any("brain_labels" in d for d in rows["devices"]))
+        home["entities"][1].update(id="broken", labels=["Flur", "aux"])
+        rows = self.request("/snapshot")["rows"]
+        self.assertNotIn("brain_labels", rows["entities"][1])
+        self.assertFalse(any("brain_labels" in d for d in rows["devices"]))
+
     def test_scoped_search_names_one_batch_only_local_confirmed_rows(self):
         item = self.client.home["entities"][1]
         for row in self.client.home["entities"]:

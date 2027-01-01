@@ -2,7 +2,7 @@
 // No registry requests, inferred membership or independent state cache.
 import {catalogMatch,communicationDesk,isDerivedOrigin} from './ha-profile.mjs';
 import {homeKitModule} from './ha-member.mjs';
-import {liveMetric,standardReview,zoneDeviceGroups,zoneModuleLinks} from './ha-zone-data.mjs';
+import {brainMemberInfo,liveMetric,standardReview,zoneDeviceGroups,zoneModuleLinks} from './ha-zone-data.mjs';
 import {exchange} from './ha-actions.mjs';
 import {bindZoneHelpers,moduleProposals,presenceLightDraft,zoneSections} from './ha-zone-helpers.mjs';
 import {ruleHelperChoices,helperAvailability} from './ha-rules.mjs';
@@ -1165,7 +1165,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
   // A partial house-wide read is not evidence of a missing local rule.
   // A jump into the existing review is navigation only. Never request a
   // second snapshot implicitly or discard a mounted management form here.
-  let labelReport,reviewButton;
+  let labelReport,reviewButton,tagJump;
   if(openTags||zone.hintsIncomplete||zone.anchorReview){
     const title=openTags?'Zuordnung prüfen · '+openTags:'Labelprüfung im Haus offen';
     const jump=make(primary,title,()=>{
@@ -1174,10 +1174,11 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
         planView.box.open=true;
         visit(planView.summary);
       }else{
-        const target=openTags?hintTargets.values().next().value:reviewButton??labelReport;
+        const target=openTags?firstHint():reviewButton??labelReport;
         if(target?.isConnected)visit(target);
       }
     },'ps-tag-open');
+    tagJump=jump;
     jump.title=openTags?'Vorhandene Regeln und Quellen dieser Zone prüfen':
       'Die hausweite Labelprüfung ist unvollständig. Details zu den offenen Zuordnungen anzeigen.';
     jump.setAttribute('aria-controls','ps-module-body');
@@ -1402,6 +1403,126 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
     };
     label(false);
   }
+  // A decision here applies to a single zone-label target on this mounted
+  // view. Keep all references and coverage checks even when a hint is folded.
+  const retainedHints=new Set();
+  function addHintTarget(role,id,target){
+    if(!hintTargets.has(role))hintTargets.set(role,new Map());
+    hintTargets.get(role).set(id,target);
+  }
+  // Resolve at click time. A decision may have changed since the plan was
+  // drawn. Once everything is retained the first entry still offers review.
+  function firstHint(role){
+    let first;
+    for(const [key,targets] of hintTargets){
+      if(role&&key!==role)continue;
+      for(const [id,target] of targets){
+        first??=target;
+        if(!retainedHints.has(id))return target;
+      }
+    }
+    return first;
+  }
+  const hintSuffix=(count,kept)=>kept?' · '+(count-kept)+' offen · '+kept+' belassen':' · '+count;
+  function updateHintCounts(){
+    const left=openTags-retainedHints.size,suffix=hintSuffix(openTags,retainedHints.size);
+    if(tagJump)tagJump.textContent=(left?'Zuordnung prüfen':'Zuordnungen')+suffix;
+    if(planView?.hintTitle)planView.hintTitle.textContent=(left?'Zuerst die vorgeschlagenen Zuordnungen prüfen':'Zuordnungen')+suffix;
+    for(const [link,hint] of planView?.hintLinks??[])link.textContent=hintCaption(hint);
+  }
+  function hintReview(box,id){
+    const review=append(box,'div');
+    review.dataset.hintReview=id;
+    const status=append(box,'span','ps-z-meta');
+    status.setAttribute('role','status');
+    const button=make(box,'',()=>{
+      if(retainedHints.has(id))retainedHints.delete(id);else retainedHints.add(id);
+      updateHintCounts();
+      update();
+    });
+    button.dataset.keepHint=id;
+    function update(){
+      const retained=retainedHints.has(id);
+      review.hidden=retained;
+      status.textContent=retained?'Bewusst belassen · Nur in dieser Ansicht. HA bleibt unverändert. ':'';
+      button.textContent=retained?'Erneut prüfen':'Bewusst so lassen';
+      button.setAttribute('aria-label',button.textContent+' · '+id);
+    }
+    update();
+    return review;
+  }
+  // A rule hint is not a member. Explain only already admitted endpoints
+  // from this snapshot, without proposing changes to their own labels.
+  let hintRows;
+  function tagEvidence(card,hint,basis){
+    const {scope}=zone;
+    hintRows??=new Map(zone.input.deviceContent.entity_metadata.map(row=>[row.member_id,row]));
+    const endpoints=new Map();
+    const anchored=hint.kind==='anchor_light';
+    function collect(ref,role){
+      const row=hintRows.get(ref.member_id);
+      if(row&&row.entity_id===ref.entity_id&&row.snapshot_id===scope.snapshot_id)endpoints.set(row,role);
+    }
+    if(!anchored)for(const ref of hint.motion)collect(ref,'Melder');
+    for(const ref of hint.lights)collect(ref,'Lichtziel');
+    const direct=hint.zone_id===scope.zone_id&&hint.label_id===scope.tag&&hint.lights.length&&
+      endpoints.size===(anchored?0:hint.motion.length)+hint.lights.length&&
+      [...endpoints.keys()].every(row=>brainMemberInfo(zone,row).brainLabels.directZone===true);
+    const label='Zonenlabel „'+zone.title+'“ ('+scope.tag+')';
+    append(card,'p','',basis+' '+(direct?'Mögliche Ergänzung · '+label+' an der Regel in HA.':
+      label+' an der Regel in HA prüfen.'));
+    if(!hint.motion.length||!hint.lights.length)return;
+    const fold=append(card,'details','ps-entity-information');
+    fold.dataset.tagEvidence=hint.entity_id;
+    const caption=(refs,role)=>refs.length===1?(labels.get(refs[0].member_id)??role):refs.length+' '+role;
+    const source=anchored?'Zonenanker':caption(hint.motion,'Melder');
+    append(fold,'summary','','Zuordnung prüfen · '+source+' · '+caption(hint.lights,hint.lights.length===1?'Lichtziel':'Lichtziele'));
+    fold.ontoggle=()=>{
+      if(!fold.open||!fold.isConnected||!current()||!zone.hints.includes(hint))return;
+      fold.ontoggle=null;
+      function assignment(row){
+        const {directZone,device}=brainMemberInfo(zone,row).brainLabels;
+        const onDevice=device?.some(label=>label.id===scope.tag)??null;
+        let origin='Labelherkunft offen';
+        if(directZone===true){
+          origin=onDevice?'Zonenlabel an Entität und Gerät':'Zonenlabel an der Entität';
+          if(row.device_id&&onDevice===null)origin+=' · Gerätelabel offen';
+        }else if(onDevice)origin='Zonenlabel am Gerät'+(directZone===null?' · Entitätslabel offen':'');
+        return {directZone,onDevice,origin};
+      }
+      const describe=(row,role,origin)=>append(fold,'small','ps-z-meta',
+        [role,captionFor(row),origin,sharedZoneText(row,index)].filter(Boolean).join(' · '));
+      if(anchored)append(fold,'small','ps-z-meta','Zonenanker · '+scope.anchor);
+      // Use the existing device join, never a common name, area or device type.
+      // Compare just this zone's label, not unrelated tags or other zones.
+      for(const family of grouped?.get(zone)??zoneDeviceGroups(zone).groups){
+        const linked=family.members.filter(r=>endpoints.has(r)&&r.device_id===family.device_id);
+        if(!linked.length)continue;
+        append(fold,'strong','','Gerät · '+family.label).dataset.tagFamily='';
+        const directAt=new Set();
+        for(const row of linked){
+          const {directZone,onDevice,origin}=assignment(row);
+          describe(row,endpoints.get(row),origin);
+          if(onDevice===true&&directZone!==null)directAt.add(directZone);
+        }
+        let open=0,other=0;
+        for(const row of family.members){
+          if(endpoints.has(row)||row.device_id!==family.device_id)continue;
+          const {directZone,onDevice,origin}=assignment(row);
+          if(directZone===null||onDevice===null||!directZone&&!onDevice){open++;continue;}
+          if(onDevice&&directAt.has(!directZone)){
+            other++;
+            if(other<=3)describe(row,'Anders zugeordnet',origin);
+          }
+        }
+        if(other>3)append(fold,'small','ps-z-meta','Weitere abweichende Zuordnungen · '+(other-3));
+        if(open)append(fold,'small','ps-z-meta','Weitere Entitäten · Herkunft offen · '+open);
+        for(const row of linked)endpoints.delete(row);
+      }
+      for(const [row,role] of endpoints)describe(row,role,assignment(row).origin);
+      append(fold,'small','ps-z-meta','Verschiedene Zuordnungen können beabsichtigt sein. Du kannst die Regel unverändert lassen. Auswirkungen auf andere Regeln und Skripte sind nicht geprüft.');
+    };
+  }
   function tagSuggestions(filter){
     const limits=zone.hintLimits;
     if(zone.hintsIncomplete||zone.anchorReview||limits?.extended){
@@ -1449,22 +1570,53 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
         append(bar,'small','ps-z-meta','Liest die Zonen neu ein und prüft Regeln bis zu 25 Sekunden. Höchstens 5 Sekunden pro gespeicherter Definition. Ändert keine Labels.');
       }
     }
+    // A label can be used as an HA action target. Keep this evidence
+    // separate from the tag proposals. No recipients are inferred here.
+    if(!filter&&zone.brainLabelTargets?.length){
+      const local=new Map(view.rules.map(rule=>[rule.id,rule]));
+      const references=new Map();
+      for(const item of zone.brainLabelTargets){
+        const rule=local.get(item.automation);
+        if(!rule||item.label_id!==zone.scope.tag||rule.program.startRevision!==item.revision||
+           rule.revision!==item.revision||rule.row.snapshot_id!==zone.scope.snapshot_id)continue;
+        if(!references.has(rule))references.set(rule,new Set());
+        references.get(rule).add(item.service);
+      }
+      if(references.size){
+        const section=append(panel,'details','ps-entity-information');
+        section.dataset.zoneLabelTargets=zone.scope.tag;
+        append(section,'summary','','Zonenlabel als Aktionsziel · '+references.size+
+          (references.size===1?' Regel':' Regeln')+' · Ausschnitt');
+        section.ontoggle=()=>{
+          if(!section.open||!section.isConnected||!current())return;
+          section.ontoggle=null;
+          append(section,'p','ps-z-meta','Ein zusätzliches Label kann ändern, welche Entitäten HA anspricht. Diese Regeln nennen „'+zone.title+'“ ausdrücklich als Ziel. Tatsächliche Empfänger, Vorlagen und Skriptinhalte sind offen.');
+          for(const [rule,services] of references){
+            const entry=append(section,'div');
+            const title=name(rule.row);
+            const open=make(entry,title,b=>goRule(rule.id,b),'ps-z-name');
+            open.setAttribute('aria-label',title===rule.id||title.endsWith('('+rule.id+')')?title:title+' · '+rule.id);
+            append(entry,'small','ps-z-meta',rule.id+' · '+[...services].join(', '));
+          }
+        };
+      }
+    }
     const visible=new Set();
     for(const hint of zone.hints??[]){
       const refs=[...hint.motion,...hint.lights];
       if(filter&&!refs.some(ref=>ref.member_id===filter.member_id))continue;
       visible.add(hint.entity_id);
       const card=append(panel,'article','ps-z-item ps-tag-hint');
-      if(!hintTargets.has('rule'))hintTargets.set('rule',card);
-      append(card,'strong','','Bestehende Regel kennzeichnen?');
+      addHintTarget('rule',hint.entity_id,card);
+      append(card,'strong','','Bestehende Regel · Zonenlabel');
       append(card,'span','',hint.entity_id+' · '+(hint.state==='on'?'Aktiviert':'Deaktiviert'));
-      labelLink(card,hint.entity_id);
+      const review=hintReview(card,hint.entity_id);
+      labelLink(review,hint.entity_id);
       const basis=hint.kind==='anchor_light'?
         'Direkter Bezug zum Zonenanker · '+(hint.when==='entered'?'Präsenzbeginn → Licht ein':'Präsenzende → Licht aus')+'.':
         'Die Regel nennt diese Zone, einen Melder und Licht.';
-      append(card,'p','',basis+' Prüfe in Home Assistant das fehlende Label „'+zone.title+'“ ('+zone.scope.tag+').');
-      append(card,'small','ps-z-meta',refs.map(r=>labels.get(r.member_id)??r.entity_id).join(' · '));
-      append(card,'small','ps-z-meta','Nur Vorschlag. Es wurde keine Regel angelegt und kein Label geändert.');
+      tagEvidence(review,hint,basis);
+      append(review,'small','ps-z-meta','Nur Vorschlag. Es wurde keine Regel angelegt und kein Label geändert.');
       runControl(card,null,hint);
     }
     const bySource=new Map();
@@ -1478,46 +1630,51 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
     }
     if(bySource.size){
       const card=append(panel,'article','ps-z-item ps-helper-hint');
-      append(card,'strong','','Vorhandene Quellen kennzeichnen?');
+      append(card,'strong','','Vorhandene Quellen · Zonenlabel');
       const list=append(card,'ul');
       for(const [id,roles] of bySource){
         const li=append(list,'li');
         if(roles.size>1)append(li,'strong','','Unterschiedliche Rollen · Zuordnung je Regel prüfen');
         for(const [role,rules] of roles){
           const caption=append(li,'div','',helperLabels[role]+' · '+id);
-          if(!hintTargets.has(role))hintTargets.set(role,caption);
+          addHintTarget(role,id,caption);
           append(li,'small','ps-z-meta','Genannt in '+[...rules].join(', '));
         }
-        labelLink(li,id);
+        labelLink(hintReview(li,id),id);
       }
-      append(card,'small','ps-z-meta','Prüfe in HA bei der jeweiligen Entität das Label „'+zone.title+'“. Anschließend Zonen aktualisieren. Die genannten Quellen bestehen bereits.');
+      append(card,'small','ps-z-meta','Prüfe in HA bei der jeweiligen Entität das Label „'+zone.title+'“. Anschließend Zonen aktualisieren. Die Quellen bestehen bereits. Auswirkungen auf andere Regeln und Skripte sind nicht geprüft.');
     }
   }
   // The existing snapshot already qualifies these label suggestions. A
   // referenced timer can occur in two rules but needs only one zone label.
-  const hintCount=role=>new Set((zone.helperHints??[]).filter(h=>h.role===role).map(h=>h.entity_id)).size;
-  const hintedRules=zone.hints?.length??0;
-  const suggestedLux=hintCount('lux');
-  const ruleHint=['rule','Präsenz und Licht',hintedRules];
-  const roleHint=role=>[role,helperLabels[role],hintCount(role)];
+  const ruleHint=['rule','Präsenz und Licht',new Set((zone.hints??[]).map(h=>h.entity_id))];
+  const roleHint=role=>[role,helperLabels[role],new Set((zone.helperHints??[]).filter(h=>h.role===role).map(h=>h.entity_id))];
+  const luxHint=roleHint('lux'),suggestedLux=luxHint[2].size;
+  function hintCaption([role,title,ids],withUnit=false){
+    const kept=[...ids].filter(id=>retainedHints.has(id)).length;
+    const unit=!kept&&withUnit&&role==='rule'?(ids.size===1?' Regel':' Regeln'):'';
+    return title+hintSuffix(ids.size,kept)+unit;
+  }
   const gates=['erlauben','sperre'].map(roleHint);
   const moduleHints={
     light:[ruleHint,...gates],
     switches:gates,
     presence:[ruleHint,roleHint('nachlauf'),roleHint('maximalnachlauf'),...gates],
-    lux:[roleHint('lux'),roleHint('lux_grenze_entitaet')]
+    lux:[luxHint,roleHint('lux_grenze_entitaet')]
   };
   const hintOrigins=new Map();
   function showModuleHints(id){
-    const candidates=moduleHints[id]?.filter(([,,n])=>n);
+    const candidates=moduleHints[id]?.filter(([,,ids])=>ids.size);
     if(!candidates?.length)return;
     const notice=append(panel,'div','ps-module-hints');
-    append(notice,'strong','','Zonenlabel prüfen');
-    for(const [role,title,count] of candidates){
-      const caption=title+' · '+count+(role==='rule'?(count===1?' Regel':' Regeln'):'');
+    const hasOpen=([,,ids])=>[...ids].some(key=>!retainedHints.has(key));
+    const heading=open=>open?'Zonenlabel prüfen':'Zuordnungen';
+    append(notice,'strong','',heading(candidates.some(hasOpen)));
+    for(const hint of candidates){
+      const [role]=hint,caption=hintCaption(hint,true);
       const origin=make(notice,caption,()=>{
         draw('rules',true);
-        const target=hintTargets.get(role);
+        const target=firstHint(role);
         if(!target?.isConnected)return;
         make(target,'Zurück zu '+names[id],()=>{
           draw(id,true);
@@ -1526,7 +1683,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
         },'ps-hint-back');
         visit(target);
       });
-      origin.setAttribute('aria-label','Zonenlabel prüfen · '+caption);
+      origin.setAttribute('aria-label',heading(hasOpen(hint))+' · '+caption);
       hintOrigins.set(role,origin);
     }
   }
@@ -1732,20 +1889,24 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
     const paths={entries:new Map(),transitions};
     if(hintTargets.size){
       const notice=append(box,'div','ps-module-hints');
-      append(notice,'strong','','Zuerst die vorgeschlagenen Zuordnungen prüfen · '+openTags);
+      planView.hintTitle=append(notice,'strong');
+      planView.hintLinks=new Map();
       // One shortcut per role, to the original labelled list. Keep the path
       // and any uncommitted helper values mounted during the round trip.
-      for(const [role,target] of hintTargets){
-        const [key,title,count]=role==='rule'?ruleHint:roleHint(role);
-        const origin=make(notice,title+' · '+count,()=>{
-          if(visit(target))back.hidden=false;
+      for(const role of hintTargets.keys()){
+        const backs=new Map();
+        const origin=make(notice,'',()=>{
+          const target=firstHint(role);
+          if(!target?.isConnected||!visit(target))return;
+          if(!backs.has(target))backs.set(target,make(target,'Zurück zum Modulplan',back=>{
+            if(visit(origin))back.hidden=true;
+          },'ps-hint-back'));
+          for(const [entry,back] of backs)back.hidden=entry!==target;
         });
-        origin.dataset.reviewTag=key;
-        const back=make(target,'Zurück zum Modulplan',()=>{
-          if(visit(origin))back.hidden=true;
-        },'ps-hint-back');
-        back.hidden=true;
+        origin.dataset.reviewTag=role;
+        planView.hintLinks.set(origin,role==='rule'?ruleHint:roleHint(role));
       }
+      updateHintCounts();
       append(notice,'small','ps-z-meta','Vorhandene Quellen weiterverwenden.');
     }
     lightReview(box,paths);
@@ -2278,7 +2439,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
     }
     const list=filter?view.rules.filter(r=>r.refs.includes(filter)):view.rules;
     if(!list.length&&!zone.hintsIncomplete)append(panel,'p','',filter?'Kein eindeutig verknüpfter Regelpfad für diese Entität.':
-      openTags?'Die vorgeschlagenen Zuordnungen sind noch offen.':zone.incomplete?'Regelbestand unvollständig.':'Keine Automation in dieser Zone zugeordnet.');
+      openTags?'Die Hinweise betreffen bestehende HA-Einträge. Hier wurde keine Regel hinzugefügt.':zone.incomplete?'Regelbestand unvollständig.':'Keine Automation in dieser Zone zugeordnet.');
     renderRules(list,paths,origin?.entry.scenes);
     planSearch(paths);
     paths?.showLight?.();

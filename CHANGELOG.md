@@ -4,6 +4,13 @@
 
 Weitere Änderungen nach dieser Fassung folgen hier.
 
+## [0.1.0-alpha.194] - 2027-01-01
+
+- In Brain und Zonensegment kannst du Gerätetyp, HA-Label und Suchtext kombinieren. Namen, Werte, Labels, Regelpfade und Schnellsteuerung blendest du unabhängig davon ein.
+- Mit „Ganzes Gerät“ siehst du alle passenden Entitäten rund um ihr Gerät und behältst die Auswahl. Wenn der Platz am Punkt fehlt, liegt die Schnelltaste direkt unter dem Bild.
+- Bei der Zonenprüfung erkennst du direkte und über das Gerät vermittelte Labels. Einzelne Vorschläge kannst du für die aktuelle Ansicht bewusst so lassen oder erneut prüfen.
+- Vor einer Labeländerung siehst du, welche eingelesenen Regeln das Zonenlabel als festes Aktionsziel verwenden. Der Hinweis führt direkt zur Regel und umfasst keine Ausführung oder vollständige Auflösung der Empfänger.
+
 ## [0.1.0-alpha.193] - 2027-01-01
 
 - Im Brain und im Zonensegment öffnet ein Tipp auf eine einzelne Entität direkt ihre Originalkarte in Home Assistant. Der Zoom bleibt erhalten. Die Taste am ausgewählten Punkt bedient das Gerät separat.
