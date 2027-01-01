@@ -32,7 +32,7 @@ export function modulePlan(zone,view){
   const musicRules=view.rules.filter(r=>r.program?.moduleRoles?.includes('soundcloud'));
   const moodRules=view.rules.filter(r=>musicRules.includes(r)||r.refs.some(m=>['scene','media_player','script'].includes(m.domain)));
   // A local planning entry point is not evidence that no other HA rule exists.
-  const gap=lights.length>0&&zone.incomplete===false&&!zone.hintsIncomplete&&
+  const gap=lights.length>0&&zone.incomplete===false&&!zone.hintsIncomplete&&!zone.anchorReview&&
     !view.rules.length&&!zone.hints?.length&&!zone.helperHints?.length;
   const role=id=>view.rules.filter(r=>r.program?.moduleRoles?.includes(id));
   const reviews=new Map();
@@ -42,6 +42,51 @@ export function modulePlan(zone,view){
   }
   return {lights,scenes,lightRules,moodRules,gap,reviews,timeRules:role('time'),musicRules};
 }
+
+// Classify only configured relationships in this exact snapshot. A reference
+// in a condition or a scene is not an instruction to switch that lamp.
+export function lightTargetReview(zone,view,row,zones=[zone]){
+  const hits=view.groups.light.filter(e=>e.row.member_id===row?.member_id||e.row.entity_id===row?.entity_id);
+  if(hits.length!==1||hits[0].row!==row||row.domain!=='light'||row.snapshot_id!==zone.scope.snapshot_id)return null;
+  const scenes=hits[0].scenes??[];
+  const shared=zones.some(z=>z!==zone&&z.input.deviceContent.entity_metadata.some(other=>
+    other.member_id===row.member_id&&other.entity_id===row.entity_id));
+  const tags=(zone.hints??[]).filter(h=>h.lights.some(l=>l.entity_id===row.entity_id&&l.member_id===row.member_id));
+  const related=[];
+  const directions=new Set();
+  let competing=false;
+  for(const r of view.rules){
+    const via=scenes.filter(s=>s.rules.includes(r.row));
+    if(!r.refs.includes(row)&&!via.length)continue;
+    const p=r.program;
+    const routes=view.moduleRoutes.filter(link=>link.program===p&&link.to==='light'&&
+      link.targets.length===1&&link.targets[0]===row&&link.from==='presence'&&
+      link.sources.length===1&&link.sources[0].entity_id===zone.scope.anchor);
+    let purpose=null;
+    if(routes.length===1&&!p.partial&&!routes[0].partial&&(p.recipe||p.directLight)&&
+       p.graph?.rule_revision===r.revision&&p.startRevision===r.revision&&
+       p.graph.rule_id===r.id&&p.row===r.row&&p.references.includes(row)&&
+       ['zone_id','revision','snapshot_id'].every(k=>p.graph.scope[k]===zone.scope[k])){
+      const step=p.moduleSteps[p.graph.nodes.findIndex(n=>n.node_id===routes[0].node)];
+      const change=p.moduleSteps[0]?.change;
+      if(step?.primary===row.member_id&&change&&(!p.recipe||p.recipe.when===change&&
+          p.recipe.action===step.operation&&p.recipe.target===row.entity_id)){
+        if(change==='entered'&&step.operation==='light.turn_on')purpose='Präsenzbeginn → Licht ein';
+        if(change==='left'&&step.operation==='light.turn_off')purpose='Präsenzende → Licht aus';
+      }
+    }
+    if(purpose){
+      if(directions.has(purpose))competing=true;
+      directions.add(purpose);
+    }
+    related.push({rule:r,purpose,via});
+  }
+  const incomplete=zone.incomplete||zone.hintsIncomplete||zone.anchorReview||view.rules.some(r=>r.partial||!r.program.graph)||
+    zone.programs.some(p=>p.row.domain==='scene'&&p.partial);
+  return {related,shared,tags,scenes,competing,incomplete,
+    compare:!incomplete&&!related.length&&!tags.length&&!scenes.length&&!shared};
+}
+
 function anchorState(zone){
   const {scope,input}=zone;
   const anchor=input.scopeAliasInput.presenceAnchor?.record;
@@ -834,7 +879,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
   // A jump into the existing review is navigation only. Never request a
   // second snapshot implicitly or discard a mounted management form here.
   let labelReport,reviewButton;
-  if(openTags||zone.hintsIncomplete){
+  if(openTags||zone.hintsIncomplete||zone.anchorReview){
     const title=openTags?'Zuordnung prüfen · '+openTags:'Labelprüfung im Haus offen';
     const jump=make(primary,title,()=>{
       if(ruleFilter||!['rules','manage'].includes(panel.dataset.active))draw('rules',true);
@@ -1012,8 +1057,10 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
   }
   function tagSuggestions(filter){
     const limits=zone.hintLimits;
-    if(zone.hintsIncomplete||limits?.extended){
-      const message=[limits?.extended?(zone.hintsIncomplete?'Vertiefte Labelprüfung unvollständig.':'Vertiefte Labelprüfung abgeschlossen.'):'Hausweite Labelprüfung unvollständig.'];
+    if(zone.hintsIncomplete||zone.anchorReview||limits?.extended){
+      const message=[limits?.extended?(zone.hintsIncomplete?'Vertiefte Labelprüfung unvollständig.':'Vertiefte Labelprüfung abgeschlossen.'):
+        zone.hintsIncomplete?'Hausweite Labelprüfung unvollständig.':'Direkte Lichtregeln am Zonenanker prüfen.'];
+      if(zone.anchorReview)message.push('Die vertiefte Prüfung kann weitere Zonenbezüge zeigen.');
       if(limits){
         if(limits.count)message.push('Abrufgrenze erreicht.');
         if(limits.time)message.push('Zeitgrenze erreicht.');
@@ -1042,7 +1089,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
         }
       }
       const timedOut=limits?.time||report?.sourceTimedOut;
-      if(limits&&timedOut&&!limits.count&&!limits.extended&&limits.config_reads+limits.source_reads<256&&typeof reviewLabels==='function'){
+      if(limits&&(timedOut||zone.anchorReview)&&!limits.count&&!limits.extended&&limits.config_reads+limits.source_reads<256&&typeof reviewLabels==='function'){
         const bar=tools(panel);
         reviewButton=make(bar,'Labelprüfung vertiefen',b=>{
           if(b.disabled)return;
@@ -1062,7 +1109,10 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
       append(card,'strong','','Bestehende Regel kennzeichnen?');
       append(card,'span','',hint.entity_id+' · '+(hint.state==='on'?'Aktiviert':'Deaktiviert'));
       labelLink(card,hint.entity_id);
-      append(card,'p','','Die Regel nennt diese Zone, einen Melder und Licht. Prüfe in Home Assistant das fehlende Label „'+zone.title+'“ ('+zone.scope.tag+').');
+      const basis=hint.kind==='anchor_light'?
+        'Direkter Bezug zum Zonenanker · '+(hint.when==='entered'?'Präsenzbeginn → Licht ein':'Präsenzende → Licht aus')+'.':
+        'Die Regel nennt diese Zone, einen Melder und Licht.';
+      append(card,'p','',basis+' Prüfe in Home Assistant das fehlende Label „'+zone.title+'“ ('+zone.scope.tag+').');
       append(card,'small','ps-z-meta',refs.map(r=>labels.get(r.member_id)??r.entity_id).join(' · '));
       append(card,'small','ps-z-meta','Nur Vorschlag. Es wurde keine Regel angelegt und kein Label geändert.');
     }
@@ -1142,6 +1192,75 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
       visit(planView.summary);
     });
   }
+  function lightReview(box,paths){
+    if(plan.lights.length<2)return;
+    const fold=append(box,'details','ps-helper-set');
+    fold.dataset.lightReview='';
+    append(fold,'summary','','Lichtziele prüfen · '+plan.lights.length);
+    const label=append(fold,'label','ps-light-pick','Licht für Präsenzregel');
+    const pick=append(label,'select');
+    pick.dataset.lightTarget='';
+    append(pick,'option','','Licht auswählen').value='';
+    for(const {row} of plan.lights)append(pick,'option','',name(row)).value=row.entity_id;
+    pick.value='';
+    const result=append(fold,'div');
+    result.setAttribute('aria-live','polite');
+    const selected=()=>plan.lights.find(e=>e.row.entity_id===pick.value)?.row;
+    pick.onchange=()=>{
+      if(!current()||!pick.isConnected)return;
+      for(const item of paths.entries.values())if(item.lightBack){
+        item.lightBack.hidden=true;item.lightOrigin=null;
+      }
+      result.replaceChildren();
+      const target=selected();
+      if(!target)return;
+      const review=lightTargetReview(zone,view,target,zones);
+      if(!review)return;
+      const info=text=>append(result,'p','ps-z-meta',text);
+      if(review.shared)info('Mehrere Zonen · Hier zählen nur die Regelpfade dieser Zone.');
+      if(review.competing)info('Mehrere Regeln für dieselbe Funktion. Prüfe beide Pfade und ihre Bedingungen.');
+      if(review.tags.length)info('Zonenlabel prüfen · '+review.tags.map(h=>h.entity_id).join(', '));
+      if(review.scenes.length)info('Szenenbezug · '+review.scenes.map(s=>name(s.row)).join(', '));
+      for(const {rule,purpose,via} of review.related){
+        const item=paths.entries.get(rule.program);
+        const reason=purpose??(rule.partial?'Ausschnitt':via.length?'Über Szene':'Lichtbezug · Funktion offen');
+        const state=rule.state==='on'?'Aktiviert':rule.state==='off'?'Deaktiviert':'Status offen';
+        info(reason+' · '+state);
+        if(!item){info(captionFor(rule.row));continue;}
+        const link=make(tools(result),name(rule.row)+' · Zum Eintrag',origin=>{
+          if(selected()!==target||!item.entry.isConnected)return;
+          paths.reveal?.(item.entry);
+          item.entry.open=true;
+          if(!item.lightBack){
+            item.lightBack=make(item.entry,'Zurück zum Lichtziel',()=>{
+              if(item.lightOrigin?.isConnected){
+                fold.open=true;box.open=true;
+                visit(item.lightOrigin);item.lightBack.hidden=true;
+              }
+            },'ps-hint-back');
+          }
+          item.lightOrigin=origin;item.lightBack.hidden=false;
+          visit(item.heading);
+        });
+        link.dataset.lightRule=rule.id;
+      }
+      if(review.incomplete)info('Prüfung unvollständig. Weitere Regelpfade sind möglich.');
+      if(review.related.length||review.tags.length||review.scenes.length)return;
+      info('Kein eindeutiger direkter Pfad in den vorliegenden Zonenregeln. Weitere HA-Regeln sind möglich.');
+      if(!edit||!review.compare)return;
+      const preset=presenceLightDraft(zone,view,target);
+      if(!preset)return;
+      const compare=make(tools(result),'Präsenzlicht für dieses Ziel vergleichen',origin=>{
+        if(selected()!==target)return;
+        const fresh=presenceLightDraft(zone,view,target);
+        if(!fresh||fresh.lux!==preset.lux||!lightTargetReview(zone,view,target,zones)?.compare){
+          pick.onchange();visit(pick);return;
+        }
+        edit.open(null,origin,null,fresh);
+      });
+      compare.dataset.lightCompare=target.entity_id;
+    };
+  }
   function moduleLinks(){
     const box=append(panel,'details','ps-z-item ps-module-plan');
     const summary=append(box,'summary','','Module verbinden · '+view.rules.length+(view.rules.length===1?' Regel':' Regeln')+
@@ -1172,6 +1291,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
       }
       append(notice,'small','ps-z-meta','Vorhandene Quellen weiterverwenden.');
     }
+    lightReview(box,paths);
     const setup=append(box,'details','ps-helper-set');
     append(setup,'summary','','Planung für die Zone');
     const steps=append(setup,'ol');
@@ -1204,7 +1324,8 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
       // The HA rule key uses zone, transition and target, even if the
       // existing rule has another condition, action or presence source.
       paths.presence={target:luxDraft.target,bar:tools(box)};
-      if(!paths.entered.has(luxDraft.target)){
+      if(!zone.anchorReview&&!paths.entered.has(luxDraft.target)&&!zone.hints?.some(h=>h.kind==='anchor_light'&&
+          h.lights.some(l=>l.entity_id===luxDraft.target))){
         const caption=plan.gap?'Präsenzlicht mit Luxgrenze planen':'Lokales Licht mit Luxgrenze vergleichen';
         make(paths.presence.bar,caption,b=>{
           const preset=presenceLightDraft(zone,view);
@@ -1276,7 +1397,8 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
     // The typed binding carries the transition for some external rules.
     // Neither an arbitrary state trigger nor a scene membership proves it.
     const explicit=plan.reviews.get(r)?.bound.find(f=>f.role==='duration'&&f.entity===zone.scope.anchor);
-    if(!owned.includes(r)&&(r.managed||explicit?.when!=='entered'))return;
+    if(!owned.includes(r)&&(r.managed||explicit?.when!=='entered'&&
+        !(p.directLight&&p.moduleSteps[0]?.change==='entered')))return;
     const source=recipe?.presence_source??zone.scope.anchor;
     const action=recipe?.action??'light.turn_on';
     const matches=links=>links.some(link=>{

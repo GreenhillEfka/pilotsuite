@@ -1002,6 +1002,38 @@ def _sun_bounds(value):
 _MAX_RULE_STEPS = 192
 
 
+def _direct_light_change(config, steps):
+    """Only a complete literal state → light path carries an explicit direction."""
+    if (not 2 <= len(steps) <= 4 or any(k in config and k+"s" in config
+                                    for k in ("trigger", "action", "condition"))):
+        return None
+    first, last = steps[0], steps[-1]
+    if (first["kind"]!="trigger" or first["label"]!="state" or not first["entity"] or
+            not first["entity"].startswith("binary_sensor.") or last["kind"]!="action" or
+            not last["entity"] or not last["entity"].startswith("light.") or
+            any(s["kind"]!="condition" or s["label"] not in ("time","numeric_state") for s in steps[1:-1])):
+        return None
+    def single(key):
+        value = config.get(key+"s",config.get(key))
+        if isinstance(value,list):
+            value = value[0] if len(value)==1 else None
+        return value if isinstance(value,dict) else {}
+
+    trigger, action = single("trigger"), single("action")
+    target, data = action.get("target",{}), action.get("data",{})
+    change = trigger.get("from"), trigger.get("to")
+    if (change not in (("off","on"),("on","off")) or last["label"]!="light.turn_"+change[1]
+            or trigger.keys()-{"trigger","platform","entity_id","from","to","for","id","alias","enabled"}
+            or len(trigger.keys() & {"trigger","platform"})!=1
+            or action.keys()-{"action","service","entity_id","target","data","alias","enabled"}
+            or len(action.keys() & {"action","service"})!=1
+            or not isinstance(target,dict) or target.keys()-{"entity_id"}
+            or not isinstance(data,dict) or data.keys()-{"entity_id","brightness_pct","transition"}
+            or ("transition" in data and type(data["transition"]) not in (int,float))):
+        return None
+    return change
+
+
 def configured_flow(config, local, *, managed=False, controller_scope=None):
     """Project literal configuration links, never template results, traces or action data."""
     from ha_rules import HELPERS, NUMBER_ID, helper_links, _helper_template
@@ -1323,6 +1355,10 @@ def configured_flow(config, local, *, managed=False, controller_scope=None):
                             references=refs,entity=None)
     result = dict(revision=digest(config), steps=steps, edges=edges,
                   partial=partial or not steps or "use_blueprint" in config)
+    if existing and not result["partial"]:
+        change = _direct_light_change(config, steps)
+        if change:
+            steps[0].update({"from": change[0], "to": change[1]})
     if step_limit_hit:
         result["step_limit_hit"] = True
     # A configured blueprint selector is an association, not a resolved
@@ -1378,7 +1414,7 @@ def _attach_search_names(link, registry, view, marker):
             eligible[eid]["aliases"] = names[:16]
 
 
-def _hint_scope(snapshot, view, marker):
+def _hint_scope(snapshot, view, marker, *, include_anchor=False):
     """Only direct labels and exact registry links support a possible additional tag."""
     registry = {r["entity_id"]: r for r in snapshot["entities"]}
     states = {s["entity_id"]: s for s in snapshot["states"]}
@@ -1400,7 +1436,9 @@ def _hint_scope(snapshot, view, marker):
         else:
             continue
         members[tag, eid] = zone, member, identity, row.get("unique_id")
-    if not motion.intersection(lights):
+    anchor_only = not motion.intersection(lights)
+    if anchor_only and not (include_anchor and any(
+            proof[0] in lights for proof in _anchor_light_proofs(snapshot,view,marker).values())):
         return {}, {}
 
     # HA's configuration id must identify one automation, even if a duplicate is hidden.
@@ -1428,6 +1466,32 @@ def _hint_scope(snapshot, view, marker):
             continue
         possible[eid] = rid, uid, sorted(labels), row.get("unique_id"), row.get("modified_at"), state["state"]
     return possible, members
+
+
+def _anchor_light_proofs(raw, view, marker):
+    """Pair exact native zone anchors only with directly assigned, exclusive lights."""
+    registry = {row["entity_id"]:row for row in raw["entities"]}
+    states = {s["entity_id"]:s for s in raw["states"]}
+    valid = member_view.valid_anchors(view, marker)
+    anchors, lights = {}, {}
+    for row in view["entities"]:
+        eid = row["entity_id"]
+        rid = row.get("id")
+        tags = set(row["labels"]) - {marker}
+        if len(tags)!=1 or not isinstance(rid,str) or not re.fullmatch(r"[a-f0-9]{32}",rid):
+            continue
+        tag = next(iter(tags))
+        entry = registry[eid]
+        attrs = states[eid].get("attributes")
+        if (tag not in entry["labels"] or not isinstance(attrs,dict)
+                or any(attrs.get(k,False) is not False for k in ("restored","assumed_state"))):
+            continue
+        identity = tuple(entry.get(k) for k in ("device_id","platform","unique_id","modified_at","area_id"))
+        if marker in row["labels"] and ("ha-zone-"+rid,tag) in valid:
+            anchors[eid] = tag, rid, identity
+        elif eid.startswith("light."):
+            lights.setdefault(tag,{})[eid] = rid, identity
+    return {eid:(tag,rid,key,lights[tag]) for eid,(tag,rid,key) in anchors.items() if tag in lights}
 
 
 def _automation_hint(eid, cfg, rule, before, after):
@@ -1733,7 +1797,19 @@ def zone_programs(link, marker, managed=lambda _: False, *, source=None, observe
     ids = bindings(raw,view)
     controller_before, inputs_before = _controller_inventory(raw,view)
     ends = _zone_ends(raw, view, marker)
-    possible, members = _hint_scope(raw, view, marker)
+    possible, members = _hint_scope(raw, view, marker, include_anchor=True)
+    anchor_only = not ({tag for tag,eid in members if eid.startswith("binary_sensor.")} &
+                       {tag for tag,eid in members if eid.startswith("light.")})
+    # Keep the ordinary read unchanged without an eligible motion/light pair.
+    # A deliberate review can use the same bounded reader for anchor-only rules.
+    deferred = False
+    if anchor_only:
+        possible = {eid:rule for eid,rule in possible.items()
+                    if eid not in ids and not rule[2] and not rule[1].startswith("pilotsuite_v1_")}
+        if review is not True:
+            deferred = bool(possible)
+            possible, members = {}, {}
+    direct = {}
     deadline = now() + (25 if review is True else 7)
     configs, blueprints, expanded, inputs_by_rule, roles_by_rule = {}, {}, {}, {}, {}
     helpers = _helper_scope(raw, view, marker) if possible else {}
@@ -1792,6 +1868,8 @@ def zone_programs(link, marker, managed=lambda _: False, *, source=None, observe
                 issues[eid] = "blueprint"
         elif source and needs_source(eid, matched) and re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", uid):
             candidates[eid] = uid, matched
+        elif eid not in ids and not possible[eid][2] and matched & lights:
+            direct[eid] = cfg
     config_reads = reads
     timed_out = config_reads != len(admitted)
     skipped_budget = len(ordered) - len(uids)
@@ -1844,9 +1922,30 @@ def zone_programs(link, marker, managed=lambda _: False, *, source=None, observe
                 blueprints[eid] = stored
         except ValueError:
             issues[eid] = "blueprint"
-    if configs or blueprints:
+    # A projected reference is neither an assignment nor proof of a run.
+    # Reuse only the verified transition from the existing graph projection.
+    if direct:
+        initial = _anchor_light_proofs(raw, view, marker)
+        local = {s["entity_id"] for s in view["states"]}
+        qualified = {}
+        for eid, cfg in direct.items():
+            try:
+                flow = configured_flow(cfg, local)
+            except (TypeError, ValueError, RecursionError):
+                continue
+            steps = flow["steps"]
+            if flow["partial"] or not _direct_light_change(cfg, steps) or "from" not in steps[0]:
+                continue
+            anchor, light = steps[0]["entity"], steps[-1]["entity"]
+            if anchor in initial and light in initial[anchor][3]:
+                qualified[eid] = flow["revision"], anchor, light, steps[0]["to"]
+        direct = qualified
+    if configs or blueprints or (review is True and direct):
         raw = fetch({eid: ids[eid][1] for eid in configs})
         view = ha.narrow(raw,marker)
+    elif direct:
+        deferred = True
+        direct = {}
     current = bindings(raw,view)
     available, inputs_after = _controller_inventory(raw,view)
     controllers = {k for k,v in available.items() if controller_before.get(k)==v}
@@ -1858,8 +1957,24 @@ def zone_programs(link, marker, managed=lambda _: False, *, source=None, observe
                     by_tag.setdefault(tag,set()).add(key)
     view["automation_hints"], view["helper_hints"] = [], []
     latest = {}
-    if blueprints or issues.keys() - ids.keys():
-        latest, confirmed = _hint_scope(raw, view, marker)
+    if blueprints or direct or issues.keys() - ids.keys():
+        latest, confirmed = _hint_scope(raw, view, marker, include_anchor=True)
+    if direct:
+        final = _anchor_light_proofs(raw, view, marker)
+        for eid, (revision, anchor, light, to) in direct.items():
+            rule = latest.get(eid)
+            tag, rid, _, targets = initial[anchor]
+            if (rule is None or eid in current or rule[:-1] != possible[eid][:-1]
+                    or anchor not in final or initial[anchor][:3] != final[anchor][:3]
+                    or targets[light] != final[anchor][3].get(light)
+                    or (tag,light) not in members or members[tag,light] != confirmed.get((tag,light))):
+                continue
+            view["automation_hints"].append(dict(
+                kind="anchor_light", when="entered" if to=="on" else "left",
+                operation="light.turn_"+to, zone_id=confirmed[tag,light][0], label_id=tag,
+                entity_id=eid, member_id="registry:"+rule[0], revision=revision, state=rule[-1],
+                motion=[dict(entity_id=anchor, member_id="registry:"+rid)],
+                lights=[dict(entity_id=light, member_id=confirmed[tag,light][1])]))
     if blueprints:
         checked = _helper_scope(raw, view, marker) if helpers else {}
         for eid, cfg in blueprints.items():
@@ -1887,7 +2002,10 @@ def zone_programs(link, marker, managed=lambda _: False, *, source=None, observe
                     inputs_by_rule[eid] = sorted(linked)
     # Report only fixed categories and still-admitted entity IDs, never
     # configuration IDs, input contents or text from a source exception.
-    incomplete = bool(issues or skipped_budget or skipped_time)
+    # The whole configuration budget may be used without a skipped request.
+    # A deferred identity check still rules out declaring a coverage gap.
+    capped = capped or (deferred and reads == 256)
+    incomplete = bool(issues or skipped_budget or skipped_time or capped)
     view["hints_incomplete"] = incomplete
     if incomplete:
         failed = []
@@ -1897,7 +2015,9 @@ def zone_programs(link, marker, managed=lambda _: False, *, source=None, observe
             if (ids[eid] == current.get(eid) if eid in ids else possible[eid] == latest.get(eid)):
                 failed.append(dict(entity_id=eid, reason=issues[eid]))
         view["hint_diagnostics"] = dict(issues=failed, skipped_budget=skipped_budget, skipped_time=skipped_time)
-    if incomplete or review is True:
+    if deferred and review is not True and reads < 256 and not skipped_budget:
+        view["anchor_review_available"] = True
+    if incomplete or review is True or view.get("anchor_review_available"):
         view["hint_limits"] = dict(count=capped, time=timed_out, read=bool(issues),
                                    config_reads=config_reads, source_reads=reads-config_reads)
         if review is True:

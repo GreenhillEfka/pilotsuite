@@ -1,8 +1,8 @@
 # PilotSuite für Home Assistant
 
-> Dokumentation für PilotSuite 0.1.0-alpha.187.
+> Dokumentation für PilotSuite 0.1.0-alpha.188.
 
-- Release: `0.1.0-alpha.187`
+- Release: `0.1.0-alpha.188`
 
 ## Was ist gerade los?
 
@@ -44,6 +44,14 @@ Prüfe unter **Modulplan ansehen** zuerst die vorgeschlagenen Zuordnungen. Eine 
 - **Geräte:** Die Bedienung richtet sich nach den gemeldeten HA-Fähigkeiten. Ein Klimapunkt kann die Solltemperaturaktion öffnen. Messsensoren bleiben reine Anzeigen.
 
 Öffne unter **Module verbinden** den Eintrag der Lichtregel. Ab sechs Einträgen kannst du direkt nach einer Regel, einem Gerät oder einem Helfer suchen. Der Filter gilt nur für diese Liste. Ein Sprung auf eine ausgeblendete Folgeregel hebt den Filter auf. Bei mehreren Leuchten nutzt der vorhandene Pfad das Lichtziel dieser Regel. Eine Helligkeitsbedingung ist dafür optional. Für einen neuen Entwurf wählt PilotSuite Licht und Helligkeit nur bei eindeutiger Zuordnung vor. **Bestehende Regel anpassen** öffnet die aktive, eindeutig zugeordnete PilotSuite-Regel mit ihren aktuellen Einstellungen. Ein anderes Ziel, eine abweichende Präsenzquelle oder eine deaktivierte Regel brauchen eine eigene Prüfung. Das Öffnen ändert nichts.
+
+### Ein bestimmtes Licht prüfen
+
+Öffne in **Automationen** den Modulplan und wähle bei mehreren Leuchten **Lichtziele prüfen**. Gleiche Namen kannst du an der Entitäts-ID unterscheiden. **Zum Eintrag** öffnet die zugehörige Regel. **Zurück zum Lichtziel** führt zur gewählten Leuchte. Eine Regel kann ein Licht auch als Bedingung oder über eine Szene verwenden. Der Plan zeigt die Schaltrichtung nur bei einem eindeutigen direkten Pfad vom Zonenanker zur Leuchte.
+
+Falls **Labelprüfung im Haus offen** erscheint, kannst du über **Labelprüfung vertiefen** gezielt nach weiteren Bezügen suchen. Auch eine Regel ohne direktes Zonenlabel kann zum Anker und zum Licht der Zone passen. Prüfe die angezeigte Regel vor einer Zuordnung. Die Prüfung allein ändert keine Labels.
+
+**Präsenzlicht für dieses Ziel vergleichen** öffnet bei geeignetem Ziel und einer eindeutigen Helligkeitsquelle einen lokalen Entwurf. Wähle die Luxgrenze selbst. Bei bekanntem Regel- oder Szenenbezug, offenen Labelhinweisen zum Licht, gemeinsamen Geräten oder unvollständiger Prüfung entfällt die Vorwahl. Weitere indirekte Verbindungen sind möglich.
 
 ### Nachlauf richtig lesen
 

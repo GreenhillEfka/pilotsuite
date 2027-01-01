@@ -1408,3 +1408,19 @@ test('A restored fan or lamp has no action until a strictly newer ordinary HA re
     assert.deepEqual(calls,[]);
   }
 });
+
+test('Direkte Ankerprüfung nur auf Abruf und mit Restbudget, ohne Labeländerung',async()=>{
+  const limits={count:false,time:false,read:false,config_reads:201,source_reads:9};
+  for(const [flag,overrides,visible] of [[true,{},true],[false,{},false],[1,{},false],
+      [true,{source_reads:55},false],[true,{extended:true},false],[true,{config_reads:0},false],
+      [true,{config_reads:0,source_reads:0},true]]){
+    let reads=0;
+    const {panel,calls}=await mount({module:'rules',reviewLabels:()=>reads++,
+      snapshot:()=>({anchor_review_available:flag,hint_limits:{...limits,...overrides},hints_incomplete:false})});
+    const links=walk(panel).filter(n=>n.tag==='button'&&n.textContent==='Labelprüfung vertiefen');
+    assert.equal(reads,0);
+    assert.equal(links.length,Number(visible));
+    if(visible){links[0].onclick();links[0].onclick();assert.equal(reads,1);}
+    assert.deepEqual(calls,[]);
+  }
+});

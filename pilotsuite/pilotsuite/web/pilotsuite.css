@@ -1002,6 +1002,8 @@ html[data-brain-atlas] .ps-presentation-root__brain{grid-row:1;grid-template-col
 .ps-plan-find label{min-width:0;flex:1 1 18rem;font-size:.9rem;font-weight:600}
 #ps-zones .ps-plan-find input{display:block;width:100%;min-width:0;box-sizing:border-box;min-height:44px;margin-top:.2rem;font-size:1rem}
 .ps-plan-find span{padding-block:.35rem}
+#ps-zones .ps-light-pick{display:block;font-size:.9rem;font-weight:600;min-width:0}
+#ps-zones .ps-light-pick select{display:block;width:100%;max-width:36rem;min-width:0;min-height:44px;margin:.25rem 0 .5rem;font-size:1rem}
 .ps-module-plan .ps-helper-set[hidden]{display:none}
 .ps-helper-hint{border-inline-start:4px solid var(--ps-accent)}
 .ps-z-panel textarea,#ps-rules input[type=time]{width:100%;min-width:0;max-width:100%;box-sizing:border-box}

@@ -370,3 +370,19 @@ test('Nur eine bestätigte Helferanlage liefert die Identität an dieselbe Aktua
   f.save=()=>created;await f.create();
   assert.equal(f.loads,1);assert.deepEqual(f.receipt,created);
 });
+
+test('Nur das konkret gewählte lokale Licht erhält die Helligkeitsvorwahl',async()=>{
+  const {presenceLightDraft}=await import(web+'ha-zone-helpers.mjs');
+  const {zoneFacts}=await import(web+'ha-zone-controls.mjs');
+  const {zone}=await fixture({more:add=>{add('light.a','off');add('light.b','on');}});
+  const view=zoneFacts(zone);
+  const [first,second]=view.groups.light.filter(e=>e.row.domain==='light');
+  assert.equal(presenceLightDraft(zone,view,second.row),null);
+  view.groups.lux=view.groups.lux.filter(e=>e.row.entity_id==='sensor.l1');
+  assert.equal(presenceLightDraft(zone,view),null);
+  assert.equal(presenceLightDraft(zone,view,{...second.row}),null);
+  assert.equal(presenceLightDraft(zone,view,second.row)?.target,'light.b');
+  assert.equal(presenceLightDraft(zone,view,first.row)?.target,'light.a');
+  second.value.state='unavailable';
+  assert.equal(presenceLightDraft(zone,view,second.row),null);
+});

@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import patch
 
 import ha_gateway as gateway
-from tests.test_alpha157_automation_hints import MARKER, RULE, TAG, add
+from tests.test_alpha157_automation_hints import Fixture, LIGHT, MARKER, MOTION, RULE, TAG, add
 from tests.test_alpha159_helper_hints import Workshop, expected, LUX
 
 
@@ -117,3 +117,136 @@ class TagCoverage(unittest.TestCase):
             v = w.read()
             self.assertTrue(v["hints_incomplete"])
             self.assertFalse(v["automation_hints"] or v["helper_hints"])
+
+
+ANCHOR = "binary_sensor.anchor"
+
+
+class AnchorRule(Fixture):
+    def __init__(self, *, tagged=True, motion=True):
+        super().__init__()
+        self.snapshots = 0
+        self.cfg = dict(id="rule-1", alias="private",
+                        triggers=[{"trigger": "state", "entity_id": ANCHOR, "from": "off", "to": "on"}],
+                        actions=[dict(action="light.turn_on", target=dict(entity_id=LIGHT))])
+        if tagged:
+            add(self.rows, "automation.assigned", 5, [TAG], id="assigned")
+        if not motion:
+            self.rows["entities"][1]["labels"] = []
+
+    def ask(self, kind, **kw):
+        if kind == "get_states":
+            self.snapshots += 1
+        answer = super().ask(kind, **kw)
+        if kind == "automation/config" and kw["entity_id"] == "automation.assigned":
+            answer["config"]["id"] = "assigned"
+        return answer
+
+
+class AnchorTagCoverage(unittest.TestCase):
+    def test_direct_anchor_is_evidence_not_a_new_member(self):
+        for entered in (True, False):
+            f = AnchorRule()
+            if not entered:
+                f.cfg = dict(id="rule-1", trigger={"platform": "state", "entity_id": ANCHOR,
+                                                  "from": "on", "to": "off", "for": {"minutes": 5}},
+                             action=dict(service="light.turn_off", entity_id=LIGHT))
+            view = gateway.zone_programs(f, MARKER, source=lambda *_: self.fail("unexpected source read"))
+            self.assertEqual(view.get("hint_limits", {}).get("source_reads", 0), 0)
+            self.assertFalse(view["hints_incomplete"])
+            self.assertEqual(f.asked, ["automation.assigned", RULE])
+            self.assertEqual(f.snapshots, 2)
+            self.assertNotIn("anchor_review_available", view)
+            self.assertEqual(view["automation_hints"], [dict(
+                zone_id="ha-zone-"+f"{1:032x}", label_id=TAG, entity_id=RULE, kind="anchor_light",
+                when="entered" if entered else "left", operation="light.turn_on" if entered else "light.turn_off",
+                member_id="registry:"+f"{4:032x}", revision=gateway.digest(f.cfg), state="off",
+                motion=[dict(entity_id=ANCHOR, member_id="registry:"+f"{1:032x}")],
+                lights=[dict(entity_id=LIGHT, member_id="registry:"+f"{3:032x}")])])
+            self.assertNotIn(RULE, view["programs"])
+            self.assertNotIn(RULE, view["_program_keys"])
+            self.assertNotIn("private", str(view))
+            step = view["programs"]["automation.assigned"]["steps"][0]
+            self.assertEqual((step["from"],step["to"]), ("off","on") if entered else ("on","off"))
+
+    def test_no_ambiguous_direction_target_or_origin(self):
+        for change in (lambda c: c["triggers"][0].pop("from"),
+                       lambda c: c["triggers"][0].update(entity_id=MOTION),
+                       lambda c: c["actions"][0].update(action="light.turn_off"),
+                       lambda c: c["actions"][0]["target"].update(entity_id=[LIGHT,"light.other"]),
+                       lambda c: c["actions"][0]["target"].update(area_id="room"),
+                       lambda c: c["actions"][0].update(data={"brightness_pct": "{{ unknown }}"}),
+                       lambda c: c["actions"].append(dict(action="light.turn_off", entity_id=LIGHT)),
+                       lambda c: c.update(use_blueprint={"input": {}})):
+            f = AnchorRule()
+            change(f.cfg)
+            self.assertEqual(f.read()["automation_hints"], [])
+        f = AnchorRule()
+        f.rows["states"][3]["attributes"]["id"] = f.cfg["id"] = "pilotsuite_v1_example"
+        self.assertEqual(f.read()["automation_hints"], [])
+
+    def test_stable_exclusive_membership_required(self):
+        for change in (lambda r: r["entities"][0].update(id="a"*32),
+                       lambda r: r["entities"][2].update(id="b"*32),
+                       lambda r: r["entities"][3].update(id="c"*32),
+                       lambda r: r["states"][0]["attributes"].update(restored=True),
+                       lambda r: r["states"][2]["attributes"].update(assumed_state=True),
+                       lambda r: r["entities"][3].update(labels=[TAG])):
+            f = AnchorRule()
+            f.after = change
+            self.assertEqual(f.read()["automation_hints"], [])
+        for target, labels in ((2, ["other"]), (2, [TAG, "other"]), (3, ["other"])):
+            f = AnchorRule()
+            f.rows["areas"][0]["labels"].append("other")
+            add(f.rows, "binary_sensor.other", 6, [MARKER, "other"], device_class="occupancy")
+            f.rows["entities"][target]["labels"] = labels
+            self.assertEqual(f.read()["automation_hints"], [])
+
+    def test_only_explicit_review_reads_missing_config_or_inventory(self):
+        for motion in (True, False):
+            f = AnchorRule(tagged=False, motion=motion)
+            view = f.read()
+            self.assertEqual(f.asked, [RULE] if motion else [])
+            self.assertEqual(f.snapshots, 1)
+            self.assertEqual(view["automation_hints"], [])
+            self.assertFalse(view["hints_incomplete"])
+            self.assertIs(view["anchor_review_available"], True)
+            self.assertEqual(view["hint_limits"], dict(count=False, time=False, read=False,
+                                                       config_reads=int(motion), source_reads=0))
+            f.asked.clear()
+            extended = gateway.zone_programs(f, MARKER, review=True)
+            self.assertEqual(f.asked, [RULE])
+            self.assertEqual(f.snapshots, 3)
+            self.assertNotIn("anchor_review_available", extended)
+            self.assertIs(extended["hint_limits"]["extended"], True)
+            self.assertEqual([r["kind"] for r in extended["automation_hints"]], ["anchor_light"])
+
+    def test_no_review_without_candidate_or_read_budget(self):
+        f = AnchorRule(tagged=False, motion=False)
+        f.rows["entities"][3]["disabled_by"] = "user"
+        self.assertNotIn("anchor_review_available", f.read())
+        f = AnchorRule(tagged=False, motion=False)
+        f.rows["states"][3]["attributes"]["id"] = "pilotsuite_v1_owned"
+        self.assertNotIn("anchor_review_available", f.read())
+        f = AnchorRule(tagged=False)
+        f.cfg["actions"][0]["action"] = "light.toggle"
+        self.assertNotIn("anchor_review_available", f.read())
+        f = AnchorRule(tagged=False, motion=False)
+        for i in range(256):
+            add(f.rows, f"automation.extra_{i}", i+10, [TAG], id=f"extra-{i}")
+        with patch.object(gateway, "now", return_value=0):
+            view = f.read()
+        self.assertEqual(len(f.asked), 256)
+        self.assertNotIn("anchor_review_available", view)
+
+    def test_last_available_read_does_not_clear_a_pending_identity_check(self):
+        f = AnchorRule(tagged=False)
+        for i in range(255):
+            add(f.rows, f"automation.zz_{i}", i+20, [], id=f"zz-{i}")
+        with patch.object(gateway, "now", return_value=0):
+            view = f.read()
+        self.assertEqual(len(f.asked), 256)
+        self.assertTrue(view["hints_incomplete"])
+        self.assertTrue(view["hint_limits"]["count"])
+        self.assertEqual(view["hint_diagnostics"]["skipped_budget"], 0)
+        self.assertNotIn("anchor_review_available", view)
