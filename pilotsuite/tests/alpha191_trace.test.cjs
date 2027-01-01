@@ -35,7 +35,7 @@ function documentStub(){
   return doc;
 }
 
-async function setup(edit=()=>{}){
+async function setup(edit=()=>{},firstTarget=other){
   const {prepareHaZones}=await import(web+'ha-zone-data.mjs');
   const {showZoneControls,zoneFacts}=await import(web+'ha-zone-controls.mjs');
   const {cardLabels}=await import(web+'ha-member.mjs');
@@ -50,6 +50,7 @@ async function setup(edit=()=>{}){
   add(anchor,'Werkraum','occupancy');
   const motion=add(sensor,'Türmelder','motion'),left=add(lamp,'Licht');
   add(other,'Licht');const a=add(one,'Start');add(two,'Start');
+  add('timer.afterrun','Nachlauf');states.at(-1).state='idle';
   const program=(r,e)=>({managed:false,revision:r.repeat(64),partial:false,edges:[[0,1]],steps:[
     {kind:'trigger',label:'state',entity:anchor,references:[anchor],from:'off',to:'on'},
     {kind:'action',label:'light.turn_on',entity:e,references:[e]}]});
@@ -57,7 +58,7 @@ async function setup(edit=()=>{}){
   const proposal={zone_id,label_id,entity_id:hint,member_id:'registry:'+'f'.repeat(32),revision:'c'.repeat(64),
     state:'off',motion:[motion],lights:[left]};
   const {zones}=prepareHaZones({labels:['habitus_zone',label_id].map(label_id=>({label_id,name:label_id})),
-    entities,states,areas:[],devices:[],programs:{[one]:program('a',other),[two]:program('b',lamp)},
+    entities,states,areas:[],devices:[],programs:{[one]:program('a',firstTarget),[two]:program('b',lamp)},
     automation_hints:[proposal]},'snapshot');
   const [zone]=zones;edit(zone);
   const rows=zone.input.deviceContent.entity_metadata,names=cardLabels(rows);
@@ -93,6 +94,82 @@ test('Nur bewusste Abfrage am richtigen gleichnamigen Eintrag, Befehle bleiben v
   assert.doesNotMatch(text(line(two)),/Ausschnitt/);
   assert.equal(doc.focus,b);assert.equal(b.attributes['aria-expanded'],'true');
   b.onclick();assert.ok(note.hidden);assert.equal(text(note),'');assert.equal(queue.length,1);
+});
+
+function selectLight(host,id){
+  const pick=find(host,n=>n.dataset.lightTarget!==undefined);
+  pick.value=id;pick.onchange();
+  return find(host,n=>n.dataset.lightWhy===id);
+}
+
+test('Warum? prüft die exakt gebundene Regel und hebt nur Befehle an das gewählte Licht hervor',async()=>{
+  const {host,queue,body,line}=await setup();
+  const why=selectLight(host,other),b=button(why);
+  assert.equal(queue.length,0);
+  assert.doesNotMatch(text(why),/Im Ausschnitt|Befehl für dieses Licht/);
+  assert.ok(b);
+  assert.match(b.attributes['aria-label'],/automation\.first.*light\.right/);
+  b.onclick();
+  assert.equal(queue.length,1);assert.deepEqual(queue[0].body,body);
+  const mixed={...trace,actions:[{entity:'timer.afterrun',operation:'timer.start'},
+    {entity:lamp,operation:'light.turn_on'},...trace.actions]};
+  queue[0].send(mixed);await tick();
+  const note=find(why,n=>n.attributes.role==='status');
+  assert.match(text(note),/Beendet.*Ausschnitt.*Gerätewirkung offen/);
+  assert.match(find(note,n=>n.tag==='strong').textContent,/Befehl.*Licht \(light\.right\).*ausschalten/);
+  assert.doesNotMatch(text(note),/light\.left|Nachlauf|einschalten|ausgeschaltet/);
+  button(line(one)).onclick();queue[1].send(mixed);await tick();
+  assert.match(text(line(one)),/Nachlauf.*light\.left.*einschalten.*light\.right.*ausschalten/);
+  assert.equal(text(note),'');
+});
+
+test('Warum? trennt fremdes Ziel, ungeprüften Lauf und ungültige Daten auch nach Lichtwechsel',async()=>{
+  const {host,queue,expire}=await setup();
+  const right=selectLight(host,other);
+  button(right).onclick();
+  const left=selectLight(host,lamp),b=button(left);
+  assert.ok(b);
+  assert.equal(queue.length,1);
+  queue[0].send(trace);await tick();
+  assert.doesNotMatch(text(left),/Beendet|Im Ausschnitt/);
+  for(const [run,expected] of [
+    [trace,/Im Ausschnitt ist kein Befehl für dieses Licht belegt\./],
+    [{...trace,actions:[]},/Im Ausschnitt ist kein Befehl für dieses Licht belegt\./],
+    [null,/Kein eindeutig zugeordneter Lauf/],
+    [{...trace,actions:[{entity:lamp,operation:'light.turn_on'},{entity:'light.far',operation:'light.turn_off'}]},
+      /Lauf derzeit nicht prüfbar/]
+  ]){
+    b.onclick();assert.equal(queue.at(-1).body.entity_id,two);
+    queue.at(-1).send(run);await tick();
+    const note=find(left,n=>n.attributes.role==='status');
+    assert.match(text(note),expected);
+    assert.doesNotMatch(text(note),/ausschalten|einschalten|light\.right|Gerätewirkung/);
+    if(run!==trace&&run?.actions.length!==0)assert.doesNotMatch(text(note),/Im Ausschnitt/);
+    b.onclick();
+  }
+  b.onclick();expire();queue.at(-1).send(trace);await tick();
+  assert.doesNotMatch(text(left),/Beendet|Im Ausschnitt/);
+});
+
+test('Zwei gleichnamige Regeln am selben Ziel bleiben getrennt. Veraltete Bindung verwirft die Antwort.',async()=>{
+  const {host,queue,zone}=await setup(undefined,lamp);
+  const why=selectLight(host,lamp);
+  const buttons=all(why).filter(n=>n.tag==='button'&&n.textContent==='Letzten Lauf prüfen');
+  assert.equal(buttons.length,2);
+  assert.equal(queue.length,0);
+  for(const id of [one,two]){
+    const check=buttons.find(b=>b.attributes['aria-label'].includes(id));
+    check.onclick();
+    assert.equal(queue.at(-1).body.entity_id,id);
+  }
+  assert.equal(queue.length,2);
+  assert.notEqual(queue[0].body.revision,queue[1].body.revision);
+  const rows=zone.input.deviceContent.entity_metadata;
+  const i=rows.findIndex(r=>r.entity_id===lamp);
+  rows[i]={...rows[i]};
+  for(const read of queue)read.send({...trace,actions:[{entity:lamp,operation:'light.turn_on'}]});
+  await tick();
+  assert.doesNotMatch(text(why),/Beendet|Befehl ·|Lauf wird geprüft/);
 });
 
 test('Taghinweis prüft die konkrete Fremdregel und den damaligen lokalen Sensor, ohne neue Zuordnung',async()=>{

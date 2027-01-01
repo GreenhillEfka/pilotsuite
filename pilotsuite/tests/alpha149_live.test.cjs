@@ -4,7 +4,7 @@ const test=require('node:test');
 const assert=require('node:assert/strict');
 const marker='habitus_zone';
 
-async function fixture(t,scoped=false,initialFailure=false,withLight=false){
+async function fixture(t,scoped=false,initialFailure=false,withLight=false,windowScope=false){
   const {startHaPresentation}=await import('../pilotsuite/web/ha-presentation.mjs');
   const {makeStockPresentationDocument}=await import('./new_domain/independent-selected-stock-apprequests.test.mjs');
   const {default:{plan}}=await import('../pilotsuite/web/native-habitus-layout.js');
@@ -16,13 +16,18 @@ async function fixture(t,scoped=false,initialFailure=false,withLight=false){
   };
   const root=element('main'),status=element('p'),picker=element('select'),refresh=element('button'),live=element('p');
   let serial=0;
-  win.setTimeout=(fn,ms)=>{assert.equal(ms,withLight?0:12000);timers.set(++serial,fn);return serial;};
+  win.setTimeout=(fn,ms)=>{
+    if(windowScope&&ms>12000)f.delays.push(ms);
+    else assert.equal(ms,withLight?0:12000);
+    timers.set(++serial,fn);
+    return serial;
+  };
   win.clearTimeout=id=>timers.delete(id);
   Object.assign(doc,{defaultView:win,activeElement:doc.body,hidden:false,
     getElementById:id=>id==='ps-live'?live:null,
     querySelector:selector=>selector.includes('details[open]')?doc.openDetail:null,
     addEventListener:events.addEventListener.bind(events)});
-  const f={root,doc,win,picker,live,status,timers,reads:0,polls:0,resets:0,version:scoped?'a'.repeat(64):'v1',structure:scoped?'d'.repeat(64):undefined,
+  const f={root,doc,win,picker,live,status,timers,delays:[],owner:windowScope?'b'.repeat(64):undefined,reads:0,polls:0,resets:0,version:scoped?'a'.repeat(64):'v1',structure:scoped?'d'.repeat(64):undefined,
     fire:name=>events.dispatchEvent(new Event(name)),
     tick(){
       assert.equal(timers.size,1);
@@ -43,7 +48,7 @@ async function fixture(t,scoped=false,initialFailure=false,withLight=false){
     const label='Raum '+f.reads;
     f.readSignal=signal;
     if(f.awaitRead)await f.awaitRead;
-    return {status:'supplied',view_keys:f.viewKeys,layout_ref:scoped?'p'.repeat(24):undefined,marker,events:f.omit?undefined:{...summary(),connected:!f.offline},rows:{
+    return {status:'supplied',draft_scope:f.owner,view_keys:f.viewKeys,layout_ref:scoped?'p'.repeat(24):undefined,marker,events:f.omit?undefined:{...summary(),connected:!f.offline},rows:{
       ...(f.programs?{programs:f.programs}:{}),
       labels:[{label_id:marker},{label_id:'a',name:label}],areas:[],devices:[],
       entities:[{entity_id:'binary_sensor.a',id:'1'.repeat(32),labels:[marker,'a'],hidden_by:null,disabled_by:null},
@@ -403,6 +408,54 @@ test('a scoped expired watch retires the old view and reads once, never repeats 
   await f.app.refresh();assert.equal(f.reads,3);
   await f.tick();assert.equal(f.reads,4);
 });
+
+for(const mode of ['success','expired','denied','hide','manual','stop','raced','different-owner']){
+  test('installed scope coalesces two expired reads once: '+mode,async t=>{
+    const f=await fixture(t,true,false,false,true);
+    let at=100000;
+    t.mock.method(performance,'now',()=>at);
+    f.error='selection_expired';
+    if(mode==='raced')f.owner=undefined;
+    if(mode==='different-owner')f.owner='e'.repeat(64);
+    await f.tick();
+    assert.equal(f.reads,2);
+    if(mode==='different-owner'){
+      assert.match(f.root.textContent,/Raum 2/);
+      assert.deepEqual(f.delays,[]);return;
+    }
+    if(mode!=='raced'){
+      assert.match(f.root.textContent,/Raum 2/);
+      at+=16000;
+      await f.tick();
+    }else f.owner='b'.repeat(64);
+    assert.deepEqual(f.delays,[mode==='raced'?60000:44000]);
+    assert.equal(f.reads,2);assert.equal(f.timers.size,1);
+    assert.ok(f.root.hidden&&f.picker.disabled);
+    assert.match(f.status.textContent,/erneut/);
+    const [late]=f.timers.values();
+    if(mode==='hide'||mode==='stop'||mode==='manual'){
+      if(mode==='hide'){f.doc.hidden=true;f.fire('visibilitychange');}
+      if(mode==='stop')f.app.stop();
+      if(mode==='manual'){f.error=null;await f.app.refresh();}
+      await late();
+      assert.equal(f.reads,mode==='manual'?3:2);
+      assert.equal(f.timers.size,mode==='manual'?1:0);
+    }else{
+      at=160000;
+      f.error=mode==='expired'?'selection_expired':mode==='denied'?'admin_required':null;
+      await f.tick();
+      assert.equal(f.reads,3);
+      assert.match(f.root.textContent,/Raum 3/);
+      await f.tick();
+      const stopped=['expired','denied'].includes(mode);
+      assert.equal(f.timers.size,stopped?0:1);
+      assert.equal(f.root.hidden,stopped);
+      assert.equal(f.delays.length,1);
+      assert.equal(f.reads,3);
+    }
+    assert.equal(f.commands,undefined);
+  });
+}
 
 for(const mode of ['hidden','offline','late','manual']){
   test('bounded watch renewal '+mode,async t=>{

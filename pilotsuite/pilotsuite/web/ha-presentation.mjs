@@ -1242,8 +1242,31 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
   // A register event can expire the server's view while HA is still online.
   // One fresh, independent snapshot per minute at most. No operation, form
   // contents, old callback or expired reference crosses this boundary.
-  let renewedAt=-Infinity,automaticAt=-Infinity;
+  let renewedAt=-Infinity,automaticAt=-Infinity,renewedOwner=null,pendingRenewal=null;
   const validCursor=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
+  // A second topology change can invalidate the replacement while HA is
+  // still enumerating it. Retire every control now. Allow a single trailing
+  // read in this document, at the original rate limit, with no action replay.
+  function deferRenewal(resume){
+    const win=doc.defaultView;
+    if(!validCursor(resume.owner)||resume.owner!==renewedOwner||!win?.setTimeout){
+      failed('selection_expired','Die Zuordnung ist erneut abgelaufen. Bitte die Zonen aktualisieren.');
+      return;
+    }
+    renewedOwner=null;
+    pendingRenewal=resume;
+    clear();actions?.reset?.();
+    const waiting=active=new AbortController();
+    const delay=Math.max(0,Math.ceil(renewedAt+60000-performance.now()));
+    status.textContent='Die Zuordnung ist erneut abgelaufen. Nächste Prüfung in etwa '+
+      Math.max(1,Math.ceil(delay/1000))+' s. Mit „Zonen aktualisieren“ prüfst du sofort.';
+    const timer=win.setTimeout(()=>{
+      if(active!==waiting||stopped||disconnecting||doc.hidden||!root.isConnected)return;
+      renewedAt=performance.now();
+      return read(false,null,null,null,null,resume);
+    },delay);
+    waiting.signal.addEventListener('abort',()=>win.clearTimeout(timer),{once:true});
+  }
   // A scoped return read (without 'after') supplies all changes relative
   // to this layout. A changed snapshot cursor means at least one piece
   // of information cannot be updated through the live channel.
@@ -1344,16 +1367,13 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
         if(live&&ref!==view.layout_ref){schedule();return;}
         if(error.message==='selection_expired'&&/^[A-Za-z0-9_-]{24}$/.test(ref)&&validCursor(events.structure)){
           const now=performance.now();
-          if(now-renewedAt>=60000){
-            renewedAt=now;
-            const priorZone=view.zones.find(z=>z.scope.zone_id===selected);
-            const resume={zone:priorZone?.scope,owner:view.draft_scope,
-              hint:paneHint(view,selected,preferences,Date.now(),readingPosition(doc,view,selected,preferences))};
-            actions?.reset?.();
-            return read(false,null,null,null,null,resume);
-          }
-          failed(error.message,'Die Zuordnung ist erneut abgelaufen. Bitte die Zonen aktualisieren.');
-          return;
+          const zone=view.zones.find(z=>z.scope.zone_id===selected)?.scope;
+          const resume={zone,owner:view.draft_scope,
+            hint:paneHint(view,selected,preferences,Date.now(),readingPosition(doc,view,selected,preferences))};
+          if(now-renewedAt<60000)return deferRenewal(resume);
+          renewedAt=now;renewedOwner=resume.owner;
+          actions?.reset?.();
+          return read(false,null,null,null,null,resume);
         }
         const reason=error?.name==='TimeoutError'?'Zeitgrenze beim Ereignisabgleich erreicht.':
           error?.name==='TypeError'?'Keine gültige Antwort beim Ereignisabgleich.':interrupted;
@@ -1367,10 +1387,13 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
     }
     if(live)void tick();else schedule();
   }
-  function load(){renewedAt=-Infinity;return read(false);}
+  function load(){
+    renewedAt=-Infinity;renewedOwner=null;
+    return read(false,null,null,null,null,pendingRenewal);
+  }
   async function read(automatic,prior=null,transition=null,review=null,draft=null,renewal=null){
     if(stopped||disconnecting||doc.hidden||!root.isConnected)return;
-    interruptedPane=null;
+    interruptedPane=null;pendingRenewal=null;
     if(transition){
       // Keep the old image, never its ability to issue another command.
       // No temporary loading screen, picker reset or navigation.
@@ -1415,6 +1438,11 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
       if(!current())return;
       if(local.signal.aborted||((automatic||renewal)&&!streamReady(data.events)))throw Error('ha_unavailable');
       if(renewal){
+        // InstalledApp omits both keys when the topology changed during
+        // sampling. Never mount that already-retired replacement.
+        if(validCursor(renewal.owner)&&data.draft_scope===undefined&&data.view_keys===undefined&&
+           validCursor(data.events.structure)&&/^[A-Za-z0-9_-]{24}$/.test(data.layout_ref))
+          return deferRenewal(renewal);
         const priorZone=renewal.zone;
         const next=data.zones.find(z=>z.scope.zone_id===priorZone?.zone_id)?.scope;
         if(!next||!renewal.owner||renewal.owner!==data.draft_scope||
@@ -1474,7 +1502,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
   }
   async function forget(){
     if(disconnecting||stopped)return;
-    clear();selected=null;parked=null;interruptedPane=null;disconnecting=true;
+    clear();selected=null;parked=null;interruptedPane=null;pendingRenewal=null;disconnecting=true;
     status.textContent='Verbindung wird getrennt …';
     try{
       const result=await request('./disconnect',AbortSignal.timeout(15000));
@@ -1522,18 +1550,21 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
   const resume=()=>{
     if(paused||active||doc.hidden)return;
     const age=parked?Date.now()-parked.at:Infinity;
-    void read(false,age>=0&&age<90000?parked:null);
+    // A hidden timer must never read. On return or manual refresh carry
+    // only the original navigation hint through the same fresh owner check.
+    void read(false,age>=0&&age<90000?parked:null,null,null,null,pendingRenewal);
   };
   doc.addEventListener('visibilitychange',()=>doc.hidden?hide():resume(),opt);
   doc.defaultView?.addEventListener('pagehide',()=>{
-    if(interruptedPane&&!visibleView&&!parked)savePane(doc,interruptedPane);
+    if(pendingRenewal?.hint)savePane(doc,pendingRenewal.hint);
+    else if(interruptedPane&&!visibleView&&!parked)savePane(doc,interruptedPane);
     else if(parked)savePane(doc,paneHint(parked.view,selected,preferences,parked.at,parked.position.pos));
     else rememberPane(doc,visibleView,selected,preferences);
-    interruptedPane=null;
+    interruptedPane=null;pendingRenewal=null;
     hide();parked=null;
   },opt);
   doc.defaultView?.addEventListener('pageshow',e=>{if(e.persisted)resume();},opt);
-  return {ready:load(),refresh:load,stop(){stopped=true;parked=null;life.abort();clear();}};
+  return {ready:load(),refresh:load,stop(){stopped=true;parked=null;pendingRenewal=null;life.abort();clear();}};
 }
 
 // Preserve only disclosure state, never values, service intents or HA data.

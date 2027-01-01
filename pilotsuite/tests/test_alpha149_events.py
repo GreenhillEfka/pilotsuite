@@ -94,6 +94,56 @@ class EventRevision(unittest.TestCase):
         self.send("state_changed", entity_id="light.new", old_state={}, new_state={})
         self.assertNotEqual(dirty, self.poll()["revision"])
 
+    def test_192_scoped_reader_expires_during_wait_and_again_during_replacement(self):
+        # Use the active tab's real ref and cursor. An unscoped poll would
+        # still return events even for an obsolete document.
+        window = {"X-PilotSuite-Window":"a"*32}
+        lamp = self.add_member("light.desk", "b", "off", {})
+
+        def events(view, code, cursor=None):
+            handler = stock.runtime.BaseHTTPRequestHandler
+            with patch.object(handler, "send_response", autospec=True, side_effect=handler.send_response) as sent:
+                reply = self.request("/events", {"ref":view["layout_ref"], "after":cursor or view["events"]["signal"]})
+            self.assertEqual(sent.call_args.args[1], code)
+            return reply
+
+        first = self.request("/snapshot", extra=window)
+        self.assertTrue(first["view_keys"] and first["draft_scope"])
+        self.send("state_changed", entity_id="sensor.temp", old_state={"state":"0"}, new_state={"state":"1"})
+        self.change(lamp, "2026-01-01T09:00:01Z", "on")
+        with patch.object(self.events.changed, "wait", side_effect=AssertionError):
+            current = events(first, 200)["events"]
+        self.assertNotEqual(current["snapshot_revision"], first["events"]["snapshot_revision"])
+        self.assertEqual(current["structure"], first["events"]["structure"])
+
+        def join_during_wait(timeout):
+            self.send("state_changed", entity_id="sensor.new", old_state=None, new_state={"state":"1"})
+
+        expired = {"status":"selection_expired"}
+        with patch.object(self.events.changed, "wait", side_effect=join_during_wait) as wait:
+            self.assertEqual(events(first, 409, current["signal"]), expired)
+        wait.assert_called_once()
+        read = self.app._snapshot_rows
+
+        def changed_again(user):
+            rows = read(user)
+            self.send("label_registry_updated", action="update")
+            return rows
+
+        with patch.object(self.app, "_snapshot_rows", side_effect=changed_again):
+            stale = self.request("/snapshot", extra=window)
+        self.assertNotEqual(stale["events"]["structure"], current["structure"])
+        self.assertNotIn("view_keys", stale)
+        self.assertNotIn("draft_scope", stale)
+        with patch.object(self.events.changed, "wait", side_effect=AssertionError):
+            self.assertEqual(events(stale, 409), expired)
+            fresh = self.request("/snapshot", extra=window)
+            self.assertNotEqual(fresh["events"]["structure"], stale["events"]["structure"])
+            self.assertTrue(fresh["view_keys"] and fresh["draft_scope"])
+            self.change(lamp, "2026-01-01T09:00:02Z", "on")
+            self.assertEqual(events(fresh, 200)["readings"][0]["entity_id"], "light.desk")
+        self.assertEqual(self.client.writes, [])
+
     def test_first_subscription_during_snapshot_keeps_pre_read_revision_for_next_poll(self):
         self.app.events = self.events = gateway.Events()
         before = self.events.summary()
