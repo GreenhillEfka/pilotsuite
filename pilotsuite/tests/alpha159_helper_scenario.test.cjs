@@ -445,6 +445,7 @@ test('Genau am Ablauf bleibt die Reihenfolge offen, im Modul, freien Vergleich u
   assert.match(context,/4 min 1\/3 \(1 genau an der Grenze\)/);
   assert.match(context,/5 min 3\/3/);
   assert.match(context,/Reihenfolge am Grenzwert offen/);
+  assert.doesNotMatch(ui.rows().find(n=>n.tag==='li'&&n.textContent.startsWith('4 Min.')).textContent,/mehr vor Ablauf|weniger vor Ablauf|gleich viele vor Ablauf/);
   const input=ui.rows().find(n=>n.type==='number');
   input.value='4';input.oninput();
   assert.match(ui.text(),/4 Min\. · 1 von 3 Abständen · Vergleichswert · 1 genau an der Grenze/);
@@ -460,6 +461,10 @@ test('Gebundener 7-min-Nachlauf und freie Rechnung nutzen dieselben beiden Rück
   const lines=()=>ui.rows().filter(n=>n.tag==='li'&&n.textContent.includes('Abständen')).map(n=>n.textContent);
   assert.deepEqual(lines().map(s=>s.split(' Abständen')[0]),[0,1,1,2,2].map((n,i)=>(5+i)+' Min. · '+n+' von 2'));
   assert.match(lines()[2],/gemeldet/);
+  assert.match(lines()[0],/1 weniger vor Ablauf/);
+  assert.match(lines()[1],/gleich viele vor Ablauf/);
+  assert.match(lines()[3],/1 mehr vor Ablauf/);
+  for(const value of [ui.text(),ui.evidence])assert.match(value,/Ein vorgelagerter Timer lässt sich damit nicht bewerten/);
   const context=ui.evidence;
   assert.ok(context.includes(ui.rows().find(n=>n.getAttribute?.('role')==='status'||n.role==='status').textContent));
   assert.match(context,/Nachlauf beim Vergleich · input_number\.minutes · gemeldet 7 min · automation\.a \(aktiviert\)/);

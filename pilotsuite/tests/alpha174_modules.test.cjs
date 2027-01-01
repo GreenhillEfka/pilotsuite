@@ -14,7 +14,7 @@ const rule=(rev,...steps)=>({revision:rev.repeat(64),managed:false,partial:false
 const anchor='binary_sensor.anchor',lamp='light.desk',lux='sensor.sun',scene='scene.late';
 const presence=step('trigger','state',anchor,{from:'on',to:'off',declared:{role:'duration',value:5}});
 const light=step('action','light.turn_off',lamp);
-async function mount({programs={},enabled=[],extra=[],incomplete=false,hints=false,helperHints=[],automationHints,view='rules',sensor='0',lampState='on',added=[],scope='a',draft}={}){
+async function mount({programs={},enabled=[],extra=[],incomplete=false,hints=false,helperHints=[],automationHints,view='rules',sensor='0',lampState='on',added=[],scope='a',draft,withBrain=false}={}){
   const {prepareHaZones,acceptReadings}=await import(web+'ha-zone-data.mjs');
   const {showZoneControls,zoneFacts}=await import(web+'ha-zone-controls.mjs');
   const {bindRules}=await import(web+'ha-rules.mjs');
@@ -45,10 +45,39 @@ async function mount({programs={},enabled=[],extra=[],incomplete=false,hints=fal
     get valueAsNumber(){return Number(this.value);},checkValidity(){return true;}
   })};
   const host=doc.createElement('main'),editor=doc.createElement('details'),calls=[];
+  const brain=withBrain?doc.createElement('section'):null;
+  if(brain){
+    Object.defineProperty(brain,'isConnected',{value:true});
+    const limit=doc.createElement('p');limit.className='ps-brain-3d__limit';
+    brain.append(limit);
+    const create=doc.createElement;
+    const movable=node=>{
+      const insert=(parent,child,at)=>{
+        child.remove();
+        parent.children.splice(at,0,child);child.parentElement=parent;
+      };
+      node.contains=el=>all(node).includes(el);
+      node.closest=selector=>selector==='.'+node.className?node:node.parentElement?.closest(selector);
+      node.remove=()=>{
+        const parent=node.parentElement;
+        if(parent){parent.children.splice(parent.children.indexOf(node),1);node.parentElement=null;}
+      };
+      node.before=child=>insert(node.parentElement,child,node.parentElement.children.indexOf(node));
+      node.after=child=>insert(node.parentElement,child,node.parentElement.children.indexOf(node)+1);
+      node.replaceWith=child=>{node.before(child);node.remove();};
+      node.prepend=child=>insert(node,child,0);
+      const original=node.querySelectorAll;
+      node.querySelectorAll=s=>s==='[data-edge-id]'?all(node).filter(el=>el.dataset.edgeId):original.call(node,s);
+      return node;
+    };
+    for(const item of [brain,limit,host])movable(item);
+    doc.createElement=tag=>movable(create(tag));
+  }
   let active=true;
   const current=()=>active,visit=el=>{doc.focus=el;return true;},refresh=()=>assert.fail();
   const edit=bindRules(doc,zone,{layout_ref:'scope',draft_scope:scope.repeat(64)},current,null,visit,refresh,()=>assert.fail());
   const live=showZoneControls({host,zones,zone,facts,labels:new Map(),current,edit,visit,ref:'scope',refresh,draft,
+    selected:withBrain,brain,goBrain:()=>true,
     showMember:id=>calls.push(['member',id]),goRule:id=>calls.push(['rule',id]),
     format:v=>v.state,actions:{openQuick:(row,_,b,action)=>calls.push(action),openEntity:()=>assert.fail()},
     preferences:{section:'detail',module:view,defaults:new Map()}});
@@ -56,8 +85,48 @@ async function mount({programs={},enabled=[],extra=[],incomplete=false,hints=fal
   const row=id=>zone.input.deviceContent.entity_metadata.find(r=>r.entity_id===id);
   const change=(id,state,second=1)=>live.readings(acceptReadings(zones,[{member_id:row(id).member_id,entity_id:id,
     device_id:null,state,attributes:{},last_updated:'2027-01-01T10:00:0'+second+'Z'}]));
-  return {zone,panel,editor,doc,calls,live,change,edit,rules:facts.get(zone).rules,expire:()=>{active=false;},row,open:id=>attr(host,'module',id).onclick()};
+  return {zone,panel,editor,doc,calls,live,change,edit,brain,host,rules:facts.get(zone).rules,expire:()=>{active=false;},row,open:id=>attr(host,'module',id).onclick()};
 }
+
+test('Brain und Segment zeigen dieselbe Regelkarte mit Helferentwurf und exaktem Rückweg',async()=>{
+  const a='automation.a',b='automation.b',helper='input_number.delay';
+  const source={...presence,declared:{role:'duration',helper},references:[anchor,helper]};
+  for(const full of [false,true]){
+    const {panel,host,brain,doc,live,calls,rules,editor,expire}=await mount({withBrain:true,
+      programs:{[a]:rule('a',source,light),[b]:rule('b',presence,light)},
+      extra:[[helper,'7',{min:0,max:60,step:1,unit_of_measurement:'min'}]]});
+    const segment=host.querySelector('.ps-zone-segment');
+    segment.hidden=false;
+    const origin=doc.createElement('canvas');
+    if(full){host.querySelector('.ps-z-brain').onclick();brain.append(origin);assert.ok(host.hidden);}
+    else segment.append(origin);
+    const surface=full?brain:segment.parentElement,line=attr(panel,'rule',a),path=line.querySelector('.ps-path');
+    const edge=rules.find(r=>r.id===a).program.graph.edges[0].edge_id;
+    const show=(id,rev,edgeId=null)=>live.openRulePath(id,rev.repeat(64),origin,edgeId);
+    assert.equal(show(a,'b'),false);
+    assert.equal(show(a,'a','other'),false);
+    assert.ok(show(a,'a',edge));
+    assert.equal(attr(surface,'brainRulePath',a),line);
+    assert.ok(path.open);assert.equal(doc.focus,attr(path,'edgeId',edge));
+    const input=find(line,n=>n.type==='number');
+    input.value='9';input.oninput();
+    const back=button(line,'Zurück zum Brain');
+    assert.equal(line.children[0],back);
+    assert.ok(show(b,'b'));
+    assert.equal(attr(panel,'rule',a),line);
+    back.onclick();
+    assert.ok(attr(surface,'brainRulePath',b));
+    assert.ok(show(a,'a'));assert.equal(doc.focus,path.querySelector('summary'));
+    assert.equal(find(line,n=>n.type==='number'),input);assert.equal(input.value,'9');
+    button(line,'Zurück zum Brain').onclick();
+    assert.equal(doc.focus,origin);assert.equal(attr(panel,'rule',a),line);
+    assert.equal(input.value,'9');assert.equal(line.dataset.brainRulePath,undefined);
+    assert.ok(show(a,'a'));live.dock(false);
+    assert.equal(attr(panel,'rule',a),line);
+    assert.equal(input.value,'9');assert.deepEqual(calls,[]);assert.ok(!editor.open);
+    expire();assert.equal(show(a,'a'),false);
+  }
+});
 
 test('Modulplan verbindet echte Regeln am identischen Helfer und hält die Sonderregel getrennt',async()=>{
   const helper='input_boolean.ready',motion='binary_sensor.pir';
@@ -493,6 +562,22 @@ test('Unvollständige Hausprüfung lässt lokale manuelle Entwürfe zu, meldet k
   assert.deepEqual(all(panel).filter(n=>n.name==='sources'&&n.checked).map(n=>n.value),[lamp]);
   assert.ok(button(panel,'In HA anlegen').hidden);
   assert.deepEqual(calls,[]);
+});
+
+test('Namensvorschlag und fehlendes Helferlabel folgen nur der exakt zugehörigen Regel',async()=>{
+  const a='automation.first',b='automation.second',timer='timer.aux';
+  const {panel,calls,editor}=await mount({programs:{
+    [a]:{...rule('a',{...presence,minutes:5},light),managed:true},
+    [b]:rule('b',presence,step('action','light.toggle',lamp))
+  },helperHints:[['nachlauf',timer,b]]});
+  const named=attr(panel,'ruleSuggestions',a),tag=attr(panel,'ruleSuggestions',b);
+  assert.ok(named&&tag);
+  assert.match(words(named),/Namensvorschlag für automation.first.*room.*Präsenz endet.*light.desk/);
+  assert.doesNotMatch(words(named),/timer.aux/);
+  assert.match(words(tag),/Nachlauftimer.*timer.aux.*Label/);
+  assert.match(words(tag),/Schaltziele/);
+  assert.doesNotMatch(words(tag),/Namensvorschlag/);
+  assert.deepEqual(calls,[]);assert.ok(!editor.open);
 });
 
 test('Ein Helfer, mehrere Rollen: ein Label-Link, eindeutige Regelherkunft und Prüfung statt doppelter Anlage',async()=>{

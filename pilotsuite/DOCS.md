@@ -1,8 +1,8 @@
 # PilotSuite für Home Assistant
 
-> Dokumentation für PilotSuite 0.1.0-alpha.188.
+> Dokumentation für PilotSuite 0.1.0-alpha.189.
 
-- Release: `0.1.0-alpha.188`
+- Release: `0.1.0-alpha.189`
 
 ## Was ist gerade los?
 
@@ -44,6 +44,14 @@ Prüfe unter **Modulplan ansehen** zuerst die vorgeschlagenen Zuordnungen. Eine 
 - **Geräte:** Die Bedienung richtet sich nach den gemeldeten HA-Fähigkeiten. Ein Klimapunkt kann die Solltemperaturaktion öffnen. Messsensoren bleiben reine Anzeigen.
 
 Öffne unter **Module verbinden** den Eintrag der Lichtregel. Ab sechs Einträgen kannst du direkt nach einer Regel, einem Gerät oder einem Helfer suchen. Der Filter gilt nur für diese Liste. Ein Sprung auf eine ausgeblendete Folgeregel hebt den Filter auf. Bei mehreren Leuchten nutzt der vorhandene Pfad das Lichtziel dieser Regel. Eine Helligkeitsbedingung ist dafür optional. Für einen neuen Entwurf wählt PilotSuite Licht und Helligkeit nur bei eindeutiger Zuordnung vor. **Bestehende Regel anpassen** öffnet die aktive, eindeutig zugeordnete PilotSuite-Regel mit ihren aktuellen Einstellungen. Ein anderes Ziel, eine abweichende Präsenzquelle oder eine deaktivierte Regel brauchen eine eigene Prüfung. Das Öffnen ändert nichts.
+
+### Vom Haus zur Regel
+
+**Alle Zonen** zeigt den Überblick. Tippe auf die gewünschte Kachel oder wähle die Zone direkt im Menü. Unter den Kernwerten der Zone stehen das zugehörige Brain-Segment und die normale Steuerung. **Alle Habituszonen** führt zum Überblick zurück.
+
+Wähle eine Regellinie im Segment oder im großen Brain. Bei überlagerten Verbindungen wählst du den passenden Eintrag. Die Liste führt zur gleichen Regelkarte. Dort findest du die verfügbaren Helfer und Vergleiche. Mit **Zurück zum Brain** kommst du zur Auswahl zurück. Beim Öffnen wird keine Regel ausgeführt.
+
+Beim kurzen Wechsel aus der App kann der Browser bis zu 90 Sekunden einen Positionshinweis für die sichtbare Gerätekarte behalten. Dafür prüft PilotSuite den neu geladenen Bestand. Der Hinweis enthält weder Gerätewerte noch Befehle oder Entwürfe.
 
 ### Ein bestimmtes Licht prüfen
 

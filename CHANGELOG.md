@@ -4,6 +4,12 @@
 
 Weitere Änderungen nach dieser Fassung folgen hier.
 
+## [0.1.0-alpha.189] - 2027-01-01
+
+- Die Hausübersicht startet mit „Alle Zonen“. Die Auswahl öffnet direkt die jeweilige Zone. Unter den Kernwerten folgen ihr Brain-Segment und die Zonensteuerung. Beim Zurückgehen bleiben die lokalen Details in der Zone.
+- Eine Regellinie im Brain öffnet die zugehörige Regelkarte mit Helfern und Vergleich. Bei mehreren Treffern wählst du die Regel selbst. Derselbe Zugang ist in der Liste verfügbar.
+- Beim Schalten und Dimmen bleibt die Karte vor Ort. Bei einer kurzen Unterbrechung kann die App die Leseposition nach einem passenden neuen Abruf wiederherstellen. Bei geänderter Gerätezuordnung entfällt dieser Rückweg.
+
 ## [0.1.0-alpha.188] - 2027-01-01
 
 - Bei mehreren Leuchten zeigt der Modulplan für das gewählte Ziel die zugehörigen Regeln und Szenen. Präsenzbeginn und Präsenzende erscheinen nur bei eindeutigem Schaltpfad. Der Rückweg führt zum selben Eintrag.

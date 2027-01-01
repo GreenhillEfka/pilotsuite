@@ -43,6 +43,24 @@ export function modulePlan(zone,view){
   return {lights,scenes,lightRules,moodRules,gap,reviews,timeRules:role('time'),musicRules};
 }
 
+// Resolve the displayed rule only in the exact zone projection that drew it.
+// The house-level program index cannot distinguish shared automations.
+export function brainLineRule(zone,rules,scope,id,revision,edgeId=null){
+  const same=other=>['zone_id','revision','snapshot_id'].every(k=>
+    typeof scope?.[k]==='string'&&scope[k].length>0&&other?.[k]===scope[k]);
+  if(!same(zone?.scope)||typeof revision!=='string'||!/^[a-f0-9]{64}$/.test(revision))return null;
+  const matches=rules.filter(r=>r.id===id);
+  if(matches.length!==1)return null;
+  const [rule]=matches,{program,row}=rule;
+  if(rule.revision!==revision||program?.startRevision!==revision||
+     row?.domain!=='automation'||row.snapshot_id!==scope.snapshot_id||row.entity_id!==id||
+     row.member_id!==rule.member||program.row!==row||!zone.programs.includes(program))return null;
+  const graph=program.graph;
+  if(graph&&(!same(graph.scope)||graph.rule_id!==id||graph.rule_revision!==revision))return null;
+  if(edgeId!==null&&(!graph||graph.edges.filter(e=>e.edge_id===edgeId).length!==1))return null;
+  return rule;
+}
+
 // Classify only configured relationships in this exact snapshot. A reference
 // in a condition or a scene is not an instruction to switch that lamp.
 export function lightTargetReview(zone,view,row,zones=[zone]){
@@ -513,6 +531,12 @@ export function attachDimmer(host,row,reading,actions,current,name,part='brightn
 // every local member, even while quick controls have borrowed a mounted card.
 const controlSets=new WeakMap();
 export function controlSetKey(box){return controlSets.get(box)?.key;}
+export function showControlGroup(panel,member){
+  for(const box of panel.querySelectorAll('details.ps-control-set[data-control-set]')){
+    const group=controlSets.get(box);
+    if(group?.contains(member)){group.open();return;}
+  }
+}
 export function restoreControlSet(box,open){
   const group=controlSets.get(box);
   if(!group)return;
@@ -534,7 +558,7 @@ export function zoneModuleNames(ref=true,hasSwitches=true){
   return names;
 }
 
-export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,facts,selected,labels,index,visit,current,showMember,
+export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,zones,zone,facts,selected,labels,index,visit,current,showMember,
   goZone,goBrain,goRule,edit,actions,format,preferences,brain,firstMember,devices=[],grouped,openOriginal,cameraFor,moodPanel,pin,presentHere,insights,attention,ref,reviewLabels,draft,refresh:reloadZone,serviceRequest=exchange}){
   if(!host?.replaceChildren)return;
   host.replaceChildren();host.hidden=false;
@@ -645,7 +669,6 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
       goZone(z.scope.zone_id);
     },'ps-z-tile');
     tile.dataset.presence=presence??'unknown';tile.dataset.zone=z.scope.zone_id;
-    if(z===zone)tile.setAttribute('aria-current','true');
     append(tile,'strong','',z.title);
     const presenceLabel=append(tile,'span','ps-z-presence',signalText(presence));
     const count=z===zone?devices.length:(grouped?.get(z)??zoneDeviceGroups(z).groups).length;
@@ -661,8 +684,28 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
   // The workspace owns exactly one set of zone controls. Keep the same
   // nodes (including unsent input and focus targets) when the 3D view opens.
   const place=host.parentElement,next=host.nextSibling;
-  let docked;
+  let docked,brainPath;
+  // Borrow the live rule article and keep its exact place in the module.
+  // In particular, a helper draft belongs to this node, not a second editor.
+  function closeRulePath(){
+    if(!brainPath)return;
+    const {line,marker,back,rule}=brainPath;
+    brainPath=null;
+    back.remove();
+    delete line.dataset.brainRulePath;
+    marker.replaceWith(line);
+    const extra=badges.get(rule)?.extra;
+    if(extra){
+      if(line.querySelector('[data-dirty-helper="true"]'))extra.hidden=false;
+      else{
+        badges.delete(rule);
+        extra.remove();
+        for(const [key,entry] of helperOrigins)if(line.contains(entry.button))helperOrigins.delete(key);
+      }
+    }
+  }
   function dock(open){
+    if(!open)closeRulePath();
     if(open){
       if(!current()||!selected||!brain?.isConnected||brain.dataset.brainHeld!==undefined)return;
       const slot=brain.querySelector('.ps-brain-3d__legend');
@@ -682,11 +725,15 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
     }
   }
   const links=new Map();
+  let openChosen,navContext;
   function section(id){
     const atHome=id==='house';
     if(atHome)quick?.(false);
     if(id!=='brain')dock(false);
     preferences.section=id;
+    if(openChosen)openChosen.hidden=atHome;
+    if(navContext)navContext.textContent=navContext.title=atHome?'Alle Zonen':zone.title;
+    scopeChanged?.(atHome);
     // The full camera belongs to Brain only. Keep the existing zone controls
     // mounted (including drafts); the segment is shown only in zone detail.
     host.hidden=id==='brain'&&!!brain&&!brain.contains?.(host);
@@ -757,6 +804,10 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
     if(kind==='presence'){presenceField=field;field.dataset.presence=view.presence??'unknown';}
     deviceSymbol?.(field,icon[kind]);
   }
+  if(selected&&brain){
+    const dock=append(detail,'section','ps-zone-segment');
+    dock.hidden=true;dock.setAttribute('aria-label','Brain · '+zone.title);
+  }
   const command=append(detail,'section','ps-zone-command');
   command.setAttribute('aria-labelledby','ps-zone-command-heading');
   const heading=append(command,'h3','','Zonensteuerung');
@@ -821,10 +872,6 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
     return expand;
   }
   const quick=quickStrip();
-  if(selected&&brain){
-    const dock=append(detail,'section','ps-zone-segment');
-    dock.hidden=true;dock.setAttribute('aria-label','Brain · '+zone.title);
-  }
   if(zone.aggregates?.size){
     const summary=append(detail,'div','ps-z-actions ps-z-aggregate');
     append(summary,'strong','','HA-Sammelwerte');
@@ -1542,6 +1589,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
         backLabel:rule?'Zurück zum Regelpfad':'Zurück zu '+names[from],
         back:()=>{
           draw(from,true,filter);
+          if(rule&&!helperOrigins.has(token))draw('rules',true);
           const origin=helperOrigins.get(token);
           if(!origin?.button.isConnected)return;
           if(origin.path)origin.path.open=true;
@@ -1824,6 +1872,44 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
     renderRules(list,paths,origin?.entry.scenes);
     planSearch(paths);
   }
+  const ruleNames=new Map();
+  const normalized=row=>(row.label||row.entity_id).normalize('NFC').trim().replace(/\s+/g,' ').toLowerCase();
+  for(const {row} of view.rules){
+    const key=normalized(row);
+    ruleNames.set(key,(ruleNames.get(key)??0)+1);
+  }
+  function ruleSuggestions(line,rule){
+    if(!rule.revision||rule.program.startRevision!==rule.revision||!zone.programs.includes(rule.program))return;
+    // The visible module's global hint index is keyed by role. Only use
+    // the source's exact local binding here, never the first similar role.
+    const tags=(zone.helperHints??[]).filter(h=>h.zone===zone.scope.zone_id&&h.automation===rule.id&&
+      Object.hasOwn(helperLabels,h.role));
+    const {row,program}=rule;
+    let suggested;
+    if((ruleNames.get(normalized(row))>1||row.label===rule.id)&&!rule.partial&&
+       program.graph?.rule_revision===rule.revision&&program.graph?.rule_id===rule.id){
+      const recipe=program.recipe;
+      const target=recipe&&rule.refs.find(r=>r.entity_id===recipe.target);
+      if(target&&!recipe.music_script&&(!recipe.presence_source||recipe.presence_source===zone.scope.anchor)&&
+         (recipe.when==='entered'&&recipe.action==='light.turn_on'||recipe.when==='left'&&recipe.action==='light.turn_off')){
+        const action=recipe.when==='entered'?'Präsenz beginnt':'Präsenz endet';
+        suggested=zone.title+' · '+action+' · '+captionFor(target);
+        if(view.rules.some(other=>other!==rule&&other.program.recipe?.target===recipe.target&&
+           other.program.recipe.when===recipe.when&&other.program.recipe.action===recipe.action))
+          suggested+=' · '+rule.id;
+      }
+    }
+    if(!suggested&&!tags.length)return;
+    const fold=append(line,'details','ps-entity-information');
+    fold.dataset.ruleSuggestions=rule.id;
+    append(fold,'summary','',suggested&&tags.length?'Name und Zonenlabel prüfen':suggested?'Namensvorschlag':'Zonenlabel prüfen');
+    if(suggested)append(fold,'p','ps-z-meta','Namensvorschlag für '+rule.id+' · '+suggested);
+    for(const hint of tags){
+      append(fold,'p','ps-z-meta',helperLabels[hint.role]+' · '+hint.entity_id+' · Label „'+zone.title+'“ prüfen.');
+    }
+    if(tags.length)append(fold,'small','ps-z-meta','Labels können Schaltziele erweitern. Prüfe vor der Zuordnung auch andere Regeln und Skripte.');
+    append(fold,'small','ps-z-meta','Nur Vorschlag. Die HA-Konfiguration bleibt unverändert.');
+  }
   function renderRules(list,paths,viaScenes,container=panel){
     for(const r of list){
       const line=append(container,'article','ps-z-rule');line.dataset.rule=r.id;line.dataset.state=r.state??'unknown';
@@ -1835,6 +1921,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
       for(const scene of viaScenes??[])if(scene.rules.includes(r.row))
         append(line,'small','ps-z-meta','Direkt und über Szene · '+captionFor(scene.row));
       const stamp=append(line,'strong','ps-z-live');badges.set(r,{line,stamp});
+      ruleSuggestions(line,r);
       rulePath(line,r,paths,roles,text);
       const bound=new Map(blueprintBindings(r).map(({role,row})=>[row,helperLabels[role]]));
       let holder=line;
@@ -1934,6 +2021,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
       const pick=append(pages,'div','ps-zone-choice');
       pick.append(chooser);
       const enter=make(pick,'→',()=>{setMenu(false);openDetail();});
+      openChosen=enter;
       enter.title='Zone öffnen · '+zone.title;
       enter.setAttribute('aria-label',enter.title);
     }
@@ -1945,7 +2033,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
     });
     links.get('brain').dataset.brainEntry='';
     const context=append(pages,'span','ps-nav-context',zone.title);
-    context.id='ps-zone-context';context.title=zone.title;
+    context.id='ps-zone-context';navContext=context;
     jump('rules',zonePages.rules,()=>draw('rules',true));
     jump('mood',zonePages.mood,()=>draw('mood',true));
     jump('learn',zonePages.learn,()=>draw('learn',true));
@@ -2077,13 +2165,14 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
         note.textContent=lightsText(tally);
       };
       update();
-      const group={open,update,key:JSON.stringify(['set',kind,...rows.map(e=>e.row.member_id).sort()])};
+      const group={open,update,contains:id=>rows.some(e=>e.row.member_id===id),key:JSON.stringify(['set',kind,...rows.map(e=>e.row.member_id).sort()])};
       controlSets.set(box,group);
       for(const {row} of rows)groupReadings.set(row.member_id,group);
       mount();
     }
   }
   function draw(id,move=false,connection=null,initialKind=null,carry=null,entry=null){
+    closeRulePath();
     linkedActivity=null;
     groupReadings.clear();
     presenceModule=null;
@@ -2231,8 +2320,10 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
       }
     }
     if(totals)showTotals(houseSummary(zones,facts));
-    if([...changes.keys()].some(id=>zone.liveReports?.get(id)?.row.domain==='input_number'))
+    if([...changes.keys()].some(id=>zone.liveReports?.get(id)?.row.domain==='input_number')){
       for(const el of panel.querySelectorAll('[data-live-caption]'))liveLabels.get(el)?.();
+      if(brainPath)for(const el of brainPath.line.querySelectorAll('[data-live-caption]'))liveLabels.get(el)?.();
+    }
     const changedGroups=new Set();
     for(const id of changes.keys()){
       quickLive.get(id)?.();
@@ -2253,8 +2344,66 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
     return rule.refs.filter(row=>used.has(row)&&view.helpers.has(row));
   };
   refresh.helpers=(id,revision)=>boundHelpers(id,revision).map(row=>({row,label:name(row)}));
+  refresh.closeRulePath=closeRulePath;
+  refresh.openRulePath=(id,revision,origin,edgeId=null)=>{
+    if(!current()||!origin?.isConnected||!panel?.isConnected||!brain?.isConnected||brain.dataset.brainHeld!==undefined||origin.disabled)return false;
+    const rule=brainLineRule(zone,view.rules,zone.scope,id,revision,edgeId);
+    if(!rule)return false;
+    if(!rule.program.graph&&!blueprintBindings(rule).length&&!rule.refs.some(row=>view.helpers.has(row)))return false;
+    const full=brain.dataset.surface==='full';
+    const slot=full?brain.querySelector('.ps-brain-3d__limit'):brain.dataset.surface==='segment'&&detail.querySelector('.ps-zone-segment');
+    if(!slot?.isConnected||(!full&&slot.hidden))return false;
+    if(brainPath?.rule===rule)closeRulePath();
+    let line=badges.get(rule)?.line;
+    if(!line){
+      if(panel.querySelector('[data-dirty-helper="true"]'))return false;
+      // Keep the selected module, its filter and expanded groups in place.
+      // Build only the missing article with the regular renderer. Its return
+      // slot stays visible after closing only if the user has a draft.
+      const extra=append(panel,'details','ps-linked-rules');
+      extra.hidden=true;
+      append(extra,'summary','','Helferentwurf aus dem Brain · '+name(rule.row)+' · '+id);
+      renderRules([rule],null,null,extra);
+      const binding=badges.get(rule);
+      binding.extra=extra;
+      line=binding.line;
+      paint();
+    }
+    const path=line?.querySelector('.ps-path');
+    if(!path||!line.isConnected||!panel.contains(line)||line.dataset.rule!==id||!origin.isConnected)return false;
+    closeRulePath();
+    const marker=doc.createElement('span');
+    marker.hidden=true;
+    line.before(marker);
+    const extra=badges.get(rule)?.extra;
+    if(extra)extra.hidden=true;
+    const back=make(line,'Zurück zum Brain',()=>{
+      if(brainPath?.back!==back)return;
+      closeRulePath();
+      if(origin.isConnected)visit(origin);
+    });
+    line.prepend(back);
+    line.dataset.brainRulePath=id;
+    if(full)slot.before(line);
+    else slot.after(line);
+    brainPath={line,marker,back,rule};
+    path.open=true;
+    const edge=edgeId&&Array.from(path.querySelectorAll('[data-edge-id]')).find(el=>el.dataset.edgeId===edgeId);
+    const focus=edge||path.querySelector('summary');
+    if(visit(focus)){
+      // Keep the title and return button on screen without stealing focus
+      // from an explicitly selected step further down a long graph.
+      if(line.getBoundingClientRect&&focus.getBoundingClientRect&&
+         focus.getBoundingClientRect().bottom-line.getBoundingClientRect().top<doc.defaultView.innerHeight-32)
+        line.scrollIntoView({block:'start'});
+      return true;
+    }
+    closeRulePath();
+    return false;
+  };
   refresh.openHelper=(id,revision,row,origin)=>{
     if(!origin.isConnected||!boundHelpers(id,revision).includes(row))return;
+    closeRulePath();
     const find=()=>Array.from(panel.querySelectorAll('.ps-z-rule .ps-helper')).find(el=>
       el.dataset.ruleHelperId===row.entity_id&&el.closest('.ps-z-rule').dataset.rule===id);
     let editor=find();
@@ -2283,5 +2432,6 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
   };
   refresh.dock=dock;
   refresh.classic=openDetail;
+  refresh.overview=overview;
   return refresh;
 }

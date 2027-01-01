@@ -112,8 +112,17 @@ module.exports=async function directJourney(browser){
       const picker=page.locator('#picker'),status=page.locator('#pilotsuite-start-status');
       const checkSize=async()=>assert.ok(await page.evaluate(()=>
         document.documentElement.scrollWidth<=document.documentElement.clientWidth+1),'horizontal overflow '+width);
-      assert.equal(await picker.locator('option').count(),13);
+      assert.equal(await picker.locator('option:not([value=""])').count(),13);
+      assert.equal(await picker.inputValue(),'');
+      assert.equal(await picker.locator('option:checked').textContent(),'Alle Zonen');
+      assert.match(await status.textContent(),/Alle Zonen/);
+      assert.equal(await page.locator('.ps-z-tile[aria-current=true]').count(),0);
+      assert.equal(await page.locator('.ps-presentation-root__selected:visible').count(),0);
+      await picker.selectOption({index:0});
       assert.match(await status.textContent(),/Raum 00/);
+      assert.equal(await page.locator('.ps-zone-detail:visible').count(),1);
+      await page.locator('.ps-z-back').click();
+      assert.equal(await picker.inputValue(),'');
       // One shared speaker in the house, separate routes in its two zones.
       // Reopening a paginated result must retain the exact ID and filter.
       const group=page.locator('.ps-house-overview__report-group[data-group="readings"]');

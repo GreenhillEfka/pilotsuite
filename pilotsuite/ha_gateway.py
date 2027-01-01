@@ -2194,8 +2194,14 @@ class InstalledApp(ha.HomeAssistant):
                     # the helper itself changes structure, but never this window slot.
                     if windows:
                         result["draft_scope"] = digest(["rule-draft-v1", slot, user])
+                    # A temporary scroll hint uses a sorted ordinal. A change
+                    # in a local binding must invalidate even an equal count.
+                    positions = {}
+                    for (zid, tag, member, eid), (device, _, _) in layout.members.items():
+                        positions.setdefault((zid, tag), []).append((member, eid, device))
                     result["view_keys"] = {
-                        zid: digest(["pane-v1", scope, user, structure, zid, tag])
+                        zid: digest(["pane-v2", scope, user, structure, zid, tag,
+                                     sorted(positions.get((zid, tag), ()))])
                         for zid, tag in layout.allowed
                     }
             return dict(result, events=events, styx_route=self.styx.public())

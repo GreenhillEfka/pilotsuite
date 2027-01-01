@@ -67,7 +67,7 @@ module.exports=async function mobileEntry(browser,samples=require('./direct_app_
         assert.equal(await picker.isVisible(),false);
         release();
         await frame.locator('#picker:enabled').waitFor();
-        assert.match(await status.textContent(),/Raum 00/);
+        assert.match(await status.textContent(),/Alle Zonen/);
       }else{
         const reason=mode==='missing'?/Oberfläche nicht vollständig laden/:/HA-App-Verbindung/;
         await status.filter({hasText:reason}).waitFor();
