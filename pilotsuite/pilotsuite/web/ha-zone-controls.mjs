@@ -1116,7 +1116,27 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
       transitions.get(link.program).push(link);
     }
     append(box,'small','ps-z-meta',zone.title+' · Eingerichtete Verbindungen. Die Pfeile zeigen mögliche Wege, keine ausgeführten Schritte.');
-    const paths={root:append(box,'div'),entries:new Map(),transitions};
+    const paths={entries:new Map(),transitions};
+    if(hintTargets.size){
+      const notice=append(box,'div','ps-module-hints');
+      append(notice,'strong','','Zuerst die vorgeschlagenen Zuordnungen prüfen · '+openTags);
+      // One shortcut per role, to the original labelled list. Keep the path
+      // and any uncommitted helper values mounted during the round trip.
+      for(const [role,target] of hintTargets){
+        const [key,title,count]=role==='rule'?ruleHint:roleHint(role);
+        const origin=make(notice,title+' · '+count,()=>{
+          if(visit(target))back.hidden=false;
+        });
+        origin.dataset.reviewTag=key;
+        const back=make(target,'Zurück zum Modulplan',()=>{
+          if(visit(origin))back.hidden=true;
+        },'ps-hint-back');
+        back.hidden=true;
+      }
+      append(notice,'small','ps-z-meta','Vorhandene Quellen weiterverwenden.');
+    }
+    paths.reviewSlot=append(box,'div');
+    paths.root=append(box,'div');
     append(box,'strong','','Planung für die Zone');
     const steps=append(box,'ol');
     const groups=[...(zone.aggregates?.values()??[])].filter(x=>x.kind==='presence');
@@ -1130,11 +1150,10 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
     if(plan.timeRules.length)make(bar,'Tageszeit · '+plan.timeRules.length,()=>draw('time',true));
     if(plan.musicRules.length)make(bar,'SoundCloud · '+plan.musicRules.length,()=>draw('mood',true));
     const luxDraft=edit&&presenceLightDraft(zone,view);
-    if(openTags)append(box,'p','','Zuerst die vorgeschlagenen Zuordnungen prüfen. Vorhandene Quellen weiterverwenden.');
-    else if(plan.gap&&edit){
+    if(plan.gap&&edit){
       append(box,'p','','Keine direkt verknüpfte Regel. Prüfe vor dem Anlegen auch weitere HA-Regeln für das Ziel.');
       if(!luxDraft)make(bar,'Lichtregel bei Präsenz vorbereiten',b=>edit.open(null,b,plan.lights.length===1?plan.lights[0].row.entity_id:null));
-    }else if(view.rules.length)append(box,'p','','Prüfe zuerst die vorhandenen Regeln und ihre Helfer. Auch deaktivierte Regeln bleiben erhalten.');
+    }else if(!openTags&&view.rules.length)append(box,'p','','Prüfe zuerst die vorhandenen Regeln und ihre Helfer. Auch deaktivierte Regeln bleiben erhalten.');
     if(zone.hintsIncomplete)append(box,'p','ps-z-meta','Hausprüfung unvollständig. Lokale Entwürfe können sich mit weiteren Regeln oder Szenen überschneiden.');
     if(luxDraft){
       const caption=plan.gap?'Präsenzlicht mit Luxgrenze planen':'Lokales Licht mit Luxgrenze vergleichen';
@@ -1208,16 +1227,40 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
         trackCaption(caption,node);
       }
     }
-    let wasOpen;
-    const jump=make(tools(entry),graph?'Zum Regelpfad':'Zu den Eingängen',()=>{
+    let wasOpen,origin;
+    const jump=button=>{
       if(!path.isConnected)return;
       if(back.hidden)wasOpen=!!path.open;
+      origin=button;
       path.open=true;back.hidden=false;visit(summary);
-    });
+    };
+    make(tools(entry),graph?'Zum Regelpfad':'Zu den Eingängen',jump);
     const back=make(path,'Zurück zu „Module verbinden“',()=>{
-      if(visit(jump)){back.hidden=true;path.open=wasOpen;}
+      if(visit(origin)){back.hidden=true;path.open=wasOpen;}
     });
     back.hidden=true;
+    // Index only qualified fixed settings. Both shortcuts open the same
+    // mounted path, including its original helper choices and draft.
+    if(review?.fixed.length){
+      if(!paths.reviewList){
+        const fold=append(paths.reviewSlot,'details','ps-helper-set');
+        append(fold,'summary','','Bestehende Regeln angleichen');
+        append(fold,'small','ps-z-meta','Prüfe feste Werte im Regelpfad. Bestehende Bindungen bleiben erhalten.');
+        paths.reviewList=append(fold,'ul');
+      }
+      const item=append(paths.reviewList,'li');
+      const link=make(item,captionFor(r.row)+' · '+state,jump);
+      link.dataset.reviewRule=r.id;
+      for(const field of review.fixed){
+        const status=helperAvailability(zone,field.role,r,choices);
+        const hint=status==='present'?'Zahlenhelfer mit passender Einheit vorhanden':
+          status==='offer'&&ref&&reloadZone?'Helfer kann vorbereitet werden':'Helferbezug offen';
+        const title=field.role==='duration'?'Auslöserdauer':field.title;
+        append(item,'div','ps-z-meta',title+' · '+field.value+' '+field.unit+' fest · '+hint);
+      }
+      for(const field of review.bound)
+        append(item,'div','ps-z-meta',field.title+' · Gebunden an '+field.helper);
+    }
     for(const [direction,side,text] of [['previous','reader','Gemeinsamer Auslöser aus Regel'],['next','writer','Gemeinsames Ziel als Auslöser für']]){
       for(const junction of r.junctions.filter(j=>j[side]===r.program)){
         const related=junction[side==='reader'?'writer':'reader'];

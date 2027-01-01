@@ -327,6 +327,7 @@ export function profileFor(view){
       controls.set(m.member_id,m);
       pin(card.querySelector('.ps-device-inventory__member-summary')??box,m.member_id);
     }
+    let onPins=null;
     function draw(){
       caption.textContent='Meine Zone · '+state.pins.size+' angeheftet'+(state.mood?' · '+state.mood.value:'');
       reset.hidden=!state.pins.size;
@@ -341,6 +342,7 @@ export function profileFor(view){
         pinnedValues.set(m.member_id,el(li,'span',z.cardReadings?.get(m)??format(readings.get(m.member_id))));
       }
       if(!state.pins.size)el(list,'li','Mit dem Stern am Gerät legst du hier einen Favoriten ab.');
+      onPins?.(new Set(pinnedValues.keys()));
     }
     let moodBox=null,notify=null;
     if(players.length){
@@ -365,7 +367,11 @@ export function profileFor(view){
     }
     panel.hidden=!controls.size;
     draw();
-    return {pin,refresh(changes){
+    return {pin,watchPins(listener){
+      onPins=listener;
+      listener(new Set(pinnedValues.keys()));
+      return ()=>{if(onPins===listener)onPins=null;};
+    },refresh(changes){
       if(!current())return;
       for(const [id,field] of pinnedValues){
         const change=changes.get(id);

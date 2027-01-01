@@ -24,7 +24,7 @@ function inventory(items){
 
 // Use the existing renderer entry, delivered anatomy and both of its camera
 // surfaces. Only the DOM, GL driver and HA action owner are test doubles.
-async function mount(t,items=entities,change=()=>{}){
+async function mount(t,items=entities,change=()=>{},tools={}){
   const {renderBrainScene3D,connectBrainRules}=await renderer();
   const {BRAIN_DESIGN_MESH}=await import('../pilotsuite/web/brain-semantic-mesh.mjs');
   const {makeBrainGLProtocolFixture}=await import('./new_domain/brain-scene-renderer.test.mjs');
@@ -70,13 +70,63 @@ async function mount(t,items=entities,change=()=>{}){
   const activate=id=>rows.get(id)?.quickTitle?{title:rows.get(id).quickTitle,invoke:()=>calls.push(id)}:null;
   change(rows);
   connectBrainRules(main,null,new Map(),rows,null,new Map([['z',[{id:'automation.x',refs:[rows.get('report')]}]]]),
-    activate,{host,devices,visit:id=>calls.push('card:'+id),original:id=>calls.push('original:'+id),
+    activate,{...tools,host,devices,visit:id=>calls.push('card:'+id),original:id=>calls.push('original:'+id),
       more:id=>()=>calls.push('actions:'+id)});
   await new Promise(resolve=>main.addEventListener('ps-atlas-ready',resolve,{once:true}));
+  const initial=gl.matrices.at(-1);
   walk(main).find(e=>e.attrs['data-shape-id']).emit('click');
-  return {walk,find,host,main,calls,rows,segment:find(host,'ps-segment-view'),
+  return {initial,walk,find,host,main,calls,rows,segment:find(host,'ps-segment-view'),
     canvas:find(main,'ps-brain-3d__canvas'),select:find(host,'ps-segment-select')};
 }
+
+
+test('Favoriten folgen der Zone ohne ihre Entität zu verschieben',async t=>{
+  let notify;
+  const {main,walk,host,calls}=await mount(t,entities,()=>{},{watchPins:listener=>{
+    notify=listener;listener(new Set(['diagnostic']));return ()=>{notify=null;};
+  }});
+  const stars=()=>walk(main).filter(n=>n.className==='ps-brain-symbol'&&n.dataset.favorite==='true');
+  assert.equal(stars().length,1);
+  assert.equal(stars()[0].dataset.large,'true');
+  const position=()=>[stars()[0].style.left,stars()[0].style.top];
+  const first=position();
+  assert.equal(host.dataset.points,'4');
+  notify(new Set(['outside']));
+  assert.equal(stars().length,0);assert.equal(host.dataset.points,'3');
+  notify(new Set(['diagnostic']));
+  assert.deepEqual(position(),first);assert.deepEqual(calls,[]);
+});
+
+test('Start in Frontansicht und kürzere Kamerafahrt zur gegenüberliegenden Seite',async t=>{
+  const {initial}=await mount(t);
+  assert.ok(initial[3]>.65&&initial[11]<-.35,'Blick von der Stirn in Richtung Hinterkopf');
+  const {interpolateSide}=await import('../pilotsuite/web/brain-orbit.mjs');
+  const a=-.47,b=1;
+  assert.equal(interpolateSide(a,b,0),a);
+  assert.ok(interpolateSide(a,b,.5)<a);
+  assert.ok(interpolateSide(b,a,.5)>b);
+  assert.equal(interpolateSide(a,b,1),b);
+  assert.equal(interpolateSide(0,1,.5),.5);
+});
+
+test('Gemeinsamer Gerätepunkt bleibt beim Wechsel der Entität stabil und folgt der sichtbaren Auswahl',async()=>{
+  const {brainDeviceLayer,brainDeviceSpokes,brainCameraFrame}=await renderer();
+  const c=[0,0,0],frame=brainCameraFrame({target:c,radius:1},1);
+  const group={device_id:'a',label:'Licht'},other={device_id:'b',label:'Licht'};
+  const groups=new Map([['x',group],['y',group],['z',group],['f',other]]);
+  const points=['x','y','z','f'].map((member_id,i)=>({member_id,position:[i*.1,.2,.3],deviceCenter:c}));
+  const layer=selected=>brainDeviceLayer(points,groups,null,null,null,{expanded:true,selected});
+  const view=(sel,ids)=>brainDeviceSpokes(layer(sel),ids.map(id=>({id})),frame);
+  const overview=brainDeviceLayer(points,groups,null,null);
+  assert.equal(overview.markers[0].position,c);
+  assert.ok(overview.links.every(p=>p.position===c));
+  const result=view('x',['x','y','f']);
+  assert.deepEqual(view('y',['x','y','f']),result);
+  assert.deepEqual(result.lines,[c,points[0].position,c,points[1].position]);
+  assert.equal(result.centres.length,1);
+  assert.equal(result.centres[0].group,group);
+  assert.deepEqual(view('y',['y','f']),{lines:[],centres:[]});
+});
 
 test('Zone and Brain open with key groups and helpers, then reveal all local entities at 120%',async t=>{
   const {host,main,segment,canvas,walk,calls,select}=await mount(t);

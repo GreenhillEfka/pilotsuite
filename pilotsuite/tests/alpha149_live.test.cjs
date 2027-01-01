@@ -43,6 +43,7 @@ async function fixture(t,scoped=false,initialFailure=false,withLight=false){
     f.readSignal=signal;
     if(f.awaitRead)await f.awaitRead;
     return {status:'supplied',layout_ref:scoped?'p'.repeat(24):undefined,marker,events:f.omit?undefined:{...summary(),connected:!f.offline},rows:{
+      ...(f.programs?{programs:f.programs}:{}),
       labels:[{label_id:marker},{label_id:'a',name:label}],areas:[],devices:[],
       entities:[{entity_id:'binary_sensor.a',id:'1'.repeat(32),labels:[marker,'a'],hidden_by:null,disabled_by:null},
         {entity_id:f.light??'light.a',id:'2'.repeat(32),labels:['a'],hidden_by:null,disabled_by:null,
@@ -479,6 +480,62 @@ test('Device card keeps its identity, reading, original, search and return outsi
   const history=walk(sensor).find(n=>n.ownText==='Verlauf · 2 Stunden');
   assert(history&&!details.contains(history));
   assert(!details.contains(one(sensor,'ps-device-inventory__report-value')));
+});
+
+test('Script changes reach both mounted cards and quiet 15 s replies renew only the automation count',async t=>{
+  let at=0;
+  t.mock.method(performance,'now',()=>at);
+  const f=await fixture(t,true,false,true),{doc,root,win}=f;
+  await new Promise(resolve=>setImmediate(resolve));
+  const walk=n=>[n,...n.children.flatMap(walk)],create=doc.createElement;
+  const member='ps-device-inventory__member-row';
+  function selectors(n){
+    n.prepend=child=>{n.append(child);n.children.unshift(n.children.pop());};
+    n.querySelectorAll=q=>{
+      if(q==='li.'+member+'[data-member-id]')return walk(n).filter(e=>e.className===member);
+      if(q==='[data-zone-id]'||q==='[data-native-id]')return walk(n).filter(e=>e.getAttribute(q.slice(1,-1)));
+      return [];
+    };
+    n.querySelector=q=>q.startsWith('.')?walk(n).find(e=>e.className===q.slice(1)):null;
+    n.dataset={};
+    return n;
+  }
+  doc.createElement=tag=>selectors(create(tag));selectors(root);
+  const jump=doc.createElement('nav'),lookup=doc.getElementById;
+  doc.body.append(jump);doc.getElementById=id=>id==='ps-jumps'?jump:lookup(id);
+  const timer=win.setTimeout,clear=win.clearTimeout,expiry=new Map();
+  win.setTimeout=(fn,ms)=>ms>0?(expiry.set(fn,at+ms),fn):timer(fn,ms);
+  win.clearTimeout=id=>expiry.delete(id)||clear(id);
+  const entity_id='automation.room',revision='d'.repeat(64);
+  f.programs={[entity_id]:{revision,partial:true,managed:false}};
+  f.sensor={entity_id,state:'on',attributes:{}};
+  f.light='script.music';
+  f.running=[{entity_id,revision,current:1}];
+  await f.app.refresh();await new Promise(resolve=>setImmediate(resolve));
+  const script=root.querySelectorAll('[data-native-id]').find(n=>n.getAttribute('data-native-id')===f.light);
+  const card=root.querySelectorAll('li.'+member+'[data-member-id]').find(n=>n.getAttribute('data-member-id')==='registry:'+'2'.repeat(32));
+  const state=script?.querySelector('.ps-house-overview__native-state');
+  const value=card?.querySelector('.ps-device-inventory__report-value');
+  assert.ok(state&&value,f.status.textContent);
+  assert.equal(state.textContent,'Inaktiv');assert.equal(value.textContent,'Inaktiv');
+  for(const [i,label] of ['Läuft','Inaktiv'].entries()){
+    f.version=(i?'c':'b').repeat(64);f.token=(i?'f':'e').repeat(64);
+    f.readings=[{member_id:'registry:'+'2'.repeat(32),entity_id:f.light,device_id:null,
+      state:i?'off':'on',attributes:{},last_updated:'2026-12-20T10:00:0'+(i+1)+'Z'}];
+    await f.tick();
+    assert.equal(state.textContent,label);assert.equal(value.textContent,label);
+  }
+  f.readings=undefined;
+  for(let i=0;i<3;i++){
+    at+=15000;await f.tick();
+    assert.deepEqual([...expiry.values()],[at+35000]);
+    assert.match(root.textContent,/Laufend laut HA · 1 Lauf/);
+    assert.equal(f.reads,2);
+  }
+  f.running=[];await f.tick();
+  assert.equal(expiry.size,0);
+  assert.doesNotMatch(root.textContent,/Laufend laut HA/);
+  assert.equal(f.commands,undefined);
 });
 
 test('A quiet poll after a live light change does not reread the house, another revision still can',async t=>{

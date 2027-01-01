@@ -1,7 +1,15 @@
 // Camera-only gestures. The surrounding page keeps vertical scrolling,
 // browser pinch zoom and native keyboard navigation.
+const home=.22,sideAngle=Math.PI-2*home;
+// An atlas side is expressed in orbit units. Cross the rear seam by the
+// shorter arc, including when a zoom interrupts a previous camera move.
+export function interpolateSide(a,b,t){
+  if(t===1)return b;
+  const d=(b-a)*sideAngle;
+  return a+Math.atan2(Math.sin(d),Math.cos(d))*t/sideAngle;
+}
 export function orbitTools({document,canvas,host,listen,render,usable,level,wheelTarget,endPinch}){
-  const home=.22,slop=5;
+  const slop=5;
   let yaw=home,pitch=.12,zoom=1,origin=null,pinch=null,suppress=false;
   const pointers=new Map();
   let pinching=false,cancelled=false;
@@ -133,7 +141,7 @@ export function orbitTools({document,canvas,host,listen,render,usable,level,whee
     center(){const previous=zoom;setZoom(1);rebase();return previous;},
     // Rotate around the vertical axis. Drag and keyboard offsets stay continuous on both sides.
     direction(rear=0){
-      const angle=yaw+rear*(Math.PI-2*home);
+      const angle=yaw+rear*sideAngle;
       return [Math.sin(angle)*Math.cos(pitch),Math.sin(pitch),Math.cos(angle)*Math.cos(pitch)];
     }};
 }

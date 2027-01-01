@@ -1115,6 +1115,9 @@ html[data-brain-atlas] .ps-presentation-root__brain{grid-row:1;grid-template-col
 /* One outline per type, with a separate status and keyboard focus. */
 .ps-device-symbol{vertical-align:middle;flex:none;width:1.18em;height:1.18em;margin-inline-end:.45em;pointer-events:none}
 .ps-brain-symbol .ps-device-symbol{width:90%;height:90%;margin:0}
+.ps-brain-symbol[data-favorite=true]::before{content:"★";position:absolute;top:-.48rem;left:-.48rem;
+  width:.9rem;height:.9rem;display:grid;place-items:center;line-height:1;border-radius:50%;
+  background:#152845;color:#fff1ae;font-size:.72rem;text-shadow:0 1px #101828}
 .ps-brain-symbol[data-power=on]{background:#fff3a8;color:#10293d;border-color:#ffe182}
 .ps-brain-symbol[data-power=off]{background:#24374c;border-color:#a9bbcb;color:#deebf6}
 .ps-brain-symbol[data-operable=true]::after{content:"";position:absolute;bottom:-2px;right:-2px;width:5px;height:5px;border:1px solid #10293d;border-radius:50%;background:#57edd9}

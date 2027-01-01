@@ -10,7 +10,7 @@ const domains=new Set(['binary_sensor','sensor','light','switch','media_player',
   'fan','cover','input_boolean','input_number','number','select','input_select',
   'timer','automation','scene','script','camera','humidifier','vacuum']);
 const domain=eid=>eid.split('.')[0];
-const liveBinary=new Set(['switch','input_boolean','binary_sensor']);
+const liveBinary=new Set(['switch','input_boolean','binary_sensor','script']);
 const liveMedia=new Set(['on','off','idle','playing','paused','buffering','standby']);
 function index(rows,key){
   const found=new Map();
@@ -334,6 +334,8 @@ function nativePrograms(scope,input,programs,aggregates,unreportedLux,liveReport
     let partial=false,graph=null,anchor=false,blueprintRoles=[],excerpt='';
     const native={snapshot_id,kind,native_id,native_revision:null,label,aliases:[],
       reported_state:state,original_target:null};
+    // Keep the same local script record for remounts. It has no rule graph.
+    if(kind==='script'&&liveReports.has(row.member_id))liveReports.get(row.member_id).script=native;
     if(kind==='scene'){
       native.last_activation_at=typeof state==='string'&&/^\d{4}-\d\d-\d\dT/.test(state)&&
         Number.isFinite(Date.parse(state))?state:null;
@@ -1001,6 +1003,7 @@ export function acceptReadings(zones,samples,repeats=null){
       for(const k of ['state','brightnessPct','unit','numeric'])delete value[k];
       Object.assign(value,next);
       report.record=observation(zone.scope.snapshot_id,row,s,value);
+      if(binding.script)binding.script.reported_state=value.state;
       acceptedLive.set(report.record,JSON.stringify(s));
       for(const caption of binding.captions??[])caption.update(value);
       binding.stamp=stamp;

@@ -4,6 +4,12 @@
 
 Weitere Änderungen nach dieser Fassung folgen hier.
 
+## [0.1.0-alpha.184] - 2027-01-01
+
+- Das Brain öffnet schräg von vorn. Geräte einer Zone nutzen auch geeignete untere Teilvolumen. Ihre Entitäten bleiben um einen gemeinsamen Mittelpunkt angeordnet. Favoriten, Licht, Player und Regelziele sind bei genügend Platz größer.
+- PilotSuite zeigt den von HA gemeldeten Skriptstatus und markiert bei genau einem gemeldeten Lauf den eindeutigen konfigurierten Regelweg. Verzweigungen bleiben ohne eigenen Beleg offen.
+- Der Modulplan führt zuerst zu passenden Labelhinweisen. Unter **Bestehende Regeln angleichen** gelangst du von festen Werten und Helferbindungen direkt zur jeweiligen Regel.
+
 ## [0.1.0-alpha.183] - 2027-01-01
 
 - In langen Lichtlisten entstehen die Karten für Schalter und Schalthelfer beim ersten Öffnen der jeweiligen Gruppe. Die Zähler werden schon vorher aktualisiert. Bei der Rückkehr von einer Regel findest du den gewählten Eintrag wieder.

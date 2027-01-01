@@ -1,8 +1,8 @@
 # PilotSuite für Home Assistant
 
-> Dokumentation für PilotSuite 0.1.0-alpha.183.
+> Dokumentation für PilotSuite 0.1.0-alpha.184.
 
-- Release: `0.1.0-alpha.183`
+- Release: `0.1.0-alpha.184`
 
 ## Was ist gerade los?
 
@@ -24,7 +24,15 @@ Klicke auf den Gerätenamen oder wähle eine Karte aus der Suche. Die Gerätekar
 
 Im **Brain** kannst du bei einer Regel über **Zum Helfer** direkt einen eindeutig verknüpften Helfer öffnen. Das ist derselbe Editor wie unter **Verbindungen**. Der Stern und ein lokaler Entwurf ändern keine HA-Regel. Bei einer neuen Meldung zum bearbeiteten Wert prüfst du den Entwurf erneut oder verwirfst ihn. **Zurück zum Brain** führt zum Regelpfad.
 
+### Im Brain orientieren
+
+Das Brain öffnet schräg von vorn. Zoome in eine Region, um deren Geräte zu sehen. Beim nächsten Zoom verbinden feine Linien die Entitäten mit dem Mittelpunkt ihres Geräts. Wähle den kleinen Ring, um zum Gerät zu wechseln. Die Anordnung hängt von der Zone, der Geräteidentität und dem Thema ab. Neue Zustände verschieben keine Punkte.
+
+**★** markiert deine angehefteten Favoriten. Sie erhalten bei genügend Platz die größten Symbole. Licht, Medienplayer und zugeordnete Aktionsziele erscheinen ebenfalls größer. Die Häufigkeit eingehender Sensormeldungen beeinflusst die Größe nicht.
+
 ## Vom Sensor zur Wirkung
+
+Prüfe unter **Modulplan ansehen** zuerst die vorgeschlagenen Zuordnungen. Eine unmarkierte Lichtregel kann bereits den passenden Melder und das zugehörige Licht verwenden. Prüfe den Nachlauftimer und die Luxgrenze getrennt. **Bestehende Regeln angleichen** zeigt geeignete Lichtregeln mit festen Werten und bereits zugeordneten Helfern. Öffne die Regel, um die Konfiguration zu prüfen. Das Ansehen ändert keine Zuordnung und startet keine Automation.
 
 **Modulplan ansehen** zeigt, wie die Regeln deiner Zone zusammenhängen. Beispiel: Ein Bewegungsmelder setzt einen Anwesenheitshelfer. Dessen Wechsel kann Licht und Musik in getrennten Regeln auslösen. Luxgrenze und Tageszeit gehören zum jeweiligen Zweig. Ein Medienplayer als Bedingung ist kein Wiedergabeziel.
 
@@ -138,7 +146,7 @@ Das Brain verteilt die sichtbaren Regionen auf die zugeordneten Habituszonen. Je
 
 Blau markiert eine Automation, für die Home Assistant gerade mindestens einen laufenden Durchlauf meldet. Der Hinweis kann schon beim Öffnen sichtbar sein. Fehlt diese Meldung, bleibt offen, ob die Automation noch läuft. Wenn der Tab verborgen ist, pausiert die Ansicht. Bei einer Rückkehr innerhalb von 90 Sekunden prüft PilotSuite zunächst den bisherigen Datenstand und lädt ihn bei Bedarf neu.
 
-Im **Brain** zeigen türkise Regelpunkte eine aktivierte Regel. **Laufend laut HA** zeigt die von Home Assistant gemeldete Anzahl. Bei Regeln mit Warteschlange zählen wartende Läufe mit. Der blaue Ring bleibt am Regelpunkt. Die Linien zeigen weiterhin die konfigurierten Verbindungen. Welcher Zweig tatsächlich ausgeführt wurde, bleibt ohne gesonderte Meldung offen. Ein eingeschaltetes Licht trägt das Symbol und den Text **Ein**. **Schaltbar** weist auf eine verfügbare Bedienung hin. Helle gestrichelte Linien zeigen historische Bezüge. Türkis gepunktete Linien kennzeichnen eine aktuell belegte Beziehung. Gold am Regelpfad markiert einen gemeldeten HA-Start. Die tatsächliche Gerätewirkung bleibt offen, bis eine entsprechende Meldung vorliegt.
+Im **Brain** zeigen türkise Regelpunkte eine aktivierte Regel. **Laufend laut HA** zeigt die von Home Assistant gemeldete Anzahl. Bei Regeln mit Warteschlange zählen wartende Läufe mit. Ein blauer Ring zeigt den gemeldeten Lauf am Regelpunkt oder am Skript selbst. Bei genau einem gemeldeten Lauf und einem eindeutigen linearen Pfad siehst du dessen Konfiguration hellblau gestrichelt. Endet die Laufmeldung, fällt diese Hervorhebung weg. Der Skriptstatus allein verrät weder die aufrufende Regel noch eine manuelle Übernahme. Welcher Zweig tatsächlich ausgeführt wurde, bleibt ohne gesonderte Meldung offen. Ein eingeschaltetes Licht trägt das Symbol und den Text **Ein**. **Schaltbar** weist auf eine verfügbare Bedienung hin. Helle gestrichelte Linien zeigen historische Bezüge. Türkis gepunktete Linien kennzeichnen eine aktuell belegte Beziehung. Gold am Regelpfad markiert einen gemeldeten HA-Start. Die tatsächliche Gerätewirkung bleibt offen, bis eine entsprechende Meldung vorliegt.
 
 Violett kennzeichnet die Simulation. Bei deckungsgleichen Pfeilen bleibt der Regelpfad sichtbar und du liest die Vorschau als Text. Der Text bleibt auch beim Filtern der Modellpunkte erhalten. Zeitbedingungen und Wartezeiten ohne eigenen Ort stehen im Text des Regelpfads.
 
