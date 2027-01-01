@@ -209,7 +209,7 @@ function draftKey(zone,view,data){
   return JSON.stringify([view.draft_scope,zone_id,tag,anchor,members.map(r=>[r.member_id,r.device_id])]);
 }
 
-export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchange){
+export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchange,labels){
   const panel=doc.getElementById?.('ps-rules');
   if(!panel)return;
   panel.open=false;panel.hidden=false;panel.textContent='';
@@ -221,15 +221,16 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
   };
   const rules=zone.programs.filter(p=>p.row.domain==='automation');
   const owned=rules.filter(p=>p.managed),prior=rules.filter(p=>!p.managed);
+  const ruleName=row=>labels?.get(row.member_id)??row.label;
   el(panel,'summary','Eigene Regeln · '+zone.title+' · '+owned.length);
   const list=el(panel,'div');list.className='ps-tools';
   for(const item of owned){
     const {row}=item;
-    button(list,row.label,()=>{if(current())visit(row);});
+    button(list,ruleName(row),()=>{if(current())visit(row);});
     const live=zone.input.scopeAliasInput.preparation.registry_member_links.find(r=>r.member_id===row.member_id)?.stock_member;
     if(actions&&['on','off'].includes(live?.state)){
       const on=live.state==='on';
-      button(list,(on?'Deaktivieren':'Aktivieren')+' prüfen · '+row.label,
+      button(list,(on?'Deaktivieren':'Aktivieren')+' prüfen · '+ruleName(row),
         e=>{if(current())actions.openEntity(row,current,e.currentTarget,on?'automation.turn_off':'automation.turn_on');});
     }
   }
@@ -470,7 +471,7 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
     editing=item;source=origin;
     selections.clear();
     panel.open=true;dirty=!!resumed;
-    title.textContent=item?'Regel anpassen · '+item.row.label:'Neue HA-Automation';
+    title.textContent=item?'Regel anpassen · '+ruleName(item.row):'Neue HA-Automation';
     intro.textContent=item?'Diese eigene Regel behält Zone, Wechsel und Ziel. Dauer, Helligkeit und Lichtaktion kannst du ändern.':
       'Lege den Wechsel, die Wartezeit und das Ziel fest. Die Helligkeitsgrenze ist optional.';
     back.hidden=!origin;reset.hidden=!item;
@@ -487,7 +488,7 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
     return true;
   }
   for(const item of owned)if(canEdit(item))
-    button(list,'Anpassen und simulieren · '+item.row.label,e=>open(item,e.currentTarget));
+    button(list,'Anpassen und simulieren · '+ruleName(item.row),e=>open(item,e.currentTarget));
   function invalidate(){
     if(saving)return;
     ++seq;ticket=null;accept.checked=false;confirmed.hidden=save.hidden=true;

@@ -1,8 +1,8 @@
 # PilotSuite für Home Assistant
 
-> Dokumentation für PilotSuite 0.1.0-alpha.186.
+> Dokumentation für PilotSuite 0.1.0-alpha.187.
 
-- Release: `0.1.0-alpha.186`
+- Release: `0.1.0-alpha.187`
 
 ## Was ist gerade los?
 
@@ -43,7 +43,11 @@ Prüfe unter **Modulplan ansehen** zuerst die vorgeschlagenen Zuordnungen. Eine 
 - **Entwürfe:** Bei unvollständig lesbaren Hausregeln ist eine manuelle Planung kein Nachweis einer Lücke. Eine Lichtszene wird als Vorlage vorbereitet und im HA-Szeneneditor gespeichert. Ein neues Skript nicht zusätzlich auswählen, wenn bereits eine zentrale Musiksteuerung greift.
 - **Geräte:** Die Bedienung richtet sich nach den gemeldeten HA-Fähigkeiten. Ein Klimapunkt kann die Solltemperaturaktion öffnen. Messsensoren bleiben reine Anzeigen.
 
+Öffne unter **Module verbinden** den Eintrag der Lichtregel. Ab sechs Einträgen kannst du direkt nach einer Regel, einem Gerät oder einem Helfer suchen. Der Filter gilt nur für diese Liste. Ein Sprung auf eine ausgeblendete Folgeregel hebt den Filter auf. Bei mehreren Leuchten nutzt der vorhandene Pfad das Lichtziel dieser Regel. Eine Helligkeitsbedingung ist dafür optional. Für einen neuen Entwurf wählt PilotSuite Licht und Helligkeit nur bei eindeutiger Zuordnung vor. **Bestehende Regel anpassen** öffnet die aktive, eindeutig zugeordnete PilotSuite-Regel mit ihren aktuellen Einstellungen. Ein anderes Ziel, eine abweichende Präsenzquelle oder eine deaktivierte Regel brauchen eine eigene Prüfung. Das Öffnen ändert nichts.
+
 ### Nachlauf richtig lesen
+
+Für ein ausgewähltes Licht kann **Letzte beobachtete Folge** vier aufeinanderfolgende Meldungen zeigen. Erst meldet sich die Zone frei, dann geht das Licht aus, danach meldet die Zone erneut Präsenz und das Licht geht wieder an. Zwischen Freimeldung und Präsenz können etwa 5 Minuten 30 Sekunden liegen, während das Licht nur 40 Sekunden aus war. Bei einer Lücke oder gleichzeitigen Wechseln verbindet PilotSuite die betreffenden Meldungen nicht. Die Folge allein sagt nichts über den Auslöser oder eine passende Nachlaufzeit aus.
 
 Der Vergleich zählt nur Rückkehrmeldungen vor der jeweiligen Zeitgrenze. Liegt eine Rückkehr genau auf der Grenze, bleibt die Reihenfolge von Ablauf und Rückkehr offen. Diese Fälle siehst du separat. Ein Beispiel mit fünf Minuten Nachlauf ergibt 299 Sekunden davor, 300 Sekunden an der Grenze und 301 Sekunden danach.
 
@@ -56,6 +60,8 @@ Bei einer verzögerten Ausschaltregel kann das Licht nach erneutem Einschalten t
 Im Regelpfad kannst du einen Helfer für einen festen Wert vorbereiten. Bei mehreren Angaben wählst du den Anfangswert selbst. **Zurück zum Regelpfad** verlässt die Vorbereitung ohne Anlage. Erst nach Vorschau und ausdrücklicher Bestätigung wird ein Helfer angelegt. Eine vorhandene Automation bleibt dabei unverändert.
 
 ## Eine Zone steuern
+
+Der Ein- und Ausschaltzustand eines Ventilators folgt der aktuellen HA-Meldung. Bei Playern wechselt unter **Wiedergabe und Klang** die angebotene Aktion je nach Wiedergabestatus. Meldet HA nur den Zustand, entfallen ältere Angaben zu Lautstärke, Stummschaltung und Klangmodus. Über **Zonen aktualisieren** kannst du die vollständigen Gerätedaten erneut einlesen.
 
 Wähle unter **Habituszonen** eine Karte oder direkt den Namen auf dem Gehirn. Unter **Zonensteuerung** öffnest du Licht und Schalter, Geräte, Automationen oder die Verwaltung. **Schalthelfer** erscheint bei zugeordneten Ein/Aus-Helfern. Jeder Schalter bedient nur das angegebene Ziel.
 

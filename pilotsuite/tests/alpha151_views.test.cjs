@@ -141,3 +141,66 @@ test('Liveziel bleibt bei der ausgewählten HA-Kamera. Freigabe löst das konkre
  disposeVideo(video);
  assert.equal(video.srcObject,null);assert.deepEqual(calls,['pause','src','load','remove']);
 });
+
+test('Wiedergabe und Stimmung folgen der Live-Meldung, alte Klangoptionen lösen keine Vorschau aus',async()=>{
+ const {mediaOptions,profileFor}=await load();
+ const {prepareHaZones,acceptReadings}=await import('../pilotsuite/web/ha-zone-data.mjs');
+ const features=1+4+8+16384+65536,attrs={supported_features:features,volume_level:0,
+   is_volume_muted:false,sound_mode_list:['Sprache','Musik']};
+ const stamp=i=>'2026-12-01T12:00:0'+i+'Z';
+ const members=['binary_sensor.main','media_player.amp'];
+ const v=prepareHaZones({labels:['habitus_zone','a'].map(label_id=>({label_id})),areas:[],devices:[],
+   entities:members.map((entity_id,i)=>({entity_id,id:'ab'[i].repeat(32),hidden_by:null,disabled_by:null,
+     labels:i?['a']:['habitus_zone','a']})),
+   states:members.map((entity_id,i)=>({entity_id,last_updated:stamp(0),state:i?'playing':'on',
+     attributes:i?attrs:{device_class:'occupancy'}}))},'snapshot');
+ const a=v.zones[0],row=a.input.deviceContent.entity_metadata[0],id=row.member_id;
+ const all=n=>[n,...n.children.flatMap(all)];
+ const doc={activeElement:null,getElementById:key=>key==='ps-profile'?profile:null,
+   createElement:tag=>({tag,children:[],ownerDocument:doc,textContent:'',setAttribute(){},
+     get isConnected(){return this===root||this===profile||!!this.parentElement?.isConnected;},
+     append(c){this.children.push(c);c.parentElement=this;},
+     replaceChildren(){for(const c of this.children)c.parentElement=null;this.children=[];},
+     contains(t){return all(this).includes(t);},focus(){doc.activeElement=this;}})};
+ const profile=doc.createElement('details'),root=doc.createElement('section'),li=doc.createElement('li'),
+   tools=doc.createElement('div');
+ root.append(li);li.append(tools);
+ root.querySelectorAll=()=>[li];li.getAttribute=()=>id;li.querySelector=sel=>sel==='.ps-tools'?tools:null;
+ const calls=[],seen=[];
+ const f=profileFor(v).bind(root,a,()=>true,()=>{},{
+   openEntity:(m,scope,b,action,data)=>calls.push([m,action,data])},entry=>entry.state);
+ f.mood.watch(choice=>seen.push([choice?.value,choice?.player&&a.cardReadings.get(choice.player)]));
+ const [player,mood]=all(profile).filter(x=>x.tag==='select');
+ player.value=id;mood.value='Ruhe';mood.selectedIndex=1;mood.onchange();
+ const find=text=>all(tools).find(e=>e.textContent===text);
+ const panel=all(tools).find(e=>e.className==='ps-sound');
+ panel.open=true;
+ const old=find('Pause prüfen'),mute=find('Stummschalten prüfen'),mode=find('Klangmodus prüfen');
+ assert.ok(old&&mute&&mode&&find('Lautstärke prüfen'));
+ old.focus();
+ function update(i,state){
+   const changes=acceptReadings(v.zones,[{entity_id:row.entity_id,member_id:id,device_id:null,
+     last_updated:stamp(i),state,attributes:{}}]);
+   f.refresh(changes);
+ }
+ update(1,'paused');
+ assert.deepEqual(a.sounds.get(id),mediaOptions('paused',{supported_features:features}));
+ assert.equal(panel.open,true);
+ assert.equal(find('Pause prüfen'),undefined);
+ assert.ok(!find('Stummschalten prüfen')&&!find('Lautstärke prüfen')&&!find('Klangmodus prüfen'));
+ const play=find('Fortsetzen prüfen');
+ assert.ok(play);
+ assert.equal(doc.activeElement.tag,'summary');
+ old.onclick();mute.onclick();mode.onclick();
+ assert.deepEqual(calls,[]);
+ assert.deepEqual(seen.at(-1),['Ruhe','Pausiert']);
+ assert.ok(all(profile).some(n=>n.textContent.includes('Ruhe')&&n.textContent.includes('Pausiert')));
+ update(2,'paused');
+ assert.equal(play,find('Fortsetzen prüfen'));
+ play.onclick();assert.deepEqual(calls,[[row,'media_player.media_play',{}]]);
+ update(3,'unavailable');
+ assert.equal(find('Fortsetzen prüfen'),undefined);
+ play.onclick();assert.equal(calls.length,1);
+ assert.ok(all(profile).some(n=>n.textContent.includes('Ruhe')&&n.textContent.includes('unavailable')));
+ update(4,'playing');assert.ok(find('Pause prüfen'));assert.equal(calls.length,1);
+});

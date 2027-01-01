@@ -44,6 +44,31 @@ export function candidates(view,zone){
   return {motion,lights};
 }
 
+const returnPattern=[['presence','off'],['light','off'],['presence','on'],['light','on']];
+function validLightReturn(r){
+  if(!Object.hasOwn(r,'last_light_return_us'))return true;
+  const times=r.last_light_return_us;
+  if(!Array.isArray(times)||times.length!==4||r.first_common_us==null||
+     !times.every((t,i)=>count(t)&&t>(i?times[i-1]:r.first_common_us)&&t<=r.end_us)||
+     !r.return_seconds.includes((times[2]-times[0])/1e6))return false;
+  // The timeline is a suffix. Match the entire visible part, even when
+  // the four changes straddle its cut, and reject a superseded sequence.
+  const log=r.timeline;
+  if(!log.length||(r.omitted&&log.length!==60))return false;
+  const hidden=times.filter(t=>t<log[0][0]).length;
+  if(hidden>r.omitted)return false;
+  const matches=(row,i)=>row[1]===returnPattern[i][0]&&row[2]===returnPattern[i][1];
+  let i=hidden;
+  for(const row of log){
+    if(row[0]<times[0])continue;
+    if(row[0]>times[3])break;
+    if(row[0]!==times[i]||!matches(row,i))return false;
+    i++;
+  }
+  return i===4&&!log.some(([t],j)=>t>times[0]&&j+4<=log.length&&
+    returnPattern.every((_,k)=>matches(log[j+k],k)));
+}
+
 export function validResult(r,mode,chosen){
   if(!r||r.status!=='insights'||r.mode!==mode||r.complete!==false||
      !['limited','gaps'].includes(r.coverage)||!count(r.start_us)||!count(r.end_us)||
@@ -73,7 +98,8 @@ export function validResult(r,mode,chosen){
     Array.isArray(r.return_seconds)&&(first!==null||(!r.starts&&!r.return_seconds.length))&&r.return_seconds.every(s=>Number.isFinite(s)&&s>0&&s<=900)&&
     Array.isArray(r.timeline)&&r.timeline.length<=60&&r.timeline.every((x,j)=>Array.isArray(x)&&(!j||x[0]>r.timeline[j-1][0])&&x.length===3&&
       count(x[0])&&x[0]>=r.start_us&&x[0]<=r.end_us&&
-      (x[1]==='gap'&&x[2]===null||['presence','light'].includes(x[1])&&['on','off'].includes(x[2])));
+      (x[1]==='gap'&&x[2]===null||['presence','light'].includes(x[1])&&['on','off'].includes(x[2])))&&
+    validLightReturn(r);
 }
 
 function showMap(box,r,chosen,selectZone){
@@ -149,24 +175,44 @@ export function feedbackCaption(previous,scope,light,r){
   return r.starts?summary+'Spätere Beobachtung · Licht in '+r.with_light+' von '+r.starts+
     ' Fenstern. Die Zahlen allein belegen keine Wirkung.':'';
 }
+function lightReturnCaption(r,light){
+  if(!r.last_light_return_us)return '';
+  const [left,off,back,on]=r.last_light_return_us;
+  const duration=us=>{
+    const minutes=Math.floor(us/60e6),seconds=(us%60e6)/1e6;
+    return [minutes&&minutes+' min',seconds&&seconds.toLocaleString('de-DE',{maximumFractionDigits:6})+' s']
+      .filter(Boolean).join(' ');
+  };
+  return 'Letzte beobachtete Folge · '+light.name+' · '+new Date(left/1000).toLocaleString('de-DE')+
+    ' · Zonenpräsenz aus, dann Licht aus. Erneute Präsenzmeldung '+duration(back-left)+
+    ' nach der Freimeldung, Licht ein '+duration(on-back)+' später. Zwischen Licht aus und ein lagen '+
+    duration(on-off)+'. Ursache offen.';
+}
 function showLearning(box,r,chosen,reveal,previous,answerQuestion,afterrun){
   const light=chosen[0];
   let comparison='';
   el(box,'h3','Zonenpräsenz und Licht · 15 Minuten');
   button(box,light.name+' · Zur Gerätekarte',event=>reveal(light.id,event.currentTarget));
-  el(box,'p',r.starts?'Licht an in der Minute nach einer Ein-Meldung der Zone in '+r.with_light+
+  el(box,'p',r.starts===1?'Ein beobachtetes Zeitfenster · Einschaltmeldung des Lichts in der Minute nach der Präsenzmeldung '+
+    (r.with_light?'beobachtet':'nicht beobachtet')+', in der Minute davor '+(r.reference?'beobachtet':'nicht beobachtet')+'.':
+    r.starts?'Licht an in der Minute nach einer Ein-Meldung der Zone in '+r.with_light+
     ' von '+r.starts+' beobachteten Zeitfenstern. In der Minute davor in '+r.reference+'.':
     'Keine vergleichbaren Präsenzwechsel mit je einer Minute davor und danach.');
   el(box,'p','Aufzeichnungen können fehlen. Ein Einschalten belegt weder eine manuelle Aktion noch eine bestimmte Regel. Keine gesicherte Erfolgsquote.');
+  const sequence=lightReturnCaption(r,light);
+  if(sequence)el(box,'p',sequence);
   if(r.return_seconds.length){
     const sim=el(box,'details');
-    el(sim,'summary','Nachlauf vergleichen · '+r.return_seconds.length+' beobachtete Aus–Ein-Abstände der Zonenpräsenz');
+    const single=r.return_seconds.length===1;
+    el(sim,'summary','Nachlauf vergleichen · '+(single?'Ein beobachteter Aus–Ein-Abstand':
+      r.return_seconds.length+' beobachtete Aus–Ein-Abstände')+' der Zonenpräsenz');
     el(sim,'p','Gezählt werden Rückkehrmeldungen vor Ablauf der Vergleichszeit. Genau an der Grenze bleibt die Reihenfolge offen.');
     const compare=(list,n,caption='')=>{
       const limit=n*60;
       const covered=r.return_seconds.filter(g=>g<limit).length;
       const boundary=r.return_seconds.filter(g=>g===limit).length;
-      el(list,'li',n+' Min. · '+covered+' von '+r.return_seconds.length+' Abständen'+caption+
+      el(list,'li',n+' Min. · '+(single?covered+' von 1 · '+(covered?'Rückkehr vor Ablauf':boundary?'Reihenfolge offen':'Rückkehr nach Ablauf'):
+        covered+' von '+r.return_seconds.length+' Abständen')+caption+
         (boundary?' · '+boundary+' genau an der Grenze':''));
       return {covered,boundary};
     };
@@ -225,7 +271,7 @@ function showLearning(box,r,chosen,reveal,previous,answerQuestion,afterrun){
       }).setAttribute('aria-pressed','false');
     }
   }
-  return comparison;
+  return (sequence?' '+sequence:'')+comparison;
 }
 
 export function bindInsights(doc,view,zone,current,selectZone,reveal,evidence,afterrun){
