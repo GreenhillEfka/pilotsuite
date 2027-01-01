@@ -233,12 +233,14 @@ export function bindInsights(doc,view,zone,current,selectZone,reveal,evidence,af
   el(panel,'summary',routes&&lights.length?'Wegkarte und Habitus':routes?'Wegkarte · 6 Stunden':'Habitus · 15 Minuten');
   const sections=el(panel,'div','','insight-sections');
   const cancel=[];
+  let lightSelect,openAfterrun=()=>false;
   panel.ontoggle=()=>{if(!panel.open)for(const stop of cancel)stop();};
   function block(mode,setup){
     const card=el(sections,'section');el(card,'h2',mode==='motion'?'Wegkarte · 6 Stunden':'Habitus · '+zone.title);
-    let request=null,feedback=null;
+    let request=null,feedback=null,back,source=null;
     const reset=()=>{
-      feedback=null;
+      feedback=null;source=null;
+      if(back)back.hidden=true;
       request?.abort();request=null;result.replaceChildren();note.textContent='';
       evidence(mode,'');go.disabled=!ready();go.removeAttribute('aria-busy');
     };
@@ -279,6 +281,38 @@ export function bindInsights(doc,view,zone,current,selectZone,reveal,evidence,af
       }finally{if(valid()){request=null;go.disabled=!ready();go.removeAttribute('aria-busy');}}
     });
     go.disabled=!ready();
+    if(mode==='habitus'){
+      back=button(card,'Zurück zum Nachlaufhelfer',()=>{
+        if(!source||!current()||!panel.open||!back.isConnected)return;
+        const {memberId,origin,visit,wasOpen}=source;
+        if(lightSelect.value===memberId&&origin.isConnected&&visit(origin)){
+          reset();
+          if(!wasOpen)panel.open=false;
+          return;
+        }
+        // Redrawing a module can remove the opener during a read. Stay in
+        // the current comparison and keep its return link until focus lands.
+        if(visit(go.disabled?lightSelect:go)){source=null;back.hidden=true;}
+      });
+      back.hidden=true;
+      // Reuse the same selector and comparison. Only the explicit go button
+      // reads history, and a previous light's pending request cannot repaint it.
+      openAfterrun=(memberId,origin,visit)=>{
+        if(!current()||!origin?.isConnected||!go.isConnected||panel.hidden||
+           typeof visit!=='function'||!lights.some(light=>light.id===memberId))return false;
+        const wasOpen=source?.wasOpen??panel.open;
+        lightSelect.value=memberId;
+        reset();
+        if(!ready())return false;
+        panel.open=true;
+        source={memberId,origin,visit,wasOpen};
+        back.hidden=false;
+        if(visit(go))return true;
+        reset();
+        if(!wasOpen)panel.open=false;
+        return false;
+      };
+    }
     const note=el(card,'p');note.setAttribute('role','status');
     const result=el(card,'div','','insight-report');
     cancel.push(reset);
@@ -302,7 +336,9 @@ export function bindInsights(doc,view,zone,current,selectZone,reveal,evidence,af
     const label=el(box,'label','Licht für die Auswertung');
     const select=el(label,'select');el(select,'option','Licht wählen').value='';
     for(const r of lights)el(select,'option',r.name).value=r.id;
+    lightSelect=select;
     select.onchange=reset;
     return ()=>lights.filter(x=>x.id===select.value);
   });
+  return {lights,openAfterrun};
 }

@@ -1,8 +1,8 @@
 # PilotSuite für Home Assistant
 
-> Dokumentation für PilotSuite 0.1.0-alpha.182.
+> Dokumentation für PilotSuite 0.1.0-alpha.183.
 
-- Release: `0.1.0-alpha.182`
+- Release: `0.1.0-alpha.183`
 
 ## Was ist gerade los?
 
@@ -14,7 +14,7 @@ Die Hausmeldungen und **Moduldetails** zeigen den Stand beim Abruf. Für den akt
 
 ### Licht und Schalter in großen Zonen
 
-Ab neun Einträgen bündelt **Licht & Schalter** die vorhandenen Leuchten, Schalter und Schalthelfer. Die erste Gruppe ist offen. Mit **Schalter** springst du zu ihren Bedienelementen. Der Gruppenkopf zählt offene Meldungen separat. Ein Schalter mit unbekanntem Zustand zählt weiterhin zur Gruppe.
+Ab neun Einträgen bündelt **Licht & Schalter** die vorhandenen Leuchten, Schalter und Schalthelfer. Die erste Gruppe ist offen. Die Karten der übrigen Gruppen werden beim ersten Aufklappen aufgebaut. Die Zähler im Kopf folgen auch in einer geschlossenen Gruppe den gemeldeten Zuständen. Mit **Schalter** springst du zu ihren Bedienelementen. Der Gruppenkopf zählt offene Meldungen separat. Ein Schalter mit unbekanntem Zustand zählt weiterhin zur Gruppe.
 
 Klicke auf den Namen für die Gerätekarte oder auf **Original in HA**. Das Sternchen bleibt direkt neben dem Namen. Unter **Details** siehst du die Entität und ihre Verbindungen. **Zugehörige Automationen** vor den Gruppen zeigt die Regelpfade und die darin gebundenen Helfer. Aufklappen und Wechseln zwischen den Gruppen löst keinen Schaltbefehl aus.
 
@@ -207,6 +207,8 @@ Mit dem **Stern** auf einer Gerätekarte oder am ausgewählten Punkt im Brain sa
 **Wegkarte** vergleicht auf deine Auswahl hin bis zu sechs Stunden der HA-Historie geeigneter, eindeutig zugeordneter Bewegungsmelder. Zeitlich aufeinanderfolgende Impulse innerhalb von 45 Sekunden zeigen eine Richtung. Sie belegen weder eine Person noch deren Weg. Mehrfach zugeordnete Bewegungsmelder bleiben in den Gerätekarten sichtbar und sind für diesen Vergleich ausgeschlossen.
 
 **Habitus** vergleicht auf Wunsch die letzten 15 Minuten von Zonenpräsenz und einem ausgewählten Licht. Zeitliche Nähe belegt keine Ursache und keine manuelle Bedienung. Lücken, Rückmeldungen und Was-wäre-wenn-Vergleiche ändern keine Regeln. Die Beobachtung kann als Kontext für eine ausdrücklich gestellte Frage an Styx dienen. Zeitraum und bekannte Lücken stehen bei der Auswertung. Deine Rückmeldung zur Prüffrage gilt nur für die aktuelle Ansicht.
+
+**Vom Helfer zum Verlauf**. Bei einer eindeutig zugeordneten Ausschaltregel mit Minutenhelfer öffnet **Mit Präsenzverlauf vergleichen** die bestehende Lichtauswahl. Das gilt auch, wenn du den Helfer im Brain geöffnet hast. Das Licht ist bereits ausgewählt. Der Sprung ändert weder den Helfer noch die Regel. Erst **Präsenz und Licht vergleichen** lädt den Verlauf. Der gemeldete Istwert bildet die Vergleichsbasis. **Zurück zum Nachlaufhelfer** bringt dich mit deinem unveränderten Entwurf zurück. Bei einem geteilten Licht, uneindeutigen Zielen oder fehlendem Istwert entfällt die Vorwahl.
 
 **Nachlauf vergleichen** zeigt bei einer eindeutigen Ausschaltregel mit Minutenhelfer den Wert beim Öffnen des Vergleichs und die erlaubten Varianten um eine oder zwei Minuten. Ändert sich der Helfer inzwischen, bleibt dieser Ausgangswert erhalten. Öffne den Vergleich erneut, um mit dem neuen Wert zu rechnen. Bei einer Einschaltregel oder einer unklaren Zuordnung kannst du die Präsenzabstände mit einem eigenen Wert vergleichen. Die Vorschau in **Styx** übernimmt dieselben Zahlen aus dem geöffneten Vergleich. „6 min 1/2“ bedeutet, dass eine von zwei beobachteten Rückkehrzeiten höchstens sechs Minuten betrug. Ob das Licht dabei angeblieben wäre, bleibt offen. Freie Vergleichswerte und deine Einschätzung bleiben lokal.
 
