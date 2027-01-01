@@ -4,6 +4,12 @@
 
 Weitere Änderungen nach dieser Fassung folgen hier.
 
+## [0.1.0-alpha.193] - 2027-01-01
+
+- Im Brain und im Zonensegment öffnet ein Tipp auf eine einzelne Entität direkt ihre Originalkarte in Home Assistant. Der Zoom bleibt erhalten. Die Taste am ausgewählten Punkt bedient das Gerät separat.
+- Auch in der vergrößerten Zone kannst du über einem Gerät oder einem seiner Punkte in die Gerätefamilie zoomen. Beim Wechsel zwischen Segment und Gesamt-Brain bleibt eine eindeutig zugeordnete Auswahl erhalten.
+- Im Zonenkopf springst du über „Licht & Schalter“ direkt zur ersten bedienbaren Karte. Beim Laden prüft PilotSuite passende lokale Regelzuordnungen früher und liest die vier Register gemeinsam ein.
+
 ## [0.1.0-alpha.192] - 2027-01-01
 
 - Wenn Home Assistant die Zuordnung während des Einlesens erneut ändert, entfernt PilotSuite die veraltete Ansicht und versucht einmal, sie im offenen Tab wiederherzustellen. Du kannst jederzeit selbst aktualisieren. Kein Befehl wird wiederholt.

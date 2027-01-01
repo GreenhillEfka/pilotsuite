@@ -1,8 +1,8 @@
 # PilotSuite für Home Assistant
 
-> Dokumentation für PilotSuite 0.1.0-alpha.192.
+> Dokumentation für PilotSuite 0.1.0-alpha.193.
 
-- Release: `0.1.0-alpha.192`
+- Release: `0.1.0-alpha.193`
 
 ### Beim erneuten Öffnen
 
@@ -32,7 +32,9 @@ Im **Brain** kannst du bei einer Regel über **Zum Helfer** direkt einen eindeut
 
 Das Brain öffnet schräg von vorn. Zoome in eine Region, um deren Geräte zu sehen. Beim nächsten Zoom verbinden feine Linien die Entitäten mit dem Mittelpunkt ihres Geräts. Wähle den kleinen Ring, um zum Gerät zu wechseln. Die Anordnung hängt von der Zone, der Geräteidentität und dem Thema ab. Neue Zustände verschieben keine Punkte.
 
-**Direkt am Punkt** öffnest du im letzten Zoom die Karte genau dieser Entität. Das gilt für das Brain und für das Segment in der Zone. Erst eine eigene Bedientaste löst eine Aktion aus. Bei Kameras entscheidest du in der Karte zwischen Standbild und Livebild. Mit **Zurück zur Auswahl** gelangst du wieder zum Ausgangspunkt.
+**Direkt am Punkt** öffnest du im letzten Zoom die Originalkarte dieser Entität in Home Assistant. Das gilt für das Brain und für das Segment in der Zone. Schließe die HA-Karte, um mit demselben Zoom weiterzumachen. Drehen und Zoomen öffnen keine Karte. Mit der Auswahlliste kannst du einen Punkt gezielt auswählen, ohne die Originalkarte aufzurufen.
+
+Eine eigene Taste am ausgewählten Punkt zeigt die verfügbare Aktion. Bei wenig Platz findest du sie bei den übrigen Bedienelementen. Dort bleiben auch die passenden Regler für Helligkeit oder Lautstärke und der Zugang zur PilotSuite-Gerätekarte. Bei Kameras entscheidest du in der Gerätekarte zwischen Standbild und Livebild.
 
 **★** markiert deine angehefteten Favoriten. Sie erhalten bei genügend Platz die größten Symbole. Licht, Medienplayer und zugeordnete Aktionsziele erscheinen ebenfalls größer. Die Häufigkeit eingehender Sensormeldungen beeinflusst die Größe nicht.
 
@@ -53,7 +55,7 @@ Prüfe unter **Modulplan ansehen** zuerst die vorgeschlagenen Zuordnungen. Eine 
 
 ### Vom Haus zur Regel
 
-**Alle Zonen** zeigt den Überblick. Tippe auf die gewünschte Kachel oder wähle die Zone direkt im Menü. Unter den Kernwerten der Zone stehen das zugehörige Brain-Segment und die normale Steuerung. **Alle Habituszonen** führt zum Überblick zurück.
+**Alle Zonen** zeigt den Überblick. Tippe auf die gewünschte Kachel oder wähle die Zone direkt im Menü. Unter den Kernwerten der Zone stehen das zugehörige Brain-Segment und die normale Steuerung. **Licht & Schalter ↓** führt vom Zonenkopf zur ersten bedienbaren Licht- oder Schalterkarte. Dabei bleibt der Schaltzustand unverändert. **Alle Habituszonen** führt zum Überblick zurück.
 
 Wähle eine Regellinie im Segment oder im großen Brain. Bei überlagerten Verbindungen wählst du den passenden Eintrag. Die Liste führt zur gleichen Regelkarte. Dort findest du die verfügbaren Helfer und Vergleiche. Mit **Zurück zum Brain** kommst du zur Auswahl zurück. Beim Öffnen wird keine Regel ausgeführt.
 
@@ -93,7 +95,7 @@ Der Ein- und Ausschaltzustand eines Ventilators folgt der aktuellen HA-Meldung. 
 
 Wähle unter **Habituszonen** eine Karte oder direkt den Namen auf dem Gehirn. Unter **Zonensteuerung** öffnest du Licht und Schalter, Geräte, Automationen oder die Verwaltung. **Schalthelfer** erscheint bei zugeordneten Ein/Aus-Helfern. Jeder Schalter bedient nur das angegebene Ziel.
 
-Das 3D-Segment zeigt die Geräte der Zone auch ohne ausgewählte Automation. Wähle den Gerätenamen und dann eine Entität. **Alle Geräte** bringt dich zurück. Die Automationen stehen separat. **Im Brain öffnen** startet mit allen Punkten. Über **Regelbezüge** kannst du die Auswahl eingrenzen. Bei dicht belegten Stellen helfen die Namensliste und der Zoom.
+Das 3D-Segment zeigt die Geräte der Zone auch ohne ausgewählte Automation. Wähle den Gerätenamen und dann eine Entität. **Alle Geräte** bringt dich zurück. Die Automationen stehen separat. **Im Brain öffnen** übernimmt die gewählte Gerätefamilie oder Entität bei eindeutiger Zuordnung. Beim Ansichtswechsel siehst du die Auswahl zuerst mit 100 % Zoom. Der Menüpunkt **Brain** öffnet die Gesamtansicht. Über **Regelbezüge** kannst du die Auswahl eingrenzen. Bei dicht belegten Stellen helfen die Namensliste und der Zoom.
 
 ## Regelpfade in großen Zonen
 

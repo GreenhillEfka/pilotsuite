@@ -136,3 +136,53 @@ test('a device spoke cannot cross a thin gap between nearby folds even if its mi
     assert.equal(occupied.size,2);
   }
 });
+
+test('equal closed islands of one zone stay usable even at very different triangle counts',()=>{
+  function cube(x,steps){
+    const data=[];
+    for(let axis=0;axis<3;axis++)for(const side of [-1,1]){
+      for(let u=0;u<steps;u++)for(let v=0;v<steps;v++){
+        for(const [i,j] of [[0,0],[1,0],[1,1],[0,0],[1,1],[0,1]]){
+          const p=[0,0,0];
+          p[axis]=side*.5;
+          p[(axis+1)%3]=((u+i)/steps-.5)*side;
+          p[(axis+2)%3]=(v+j)/steps-.5;
+          data.push(p[0]+x,p[1],p[2],0,0,1);
+        }
+      }
+    }
+    return {shape:null,data:new Float32Array(data),center:[x,0,0],extent:[1,1,1]};
+  }
+  const core={...cube(0,1),shape:'box'};
+  const [row]=atlas.zoneAtlas([core,cube(2,1),cube(-2,16)],['box']);
+  const counts=[0,0,0];
+  const devices=members.map((p,i)=>({...p,device:'d'+Math.floor(i/2)}));
+  for(const p of atlas.volumeMarkers(row,devices,m=>m.device,'zone')){
+    const [x,y,z]=p.deviceCenter;
+    const island=Math.round(x/2);
+    assert.ok(Math.max(Math.abs(x-2*island),Math.abs(y),Math.abs(z))<.5);
+    assert.equal(Math.round(p.position[0]/2)+0,island+0);
+    counts[island+1]++;
+  }
+  assert.ok(Math.min(...counts)*2>=Math.max(...counts),'device distribution '+counts);
+});
+
+test('sparse layouts fill the lower rear with grouped devices even when one zone owns all folds',async()=>{
+  const [row]=await atlas.forView(keys.slice(0,1));
+  const devices=Array.from({length:48},(_,i)=>[0,1].map(j=>({
+    member_id:'e'+i+'_'+j,device:'d'+String(i).padStart(2,'0'),topic:'t'+i%4
+  }))).flat();
+  let both=0;
+  for(let seed=0;seed<4;seed++){
+    const points=atlas.volumeMarkers(row,devices,p=>p.device,'z'+seed+row.shape,theme);
+    const sides=new Set();
+    for(let i=0;i<points.length;i+=2){
+      const p=points[i].deviceCenter;
+      assert.equal(p,points[i+1].deviceCenter);
+      if(p[1]<-1.14&&p[0]>.4)sides.add(Math.sign(p[2]));
+    }
+    assert.ok(sides.size,'lower rear left empty for seed '+seed);
+    if(sides.size===2)both++;
+  }
+  assert.ok(both>=3,'lower rear reached on both sides for '+both+' of 4 stable seeds');
+});

@@ -589,6 +589,8 @@ html[data-brain-atlas] .ps-presentation-root__brain{grid-row:1;grid-template-col
 .ps-presentation-root .ps-anatomical .ps-brain-3d__status{color:var(--dim);margin-top:-.6rem;font-size:.96rem}
 .ps-brain-inspector,.ps-cortex{border:1px solid #35495e;background:radial-gradient(ellipse at 50% 45%,#203950 0%,#101b2c 85%);border-radius:.95rem;position:relative;padding:.86rem}
 .ps-anatomical .ps-cortex{grid-column:1}
+.ps-presentation-root .ps-anatomical{position:relative}
+.ps-anatomical .ps-brain-inspector:has([data-point-command]){position:static}
 .ps-anatomical .ps-brain-inspector{grid-column:2;display:flex;flex-direction:column;justify-content:start;gap:.7rem;align-self:start}
 .ps-presentation-root .ps-anatomical .ps-brain-inspector__title,.ps-cortex__path{color:#d8e6f4;font-size:1rem;font-weight:625}
 .ps-cortex canvas{touch-action:pan-y;cursor:grab;height:clamp(260px,34vw,485px)!important}
@@ -932,12 +934,27 @@ body:has(#ps-zones .ps-z-house:not([hidden])) :is(#ps-jumps,#ps-profile,#ps-rule
 .ps-brain-3d[data-brain-held] .ps-brain-fallback{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:.6rem}
 
 /* Same selected Brain, same actions, compact controls in the zone. */
-.ps-zone-segment{display:grid;grid-template-columns:min(56%,40rem) minmax(0,1fr);align-items:center;gap:1.15rem;
+.ps-zone-segment{position:relative;display:grid;grid-template-columns:min(56%,40rem) minmax(0,1fr);align-items:center;gap:1.15rem;
   padding:.8rem;margin:.75rem 0 1rem;background:radial-gradient(ellipse at 12%,#284459,#0d1e30 70%);color:#eaf6ff;border-radius:1rem;color-scheme:dark;min-width:0}
 .ps-zone-segment[hidden]{display:none}
 /* A wrapping hint next to the canvas must not move the target under the pointer. */
 .ps-segment-view{display:block;align-self:start;width:100%;height:auto;cursor:grab;touch-action:pan-y;user-select:none;border-radius:.55rem}
 .ps-segment-view:active{cursor:grabbing}
+/* Keep the command next to its projected entity, with a clear gap to
+   the point. The original button and its accessible name stay intact. */
+#ps-zones .ps-zone-segment .ps-z-actions button[data-point-command],
+.ps-presentation-root .ps-anatomical .ps-brain-inspector button[data-point-command]{
+  position:absolute;z-index:4;display:inline-flex;align-items:center;justify-content:center;
+  box-sizing:border-box;margin:0;min-height:44px;min-width:44px;max-width:158px;
+  padding:7px 12px;border:1px solid #7aebd8;border-radius:16px;
+  background:#0a4548;color:#effffb;box-shadow:0 3px 14px #00132593;
+  font-size:0;line-height:1.15;white-space:normal;text-align:center;touch-action:manipulation
+}
+#ps-zones .ps-zone-segment .ps-z-actions button[data-point-command]{font-size:.92rem!important;max-width:158px}
+.ps-presentation-root .ps-anatomical button[data-point-command]::before{
+  content:attr(data-point-command);font-size:.92rem;font-weight:700
+}
+.ps-presentation-root button[data-point-command][hidden],#ps-zones button[data-point-command][hidden]{display:none!important}
 #ps-zones .ps-segment-view:focus,#ps-zones .ps-segment-tools :focus-visible{outline:3px solid #93f0e2;outline-offset:3px}
 .ps-segment-tools [data-direct-part="segment"],.ps-brain-inspector [data-brain-quick]{font-weight:700;box-shadow:inset 0 0 0 1px #89ecdf;background:#175853;color:#f1fffa}
 .ps-segment-tools{display:grid;grid-template-columns:minmax(0,1fr);gap:.55rem;min-width:0;overflow-wrap:anywhere}

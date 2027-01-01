@@ -570,13 +570,13 @@ export function zoneDeviceSections(entries,devices){
   return sections;
 }
 
+const switchOrder=['light','switch','input_boolean'];
 // Only divide long switch lists. Classify by the actual HA domain, never
 // by a name or reported state. Each card keeps its exact row and binding.
 export function moduleCollections(zone,id,entries){
   if(entries.length<=8||!['light','switches'].includes(id))return null;
   const byType=Array.from(zoneSections(zone,entries),([title,rows])=>({title,rows,kind:rows[0].row.domain}));
-  const order=['light','switch','input_boolean'];
-  return byType.sort((a,b)=>order.indexOf(a.kind)-order.indexOf(b.kind));
+  return byType.sort((a,b)=>switchOrder.indexOf(a.kind)-switchOrder.indexOf(b.kind));
 }
 
 // One dimmer for the zone, device card and both Brain views. Native input
@@ -980,6 +980,32 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
   const caption=append(detail,'div','ps-zone-heading');
   const title=append(caption,'h2','',zone.title);title.id='ps-zone-title';
   detail.setAttribute('aria-labelledby',title.id);
+  // Jump to the existing control, never to a second switch. Re-evaluate
+  // eligibility on activation, as a live report may have retired the target.
+  let lightJump;
+  if(actions?.openQuick&&view.groups.light.length){
+    lightJump=make(caption,'Licht & Schalter ↓',()=>{
+      for(const domain of switchOrder){
+        const entry=view.groups.light.find(e=>e.row.domain===domain&&quickIntent(e));
+        if(!entry)continue;
+        quick?.(false);
+        if(panel.dataset.active!=='light'){
+          section('detail');
+          draw('light');
+        }
+        const member=entry.row.member_id;
+        groupReadings.get(member)?.open();
+        const card=Array.from(panel.querySelectorAll('[data-direct-member]')).find(el=>el.dataset.directMember===member);
+        // Keep the star and the focus outline inside the viewport too.
+        if(card&&visit(card.querySelector('.ps-z-name')))card.scrollIntoView?.({block:'start'});
+        return;
+      }
+    });
+    lightJump.dataset.lightJump='';
+    lightJump.setAttribute('aria-label','Zu Licht & Schalter');
+    lightJump.setAttribute('aria-controls','ps-module-body');
+    lightJump.hidden=!view.groups.light.some(quickIntent);
+  }
   make(caption,selected?'Im Brain öffnen':'Brain einrichten',enterBrain,'ps-z-brain');
   // House-wide, as of the snapshot. Use the existing rows and the same
   // detail tools, including the exact zone link for each shared device.
@@ -2722,6 +2748,8 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
       }
     }
     if(totals)showTotals(houseSummary(zones,facts));
+    if(lightJump&&view.groups.light.some(e=>changes.has(e.row.member_id)))
+      lightJump.hidden=!view.groups.light.some(quickIntent);
     const helpersChanged=[...changes.keys()].some(id=>zone.liveReports?.get(id)?.row.domain==='input_number');
     if(helpersChanged||view.groups.lux.some(({row})=>changes.has(row.member_id))){
       for(const parent of brainPath?[panel,brainPath.line]:[panel]){

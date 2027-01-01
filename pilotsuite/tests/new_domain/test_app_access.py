@@ -75,7 +75,11 @@ class Client:
         values.update({"config/auth/list":self.users, "get_services":self.services,
                        "history/history_during_period":{m.get("entity_ids",[""])[0]:self.history}, "call_service":{"context":{}},
                        "subscribe_events":None})
-        self.pending = dict(type="result", success=True, id=m["id"], result=values[kind])
+        reply = dict(type="result", success=True, id=m["id"], result=values[kind])
+        if kind.endswith("_registry/list"):
+            self.config_replies.append(reply)
+        else:
+            self.pending = reply
 
 
 class AppAccess(unittest.TestCase):

@@ -57,6 +57,53 @@ class Limits(unittest.TestCase):
             else:
                 self.assertNotIn("hint_limits", v)
 
+    def test_unassigned_local_rule_precedes_earlier_cross_zone_or_covered_candidates(self):
+        from tests.test_alpha157_automation_hints import add, TAG
+        for other in ("cross_zone", "covered"):
+            with self.subTest(other=other):
+                wire = BusyInventory(8)
+                f = wire.fixture
+                f.rows["areas"].append(dict(area_id="room_b", labels=["other"]))
+                for rid, eid, cls in ((901, "binary_sensor.anchor_b", "occupancy"),
+                                      (902, "binary_sensor.motion_b", "motion"),
+                                      (903, "light.b", None)):
+                    add(f.rows, eid, rid, ["other", MARKER] if rid == 901 else ["other"], device_class=cls)
+                    f.rows["entities"][-1]["area_id"] = "room_b"
+                for row in f.rows["entities"]:
+                    if row["entity_id"].startswith("automation.") and row["labels"] == [TAG]:
+                        row["labels"] = ["other"]
+                add(f.rows, "timer.b", 904, [], state="idle")
+                f.rows["entities"][-1].update(area_id="room_b", platform="timer", unique_id="timer-b")
+                recv, saved = wire.recv, f.source
+
+                def competing(timeout):
+                    eid = wire.pending[-1].get("entity_id")
+                    raw = recv(timeout)
+                    if eid not in wire.weaker:
+                        return raw
+                    reply = json.loads(raw)
+                    sensor = MOTION if other == "cross_zone" else "binary_sensor.motion_b"
+                    reply["result"]["config"].update(
+                        triggers=[dict(trigger="state", entity_id=sensor)],
+                        actions=[dict(action="light.turn_on", target=dict(entity_id="light.b")),
+                                 dict(action="timer.start", target=dict(entity_id="timer.b"))])
+                    return json.dumps(reply)
+
+                def slow(uid, timeout):
+                    result = saved(uid, timeout)
+                    if timeout < 3:
+                        raise TimeoutError
+                    return result
+
+                wire.recv, f.source = competing, slow
+                view = wire.read()
+                self.assertEqual(f.calls[0], ("rule-1", 4))
+                self.assertEqual(len(wire.configs()), 201)
+                self.assertEqual(len(dict(f.calls)), 9)
+                self.assertEqual([h["entity_id"] for h in view["automation_hints"]], [RULE])
+                self.assertEqual(len(view["helper_hints"]), 2)
+                self.assertEqual({i["entity_id"] for i in view["hint_diagnostics"]["issues"]}, wire.weaker)
+
     def test_clock_limit_keeps_first_confirmed_source(self):
         w = BusyInventory(24, slow=True)
         v = w.read()
