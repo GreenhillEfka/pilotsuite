@@ -1,4 +1,4 @@
-import {zoneFacts,lightAfterrun,showZoneControls,quickIntent,climateIntent,stepLinks,attachDimmer,attachVolume,volumeAvailable} from './ha-zone-controls.mjs';
+import {controlSetKey,restoreControlSet,zoneFacts,lightAfterrun,showZoneControls,quickIntent,climateIntent,stepLinks,attachDimmer,attachVolume,volumeAvailable} from './ha-zone-controls.mjs';
 import {cameraView} from './ha-camera.mjs';
 import {profileFor} from './ha-profile.mjs';
 import {refreshRuleLabels} from './rule-flow-visual.mjs';
@@ -559,6 +559,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
           resume:({brain,part,attach,view})=>{
             if(!current()||!view)return;
             const zoneHost=doc.getElementById('ps-zones');
+            restoreDisclosures(zoneHost,view.expansion);
             const local=byKey(zoneHost,'[data-direct-member]','data-direct-member',row.member_id);
             const land=(b,noticeTarget=b)=>{
               if(!current()||!b?.isConnected)return;
@@ -578,7 +579,6 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
               const b=(part&&local?.querySelector('[data-direct-part="'+part+'"]'))||
               local?.querySelector('.ps-z-name')||target;land(b);};
             const panel=root.querySelector('.ps-anatomical');
-            restoreDisclosures(zoneHost,view.expansion);
             const settle=()=>{
               if(!current())return;
               const saved=view.brain;
@@ -654,7 +654,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
         note('mood',valid?'Atmosphäre für '+row.entity_id+' · Wunsch „'+mood.value+'“ · '+
           (live?'Gemeldet · '+live:'Keine Wiedergabe belegt')+' · Erfüllung offen':null);
       });
-      bindInsights(doc,result,zone,current,next=>{
+      const insights=bindInsights(doc,result,zone,current,next=>{
         picker.focus({preventScroll:true});
         if(current()&&doc.activeElement===picker)choice(next);
       },(member,origin)=>revealMember(root,member,origin),note??(()=>{}),
@@ -738,7 +738,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
           }};
         };
         const attention=reports?.querySelector?.('details[data-group="attention"]');
-        const activity=showZoneControls({deviceSymbol,moodPanel,pin,presentHere,attention,chooser:picker.closest?.('label'),openOriginal:original,cameraFor,ref:result.layout_ref,
+        const activity=showZoneControls({deviceSymbol,moodPanel,pin,presentHere,insights,attention,chooser:picker.closest?.('label'),openOriginal:original,cameraFor,ref:result.layout_ref,
           draft,refresh:resume=>read(false,null,null,null,resume),devices,grouped,house:out.result.appView.houseState,host:doc.getElementById?.('ps-zones'),zones,zone,facts,
           reviewLabels:()=>{if(current())void read(false,null,null,zone.scope);},
           selected:!!chosen,current,labels,index:profile.index,preferences,goBrain,goRule:open,edit:editorLink,actions,format:reportText,visit,
@@ -1374,14 +1374,21 @@ function zoneDisclosures(board){
   return out;
 }
 function disclosureKey(el){
+  const groupKey=controlSetKey(el);
+  if(groupKey)return groupKey;
   const member=el.closest('[data-direct-member]')?.dataset.directMember;
   if(member)return JSON.stringify(['entity',member]);
   const ids=[...el.querySelectorAll('[data-direct-member]')].map(e=>e.dataset.directMember).sort();
-  if(ids.length&&el.dataset.controlSet)return JSON.stringify(['set',el.dataset.controlSet,...ids]);
   if(ids.length)return JSON.stringify(['device',el.dataset.zoneDevice??null,...ids]);
 }
 function restoreDisclosures(board,open){
-  for(const el of board?.querySelectorAll('details.ps-zone-device,details.ps-entity-information,details.ps-control-set[data-control-set]')??[]){
+  if(!open?.size)return;
+  // Restore a group synchronously before looking up its nested controls.
+  for(const el of board?.querySelectorAll('details.ps-control-set[data-control-set]')??[]){
+    const flag=open.get(controlSetKey(el));
+    if(typeof flag==='boolean')restoreControlSet(el,flag);
+  }
+  for(const el of board?.querySelectorAll('details.ps-zone-device,details.ps-entity-information')??[]){
     const key=disclosureKey(el),flag=key&&open?.get(key);
     if(typeof flag==='boolean')el.open=flag;
   }

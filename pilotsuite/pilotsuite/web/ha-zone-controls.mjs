@@ -185,9 +185,9 @@ function minuteVariants(minutes,{min,max,step}){
 
 // Match the exact local presence trigger and the selected light's action.
 // An ambiguous binding stays ambiguous even if only one helper has a report.
-export function lightAfterrun(zone,view,light){
+export function lightAfterrun(zone,view,light,preparedPlan){
   if(!view||!light?.id||light.zone!==zone.scope.zone_id)return null;
-  const {lights,reviews}=modulePlan(zone,view);
+  const {lights,reviews}=preparedPlan??modulePlan(zone,view);
   const target=lights.find(({row})=>row.member_id===light.id)?.row;
   if(!target)return null;
   let match=null;
@@ -464,8 +464,19 @@ export function attachDimmer(host,row,reading,actions,current,name,part='brightn
   return slider;
 }
 
+// A closed group may have no DOM cards yet. Its identity must still include
+// every local member, even while quick controls have borrowed a mounted card.
+const controlSets=new WeakMap();
+export function controlSetKey(box){return controlSets.get(box)?.key;}
+export function restoreControlSet(box,open){
+  const group=controlSets.get(box);
+  if(!group)return;
+  if(open)group.open();
+  else box.open=false;
+}
+
 export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,facts,selected,labels,index,visit,current,showMember,
-  goZone,goBrain,goRule,edit,actions,format,preferences,brain,firstMember,devices=[],grouped,openOriginal,cameraFor,moodPanel,pin,presentHere,attention,ref,reviewLabels,draft,refresh:reloadZone,serviceRequest=exchange}){
+  goZone,goBrain,goRule,edit,actions,format,preferences,brain,firstMember,devices=[],grouped,openOriginal,cameraFor,moodPanel,pin,presentHere,insights,attention,ref,reviewLabels,draft,refresh:reloadZone,serviceRequest=exchange}){
   if(!host?.replaceChildren)return;
   host.replaceChildren();host.hidden=false;
   const doc=host.ownerDocument,view=facts.get(zone),allCards=new Map(),badges=new Map();
@@ -1298,6 +1309,31 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
       notice.setAttribute('role','status');
       const simulation=append(details,'div');
       let actual,dirty=false,conflict=false,version=0;
+      // Only the local, eligible target of this exact off rule can preselect
+      // the Recorder view. Its comparison baseline always comes from HA.
+      const target=rule.program.moduleSteps?.at(-1)?.primary;
+      const candidate=unit==='min'&&target&&plan.reviews.has(rule)&&
+        insights?.lights.find(light=>light.id===target);
+      const eligible=()=>{
+        if(!candidate||actual===null)return false;
+        const bound=lightAfterrun(zone,view,candidate,plan);
+        return bound?.rule===rule.id&&bound.helper===row.entity_id&&bound.minutes===actual;
+      };
+      let compare;
+      function updateComparison(){
+        const ready=eligible();
+        if(ready&&!compare){
+          compare=make(details,'Mit Präsenzverlauf vergleichen',origin=>{
+            if(!eligible())return;
+            insights.openAfterrun(candidate.id,origin,destination=>{
+              if(!current())return false;
+              return visit(destination===origin&&origin.hidden?summary:destination);
+            });
+          });
+          compare.title=candidate.name;
+        }
+        if(compare)compare.hidden=!ready;
+      }
       function simulate(example){
         simulation.replaceChildren();
         const capped=actual!==null&&unit==='min'&&Number.isSafeInteger(actual)&&actual>=0&&actual<=1440&&
@@ -1371,6 +1407,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
         conflict=dirty;
         actual=next;
         sync();
+        updateComparison();
         simulate(actual===null||unit!=='min'?null:helperScenario(zone,view,row,
           choices.duration.get(row.entity_id)?.value===actual?choices:undefined));
       };
@@ -1476,6 +1513,9 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
       make(bar,'Zurück zu '+(origin.quickOpen?'Schnellbedienung':names[origin.from]),()=>{
         draw(origin.from,true);
         if(origin.quickOpen)quick?.(true);
+        // Native toggle fires later. Build only the returning member's group
+        // before finding its exact button in the newly drawn module.
+        groupReadings.get(filter.member_id)?.open();
         const target=connectionOrigins.get(filter);
         if(target?.isConnected)visit(target);
       });
@@ -1723,7 +1763,15 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
       box.open=i===0;
       const heading=append(box,'summary');
       append(heading,'strong','',title+' · '+rows.length);
-      if(jumps)make(jumps,title,()=>{box.open=true;visit(heading);}).setAttribute('aria-label','Zur Gruppe '+title);
+      let mounted=false;
+      const mount=()=>{
+        if(mounted||!box.open||!box.isConnected||!current())return;
+        mounted=true;
+        deviceList(append(box,'div','ps-z-list ps-compact-list'),id,rows,true);
+      };
+      const open=()=>{box.open=true;mount();};
+      box.ontoggle=mount;
+      if(jumps)make(jumps,title,()=>{open();visit(heading);}).setAttribute('aria-label','Zur Gruppe '+title);
       const note=append(heading,'span','ps-set-count');
       const update=()=>{
         const tally={on:0,off:0,unknown:0};
@@ -1731,8 +1779,10 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
         note.textContent=lightsText(tally);
       };
       update();
-      for(const {row} of rows)groupReadings.set(row.member_id,update);
-      deviceList(append(box,'div','ps-z-list ps-compact-list'),id,rows,true);
+      const group={open,update,key:JSON.stringify(['set',kind,...rows.map(e=>e.row.member_id).sort()])};
+      controlSets.set(box,group);
+      for(const {row} of rows)groupReadings.set(row.member_id,group);
+      mount();
     }
   }
   function draw(id,move=false,connection=null,initialKind=null,carry=null,entry=null){
@@ -1886,7 +1936,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
     const changedGroups=new Set();
     for(const id of changes.keys()){
       quickLive.get(id)?.();
-      const update=groupReadings.get(id);
+      const update=groupReadings.get(id)?.update;
       if(update)changedGroups.add(update);
     }
     for(const update of changedGroups)update();

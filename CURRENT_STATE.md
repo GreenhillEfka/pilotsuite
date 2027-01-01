@@ -1,5 +1,10 @@
 # Current state — public baseline and a separate candidate
 
+## 2027-01-01 · Alpha 183
+
+- In langen Lichtlisten entstehen die Karten für Schalter und Schalthelfer beim ersten Öffnen der jeweiligen Gruppe. Die Zähler werden schon vorher aktualisiert. Bei der Rückkehr von einer Regel findest du den gewählten Eintrag wieder.
+- Im Editor eines eindeutig gebundenen Nachlaufhelfers wählt **Mit Präsenzverlauf vergleichen** das passende Licht vor. Erst **Präsenz und Licht vergleichen** liest die letzten 15 Minuten. Der Vergleich nutzt den gemeldeten Wert und erhält deinen Entwurf.
+
 ## 2027-01-01 · Alpha 182
 
 - Bei mehr als acht Einträgen unter **Licht & Schalter** oder **Schalthelfer** siehst du aufklappbare Gruppen mit der Zahl der eingeschalteten, ausgeschalteten und ungeklärten Zustände. Die Sprungtasten führen direkt zur passenden Gruppe.

@@ -3,7 +3,7 @@ const test=require('node:test');
 const assert=require('node:assert/strict');
 const web='../pilotsuite/web/';
 const helper='input_number.minutes',anchor='binary_sensor.local',target='light.local';
-async function fixture({state='5',unit='min',min=0,max=60,step=1,partial=false,external={},endAction='light.turn_off'}={}){
+async function fixture({state='5',unit='min',min=0,max=60,step=1,partial=false,external={},endAction='light.turn_off',secondLight=false}={}){
   const {prepareHaZones}=await import(web+'ha-zone-data.mjs');
   const controls=await import(web+'ha-zone-controls.mjs');
   const labels=['habitus_zone','room'].map(label_id=>({label_id,name:'Raum'})),entities=[],states=[];
@@ -15,6 +15,7 @@ async function fixture({state='5',unit='min',min=0,max=60,step=1,partial=false,e
   add(anchor,'off',{device_class:'occupancy'});add(target,'on');
   add(helper,state,{unit_of_measurement:unit,min,max,step});
   add('input_number.other','11',{unit_of_measurement:'min',min:0,max:60,step:1});
+  if(secondLight)add('light.peer','off');
   const programs={};
   for(const [id,on,mode] of [['a','on','left'],['b','off','entered'],['c','unknown','external'],['d','on','bare']]){
     const entity='automation.'+id;add(entity,on);
@@ -73,7 +74,7 @@ test('Exakte Abstände ab Ist, Grenzen und native Schrittweite ohne Klemmen oder
   }
 });
 
-function render({zone,view,showZoneControls},id=helper,index=0){
+function render({zone,view,showZoneControls},id=helper,index=0,navigation={}){
   const doc={getElementById:()=>null,createElement:tag=>({
     tag,dataset:{},ownerDocument:doc,children:[],textContent:'',isConnected:true,
     addEventListener(type,fn){this['on'+type]=fn;},
@@ -82,7 +83,7 @@ function render({zone,view,showZoneControls},id=helper,index=0){
   })};
   const host=doc.createElement('main'),calls=[];
   let active=true;
-  showZoneControls({host,zones:[zone],zone,facts:new Map([[zone,view]]),labels:new Map(),
+  showZoneControls({...navigation,host,zones:[zone],zone,facts:new Map([[zone,view]]),labels:new Map(),
     preferences:{defaults:new Map(),module:'rules'},current:()=>active,format:v=>v.state+' '+v.unit,
     actions:{openEntity:(...args)=>calls.push(args)}});
   const all=n=>[n,...n.children.flatMap(all)];
@@ -291,7 +292,7 @@ const sample={
   timeline:[[20e6,'presence','off'],[330e6,'presence','on'],[350e6,'presence','off'],
     [360e6,'light','on'],[780e6,'presence','on']],return_seconds:[310,430]
 };
-async function compareLight(t,f,report=sample){
+async function compareLight(t,f,report=sample,fromHelper=false){
   const {bindInsights}=await import(web+'ha-insights.mjs');
   const {zone,view}=f,light=zone.input.deviceContent.entity_metadata.find(m=>m.entity_id===target);
   const doc={getElementById:id=>id==='ps-insights'?panel:null,createElement:tag=>({
@@ -307,20 +308,83 @@ async function compareLight(t,f,report=sample){
     return {ok:true,json:async()=>report};
   });
   try{
-    bindInsights(doc,{layout_ref:'scope',zones:[zone],eligible:[light.member_id]},zone,()=>true,
+    const eligible=zone.input.deviceContent.entity_metadata.filter(row=>row.domain==='light').map(row=>row.member_id);
+    const insights=bindInsights(doc,{layout_ref:'scope',zones:[zone],eligible},zone,()=>true,
       assert.fail,assert.fail,(mode,text)=>evidence.set(mode,text),selected=>{
         lookups++;return f.lightAfterrun(zone,view,selected);
       });
     assert.deepEqual(requests,[]);
-    panel.open=true;
     const select=rows().find(n=>n.tag==='select');
-    select.value=light.member_id;select.onchange();
-    await rows().find(n=>n.textContent==='Präsenz und Licht vergleichen').onclick();
+    const go=rows().find(n=>n.textContent==='Präsenz und Licht vergleichen');
+    let editor,origin,focus;
+    if(fromHelper){
+      assert.equal(eligible.length,2);
+      const visit=el=>{focus=el;return true;};
+      editor=render(f,helper,0,{insights,visit});
+      editor.input.value='9';editor.input.oninput();
+      origin=editor.button('Mit Präsenzverlauf vergleichen');
+      assert.ok(origin&&!origin.hidden);
+      origin.onclick();
+      assert.equal(panel.open,true);
+      assert.equal(select.value,light.member_id);
+      assert.equal(focus,go);
+      assert.deepEqual(requests,[]);
+    }else{
+      panel.open=true;
+      select.value=light.member_id;select.onchange();
+    }
+    await go.onclick();
+    if(fromHelper){
+      assert.match(evidence.get('habitus'),/gemeldet 7 min · automation\.a/);
+      rows().find(n=>n.textContent==='Zurück zum Nachlaufhelfer').onclick();
+      assert.equal(focus,origin);
+      assert.equal(panel.open,false);
+      assert.equal(editor.input.value,'9');
+      assert.equal(evidence.get('habitus'),'');
+      assert.deepEqual(editor.calls,[]);
+    }
     return {rows,requests,clear(){select.value='';select.onchange();},light,
       get evidence(){return evidence.get('habitus');},get lookups(){return lookups;},
       text:()=>rows().map(n=>n.textContent).join(' ')};
   }finally{mock.mock.restore();}
 }
+test('Nachlaufhelfer öffnet exakt die lokale Lampe, vergleicht nur den Istwert und erhält den Entwurf',async t=>{
+  const ui=await compareLight(t,await fixture({state:'7',secondLight:true}),sample,true);
+  assert.deepEqual(ui.requests,[['./insights',{ref:'scope',mode:'habitus',members:[ui.light.member_id]}]]);
+});
+
+test('Neue Meldung bestätigt nur den passenden Vergleich, unbekannter Istwert sperrt den Sprung',async()=>{
+  const f=await fixture({state:'7'});
+  const light=f.view.groups.light.find(e=>e.row.entity_id===target);
+  const chosen=[],insights={lights:[{id:light.row.member_id,zone:f.zone.scope.zone_id}],
+    openAfterrun:id=>chosen.push(id)};
+  const ui=render(f,helper,0,{insights});
+  const jump=ui.button('Mit Präsenzverlauf vergleichen');
+  reading(f,ui,'unavailable');
+  assert.equal(jump.hidden,true);
+  jump.onclick();
+  assert.deepEqual(chosen,[]);
+  reading(f,ui,9);
+  assert.equal(jump.hidden,false);
+  assert.equal(ui.button('Mit Präsenzverlauf vergleichen'),jump);
+  jump.onclick();
+  assert.deepEqual(chosen,[light.row.member_id]);
+  assert.deepEqual(ui.calls,[]);
+});
+
+test('Kein Verlaufssprung aus einer anderen Regel, für fremde Lichter oder ohne sichere Ausschaltbindung',async()=>{
+  for(const [options,index,missing] of [[{},1,false],[{},0,true],[{endAction:'light.toggle'},0,false],
+       [{endAction:'light.turn_on'},0,false],[{partial:true},0,false],[{state:'unknown'},0,false]]){
+    const f=await fixture(options);
+    const id=f.view.groups.light.find(e=>e.row.entity_id===target).row.member_id;
+    const insights={lights:[{id,zone:missing?'foreign':f.zone.scope.zone_id}],openAfterrun:assert.fail};
+    const ui=render(f,helper,index,{insights,visit:assert.fail});
+    const jump=ui.button('Mit Präsenzverlauf vergleichen');
+    assert(!jump||jump.hidden);
+    assert.deepEqual(ui.calls,[]);
+  }
+});
+
 test('Gebundener 7-min-Nachlauf und freie Rechnung nutzen dieselben beiden Rückkehrabstände',async t=>{
   const f=await fixture({state:'7'}),before=JSON.stringify(f.zone.input);
   const ui=await compareLight(t,f);

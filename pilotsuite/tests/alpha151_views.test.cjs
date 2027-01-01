@@ -44,6 +44,72 @@ test('Die Übersicht lässt geteilte und nicht bestätigte Sensoren aus',async()
  assert.deepEqual(pick.lights.map(e=>e.id),[light.member_id]);
  assert.deepEqual(candidates({eligible:[],zones:[a,b]},b).lights,[]);
 });
+test('Nachlauf öffnet nur das eindeutige Zonenlicht und liest erst nach Klick, Rückweg bleibt am Auslöser',async t=>{
+ const {bindInsights}=await learn();
+ const doc={getElementById:id=>id==='ps-insights'?panel:null,createElement:tag=>({
+  tag,ownerDocument:doc,isConnected:true,children:[],textContent:'',
+  append(child){this.children.push(child);},replaceChildren(){this.children=[];},
+  setAttribute(key,x){this[key]=x;},removeAttribute(key){delete this[key];}
+ })};
+ const panel=doc.createElement('details'),all=n=>[n,...n.children.flatMap(all)];
+ const find=label=>all(panel).find(n=>n.textContent===label);
+ const shared={...light,entity_id:'light.shared',member_id:'registry:'+'c'.repeat(32)};
+ const a=zone('A',[light,other,shared]),b=zone('B',[shared]);
+ const view={zones:[a,b],layout_ref:'layout',eligible:[light,other,shared].map(m=>m.member_id)};
+ const evidence=new Map(),origin=doc.createElement('button'),requests=[];
+ let focus,current=true,signal;
+ const visit=n=>{focus=n;return true;};
+ const report={status:'insights',complete:false,coverage:'limited',mode:'habitus',start_us:0,end_us:900e6,
+  streams:2,first_common_us:1,starts:1,with_light:1,reference:0,eligible:0,omitted:0,
+  return_seconds:[59],timeline:[[1,'presence','on'],[2,'light','on']]};
+ t.mock.method(globalThis,'fetch',async(url,options)=>{
+  requests.push([url,JSON.parse(options.body)]);
+  signal=options.signal;
+  return {ok:true,json:async()=>report};
+ });
+ const ui=bindInsights(doc,view,a,()=>current,assert.fail,assert.fail,(mode,text)=>evidence.set(mode,text));
+ const select=all(panel).find(n=>n.tag==='select'),go=find('Präsenz und Licht vergleichen');
+ const back=()=>find('Zurück zum Nachlaufhelfer');
+ assert.deepEqual(ui.lights.map(l=>l.id),[light.member_id,other.member_id]);
+ assert.equal(ui.openAfterrun(shared.member_id,origin,visit),false);
+ assert.equal(panel.open,false);
+ assert.ok(ui.openAfterrun(other.member_id,origin,visit));
+ assert.equal(panel.open,true);assert.equal(focus,go);
+ assert.equal(select.value,other.member_id);assert.deepEqual(requests,[]);
+ await go.onclick();
+ assert.deepEqual(requests,[['./insights',{ref:'layout',mode:'habitus',members:[other.member_id]}]]);
+ assert.ok(evidence.get('habitus'));assert.ok(find('Zonenpräsenz und Licht · 15 Minuten'));
+ const next=doc.createElement('button');
+ assert.ok(ui.openAfterrun(light.member_id,next,visit));
+ assert.equal(select.value,light.member_id);assert.equal(requests.length,1);
+ assert.equal(evidence.get('habitus'),'');assert.equal(find('Zonenpräsenz und Licht · 15 Minuten'),undefined);
+ back().onclick();assert.equal(focus,next);
+ // The mock resolves even after abort. The stale reply must not refill the new comparison.
+ assert.ok(ui.openAfterrun(other.member_id,next,visit));
+ const pending=go.onclick();assert.ok(go.disabled);
+ assert.ok(ui.openAfterrun(light.member_id,origin,visit));
+ assert.equal(signal.aborted,true);await pending;
+ assert.equal(select.value,light.member_id);assert.equal(go.disabled,false);
+ assert.equal(evidence.get('habitus'),'');assert.equal(find('Zonenpräsenz und Licht · 15 Minuten'),undefined);
+ select.value=other.member_id;select.onchange();
+ assert.ok(back().hidden);back().onclick();assert.equal(focus,go);
+ assert.ok(ui.openAfterrun(light.member_id,origin,visit));
+ const inFlight=go.onclick();assert.equal(go.disabled,true);
+ origin.isConnected=false;back().onclick();
+ assert.ok(focus===select,'Ein abgelöster Helfer muss bei laufendem Vergleich zur Lichtwahl führen');
+ assert.ok(back().hidden);assert.equal(select.value,light.member_id);
+ await inFlight;
+ assert.ok(evidence.get('habitus'));assert.equal(go.disabled,false);
+ origin.isConnected=true;
+ assert.ok(ui.openAfterrun(light.member_id,origin,visit));
+ origin.isConnected=false;back().onclick();assert.equal(focus,go);
+ assert.equal(ui.openAfterrun(light.member_id,origin,visit),false);
+ assert.ok(ui.openAfterrun(light.member_id,next,visit));
+ panel.open=false;panel.ontoggle();assert.ok(back().hidden);
+ current=false;back().onclick();assert.equal(focus,go);
+ assert.equal(ui.openAfterrun(light.member_id,next,visit),false);
+ assert.equal(requests.length,3);
+});
 test('Keine erfundenen Wege, überzähligen Richtungen oder Vollständigkeitsbelege',async()=>{
  const {validResult}=await learn();
  const r={status:'insights',complete:false,coverage:'limited',mode:'motion',start_us:0,end_us:21600e6,
