@@ -915,7 +915,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
     const previous=old.zones.find(z=>z.scope.zone_id===selected);
     const zone=data.zones.find(z=>z.scope.zone_id===selected);
     if(!previous||!zone||previous.scope.anchor!==zone.scope.anchor||previous.scope.tag!==zone.scope.tag)return;
-    // A changed state needs a fresh snapshot. Don't transfer focus or zoom
+    // When the snapshot changed, don't transfer focus or zoom
     // across a renamed entity, changed physical device or different membership.
     if(previous!==zone){
       const before=previous.input.deviceContent.entity_metadata;
@@ -966,6 +966,25 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
   // One fresh, independent snapshot per minute at most. No operation, form
   // contents, old callback or expired reference crosses this boundary.
   let renewedAt=-Infinity,automaticAt=-Infinity;
+  const validCursor=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
+  // A scoped return read (without 'after') supplies all changes relative
+  // to this layout. A changed snapshot cursor means at least one piece
+  // of information cannot be updated through the live channel.
+  function resumeReadings(view,reply){
+    const from=view.events,to=reply.events;
+    if(!(view.hasRules||view.hasReadings)||from.gap!==false||to.gap!==false||
+       !validCursor(from.snapshot_revision)||from.snapshot_revision!==to.snapshot_revision||
+       !validCursor(from.signal)||!validCursor(to.signal)||!validCursor(to.revision)||
+       !Array.isArray(reply.running))return false;
+    if(view.appliedRevision===to.revision)return true;
+    if(from.signal===to.signal)return false;
+    const rows=reply.readings;
+    if(rows===undefined)return true;
+    if(!view.hasReadings||!Array.isArray(rows)||!rows.length)return false;
+    // Non-increasing timestamps, unknown identities and duplicate reports
+    // must not certify a partial update. Remount only after the whole batch.
+    return acceptReadings(view.zones,rows).size===rows.length;
+  }
   function watch(view,local,current){
     const events=view.events;
     if(!events)return;
@@ -975,10 +994,9 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
     }
     const win=doc.defaultView;
     if(!win?.setTimeout)return;
-    const validCursor=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
     const interrupted='Der Ereignisabgleich wurde unterbrochen.';
     const live=!!((view.hasRules||view.hasReadings)&&view.layout_ref&&validCursor(events.signal));
-    // Keep the original snapshot revision for revalidation on tab return.
+    // Only fully accounted live changes can certify the state on tab return.
     // A timeout at an already applied revision must not rebuild this view.
     let after=events.signal,applied=events.revision,pendingAt=null,timer;
     notify((live&&view.hasRules?'Automationsstarts werden live gemeldet.':'Zustandsabgleich aktiv.')+
@@ -1017,6 +1035,8 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
           const streamed=tracked&&events.snapshot_revision===reply.events.snapshot_revision;
           const counts=signaled&&reply.readings===undefined&&Array.isArray(reply.running);
           if(tracked?streamed&&(updated||counts):updated)applied=reply.events.revision;
+          if(streamed&&(counts||updated&&changes.size===reply.readings.length))
+            view.appliedRevision=applied;
           // A busy player may prevent an idle poll indefinitely. Measure
           // from the first pending snapshot change, never the latest wake.
           const at=performance.now();
@@ -1093,10 +1113,13 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
         if(reply){
           if(reply.status!=='events'||!streamReady(reply.events))throw Error('ha_unavailable');
           revalidated=reply.events.structure===old.events.structure;
-          if(revalidated&&reply.events.revision===old.events.revision)
+          if(revalidated&&(reply.events.revision===old.events.revision||resumeReadings(old,reply)))
             data={...old,events:reply.events,starts:reply.starts,running:reply.running};
         }
-        if(!data)received=performance.now();
+        if(!data){
+          status.textContent='Aktueller Hausstand wird eingelesen …';
+          received=performance.now();
+        }
       }
       if(!data)data=await collectHaZones(path=>review?request(path,local.signal,true):request(path,local.signal),current,new Date().toISOString()+' · '+n);
       if(!current())return;
