@@ -3,7 +3,7 @@ const test=require('node:test');
 const assert=require('node:assert/strict');
 
 const revision='d'.repeat(64),id='automation.path';
-async function graph(){
+async function graph({shutdown=false}={}){
   const {prepareHaZones,acceptReadings}=await import('../pilotsuite/web/ha-zone-data.mjs');
   const {zoneFacts}=await import('../pilotsuite/web/ha-zone-controls.mjs');
   const {windowRuns,windowStarts}=await import('../pilotsuite/web/ha-rules.mjs');
@@ -17,15 +17,16 @@ async function graph(){
   add('binary_sensor.motion','on',{device_class:'motion'});
   add('input_boolean.present','off');
   add('sensor.lux','0',{device_class:'illuminance',unit_of_measurement:'lx'});
-  add('light.room','off');
+  add('light.room',shutdown?'on':'off');
   add('media_player.music','paused');
   add('light.other','on',{},['other']);
   add(id,'on');
   const step=(kind,label,entity,extra={})=>({kind,label,entity,references:[entity],...extra});
-  const steps=[step('trigger','state','binary_sensor.motion'),step('condition','state','input_boolean.present'),
+  const steps=shutdown?[step('trigger','state','binary_sensor.motion'),step('action','light.turn_off','light.room')]:
+    [step('trigger','state','binary_sensor.motion'),step('condition','state','input_boolean.present'),
     step('condition','numeric_state','sensor.lux'),step('action','light.turn_on','light.room'),
     step('action','media_player.play_media','media_player.music',{media_source:'SoundCloud'})];
-  const programs={[id]:{revision,steps,edges:[[0,1],[1,2],[2,3],[2,4]],managed:false,partial:false}};
+  const programs={[id]:{revision,steps,edges:shutdown?[[0,1]]:[[0,1],[1,2],[2,3],[2,4]],managed:false,partial:false}};
   const {zones}=prepareHaZones({labels,entities,states,devices:[],areas:[],programs},'r');
   const [zone]=zones,{rules}=zoneFacts(zone),[rule]=rules;
   const points=[rule.row,...rule.refs].map(({member_id},i)=>({descriptor:{member_id},position:[i,0,0]}));
@@ -183,4 +184,24 @@ test('Sun gate and SoundCloud controller remain captions only in the actual comp
     ['HA-Sonnenstand · Sonne unter Horizont',null,false,'configured'],
     ['SoundCloud · Steuerung vorgesehen · aus',null,false,'configured']
   ]);
+});
+
+test('A later light ON cannot revive a completed linear OFF route or identify the caller',async()=>{
+  const {start,running,network,sample,points}=await graph({shutdown:true});
+  const endpoint=points[2].position;
+  const before=network(start,running);
+  assert.ok(before.routeLinks.length>0);
+  assert.ok(before.lit.includes(endpoint));
+  sample('light.room','off',1);
+  const finished=network(start,[],500);
+  assert.equal(finished.routeLinks.length,0);
+  assert.ok(!finished.lit.includes(endpoint));
+  sample('light.room','on',2);
+  const on=network(start,[],1000);
+  assert.ok(on.lit.includes(endpoint));
+  assert.deepEqual(on.originLinks,finished.originLinks,'start has its own lifetime');
+  for(const key of ['runLinks','routeLinks','running','flashLinks'])assert.deepEqual(on[key],[]);
+  const later=network(start,[],21000);
+  assert.ok(later.lit.includes(endpoint));
+  for(const key of ['activeLinks','routeLinks','runLinks','originLinks','starts'])assert.deepEqual(later[key],[]);
 });

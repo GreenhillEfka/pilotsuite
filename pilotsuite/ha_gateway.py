@@ -243,13 +243,19 @@ def _reading_base(layout, rows, marker="habitus_zone"):
             if not all(k in attrs for k in ("min", "max", "step")):
                 continue
             limits = tuple(attrs[k] for k in ("min", "max", "step"))
-        binding = member, device, platform, unit, limits, frozenset(zones[eid]), eid in anchors
+        # Only withdraw a light if every zone has a verified anchor and the
+        # exact same registry, device and platform binding in this layout.
+        bound_light = eid.startswith("light.") and bool(zones[eid]) and all(
+            (zone, tag) in layout.allowed
+            and layout.members.get((zone, tag, member, eid)) == (device, platform, unit)
+            for zone, tag in zones[eid])
+        binding = member, device, platform, unit, limits, frozenset(zones[eid]), eid in anchors or bound_light
         base[eid] = binding, stamp, _live_reading(eid, binding, state)
     return base
 
 
 def _live_reading(eid, binding, state):
-    member, device, _, unit, limits, _, anchor = binding
+    member, device, _, unit, limits, _, can_withdraw = binding
     value, attrs = state.get("state"), state.get("attributes")
     if eid.startswith("script."):
         # Withdraw a stale active indication even if the next report is uncertain.
@@ -261,9 +267,9 @@ def _live_reading(eid, binding, state):
         return None
     flags = attrs.get("restored", False), attrs.get("assumed_state", False)
     if any(flag is not False for flag in flags):
-        # Withdraw only a verified zone anchor. Use the same neutral projection
-        # for pending snapshots and events, never the uncertain on/off value.
-        if not anchor or not all(type(flag) is bool for flag in flags):
+        # Verified anchors and their bound lights use the same neutral
+        # projection in snapshots and events. Never forward uncertain brightness.
+        if not can_withdraw or not all(type(flag) is bool for flag in flags):
             return None
         value = "unknown"
     fields = {}

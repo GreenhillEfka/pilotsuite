@@ -413,16 +413,63 @@ class EventRevision(unittest.TestCase):
         self.assertEqual(self.request("/events", {"ref":third}), {"status":"selection_expired"})
         self.assertNotIn("light.desk", repr(vars(self.events)))
 
+    def test_185_uncertain_light_withdraws_brightness_and_recovers_in_place(self):
+        lamp = self.add_member("light.desk", "b", "on", {"brightness": 255}, device="dev1")
+        view = self.request("/snapshot")
+        ref, before = view["layout_ref"], view["events"]
+        for i, flag in enumerate(("restored", "assumed_state"), 1):
+            with self.subTest(flag=flag):
+                stamp = f"2026-01-01T09:0{i}:01Z"
+                self.change(lamp, stamp, "on" if i == 1 else "off", **{flag: True, "brightness": 170})
+                self.assertNotEqual(self.events.summary()["signal"], before["signal"])
+                request = {"ref": ref, "after": before["signal"]}
+                response = self.request("/events", request)
+                self.assertEqual(response["events"]["snapshot_revision"], before["snapshot_revision"])
+                expected = [dict(entity_id="light.desk", member_id="registry:"+"b"*32, device_id="dev1",
+                                 last_updated=stamp, state="unknown", attributes={})]
+                self.assertEqual(response["readings"], expected)
+                self.change(lamp, stamp, "on", brightness=255)
+                self.change(lamp, f"2026-01-01T09:0{i}:00Z", "on", brightness=255)
+                self.assertEqual(self.request("/events", request)["readings"], expected)
+                self.change(lamp, f"2026-01-01T09:0{i}:02Z", "on", brightness=42, restored=False)
+                recovery = self.request("/events", {"ref": ref, "after": response["events"]["signal"]})
+                row, = recovery["readings"]
+                self.assertEqual((row["state"], row["attributes"]), ("on", {"brightness": 42}))
+                before = recovery["events"]
+        self.assertFalse(self.client.writes)
+
+    def test_185_light_withdrawal_requires_the_same_binding_at_every_zone_anchor(self):
+        lamp = self.add_member("light.desk", "b", "on", {"restored": True}, device="dev1")
+        self.client.home["labels"].append({"label_id": "Room"})
+        self.add_member("binary_sensor.room", "d", "off", {"device_class": "occupancy"},
+                        labels=["habitus_zone", "Room"])
+        self.client.home["entities"][-2]["labels"].append("Room")
+        self.request("/snapshot")
+        layout = self.app.layouts[stock.USER]
+        eid = lamp["entity_id"]
+        first, second = [k for k in layout.members if k[-1] == eid]
+        def baseline():
+            return gateway._reading_base(layout, self.client.home)[eid][2]
+        self.assertEqual(baseline()["state"], "unknown")
+        with patch.dict(layout.allowed, {first[:2]: layout.allowed[first[:2]]}, clear=True):
+            self.assertIsNone(baseline())
+        with patch.dict(layout.members, {second: (None, "light", None)}):
+            self.assertIsNone(baseline())
+        self.assertFalse(self.client.writes)
+
     def test_ambiguous_live_reports_cannot_replay_an_old_value(self):
         lamp = self.add_member("light.desk", "b", "off", {})
         self.add_member("light.no_clock", "f", "on", {})["last_updated"] = None
         ref = self.request("/snapshot")["layout_ref"]
         self.change(lamp, "2026-01-01T09:01:00Z", "on", brightness=3)
-        self.change(lamp, "2026-01-01T09:03:00Z", "on", restored=True)
+        self.change(lamp, "2026-01-01T09:03:00Z", "on", restored=1)
+        self.change(lamp, "2026-01-01T09:03:01Z", "off", assumed_state="true")
+        self.change(lamp, "2026-01-01T09:03:02", "off", restored=True)
         self.change(lamp, "2026-01-01T09:02:00Z", "on", brightness=5)
         self.change(self.client.home["states"][-1], "2026-01-01T09:03:00Z", "off")
         self.send("state_changed", entity_id="light.desk", old_state=lamp,
-                  new_state=dict(lamp, entity_id="light.other", last_updated="2026-01-01T09:04:00Z"))
+                  new_state=dict(lamp, entity_id="light.other", last_updated="2026-01-01T09:04:00Z",
+                                 attributes={"assumed_state": True}))
         self.assertFalse(self.request("/events", {"ref":ref}).get("readings"))
         self.change(lamp, "2026-01-01T09:05:00Z", "unknown", brightness=200)
         row, = self.request("/events", {"ref":ref})["readings"]

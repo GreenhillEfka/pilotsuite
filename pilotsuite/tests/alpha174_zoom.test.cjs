@@ -75,7 +75,7 @@ async function mount(t,items=entities,change=()=>{},tools={}){
   await new Promise(resolve=>main.addEventListener('ps-atlas-ready',resolve,{once:true}));
   const initial=gl.matrices.at(-1);
   walk(main).find(e=>e.attrs['data-shape-id']).emit('click');
-  return {initial,walk,find,host,main,calls,rows,segment:find(host,'ps-segment-view'),
+  return {initial,matrices:gl.matrices,walk,find,host,main,calls,rows,segment:find(host,'ps-segment-view'),
     canvas:find(main,'ps-brain-3d__canvas'),select:find(host,'ps-segment-select')};
 }
 
@@ -343,4 +343,64 @@ test('Direct refresh carries only a star for the exact scoped identity, never a 
     assert.equal(empty.size,0);
     assert.equal(profileFor(next,empty).pinSelection().size,0);
   }
+});
+
+// Both views draw the actual device family at its original coordinates.
+for(const [size,quick] of [[7,false],[8,false],[24,true]])test('Device entry frames all '+size+
+  ' siblings on both surfaces'+(quick?' with one shortcut':''),async t=>{
+  const items=Array.from({length:size},(_,i)=>[i?'part'+i:'report',i===0&&quick?'light':'sensor','fixture']);
+  const {host,main,walk,calls,matrices}=await mount(t,items);
+  walk(host).find(el=>el.dataset.segmentDevice==='fixture').onclick();
+  walk(main).find(el=>el.dataset.brainDevice==='fixture').emit('click');
+  const symbols=walk(main).filter(el=>el.className==='ps-brain-symbol');
+  assert.equal(host.dataset.points,String(size));
+  assert.equal(symbols.length,size);
+  // Same heading and 6:5 aspect: both camera matrices must match.
+  assert.deepEqual(matrices.at(-2),matrices.at(-1));
+  const radii=symbols.map(el=>Math.hypot((parseFloat(el.style.left)-50)*6,(parseFloat(el.style.top)-50)*5));
+  assert.ok(Math.max(...radii)<200,'room for icons at the edge');
+  if(size>=8)assert.ok(Math.max(...radii)>110,'large family should use the available view');
+  else assert.ok(Math.max(...radii)<100,'small family keeps its context');
+  if(quick){
+    const {captureBrainView,restoreBrainView}=await renderer();
+    const saved=JSON.parse(JSON.stringify(captureBrainView(main))),family=matrices.at(-1);
+    assert.equal(saved.member_id,'report');
+    walk(main).find(el=>el.attrs['data-brain-member']==='report').emit('click');
+    assert.notDeepEqual(matrices.at(-1),family,'explicit member selection zooms farther');
+    assert.equal(restoreBrainView(main,saved),true);
+    assert.deepEqual(matrices.at(-1),family,'restore keeps implicit selection at family scale');
+  }
+  assert.deepEqual(calls,[]);
+});
+
+test('A lit switch never turns the lamp marker on, even after live changes',async t=>{
+  const items=[['report','light','fixture'],['relay','switch','fixture']];
+  const {host,main,walk,calls,rows}=await mount(t,items,map=>Object.assign(map.get('relay'),{state:'on',status:'Ein'}));
+  const {brainPointInfo,refreshBrainReadings}=await renderer();
+  const group={device_id:'fixture',members:[...rows.values()]};
+  const devices=[walk(host).find(el=>el.dataset.segmentDevice==='fixture'),
+    walk(main).find(el=>el.dataset.brainDevice==='fixture')];
+  const check=(power,pattern)=>{
+    for(const button of devices){
+      assert.equal(button.dataset.power,power);
+      assert.match(button.textContent,pattern);
+    }
+    const symbol=walk(main).find(el=>el.className==='ps-brain-symbol');
+    assert.equal(symbol.dataset.power,power);
+    assert.equal(symbol.dataset.symbol,'device');
+  };
+  check('mixed',/Gemischt.*Licht aus.*Schalter ein/);
+  assert.equal(brainPointInfo('report',null,rows,'s').power,'off');
+  assert.equal(brainPointInfo('relay',null,rows,'s').power,'on');
+  assert.equal(brainPointInfo('report',group,rows,'s',new Set(['report'])).power,'off');
+  assert.equal(brainPointInfo('report',group,rows,'other').power,null);
+  const update=(id,state,text)=>assert.equal(refreshBrainReadings(main,new Map([[id,{state,text}]])),true);
+  update('report','on','Ein');
+  check('on',/Licht ein.*Schalter ein/);
+  update('report','unavailable','Nicht verfügbar');
+  check('unknown',/Licht offen.*Schalter ein/);
+  update('relay','off','Aus');
+  update('report','on','Ein');
+  check('mixed',/Gemischt.*Licht ein.*Schalter aus/);
+  assert.deepEqual(calls,[]);
 });

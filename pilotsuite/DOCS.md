@@ -1,8 +1,8 @@
 # PilotSuite für Home Assistant
 
-> Dokumentation für PilotSuite 0.1.0-alpha.184.
+> Dokumentation für PilotSuite 0.1.0-alpha.185.
 
-- Release: `0.1.0-alpha.184`
+- Release: `0.1.0-alpha.185`
 
 ## Was ist gerade los?
 
@@ -30,6 +30,8 @@ Das Brain öffnet schräg von vorn. Zoome in eine Region, um deren Geräte zu se
 
 **★** markiert deine angehefteten Favoriten. Sie erhalten bei genügend Platz die größten Symbole. Licht, Medienplayer und zugeordnete Aktionsziele erscheinen ebenfalls größer. Die Häufigkeit eingehender Sensormeldungen beeinflusst die Größe nicht.
 
+Bei Geräten mit vielen Entitäten öffnet sich ein engerer Ausschnitt. Über die Namensliste erreichst du auch dicht beieinanderliegende Punkte. Prüfe bei gemischten Zuständen die Leuchte selbst. Wenn HA einen Wert als geschätzt oder wiederhergestellt kennzeichnet, bleibt der Lichtzustand bis zur nächsten verlässlichen Meldung offen.
+
 ## Vom Sensor zur Wirkung
 
 Prüfe unter **Modulplan ansehen** zuerst die vorgeschlagenen Zuordnungen. Eine unmarkierte Lichtregel kann bereits den passenden Melder und das zugehörige Licht verwenden. Prüfe den Nachlauftimer und die Luxgrenze getrennt. **Bestehende Regeln angleichen** zeigt geeignete Lichtregeln mit festen Werten und bereits zugeordneten Helfern. Öffne die Regel, um die Konfiguration zu prüfen. Das Ansehen ändert keine Zuordnung und startet keine Automation.
@@ -40,6 +42,12 @@ Prüfe unter **Modulplan ansehen** zuerst die vorgeschlagenen Zuordnungen. Eine 
 - **Helfer:** Freigabe und Sperre haben gegensätzliche Bedeutungen. Ein maximaler Nachlauf ist nicht die tatsächliche Einschaltdauer. Vergleiche ±1 oder ±2 Minuten nur bei passender Einheit und zulässigem Schritt. Eine Simulation verändert weder die Regel noch einen laufenden Timer.
 - **Entwürfe:** Bei unvollständig lesbaren Hausregeln ist eine manuelle Planung kein Nachweis einer Lücke. Eine Lichtszene wird als Vorlage vorbereitet und im HA-Szeneneditor gespeichert. Ein neues Skript nicht zusätzlich auswählen, wenn bereits eine zentrale Musiksteuerung greift.
 - **Geräte:** Die Bedienung richtet sich nach den gemeldeten HA-Fähigkeiten. Ein Klimapunkt kann die Solltemperaturaktion öffnen. Messsensoren bleiben reine Anzeigen.
+
+### Nachlauf richtig lesen
+
+Der Vergleich zählt nur Rückkehrmeldungen vor der jeweiligen Zeitgrenze. Liegt eine Rückkehr genau auf der Grenze, bleibt die Reihenfolge von Ablauf und Rückkehr offen. Diese Fälle siehst du separat. Ein Beispiel mit fünf Minuten Nachlauf ergibt 299 Sekunden davor, 300 Sekunden an der Grenze und 301 Sekunden danach.
+
+Bei einer verzögerten Ausschaltregel kann das Licht nach erneutem Einschalten trotzdem ausgehen, solange die Zone frei bleibt und die Bedingungen erfüllt sind. Die Vorschau weist auf diesen Fall hin. Eine geänderte Lichtmeldung allein verrät nicht, wer das Licht eingeschaltet hat.
 
 ## Sammelsensoren und Zahlenhelfer vorbereiten
 
