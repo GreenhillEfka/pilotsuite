@@ -450,6 +450,12 @@ for(const grouped of [false,true])test(grouped?
   if(grouped){
     const rotatedPose=mirror.matrix;
     assert.equal(host.dataset.level,'zone');
+    for(let i=0;i<4;i++){
+      const before=mirror.matrix;
+      assert.equal(mirror.emit('wheel',{...mirror.point,deltaY:-5}),false);
+      assert.equal(host.dataset.level,'zone');
+      assert.notDeepEqual(mirror.matrix,before);
+    }
     assert.equal(mirror.emit('wheel',{...mirror.point,deltaY:-45}),false);
     assert.equal(host.dataset.selectedDevice,'dev');
     assert.equal(host.dataset.level,'device');
@@ -793,7 +799,11 @@ for(const overview of [true,false])test('Full Brain lights all and only the zone
   refresh(start(2),runs,true);
   assert.deepEqual(labels('pulse'),both);
   assert.ok(colors().every((row,i)=>i===0||row.some((v,j)=>v>steady[i][j])),'immediate flash on both surfaces');
-  tick(300);refresh(start(2),runs,true);tick(950);
+  const peak=colors();
+  tick(300);refresh(start(2),runs,true);tick(500);
+  assert.ok(colors().some((row,i)=>row.some((v,j)=>peak[i][j]>v&&v>steady[i][j])),
+    'the second crest fades while the independently observed run remains');
+  tick(450);
   assert.equal(frame,null);
   assert.deepEqual(colors(),steady);assert.deepEqual(labels('pulse'),none);
   assert.deepEqual(labels('started'),both);

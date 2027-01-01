@@ -401,7 +401,9 @@ export function brainKeyMembers(details,snapshot,targets){
 }
 // One keyboard step (+), or the equivalent wheel/pinch movement. Apply
 // semantic zoom to both surfaces without changing the HA membership set.
-const detailZoom=1.2;
+// Keep the first fine wheel or pinch deltas optical. Select the level
+// only after the user has travelled into it, while its target is visible.
+const focusZoom=1.06,detailZoom=1.2;
 function zoneHighlights(details,snapshot,important,rules){
   const keys=new Set(important);
   const controls=new Set(['switch','fan','cover','climate','humidifier','vacuum','camera',
@@ -463,11 +465,12 @@ export function brainDeviceLayer(points,devices,device,visible,important=null,{e
 export function regionTint(rgb,remaining){
   if(!(remaining>0))return rgb;
   const wave=(1-Math.cos(Math.min(remaining,1600)*Math.PI/400))*.5;
-  return rgb.map(c=>c+(1-c)*.52*wave);
+  const lift=wave*(remaining>800 ? .68:.54);
+  return rgb.map(c=>c+(1-c)*lift);
 }
 
 export function brainRegionNames(frame,atlas,names,focused,zoom){
-  if(focused||zoom>1)return [];
+  if(focused||zoom>=focusZoom)return [];
   const labels=[];
   for(const {shape,center,color} of atlas){
     if(!shape||!names.has(shape))continue;
@@ -739,6 +742,7 @@ export function brainRuleNetwork(links,points,recent,runs=new Map(),pulse=null){
     if(live)result.running.push(a);
     const begun=start&&item.revision&&start.revision===item.revision;
     const fresh=begun&&pulse&&pulse.id===item.id&&pulse.started===start.started;
+    if(fresh)result.flashPoint=a;
     if(begun)result.starts.push(a);
     result[item.state==='on'?'ready':item.state==='off'?'off':'unknown'].push(a);
     for(const ref of item.refs){
@@ -1561,7 +1565,7 @@ export function renderBrainScene3D(document,scene,options={}){
       wheelTarget:e=>!!device||camera.zoom>1||!!pickAt(e),
       level:(before,after,point)=>{
         if(device)return after<before&&after<=.85&&enter(null);
-        if(expanded||!point||after<=before)return false;
+        if(expanded||!point||after<=before||after<focusZoom)return false;
         const hit=pickAt(point);
         return hit&&enter(deviceByMember.get(hit.member_id));
       }});
@@ -1648,7 +1652,8 @@ export function renderBrainScene3D(document,scene,options={}){
       const s=screenPoint(frame,p);
       return s?{x:x+width*(s.x+1)/2,y:y+height*(1-s.y)/2}:null;
     }
-    const strokes=brainSignalStrokes(n,pulseRemaining(selected));
+    const remaining=pulseRemaining(selected);
+    const strokes=brainSignalStrokes(n,remaining);
     for(const {points:vertices,rgb,width:weight} of [
       {points:siblings,rgb:[.64,.63,.87]},{points:n.dim,rgb:[.56,.64,.76]},{points:n.lines,rgb:[.42,.82,.87]},
       {points:n.dimHandoverLinks,rgb:[.64,.70,.78],width:1.05},
@@ -1678,6 +1683,17 @@ export function renderBrainScene3D(document,scene,options={}){
         if(!c)continue;
         ctx.beginPath();ctx.arc(c.x,c.y,radius*unit,0,Math.PI*2);
         ctx.fillStyle='#081c32';ctx.fill();ctx.strokeStyle=tint;ctx.lineWidth=3*unit;ctx.stroke();
+      }
+    }
+    if(n.flashPoint&&remaining>0){
+      const center=xy(n.flashPoint);
+      if(center){
+        const id=icons.find(icon=>anchors.get(icon.id)===n.flashPoint);
+        const t=1-remaining/1200;
+        ctx.beginPath();
+        ctx.arc(center.x,center.y,((id?.radius??6)+5+20*t)*unit,0,Math.PI*2);
+        ctx.strokeStyle='rgba(255,209,94,'+(1-t*t)+')';
+        ctx.lineWidth=2*unit;ctx.stroke();
       }
     }
     const key=[siblings.length&&'Feine violettgraue Linie: gleiches Gerät',hot.size&&'Gold: HA-Start',busy.size&&'Blau: Regel läuft · Anzahl ggf. mit Warteschlange',
@@ -1836,7 +1852,7 @@ export function renderBrainScene3D(document,scene,options={}){
       mark.dataset.large=String(large);
       mark.style.transform=radius<hitRadius(large)?'translate(-50%,-50%) scale('+radius/hitRadius(large)+')':'';
       mark.style.right='auto';
-      delete mark.dataset.regionKey;delete mark.dataset.pulse;
+      delete mark.dataset.regionKey;
       const info=brainPointInfo(id,visibleGroup(id),detailsById,focused?.scope.snapshot_id,visibleIds);
       describePoint(mark,info);
       const kind=info.domain??'device';
@@ -1845,6 +1861,7 @@ export function renderBrainScene3D(document,scene,options={}){
         if(!deviceSymbol(mark,kind,true))mark.textContent=markFor(id).icon;
       }
       const rule=byMember.get(id);
+      mark.dataset.pulse=String(!!rule&&pulses.get(focused)?.id===rule.id);
       mark.dataset.started=String(!!rule?.revision&&recent.get(rule.id)?.revision===rule.revision);
       mark.dataset.running=String(!!rule?.revision&&running.get(rule.id)?.revision===rule.revision);
     }
@@ -2096,7 +2113,11 @@ export function renderBrainScene3D(document,scene,options={}){
         }
       }
     };
-    const signalPoints=(n,radius)=>{
+    const signalPoints=(n,radius,binding)=>{
+      if(n.flashPoint){
+        const t=pulseRemaining(binding)/1200;
+        if(t>0)draw([n.flashPoint],[1,.65+.28*t,.28],radius+10+15*t);
+      }
       draw(n.junctionPoints,[.96,.97,1],radius===6?15:38);
       draw(n.lit,[.45,1,.56],radius===6?11:31);
       draw(n.running,[.28,.64,1],radius+17);
@@ -2129,7 +2150,7 @@ export function renderBrainScene3D(document,scene,options={}){
       // A later zone's configured links must never cover a live indication.
       for(const {n} of signals)handoverLinks(n);
       for(const {n,binding} of signals)signalLinks(n,binding);
-      for(const {n} of signals)signalPoints(n,6);
+      for(const {n,binding} of signals)signalPoints(n,6,binding);
       element.dataset.networkZones=String(shown);
       gl.enable(gl.DEPTH_TEST);
     }
@@ -2158,7 +2179,7 @@ export function renderBrainScene3D(document,scene,options={}){
         if(exampleNote.textContent!==line)exampleNote.textContent=line;
       }
       const n=brainRuleNetwork(linksFor(focused),links,recent,running,pulses.get(focused)),radius=links.length>80?11:17;
-      membership(n);handoverLinks(n);signalLinks(n,focused);rulePoints(n,radius);signalPoints(n,radius);
+      membership(n);handoverLinks(n);signalLinks(n,focused);rulePoints(n,radius);signalPoints(n,radius,focused);
       for(const [eid] of recent){
         const point=placed.get(programMember(eid));
         if(point)gpu.dynamic([point],gl.POINTS,[1,.76,.2],26*Math.min(3,Number(win?.devicePixelRatio)||1));
@@ -2239,7 +2260,7 @@ export function renderBrainScene3D(document,scene,options={}){
       if(t===1)returning=false;
       pose={target:lerp(start.target,target.target,ease),
         rear:(start.rear??0)*(1-ease)+(target.rear??0)*ease,
-        radius:start.radius+(target.radius-start.radius)*ease};
+        radius:t===1?target.radius:start.radius*Math.pow(target.radius/start.radius,ease)};
       draw();if(t<1&&usable())animation=win.requestAnimationFrame(tick);
     };
     animation=win.requestAnimationFrame(tick);
@@ -2543,9 +2564,10 @@ export function renderBrainScene3D(document,scene,options={}){
         // A wheel burst can cross several levels before the first tween
         // settles. Preserve fractional deltas and retarget from this pose.
         if(focused&&after<before)return after<=.85&&zoomOut(true);
-        if(animation!==null)return true;
+        // Keep pinch distance and optical zoom responsive even mid-flight.
+        if(animation!==null||after<focusZoom)return false;
         if(!focused){
-          if(after<=before||after<1||!point)return false;
+          if(after<=before||!point)return false;
           const binding=regionAt(point);
           if(!binding)return false;
           inspectZone(binding,true);

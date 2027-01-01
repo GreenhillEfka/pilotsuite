@@ -759,6 +759,14 @@ html[data-brain-atlas] .ps-presentation-root__brain{grid-row:1;grid-template-col
 .ps-brain-stage .ps-brain-key[data-pulse=true]{background:#ffcf61;color:#10243a;box-shadow:0 0 10px #ffc459}
 .ps-brain-key[data-pulse=true][data-running=true]::before{color:#124885}
 .ps-brain-key[data-pulse=true]::after{color:#553300}
+@media (prefers-reduced-motion:no-preference){
+  @keyframes ps-start-halo{
+    0%{box-shadow:0 0 0 2px #ffd071,0 0 14px #ffc459}
+    45%{box-shadow:0 0 0 8px #ffc45940,0 0 21px #ffc45980}
+    100%{box-shadow:0 0 0 13px #ffc45900,0 0 0 #ffc45900}
+  }
+  .ps-brain-stage :is(.ps-brain-key,.ps-brain-symbol)[data-pulse=true]{animation:ps-start-halo 1.2s ease-out}
+}
 @media(min-width:700px){
   #ps-zones .ps-z-house{grid-template-columns:auto 1fr;align-items:center;gap:.12rem 1rem}
   #ps-zones .ps-z-house strong{text-align:end}
