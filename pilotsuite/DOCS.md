@@ -1,8 +1,22 @@
 # PilotSuite für Home Assistant
 
-> Dokumentation für PilotSuite 0.1.0-alpha.180.
+> Dokumentation für PilotSuite 0.1.0-alpha.181.
 
-- Release: `0.1.0-alpha.180`
+- Release: `0.1.0-alpha.181`
+
+## Was ist gerade los?
+
+Grün markierte **Habituszonen** melden Anwesenheit. Die Markierung bleibt auf der Übersicht und im **Brain** sichtbar, solange der Zonenmelder „Belegt“ meldet. Bei fehlender Meldung bleibt die Präsenz offen. Der kurze goldene Impuls zeigt separat einen gemeldeten Automationsstart.
+
+Unter **Hausmeldungen** findest du Warnungen und widersprüchliche Meldungen ganz oben. Öffne **Unklar** für fehlende oder unvollständige Meldungen. In langen Gruppen kannst du nach Name, Zone, Wert oder Entitäts-ID suchen. Klappe eine Zeile auf, um die genaue Herkunft und die Zuordnung zu sehen. Bei gemeinsam genutzten Geräten wählst du dort die passende Zone aus. **Zur Gerätekarte** öffnet die Bedienung in PilotSuite. **Original in HA** öffnet die Entität in Home Assistant.
+
+Die Hausmeldungen und **Moduldetails** zeigen den Stand beim Abruf. Für den aktuellen Zonenstatus nutze die Zonenkarte. Im **Brain** erreichst du die **Zonensteuerung** direkt im geöffneten Segment. Die Gerätesuche öffnet die passende Gruppe im Zoneninventar.
+
+### Direkt an der Auswahl bleiben
+
+Klicke auf den Gerätenamen oder wähle eine Karte aus der Suche. Die Gerätekarte öffnet sich über der Ansicht, wenn dein Browser das unterstützt. **Zurück zur Auswahl** führt zum Auslöser. In älteren Browsern öffnet sich die Karte im Zoneninventar. Erst der zugehörige Bedienknopf löst eine Geräteaktion aus.
+
+Im **Brain** kannst du bei einer Regel über **Zum Helfer** direkt einen eindeutig verknüpften Helfer öffnen. Das ist derselbe Editor wie unter **Verbindungen**. Der Stern und ein lokaler Entwurf ändern keine HA-Regel. Bei einer neuen Meldung zum bearbeiteten Wert prüfst du den Entwurf erneut oder verwirfst ihn. **Zurück zum Brain** führt zum Regelpfad.
 
 ## Vom Sensor zur Wirkung
 
@@ -182,7 +196,7 @@ Am Gerät öffnet **Verlauf · 2 Stunden** die gespeicherten Werte eines Sensors
 
 ## Meine Zone und Beobachtungen
 
-**Anheften** sammelt Karten in **Meine Zone**. Die Auswahl und die persönliche Atmosphäre gelten nur in der aktuellen Ansicht bis zur nächsten Aktualisierung. Bei geteilten Playern siehst du die bestätigten Zonen. Lautstärke und Klangmodus lassen sich bei passender Gerätemeldung zur Prüfung auswählen. Ein Medienwunsch startet weder eine Szene noch eine Wiedergabe. Die Leistung in W ist eine Momentaufnahme. Ein Zählerstand in kWh allein sagt nichts über den Verbrauch in einer bestimmten Stunde aus.
+Mit dem **Stern** auf einer Gerätekarte oder am ausgewählten Punkt im Brain sammelst du Favoriten in **Meine Zone**. Ein ausgefüllter Stern markiert die Auswahl. Erneut drücken löst sie. Die Auswahl und die persönliche Atmosphäre gelten nur in der aktuellen Ansicht bis zur nächsten Aktualisierung. Bei geteilten Playern siehst du die bestätigten Zonen. Lautstärke und Klangmodus lassen sich bei passender Gerätemeldung zur Prüfung auswählen. Ein Medienwunsch startet weder eine Szene noch eine Wiedergabe. Die Leistung in W ist eine Momentaufnahme. Ein Zählerstand in kWh allein sagt nichts über den Verbrauch in einer bestimmten Stunde aus.
 
 **Wegkarte** vergleicht auf deine Auswahl hin bis zu sechs Stunden der HA-Historie geeigneter, eindeutig zugeordneter Bewegungsmelder. Zeitlich aufeinanderfolgende Impulse innerhalb von 45 Sekunden zeigen eine Richtung. Sie belegen weder eine Person noch deren Weg. Mehrfach zugeordnete Bewegungsmelder bleiben in den Gerätekarten sichtbar und sind für diesen Vergleich ausgeschlossen.
 

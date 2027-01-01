@@ -1024,7 +1024,7 @@ export function renderBrainScene3D(document,scene,options={}){
     if(!gl||gl.getContextAttributes?.()?.depth!==true)fail('Kein WebGL Tiefenpuffer.');
     gpu=buildGPU(gl);
   }catch{hold('Brain: tatsächliche 3D-Darstellung nicht verfügbar.');return result;}
-  let surface=element,regionTitle,hover,readout,openCard,regionButton,primary,chosenAction,levelInput,levelMember,
+  let surface=element,regionTitle,regionPresence,hover,readout,openCard,regionButton,primary,chosenAction,levelInput,levelMember,
     volumeControl,volumeMember;
   let marks;
   if(anatomy){
@@ -1044,7 +1044,9 @@ export function renderBrainScene3D(document,scene,options={}){
     regionTitle=node(document,'h3','ps-brain-inspector__title');
     regionButton=button(document,'Region erkunden');regionButton.dataset.brainHome='';
     openCard=button(document,'Zur Gerätekarte');openCard.hidden=true;openCard.dataset.cardOrigin='brain';
-    inspector.append(regionTitle,regionButton,openCard);
+    regionPresence=node(document,'span','ps-brain-presence');
+    regionPresence.hidden=true;
+    inspector.append(regionTitle,regionPresence,regionButton,openCard);
     element.append(inspector);
   }else element.append(canvas);
   const limit=node(document,'p','ps-brain-3d__limit','Verzahnte Designvolumen, keine physische Lage. Nur ausdrücklich gelieferte Zonen- und Mitgliedsbezüge.');
@@ -1064,7 +1066,7 @@ export function renderBrainScene3D(document,scene,options={}){
   else controls.append(zoneList,memberList,legend,paths);
   element.append(limit,controls);
   if(anatomy){
-    limit.textContent='Jede zugeordnete Zone hat eine eigene Farbe. Die graue Grundform ist keine Zone. Positionen im Modell sind symbolisch.';
+    limit.textContent='Jede zugeordnete Zone hat eine eigene Farbe. Helle Eigenfarbe zeigt gemeldete Präsenz. Die graue Grundform ist keine Zone. Positionen im Modell sind symbolisch.';
     const credit=node(document,'a','ps-model-credit','Gehirnmodell · Human Reference Atlas, CC BY 4.0');
     credit.href='./brain-anatomy-attribution-v1.txt';credit.target='_blank';credit.rel='noopener';
     limit.append(node(document,'br',''),credit);
@@ -1109,7 +1111,47 @@ export function renderBrainScene3D(document,scene,options={}){
     pulseFrame=null;pulses.clear();
   }
   cleanups.push(cancelPulse);
+  // The owner already checked the anchor and snapshot. Keep the paint state
+  // by exact binding, independent of device activity and rule lifetimes.
+  const presence=new Map();
+  const presenceText=state=>state==='on'?'Belegt':state==='off'?'Frei gemeldet':'Präsenz offen';
+  function labelPresence(label,binding){
+    const state=presence.get(binding);
+    label.hidden=!state;
+    if(!state){delete label.dataset.presence;label.textContent='';return;}
+    label.dataset.presence=state;
+    label.textContent=presenceText(state);
+  }
+  function syncPresence(){
+    if(typeof zoneTools?.zonePresence!=='function')return false;
+    let changed=false;
+    for(const {shape_id,binding} of bound){
+      const report=zoneTools.zonePresence(binding.scope);
+      const state=report==='on'||report==='off'?report:'unknown';
+      if(presence.get(binding)===state)continue;
+      presence.set(binding,state);
+      const control=zoneButtons.get(shape_id);
+      if(control){
+        control.dataset.presence=state;
+        control.setAttribute('aria-description',presenceText(state));
+        control.title=formatZone(binding.scope.zone_id)+' · '+presenceText(state);
+      }
+      if(binding===(focused??selection))labelPresence(regionPresence,binding);
+      if(binding===selection&&segment){
+        segment.host.dataset.presence=state;
+        labelPresence(segment.presenceLabel,binding);
+      }
+      changed=true;
+    }
+    return changed;
+  }
   function illuminate(binding,base){
+    // Always start from the original hue. Withdrawing the report removes
+    // the lift immediately, even during an independent run or start pulse.
+    const state=presence.get(binding);
+    if(state==='on')base=base.map(c=>c+(1-c)*.28);
+    else if(state==='off')base=base.map(c=>c*.76);
+    else if(state==='unknown')base=base.map(c=>c*.48+.11);
     // Cool steady lift for a current run, independent of the short start signal.
     const tone=hasRun(binding)?base.map((c,i)=>c+(1-c)*[.12,.36,.60][i]):base;
     const pulse=pulses.get(binding);
@@ -1241,6 +1283,7 @@ export function renderBrainScene3D(document,scene,options={}){
       highlights=zoneHighlights(detailsById,selection?.scope.snapshot_id,important,linksFor(selection));
       local.delete(selection);
       bindSegment(tools);
+      syncPresence();
       openRule=show;
       ruleMembers=members;
       // The selected card receives local changes only. Check references from
@@ -1249,7 +1292,7 @@ export function renderBrainScene3D(document,scene,options={}){
       return (rows,counts=new Map(),pulse=false)=>{
         if(!usable())return;
         const hadActivity=recent.size||running.size;
-        let changed=false;
+        let changed=syncPresence();
         recent.clear();running.clear();
         for(const entry of bound)for(const p of entry.binding.captions){
           const id=p.rule.rule_id,row=rows.get(id);
@@ -1362,7 +1405,7 @@ export function renderBrainScene3D(document,scene,options={}){
   }
   // The zone borrows the same WebGL context. Its unmarked background is
   // cached off-DOM; only the interactive segment is mounted in zone detail.
-  let zoneTools=null,originalButton,moreButton,buffer,bufferContext;
+  let zoneTools=null,originalButton,moreButton,pinButton,pinnedMember,buffer,bufferContext;
   function bindSegment(tools){
     const host=tools?.host;
     if(!selection||!host||!selection.positions.length)return;
@@ -1542,6 +1585,7 @@ export function renderBrainScene3D(document,scene,options={}){
         if(tools.more?.(id))control('Weitere HA-Aktionen',(key,b)=>tools.more(key)?.(b));
         control('Gerätekarte',(key,b)=>tools.visit(key,b)).dataset.cardOrigin='segment';
         control('Original in HA',(key,b)=>tools.original(key,b)).dataset.originalLaunch='';
+        tools.pin?.(commands,id,()=>usable()&&selected()===id);
         dimmer=segmentDim(action);
         volume=tools.volume?.(id,commands,'segment-volume',()=>usable()?selected():null);
       }
@@ -1549,7 +1593,9 @@ export function renderBrainScene3D(document,scene,options={}){
     }
     const signalKey=node(document,'small','ps-signal-key');
     signalKey.hidden=true;
-    inspector.append(label,back,status,commands,select,hint,signalKey,directory);
+    const presenceLabel=node(document,'span','ps-brain-presence');
+    presenceLabel.hidden=true;
+    inspector.append(label,presenceLabel,back,status,commands,select,hint,signalKey,directory);
     const active=()=>usable()&&segment?.host===host&&!host.hidden&&!!segment.projection;
     const pickAt=event=>{
       if(!active()||!event)return null;
@@ -1614,7 +1660,7 @@ export function renderBrainScene3D(document,scene,options={}){
     listen(mirror,'pointerleave',()=>describe(null));
     host.replaceChildren(mirror,inspector);
     observer?.observe(mirror);
-    segment={host,ctx,mirror,signalKey,selected,camera,projection:null,layer,refreshRules,updateRows,get device(){return device;},
+    segment={host,ctx,mirror,signalKey,presenceLabel,selected,camera,projection:null,layer,refreshRules,updateRows,get device(){return device;},
       syncDepth(){
         if(deep()===expanded)return;
         const id=selected();
@@ -1843,6 +1889,7 @@ export function renderBrainScene3D(document,scene,options={}){
       label.style.setProperty('--swatch',color);
       delete label.dataset.large;delete label.dataset.power;delete label.dataset.operable;
       label.dataset.regionKey=shape;
+      label.dataset.presence=presence.get(byID.get(shape))??'unknown';
       label.dataset.started=String(!!started(byID.get(shape)));
       label.dataset.running=String(hasRun(byID.get(shape)));
       label.dataset.pulse=String(pulses.has(byID.get(shape)));
@@ -1853,7 +1900,7 @@ export function renderBrainScene3D(document,scene,options={}){
       mark.dataset.large=String(large);
       mark.style.transform=radius<hitRadius(large)?'translate(-50%,-50%) scale('+radius/hitRadius(large)+')':'';
       mark.style.right='auto';
-      delete mark.dataset.regionKey;
+      delete mark.dataset.regionKey;delete mark.dataset.presence;
       const info=brainPointInfo(id,visibleGroup(id),detailsById,focused?.scope.snapshot_id,visibleIds);
       describePoint(mark,info);
       const kind=info.domain??'device';
@@ -1990,9 +2037,16 @@ export function renderBrainScene3D(document,scene,options={}){
       const selected=focused??selection;
       const label=selected?formatZone(selected.scope.zone_id):null;
       regionTitle.textContent=brainRegionTitle(selected,prepared.selectedScope,formatZone);
+      labelPresence(regionPresence,selected);
       regionButton.textContent=selected?(focused?'Gesamtes Gehirn':'Region erkunden'):'Brain anordnen';
       openCard.hidden=!focusedMember;
       const localMember=focusedMember&&focused===selection&&currentMember(focusedMember.member_id);
+      const favorite=localMember?focusedMember.member_id:null;
+      if(zoneTools?.pin&&pinnedMember!==favorite){
+        pinButton?.remove();pinnedMember=favorite;
+        pinButton=favorite?zoneTools.pin(openCard.parentElement,favorite,
+          ()=>usable()&&focused===selection&&focusedMember?.member_id===favorite):null;
+      }
       if(originalButton){
         originalButton.hidden=!localMember;
         originalButton.dataset.brainOriginal=localMember?focusedMember.member_id:'';
@@ -2318,13 +2372,44 @@ export function renderBrainScene3D(document,scene,options={}){
       }
       memberList.append(b);listen(b,'click',()=>inspectMember(p),memberCleanups);
     }
+    // Keep the direct rule action and HA run badge visible. Long sets
+    // expose the individual edges on demand without dropping any steps.
+    const sections=new Map();
+    if(anatomy&&focused.captions.length>6){
+      for(const {rule} of focused.captions){
+        if(!sections.has(rule.rule_id))sections.set(rule.rule_id,{count:0});
+        sections.get(rule.rule_id).count++;
+      }
+    }
     for(const path of focused.captions){
+      const section=sections.get(path.rule.rule_id);
       if(anatomy&&!captions.has(path.rule.rule_id)){
         const id=path.rule.rule_id;
         const b=button(document,'Regel öffnen · '+path.rule.label);
         const info=node(document,'span','ps-next-run');
         runCaption(id,info);
         b.dataset.ruleJump=id;captions.set(id,info);paths.append(b,info);
+        if(focused===selection&&zoneTools?.helpers&&zoneTools?.openHelper){
+          const rev=path.rule.rule_revision;
+          for(const {row,label} of zoneTools.helpers(id,rev)){
+            const jump=button(document,'Zum Helfer · '+label);
+            jump.dataset.brainHelper=row.entity_id;jump.dataset.helperRule=id;
+            jump.title=row.entity_id;
+            jump.setAttribute('aria-label',jump.textContent+' · '+path.rule.label+' · '+row.entity_id);
+            paths.append(jump);
+            listen(jump,'click',()=>{
+              if(usable()&&jump.isConnected&&focused===selection)
+                zoneTools.openHelper(id,rev,row,jump);
+            },memberCleanups);
+          }
+        }
+        if(section){
+          section.group=node(document,'details','ps-brain-flow');
+          const caption=node(document,'summary','',section.count+(section.count===1?' Verbindung':' Verbindungen'));
+          caption.setAttribute('aria-label',caption.textContent+' · '+path.rule.label);
+          section.group.append(caption);
+          paths.append(section.group);
+        }
         listen(b,'click',()=>{if(usable()&&b.isConnected)openRule?.(id,b);},memberCleanups);
       }
       const symbolic=anatomy&&!path.drawn&&path.from.kind==='trigger'&&path.from.member_id&&
@@ -2340,7 +2425,8 @@ export function renderBrainScene3D(document,scene,options={}){
         pathTexts.set(path,value=>{title.textContent=value+suffix;});
       }
       item.setAttribute('data-rule-id',path.rule.rule_id);item.setAttribute('data-edge-id',path.edge.edge_id);
-      item.setAttribute('data-evidence-state',path.status);paths.append(item);
+      item.setAttribute('data-evidence-state',path.status);
+      (section?.group??paths).append(item);
       if(anatomy&&focused===selection&&path.to.kind==='action'&&zoneTools?.targets){
         for(const row of zoneTools.targets(path.rule.rule_id,path.rule.rule_revision,path.to.node_id)){
           const id=row.member_id;

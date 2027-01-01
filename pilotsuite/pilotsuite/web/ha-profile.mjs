@@ -281,16 +281,36 @@ export function profileFor(view){
     const readings=new Map(z.input.scopeAliasInput.preparation.registry_member_links.map(x=>[x.member_id,x.stock_member]));
     const state=saved.get(z)??{pins:new Set(),mood:null};
     saved.set(z,state);
-    const controls=new Map(),players=[];
+    const controls=new Map(),players=[],pins=new WeakMap(),pinnedValues=new Map();
     const caption=el(panel,'summary');
     el(panel,'p','Nur diese Zonenansicht bis zur nächsten Aktualisierung. Die normale Geräteliste bleibt vollständig.');
     const list=el(panel,'ul','','ps-profile-list');
-    const reset=action(panel,'Anheftungen lösen',()=>{
+    const reset=action(panel,'Alle Favoriten lösen',()=>{
       if(!current())return;
       state.pins.clear();caption.focus();draw();
     });
     const text=m=>labels.get(m)??m.label;
     const open=(m,b)=>{if(current())reveal(m.member_id,b);};
+    function paintPin(b,m){
+      const pinned=state.pins.has(m);
+      b.textContent=pinned?'★':'☆';
+      b.title=(pinned?'Aus „Meine Zone“ lösen':'In „Meine Zone“ anheften')+' · '+text(m);
+      b.setAttribute('aria-label',text(m)+' · Favorit');
+      b.setAttribute('aria-pressed',String(pinned));
+    }
+    function pin(host,id,allowed=()=>true){
+      const m=controls.get(id);
+      if(!m||!host)return;
+      const b=action(host,'',()=>{
+        if(!current()||!allowed())return;
+        if(!state.pins.delete(m))state.pins.add(m);
+        draw();
+      });
+      b.className='ps-pin-star';
+      pins.set(b,m);
+      paintPin(b,m);
+      return b;
+    }
     for(const m of meta){
       const card=cards.get(m.member_id),box=card?.querySelector('.ps-tools'),reading=readings.get(m.member_id);
       if(!box||!reading)continue;
@@ -304,28 +324,23 @@ export function profileFor(view){
           if(current())actions.openEntity(m,current,b,name,data);
         }));
       }
-      const pin=action(box,'Anheften',()=>{
-        if(!current())return;
-        if(!state.pins.delete(m))state.pins.add(m);
-        draw();
-      });
-      controls.set(m,pin);
+      controls.set(m.member_id,m);
+      pin(card.querySelector('.ps-device-inventory__member-summary')??box,m.member_id);
     }
     function draw(){
       caption.textContent='Meine Zone · '+state.pins.size+' angeheftet'+(state.mood?' · '+state.mood.value:'');
       reset.hidden=!state.pins.size;
-      for(const [m,b] of controls){
-        const label=state.pins.has(m)?'Lösen':'Anheften';
-        b.textContent=label;b.setAttribute('aria-label',text(m)+' · '+label);
-        b.setAttribute('aria-pressed',String(state.pins.has(m)));
+      for(const b of root.ownerDocument.querySelectorAll?.('button.ps-pin-star')??[]){
+        const m=pins.get(b);
+        if(m)paintPin(b,m);
       }
-      list.replaceChildren();
+      list.replaceChildren();pinnedValues.clear();
       for(const m of state.pins){
         const li=el(list,'li');
         action(li,text(m),b=>open(m,b));
-        el(li,'span',z.cardReadings?.get(m)??format(readings.get(m.member_id)));
+        pinnedValues.set(m.member_id,el(li,'span',z.cardReadings?.get(m)??format(readings.get(m.member_id))));
       }
-      if(!state.pins.size)el(list,'li','Mit „Anheften“ auf einer Gerätekarte setzt du sie hier an die erste Stelle.');
+      if(!state.pins.size)el(list,'li','Mit dem Stern am Gerät legst du hier einen Favoriten ab.');
     }
     let moodBox=null,notify=null;
     if(players.length){
@@ -350,9 +365,15 @@ export function profileFor(view){
     }
     panel.hidden=!controls.size;
     draw();
-    if(moodBox)return {
+    return {pin,refresh(changes){
+      if(!current())return;
+      for(const [id,field] of pinnedValues){
+        const change=changes.get(id);
+        if(change&&field.isConnected)field.textContent=change.text;
+      }
+    },mood:moodBox?{
       place(host=panel){if(current()&&moodBox.parentElement!==host)host.append(moodBox);},
       watch(fn){notify=fn;if(current())notify(state.mood);}
-    };
+    }:null};
   }};
 }

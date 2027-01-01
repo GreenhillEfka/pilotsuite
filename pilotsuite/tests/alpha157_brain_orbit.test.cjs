@@ -227,7 +227,7 @@ test('orbit state is local JSON, rejects invalid poses atomically and never repl
 
 // Mount the real segment, inspect its GPU frame and pick its drawn marker.
 // Use the packaged atlas and the inert GL protocol fixture, without a browser.
-async function mount(t,grouped,{snapshot='s',device='dev',reducedMotion=true,status='0 lx',report=snapshot,mixed=false,overview=false,shared=null,light=null,pathRules=null,beforeAtlas=null,configure=null}={}){
+async function mount(t,grouped,{snapshot='s',device='dev',reducedMotion=true,status='0 lx',report=snapshot,mixed=false,overview=false,shared=null,light=null,pathRules=null,beforeAtlas=null,configure=null,zonePresence=null}={}){
   const {renderBrainScene3D,connectBrainRules}=await import('../pilotsuite/web/brain-scene-renderer.mjs');
   const {BRAIN_DESIGN_MESH}=await import('../pilotsuite/web/brain-semantic-mesh.mjs');
   const {makeBrainGLProtocolFixture}=await import('./new_domain/brain-scene-renderer.test.mjs');
@@ -323,7 +323,7 @@ async function mount(t,grouped,{snapshot='s',device='dev',reducedMotion=true,sta
         slider.dataset.directPart=part;wrapper.append(slider);parent.append(wrapper);
         return slider;
       }};
-    },{host,devices});
+    },{host,devices,zonePresence});
   beforeAtlas?.(doc,refresh);
   await new Promise(resolve=>out.element.addEventListener('ps-atlas-ready',resolve,{once:true}));
   const mirror=find(host,'ps-segment-view'),select=find(host,'ps-segment-select');
@@ -780,6 +780,73 @@ test('Overview skips hidden segment readback, reveal at unchanged canvas size re
   assert.notDeepEqual(mirror.matrix,home);
   out.dispose();
   assert.deepEqual(doc.observed,[]);
+});
+
+test('Zone presence lights only the exact region, clears on withdrawal and never claims an automation',async t=>{
+  const id='automation.shared',revision='b'.repeat(64);
+  const shared={id,revision,member:'shared',state:'on',refs:[]};
+  const reports=new Map([['z','off'],['z1','on'],['z2','unavailable']]);
+  const zonePresence=scope=>scope.snapshot_id==='s'&&scope.revision==='s'?reports.get(scope.zone_id):null;
+  const {element,host,walk,find,refresh,gl,scene,calls}=await mount(t,false,{shared,zonePresence});
+  const shapes=scene.zones.map(z=>z.geometry.shape_id);
+  const atlas=await (await import('../pilotsuite/web/brain-atlas.mjs')).forView(shapes);
+  const colors=()=>{
+    const surfaces=gl.draws.filter(d=>d.mode===gl.TRIANGLES).slice(-atlas.length);
+    return shapes.map(key=>surfaces[atlas.findIndex(r=>r.shape===key)].color);
+  };
+  const keys=()=>shapes.map(key=>walk(element).find(n=>n.dataset.regionKey===key));
+  const zone=key=>walk(element).find(n=>n.attrs['data-shape-id']===key);
+  const empty=new Map();
+  refresh(empty);
+  const before=colors();
+  assert.deepEqual(keys().map(n=>n.dataset.presence),['off','on','unknown']);
+  assert.equal(zone(shapes[1]).attrs['aria-description'],'Belegt');
+  assert.equal(zone(shapes[2]).attrs['aria-description'],'Präsenz offen');
+  assert.equal(find(host,'ps-brain-presence').textContent,'Frei gemeldet');
+  assert.equal(host.dataset.presence,'off');
+  reports.set('z','on');refresh(empty);
+  const lit=colors();
+  assert.ok(lit[0].some((v,i)=>v>before[0][i]+.2));
+  assert.deepEqual(lit.slice(1),before.slice(1));
+  assert.equal(find(element,'ps-brain-presence').textContent,'Belegt');
+  assert.equal(host.dataset.presence,'on');
+  assert.ok(keys().every(n=>['started','running','pulse'].every(k=>n.dataset[k]==='false')));
+  const frames=gl.draws.length;
+  refresh(empty);
+  assert.equal(gl.draws.length,frames,'steady presence needs no idle animation or redraw');
+  reports.set('z1','off');refresh(empty);
+  assert.ok(colors()[1].some((v,i)=>v<lit[1][i]-.2),'unselected region also clears');
+  assert.deepEqual(colors()[0],lit[0]);
+  assert.equal(find(host,'ps-brain-presence').textContent,'Belegt');
+  reports.delete('z');
+  refresh(empty,new Map([[id,{revision,current:1}]]));
+  assert.equal(zone(shapes[0]).attrs['aria-description'],'Präsenz offen');
+  assert.equal(host.dataset.presence,'unknown');
+  assert.ok(colors()[0].some((v,i)=>v<lit[0][i]-.2));
+  assert.equal(keys()[1].dataset.running,'true');
+  assert.equal(keys()[1].dataset.presence,'off');
+  reports.set('z','off');refresh(empty);
+  assert.deepEqual(colors()[0],before[0]);
+  assert.deepEqual(calls,[]);
+  element.dataset.surface='segment';element.emit('ps-brain-surface');
+  const segmentColor=()=>gl.draws.filter(d=>d.mode===gl.TRIANGLES).at(-1).color;
+  // Switching views can reuse the cached segment. Sample after a fresh draw,
+  // never from the final atlas triangle left in the protocol's draw log.
+  reports.set('z','unknown');refresh(empty);
+  const draws=gl.draws.length;
+  reports.set('z','off');refresh(empty);
+  assert.ok(gl.draws.length>draws);
+  const unlit=segmentColor();
+  reports.set('z','on');refresh(empty);
+  assert.deepEqual(segmentColor(),lit[0]);
+  assert.deepEqual(unlit,before[0]);
+  reports.set('z','off');refresh(empty);
+  assert.deepEqual(segmentColor(),unlit);
+  element.dataset.surface='full';element.emit('ps-brain-surface');
+  zone(shapes[0]).emit('click');
+  const icon=find(element,'ps-brain-symbol');
+  assert.ok(icon);
+  assert.equal(icon.dataset.presence,undefined,'reused device icon cannot carry a zone reading');
 });
 
 for(const overview of [true,false])test('Full Brain lights all and only the zones of a live rule, overview='+overview,async t=>{

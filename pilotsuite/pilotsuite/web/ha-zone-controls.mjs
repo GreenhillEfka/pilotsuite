@@ -456,7 +456,7 @@ export function attachDimmer(host,row,reading,actions,current,name,part='brightn
 }
 
 export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,facts,selected,labels,index,visit,current,showMember,
-  goZone,goBrain,goRule,edit,actions,format,preferences,brain,firstMember,devices=[],grouped,openOriginal,cameraFor,moodPanel,ref,reviewLabels,draft,refresh:reloadZone,serviceRequest=exchange}){
+  goZone,goBrain,goRule,edit,actions,format,preferences,brain,firstMember,devices=[],grouped,openOriginal,cameraFor,moodPanel,pin,presentHere,ref,reviewLabels,draft,refresh:reloadZone,serviceRequest=exchange}){
   if(!host?.replaceChildren)return;
   host.replaceChildren();host.hidden=false;
   const doc=host.ownerDocument,view=facts.get(zone),allCards=new Map(),badges=new Map();
@@ -579,15 +579,23 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
   // The workspace owns exactly one set of zone controls. Keep the same
   // nodes (including unsent input and focus targets) when the 3D view opens.
   const place=host.parentElement,next=host.nextSibling;
+  let docked;
   function dock(open){
     if(open){
       if(!current()||!selected||!brain?.isConnected||brain.dataset.brainHeld!==undefined)return;
       const slot=brain.querySelector('.ps-brain-3d__legend');
       if(!slot||brain.contains(host))return;
-      slot.before(host);
+      // Keep the point inspector immediately usable. The same zone
+      // controls, including unsaved fields, are available on demand.
+      docked=doc.createElement('details');
+      docked.className='ps-brain-zone-tools';
+      append(docked,'summary','','Zonensteuerung · '+zone.title);
+      slot.before(docked);
+      docked.append(host);
       section('brain');
     }else if(place&&host.parentElement!==place){
       place.insertBefore(host,next?.parentElement===place?next:null);
+      docked?.remove();docked=null;
       host.hidden=preferences.section==='brain';
     }
   }
@@ -809,6 +817,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
     const {row,value}=entry;
     const card=append(box,'article','ps-z-item');
     card.dataset.directMember=row.member_id;
+    pin?.(card,row.member_id);
     const cardLabel=make(card,name(row),b=>show(row,b),'ps-z-name');
     cardLabel.title=row.entity_id;
     deviceSymbol?.(cardLabel,row.domain);
@@ -1306,6 +1315,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
         n.disabled=actual===null;
         check.disabled=!canCheck();
         discard.disabled=!dirty;
+        if(details.dataset)details.dataset.dirtyHelper=String(dirty);
         notice.textContent=actual===null?'Kein gültiger Istwert. Prüfung pausiert.':
           conflict?'Konflikt · Der Istwert hat sich geändert. Entwurf neu eingeben oder verwerfen.':'';
       }
@@ -1456,7 +1466,12 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
       const stamp=append(line,'strong','ps-z-live');badges.set(r,{line,stamp});
       rulePath(line,r,paths,roles,text);
       const bound=new Map(blueprintBindings(r).map(({role,row})=>[row,helperLabels[role]]));
-      const links=append(line,'div','ps-z-wires');
+      let holder=line;
+      if(r.refs.length>4){
+        holder=append(line,'details','ps-z-linked');
+        append(holder,'summary','','Zugeordnete Einträge · '+(r.refs.length+(r.anchor?1:0)));
+      }
+      const links=append(holder,'div','ps-z-wires');
       if(r.anchor)append(links,'span','','Zonenpräsenz');
       for(const row of r.refs){
         const sensor=view.groups.lux.find(entry=>entry.row===row)?.value;
@@ -1501,15 +1516,18 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
     select.value=defaultTab();
     select.onchange=()=>{if(current()&&select.isConnected&&buttons.has(select.value)&&select.value!=='manage')storage.set(key,select.value);};
     const bar=tools(panel);
-    for(const [id,title] of [['ps-profile','Anheftungen & Stimmung'],['ps-rules','Eigene Regeln'],['brain-options','Brain anordnen'],['ps-insights','Auswertung'],['ps-styx','Styx']]){
+    for(const [id,title] of [['ps-profile','Favoriten & Stimmung'],['ps-rules','Eigene Regeln'],['brain-options','Brain anordnen'],['ps-insights','Auswertung'],['ps-styx','Styx']]){
       const target=doc.getElementById(id);
       if(target&&!target.hidden)make(bar,title,()=>open(id));
     }
     return helper;
   }
+  let fallbackPresence;
   // These are current zone links, independent of GPU picks and the 3D intent channel.
   if(brain){
     const routes=append(brain,'div','ps-brain-fallback ps-z-actions');
+    fallbackPresence=append(routes,'span','ps-brain-presence',zone.title+' · '+signalText(view.presence));
+    fallbackPresence.dataset.presence=view.presence??'unknown';
     make(routes,'Zur Zonenübersicht',overview);
     if(firstMember)make(routes,'Zu den Geräten',b=>showMember(firstMember,b));
     if(view.rules.length)make(routes,'Zu den Verbindungen',()=>draw('rules',true));
@@ -1758,6 +1776,10 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
           tile.dataset.presence=next??'unknown';
           presenceLabel.textContent=signalText(next);
           if(z===zone){
+            if(fallbackPresence){
+              fallbackPresence.dataset.presence=next??'unknown';
+              fallbackPresence.textContent=z.title+' · '+signalText(next);
+            }
             if(presenceField){
               presenceField.dataset.presence=next??'unknown';
               presenceField.textContent=signalText(next);
@@ -1784,6 +1806,44 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
     for(const id of changes.keys())quickLive.get(id)?.();
     for(const card of host.querySelectorAll('[data-direct-member]'))
       if(changes.has(card.dataset.directMember))cardsLive.get(card)?.();
+  };
+  // Expose only the same bindings that the selected rule path can render.
+  // The Brain never makes an editor from a caption or a nearby point.
+  const boundHelpers=(id,revision)=>{
+    const rule=view.rules.find(r=>r.id===id&&r.revision===revision);
+    const graph=rule?.program?.graph;
+    if(!current()||!graph)return [];
+    const used=new Set(graph.nodes.flatMap(node=>stepLinks(zone,rule,node.node_id)));
+    return rule.refs.filter(row=>used.has(row)&&view.helpers.has(row));
+  };
+  refresh.helpers=(id,revision)=>boundHelpers(id,revision).map(row=>({row,label:name(row)}));
+  refresh.openHelper=(id,revision,row,origin)=>{
+    if(!origin.isConnected||!boundHelpers(id,revision).includes(row))return;
+    const find=()=>Array.from(panel.querySelectorAll('.ps-z-rule .ps-helper')).find(el=>
+      el.dataset.ruleHelperId===row.entity_id&&el.closest('.ps-z-rule').dataset.rule===id);
+    let editor=find();
+    if(!editor){
+      // A different filtered view can own an unfinished local edit.
+      // Keep that editor mounted rather than rebuilding its panel.
+      if(panel.querySelector('[data-dirty-helper="true"]')){
+        const info=origin.parentElement;
+        if(!info.querySelector('.ps-helper-busy'))
+          append(info,'small','ps-helper-busy','Ein anderer Helfer hat einen offenen Entwurf. Prüfe ihn zuerst in der Zonensteuerung.');
+        return;
+      }
+      draw('rules');
+      editor=find();
+    }
+    if(!editor)return;
+    editor.querySelector('[data-helper-return]')?.remove();
+    const back=make(editor,'Zurück zum Brain',b=>{
+      if(!origin.isConnected)return;
+      if(visit(origin))b.remove();
+    });
+    back.dataset.helperReturn='';
+    editor.querySelector('summary').after(back);
+    editor.open=true;
+    presentHere(editor,origin,editor.querySelector('summary'));
   };
   refresh.dock=dock;
   refresh.classic=openDetail;

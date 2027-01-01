@@ -77,11 +77,16 @@ test('one projection at a time: house, zone, Brain and every nonspatial tab',asy
     assert.ok(!brain.hidden&&host.hidden);
     controls.dock(true);
     assert.ok(brain.contains(host)&&!host.hidden);
+    const dock=brain.querySelector('.ps-brain-zone-tools');
+    assert.ok(dock.contains(host)&&!dock.open);
+    assert.match(dock.querySelector('summary').textContent,/Zonensteuerung/);
+    dock.open=true;
     assert.equal(brain.dataset.surface,'full');
     page(id);
     assert.deepEqual(current(),[id]);
     assert.ok(!host.hidden&&brain.hidden);
     assert.equal(host.parentElement,header);
+    assert.equal(brain.querySelector('.ps-brain-zone-tools'),undefined);
     assert.equal(host.nextSibling,after);
     assert.equal(host.querySelector('.ps-zone-segment'),segment);
     assert.deepEqual(surfaces.slice(-2),['full','none']);

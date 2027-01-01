@@ -14,7 +14,7 @@ import {BRAIN_DESIGN_MESH} from './brain-semantic-mesh.mjs';
 
 const view_id='selected-stock-zone-pane';
 const names=new Map([['on','Ein'],['off','Aus'],['playing','Wiedergabe'],['paused','Pausiert'],
-  ['unavailable','Nicht verfügbar'],['unknown','Unbekannt'],['standby','Standby'],['idle','Inaktiv'],['buffering','Lädt']]);
+  ['unavailable','Nicht verfügbar'],['unknown','Unbekannt'],['standby','Standby'],['no_warning','Keine Warnung gemeldet'],['idle','Inaktiv'],['buffering','Lädt']]);
 export function reportText(member){
   const value=names.get(member.state)??member.state;
   if(!value)return 'Keine Meldung';
@@ -331,8 +331,30 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
     const grouped=new Map(zones.map(z=>[z,zoneDeviceGroups(z).groups]));
     const facts=new Map(zones.map(z=>[z,zoneFacts(z)]));
     const networks=new Map(zones.map(z=>[z.scope.zone_id,facts.get(z).rules]));
+    // Reuse the exact live anchor shown on each zone tile, including when
+    // another zone is selected. Never infer occupancy from a light or a run.
+    const byZone=new Map(zones.map(z=>[z.scope.zone_id,z]));
+    const zonePresence=scope=>{
+      const owner=byZone.get(scope?.zone_id);
+      if(!owner||owner.scope.revision!==scope.revision||owner.scope.snapshot_id!==scope.snapshot_id)return 'unknown';
+      return facts.get(owner).presence??'unknown';
+    };
+    // Resolve house names once from this snapshot. The Brain and local
+    // controls keep their independent, selected-zone disambiguation.
+    const houseRows=new Map();
+    for(const z of zones)for(const row of z.input.deviceContent.entity_metadata){
+      const prev=houseRows.get(row.member_id);
+      if(!prev)houseRows.set(row.member_id,row);
+      else if(prev.label!==row.label)houseRows.set(row.member_id,{...prev,label:prev.entity_id});
+    }
+    const houseNames=cardLabels([...houseRows.values()]);
+    const formatHouseMember=id=>{
+      const row=houseRows.get(id);
+      return row?(houseNames.get(row)??row.label):id;
+    };
     const otherViews=new Map(),profile=profileFor(result);
     let observed=received;
+    let restoreReport;
     const programs=new Map();
     for(const z of zones)for(const item of z.programs)
       if(item.row.domain==='automation'&&(item.hasGraph||item.startRevision))
@@ -434,6 +456,79 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
       }
       const cards=mountedCards(root);
       for(const card of cards.values())if(card)compactMemberMetadata(card);
+      // Report pages are created lazily. Use the same mounted member and
+      // verified original form as the zone and Brain, including shared IDs.
+      const reports=root.querySelector?.('[data-overview-group="house-members"]');
+      // The live controls already head the zone. Keep the original report
+      // and its rule links together, one disclosure away, without cloning it.
+      const moduleReport=root.querySelector?.('.ps-presentation-root__selected .ps-module-detail');
+      if(reports&&moduleReport&&!moduleReport.closest('.ps-zone-report')){
+        const fold=doc.createElement('details'),heading=doc.createElement('summary');
+        fold.className='ps-zone-report';
+        heading.textContent='Moduldetails · '+zone.title;
+        moduleReport.before(fold);
+        fold.append(heading,moduleReport);
+      }
+      function mountReportRow(row){
+        if(!current()||!row.open||!row.matches?.('details.ps-house-overview__member')||
+           !reports.contains(row)||row.querySelector('.ps-report-tools'))return;
+        const member=row.dataset.memberId;
+        for(const line of row.querySelectorAll('li[data-report-zone]')){
+          const owner=byZone.get(line.dataset.reportZone);
+          const local=owner?.input.deviceContent.entity_metadata.filter(item=>item.member_id===member);
+          if(local?.length!==1||houseRows.get(member)?.entity_id!==local[0].entity_id)continue;
+          const tools=controls(line);
+          tools.classList.add('ps-report-tools');
+          const show=(origin,original)=>{
+            if(!current()||!origin.isConnected||!row.open||!reports.contains(origin))return;
+            const same=owner===zone;
+            if(!same){
+              const group=row.closest('.ps-house-overview__report-group');
+              const query=group?.querySelector('.ps-report-filter')?.value;
+              picker.focus({preventScroll:true});
+              if(!current()||doc.activeElement!==picker)return;
+              preferences.section='detail';
+              choice(owner.scope.zone_id);
+              if(generationId!==active||stopped||doc.hidden||selected!==owner.scope.zone_id||
+                 picker.value!==selected)return;
+              origin=restoreReport?.(group?.dataset.group,query,member,owner,original);
+              if(!origin?.isConnected)return;
+            }
+            const card=(same?cards:mountedCards(root)).get(member);
+            if(!card?.isConnected)return;
+            if(!original){
+              linkMember(root,card,origin);
+              presentHere(card,origin);
+              return;
+            }
+            const form=card.querySelector('form[action="./original"]');
+            const submit=form?.querySelector('button[type="submit"]');
+            if(!submit?.isConnected)return;
+            if(same)origin.focus({preventScroll:true});
+            else visit(origin);
+            if(doc.activeElement===origin)form.requestSubmit();
+          };
+          button(tools,'Zur Gerätekarte',b=>show(b,false)).dataset.reportAction='card';
+          if(result.layout_ref)button(tools,'Original in HA',b=>show(b,true)).dataset.reportAction='original';
+        }
+      }
+      reports?.addEventListener?.('toggle',event=>mountReportRow(event.target),true);
+      restoreReport=(key,query,member,owner,original)=>{
+        if(!current()||zone!==owner||!reports?.isConnected)return;
+        const group=byKey(reports,'details[data-group]','data-group',key);
+        if(!group)return;
+        group.open=true;
+        const filter=group.querySelector('.ps-report-filter');
+        if(filter){
+          if(query){filter.value=query;filter.dispatchEvent(new doc.defaultView.Event('input'));}
+          group.dispatchEvent(new doc.defaultView.CustomEvent('ps-report-reveal',{detail:member}));
+        }
+        const row=byKey(group,'details[data-member-id]','data-member-id',member);
+        if(!row)return;
+        row.open=true;mountReportRow(row);
+        const line=byKey(row,'li[data-report-zone]','data-report-zone',owner.scope.zone_id);
+        if(line)return byKey(line,'[data-report-action]','data-report-action',original?'original':'card');
+      };
       const own=byKey(root,'[data-zone-id]','data-zone-id',zone.scope.zone_id);
       const nativeRows=firstById(own,'[data-native-id]','data-native-id');
       const ruleRows=firstById(root,'article[data-rule-id]','data-rule-id');
@@ -505,12 +600,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
                       opener=zoneHost?.querySelector('[data-active="homekit"] .ps-service > button')??
                         zoneHost?.querySelector('button[data-module="homekit"]');
                     }else if(typeof back.search==='string'){
-                      const search=doc.querySelector('#ps-jumps .ps-member-search');
-                      const field=search?.querySelector('input[type="search"]');
-                      if(field){
-                        search.open=true;field.value=back.search;field.oninput();
-                        opener=byKey(search,'[data-search-member]','data-search-member',row.member_id)??field;
-                      }
+                      opener=restoreSearch(doc,back.search,row.member_id);
                     }else if(restored&&back.surface==='segment'&&saved.segmentMember===row.member_id){
                       opener=zoneHost?.querySelector('[data-card-origin="segment"]');
                     }else if(restored&&back.surface==='brain'&&saved.member_id===row.member_id){
@@ -551,9 +641,10 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
             visit(target);
           }};
       });
-      const moodPanel=profile.bind(root,zone,current,(member,origin)=>revealMember(root,member,origin),actions,reportText);
+      const localProfile=profile.bind(root,zone,current,(member,origin)=>revealMember(root,member,origin),actions,reportText);
       closeCameras=cameraView(root,zone,result,current);
       const note=bindStyx(doc,zone,out.result.appView,result.layout_ref,current,result.styx_route);
+      const moodPanel=localProfile?.mood,pin=localProfile?.pin;
       moodPanel?.watch(mood=>{
         if(!current()||!note)return;
         const row=mood?.player;
@@ -608,7 +699,11 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
             return;
           }
           const fallback=root.querySelector('.ps-brain-3d[data-brain-held] .ps-brain-fallback button');
-          if(fallback)return visit(fallback);
+          if(fallback){
+            if(!visit(fallback))return false;
+            fallback.closest('.ps-brain-3d')?.scrollIntoView({block:'start'});
+            return true;
+          }
           const target=byKey(root,'[data-shape-id]','data-shape-id',chosen.geometry.shape_id);
           const brain=target?.closest('.ps-brain-3d');
           if(!brain||!visit(brain))return;
@@ -642,7 +737,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
             visit(camera);
           }};
         };
-        const activity=showZoneControls({deviceSymbol,moodPanel,chooser:picker.closest?.('label'),openOriginal:original,cameraFor,ref:result.layout_ref,
+        const activity=showZoneControls({deviceSymbol,moodPanel,pin,presentHere,chooser:picker.closest?.('label'),openOriginal:original,cameraFor,ref:result.layout_ref,
           draft,refresh:resume=>read(false,null,null,null,resume),devices,grouped,house:out.result.appView.houseState,host:doc.getElementById?.('ps-zones'),zones,zone,facts,
           reviewLabels:()=>{if(current())void read(false,null,null,zone.scope);},
           selected:!!chosen,current,labels,index:profile.index,preferences,goBrain,goRule:open,edit:editorLink,actions,format:reportText,visit,
@@ -703,7 +798,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
                 {name:labels.get(member),title:intent.title,state:entry.value.state});
             }};
           },{host:doc.getElementById('ps-zones')?.querySelector('.ps-zone-segment'),devices,original,
-             volumeAvailable:volumePoint,
+             zonePresence,pin,helpers:activity?.helpers,openHelper:activity?.openHelper,volumeAvailable:volumePoint,
              volume:(member,host,part,selected)=>volumePoint(member)?
                attachVolume(host,entries.get(member),actions,
                  ()=>current()&&cards.get(member)?.isConnected&&selected()===member,
@@ -816,6 +911,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
             const article=ruleRows.get(id);
             if(article?.isConnected)refreshRuleLabels(article,nodes);
           }
+          localProfile?.refresh?.(localChanges);
           refreshBrainReadings(root.querySelector('.ps-anatomical'),localChanges,labelsByRule);
           note?.refresh?.();
           const board=doc.getElementById('ps-zones');
@@ -846,7 +942,8 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
     };
     root.hidden=false;
     session=mountPilotSuitePresentation(root);
-    session.bindPresentationInputs({view_id,plan,stockSnapshotText:reportText,formatZone,
+    session.bindPresentationInputs({view_id,plan,stockSnapshotText:reportText,formatZone,formatHouseMember,
+      formatHouseEntity:id=>houseRows.get(id)?.entity_id??'',
       formatMember:id=>labels.get(id)??id,
       reducedMotion:doc.defaultView?.matchMedia?.('(prefers-reduced-motion: reduce)').matches===true,
       requestBrainSelection(intent){
@@ -910,13 +1007,17 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
     const board=doc.getElementById?.('ps-zones'),panel=root.querySelector?.('.ps-anatomical');
     const el=doc.activeElement,within=selector=>el?.closest?.(selector);
     const direct=within('[data-direct-member]')?.dataset.directMember;
-    const card=within('li.ps-device-inventory__member-row[data-member-id]')?.dataset.memberId;
+    const inventoryRow=within('li.ps-device-inventory__member-row[data-member-id]');
+    const card=inventoryRow?.dataset.memberId;
     const inBrain=within('.ps-cortex')||(panel?.contains(el)&&!board?.contains(el));
     const surface=within('dialog,.ps-camera,input,textarea')?null:
       direct?'device':card?'card':within('.ps-zone-segment')?'segment':
       within('[data-brain-original]')?'original':inBrain?'brain':null;
-    return {selected,surface,member:direct??card,original:!!within('[data-original-launch]'),brain:captureBrainView(panel),
+    const fromSearch=surface==='card'&&inventoryRow.querySelector?.('.ps-return-link [data-search-origin]')?.dataset.searchOrigin===card;
+    const search=fromSearch?doc.querySelector?.('#ps-jumps .ps-member-search input[type="search"]')?.value:null;
+    return {selected,surface,search,member:direct??card,original:!!within('[data-original-launch]'),brain:captureBrainView(panel),
       docked:!!(panel&&board&&panel.contains(board)),expansion:zoneDisclosures(board),
+      zoneToolsOpen:!!board?.closest?.('.ps-brain-zone-tools')?.open,
       x:doc.defaultView?.scrollX,y:doc.defaultView?.scrollY};
   }
   function resumeTab(position,old,data,current,initialInput){
@@ -941,14 +1042,28 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
          doc.activeElement&&doc.activeElement!==doc.body&&doc.activeElement!==doc.documentElement)return;
       const {brain,surface,member,x,y}=position;
       const restored=panel&&brain&&restoreBrainView(panel,brain);
-      if(restored&&position.docked)dockZone?.(true);
+      if(restored&&position.docked){
+        dockZone?.(true);
+        const dock=board?.closest?.('.ps-brain-zone-tools');
+        if(dock)dock.open=position.zoneToolsOpen;
+      }
       restoreDisclosures(board,position.expansion);
       let target;
       if(surface==='device'&&board){
         const entry=byKey(board,'[data-direct-member]','data-direct-member',member);
         target=(position.original&&entry?.querySelector('[data-original-launch]'))||entry?.querySelector('.ps-z-name');
       }
-      if(surface==='card')target=mountedCards(root).get(member)?.querySelector('form[action="./original"] button');
+      if(surface==='card'){
+        const card=mountedCards(root).get(member);
+        target=card?.querySelector('form[action="./original"] button');
+        if(target&&typeof position.search==='string'){
+          const opener=restoreSearch(doc,position.search,member);
+          if(opener)linkMember(root,card,opener);
+        }
+        // Reopen only the exact member's path, after the identity checks above.
+        for(let el=target?.parentElement;el&&el!==root;el=el.parentElement)
+          if(el.tagName==='DETAILS')el.open=true;
+      }
       if(restored){
         if(surface==='segment')target=(position.original&&board?.querySelector('.ps-zone-segment [data-original-launch]'))||
           board?.querySelector('.ps-segment-select');
@@ -1272,8 +1387,13 @@ function restoreDisclosures(board,open){
 function byKey(root,selector,key,value){
   return Array.from(root.querySelectorAll?.(selector)??[]).find(e=>e.getAttribute(key)===value);
 }
+const dismissSheet=new WeakMap();
 function visit(target){
   if(!target?.isConnected)return;
+  // Restore the inline layout before measuring the destination. A delayed
+  // popover toggle may otherwise push the focused Brain control off screen.
+  const opened=target.ownerDocument.querySelector?.('[data-in-place]');
+  if(opened&&!opened.contains(target))dismissSheet.get(opened)?.();
   const path=target.closest?.('article[data-rule-id]')?.querySelector('details.ps-rule-flow__path');
   if(path)path.open=true;
   // Open the owning tab before focusing its still-mounted return target.
@@ -1323,11 +1443,59 @@ function restoreBrainLink(root,opener,id,shape,current){
   link.dataset.returnShape=shape;
   link.parentElement.classList.add('ps-return-link');
 }
+// Use the actual card in the top layer. The live fields, form and draft
+// stay attached to their original owners. Older engines keep the inline path.
+function presentHere(card,origin,focus=card){
+  if(!card?.isConnected||!origin?.isConnected||typeof card.showPopover!=='function')return visit(focus);
+  if(card.matches(':popover-open'))return focus.focus({preventScroll:true});
+  const doc=card.ownerDocument;
+  const ancestors=[];
+  for(let p=card.parentElement;p;p=p.parentElement)if(p.tagName==='DETAILS'&&!p.open)ancestors.push(p);
+  const leave=e=>{
+    if(!card.isConnected){reset();return;}
+    if(!card.contains(e.target)&&card.matches(':popover-open'))card.hidePopover();
+  };
+  const reset=()=>{
+    doc.removeEventListener('focusin',leave,true);
+    card.removeEventListener('toggle',closed);
+    dismissSheet.delete(card);
+    card.removeAttribute('popover');
+    delete card.dataset.inPlace;
+  };
+  const closed=e=>{
+    if(e.target!==card||e.newState!=='closed'||card.matches(':popover-open'))return;
+    dismiss();
+    if(origin.isConnected&&doc.activeElement===doc.body)origin.focus({preventScroll:true});
+  };
+  function dismiss(){
+    if(card.matches(':popover-open'))card.hidePopover();
+    reset();
+    for(const p of ancestors)if(p.isConnected&&!p.contains(doc.activeElement))p.open=false;
+  }
+  dismissSheet.set(card,dismiss);
+  for(const p of ancestors)p.open=true;
+  card.dataset.inPlace='';
+  card.setAttribute('popover','auto');
+  card.addEventListener('toggle',closed);
+  try{
+    origin.focus({preventScroll:true});
+    card.showPopover();
+    if(focus===card)focus.tabIndex=-1;
+    focus.focus({preventScroll:true});
+    if(doc.activeElement===focus&&card.getBoundingClientRect().height>0){
+      doc.addEventListener('focusin',leave,true);
+      return;
+    }
+    card.hidePopover();
+  }catch{/* use the normal inline return path */}
+  reset();
+  visit(focus);
+}
 function revealMember(root,id,origin,shape=null){
   const card=byKey(root,'li.ps-device-inventory__member-row[data-member-id]','data-member-id',id);
   if(!card)return;
   linkMember(root,card,origin,shape);
-  visit(card);
+  presentHere(card,origin);
 }
 function linkMember(root,card,origin,shape=null){
   root.querySelector('.ps-return-link')?.remove();
@@ -1352,7 +1520,10 @@ function linkMember(root,card,origin,shape=null){
     else if(origin.dataset?.cardOrigin)link.dataset.cardOrigin=origin.dataset.cardOrigin;
     else if(origin.closest?.('.ps-brain-3d'))link.dataset.cardOrigin='brain';
     if(origin.dataset?.searchMember)link.dataset.searchOrigin=origin.dataset.searchMember;
-    link.parentElement.classList.add('ps-return-link');
+    // The member's .ps-tools owns the live controls even when a new
+    // history view restores this return link before wiring HA actions.
+    link.parentElement.className='ps-return-link';
+    card.prepend?.(link.parentElement);
   }
 }
 // Only move existing metadata rows. The entity ID, camera notes, live reading,
@@ -1381,6 +1552,13 @@ function mountedCards(root){
     cards.set(key,cards.has(key)?null:node);
   }
   return cards;
+}
+function restoreSearch(doc,value,member){
+  const search=doc.querySelector('#ps-jumps .ps-member-search');
+  const field=search?.querySelector('input[type="search"]');
+  if(!field)return null;
+  search.open=true;field.value=value;field.oninput();
+  return byKey(search,'[data-search-member]','data-search-member',member)??field;
 }
 function bindMemberSearch(doc,box,root,zone,current,history,cards){
   const fold=value=>value.normalize('NFKC').toLocaleLowerCase('de-DE').trim();
@@ -1434,6 +1612,8 @@ function bindZoneNavigation(doc,root,zone,current,actions,history,cards,own,nati
   if(!jump||!root.querySelectorAll)return;
   jump.textContent='';jump.hidden=false;
   const items=zone.programs;
+  const reports=root.querySelector('[data-overview-layout="reports"] h2');
+  if(reports)button(jump,'Hausmeldungen',()=>{if(current())visit(reports);});
   for(const [kind,title] of [['automation','Automationen'],['scene','Szenen'],['script','Skripte']]){
     const entries=items.filter(x=>x.row.domain===kind);
     const first=own?.querySelector('[data-native-kind="'+kind+'"]');

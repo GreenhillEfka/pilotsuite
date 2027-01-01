@@ -3,7 +3,7 @@
 const test=require('node:test');
 const assert=require('node:assert/strict');
 
-async function cards(entries){
+async function cards(entries,inspect){
   const {prepareHaZones}=await import('../pilotsuite/web/ha-zone-data.mjs');
   const {memberTools}=await import('../pilotsuite/web/ha-member.mjs');
   const {reportText}=await import('../pilotsuite/web/ha-presentation.mjs');
@@ -19,6 +19,10 @@ async function cards(entries){
   }
   const [zone]=prepareHaZones({labels,entities,states,devices:[],areas:[]},'snap').zones;
   const doc=makeStockPresentationDocument();
+  if(inspect){
+    const jumps=doc.createElement('nav');
+    doc.getElementById=id=>id==='ps-jumps'?jumps:null;
+  }
   const out=composeSelectedStockZonePane(doc,zone.input,{plan,stockSnapshotText:reportText});
   assert.equal(out.status,'assembled');
   const walk=node=>[node,...node.children.flatMap(walk)];
@@ -26,6 +30,9 @@ async function cards(entries){
   assert.equal(rows.length,entries.length);
   for(const card of rows)card.querySelector=selector=>walk(card).find(n=>'.'+n.className===selector);
   memberTools({ownerDocument:doc,querySelectorAll:()=>rows},zone,{layout_ref:'test'},()=>true,()=>assert.fail());
+  const inventory=walk(out.assembly.element).find(node=>node.className==='ps-device-inventory');
+  if(inspect)inspect(inventory,walk);
+  else assert.equal(walk(inventory).some(node=>node.className==='ps-inventory-fold'),false);
   return Object.fromEntries(rows.map(card=>{
     const nodes=walk(card),buttons=nodes.filter(n=>n.tagName==='button');
     const eid=nodes.find(n=>n.name==='entity_id').value;
@@ -133,4 +140,32 @@ test('missing timezone, impossible dates, unavailable states and ambiguous finis
     for(const id of ['d','e','f'])assert.equal(results['timer.'+id].text,undefined);
     assert.equal(results['timer.g'].text,'Timerstatus unklar');
   }
+});
+
+test('HA zone navigation keeps one mounted card per member behind counted, initially closed inventory groups',async()=>{
+  const result=await cards([
+    ['light.wall','on',{}],['sensor.lux','0',{device_class:'illuminance',unit_of_measurement:'lx'}],
+    ['sensor.outdoor','unavailable',{}]
+  ],(inventory,walk)=>{
+    const fold=inventory.children.find(e=>e.className==='ps-inventory-fold');
+    function caption(group){
+      assert.equal(group?.tagName,'details');
+      assert.equal(group.getAttribute('open'),null);
+      assert.equal(group.children[0].tagName,'summary');
+      return group.children[0].textContent;
+    }
+    assert.match(caption(fold),/3 Entitäten/);
+    const nodes=walk(fold);
+    const groups=nodes.filter(e=>e.className==='ps-device-inventory__member-group');
+    assert.deepEqual(groups.map(caption),['Direkt zugeordnete Beleuchtung · 1','Sensoren und Binärsensoren · 2']);
+    for(const group of groups)assert.equal(walk(group).filter(n=>n.className==='ps-device-inventory__member-row').length,
+      Number(caption(group).split(' · ').pop()));
+    for(const [name,count] of [['devices',/3 ohne Geräte-ID/],['categories',/2/],['roles',/\d+/]]){
+      const group=nodes.find(e=>e.className==='ps-device-inventory__'+name);
+      assert.match(caption(group),count);
+      assert.equal(walk(group).some(n=>n.className==='ps-device-inventory__member-row'),false);
+    }
+  });
+  assert.deepEqual(Object.keys(result),['light.wall','sensor.lux','sensor.outdoor']);
+  assert.match(result['sensor.lux'].text,/0 lx/);
 });
