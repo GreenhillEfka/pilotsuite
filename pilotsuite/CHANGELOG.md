@@ -4,6 +4,12 @@
 
 Weitere Änderungen nach dieser Fassung folgen hier.
 
+## [0.1.0-alpha.179] - 2027-01-01
+
+- Beim Zurückkehren können bereits bekannte Meldungen zusammen mit neuen Ereignissen verarbeitet werden, ohne den gesamten Hausstand erneut zu laden. Bei unklaren Daten prüft PilotSuite den Hausstand neu.
+- Die HA-Originalkarte erhält auch bei Mausklick einen eindeutigen Rückweg zum auslösenden Knopf in der Geräteansicht, der Zone oder im Brain.
+- In **Styx** kannst du den gemeldeten Nachlauf und dieselben hypothetischen Varianten wie im geöffneten **Habitus**-Vergleich sehen. Eine freie Eingabe oder deine Bewertung bleibt in der Ansicht.
+
 ## [0.1.0-alpha.178] - 2027-01-01
 
 - Im **Brain** und in den **Verbindungen** siehst du wieder beide Wege zum nächsten Schritt, wenn zwei vollständig dargestellte Parallelzweige nach einer unabhängigen Verzweigung zusammenlaufen.

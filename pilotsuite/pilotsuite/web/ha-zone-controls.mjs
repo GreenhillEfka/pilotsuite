@@ -849,7 +849,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
     if(intent)updateSwitch();
     const camera=row.domain==='camera'&&cameraFor?.(row);
     make(bar,camera?.title??'Gerätekarte',b=>camera?camera.invoke(b):show(row,b)).dataset.cardOrigin='zone';
-    if(openOriginal)make(bar,'Original in HA',()=>openOriginal(row.member_id));
+    if(openOriginal)make(bar,'Original in HA',b=>openOriginal(row.member_id,b)).dataset.originalLaunch='';
     slider=attachDimmer(card,row,value,actions,current,name(row));
     if(zone.liveReports?.has(row.member_id))cardsLive.set(card,()=>{
       readingLabel.textContent=zone.cardReadings?.get(row)??format(value);
@@ -1329,7 +1329,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
       update(value);
     }
     make(details,'Zur Helferkarte',b=>show(row,b));
-    if(openOriginal)make(details,'Original in HA',()=>openOriginal(row.member_id));
+    if(openOriginal)make(details,'Original in HA',b=>openOriginal(row.member_id,b));
     return details;
   }
   function rulePath(line,r,paths,roles,state){

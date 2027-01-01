@@ -1,8 +1,8 @@
 # PilotSuite für Home Assistant
 
-> Dokumentation für PilotSuite 0.1.0-alpha.178.
+> Dokumentation für PilotSuite 0.1.0-alpha.179.
 
-- Release: `0.1.0-alpha.178`
+- Release: `0.1.0-alpha.179`
 
 ## Vom Sensor zur Wirkung
 
@@ -130,6 +130,8 @@ Bei verzögertem Start bleibt eine Statusmeldung sichtbar. **Erneut laden** öff
 
 Laufende Automationen und unterstützte Zustandsmeldungen aktualisieren sich in der offenen Ansicht. Bei weiteren Änderungen liest PilotSuite die Zonen in einer ruhenden Ansicht höchstens einmal pro Minute automatisch neu ein. Du kannst jederzeit **Zonen aktualisieren** wählen. Schließe vorher einen offenen Entwurf ab.
 
+Beim Öffnen der HA-Originalkarte merkt sich PilotSuite den auslösenden Knopf. Kehrst du nach einem kurzen Tabwechsel zurück, prüft PilotSuite zuerst die Meldungen. Hat HA bekannte Werte zusammen mit neuen Ereignissen erneut geliefert, kann die Ansicht sie direkt abgleichen. Bei widersprüchlichen Meldungen, Änderungen außerhalb des Live-Abgleichs oder einem abgelaufenen Datenstand liest PilotSuite den Hausstand neu ein.
+
 Wenn der Ereignisabgleich unterbrochen wurde oder sich die Struktur der Hausdaten geändert hat, wähle **Zonen aktualisieren**. So lädt PilotSuite die aktuell gemeldeten Zuordnungen neu.
 
 ## Eine Zone auswählen
@@ -183,6 +185,8 @@ Am Gerät öffnet **Verlauf · 2 Stunden** die gespeicherten Werte eines Sensors
 **Wegkarte** vergleicht auf deine Auswahl hin bis zu sechs Stunden der HA-Historie geeigneter, eindeutig zugeordneter Bewegungsmelder. Zeitlich aufeinanderfolgende Impulse innerhalb von 45 Sekunden zeigen eine Richtung. Sie belegen weder eine Person noch deren Weg. Mehrfach zugeordnete Bewegungsmelder bleiben in den Gerätekarten sichtbar und sind für diesen Vergleich ausgeschlossen.
 
 **Habitus** vergleicht auf Wunsch die letzten 15 Minuten von Zonenpräsenz und einem ausgewählten Licht. Zeitliche Nähe belegt keine Ursache und keine manuelle Bedienung. Lücken, Rückmeldungen und Was-wäre-wenn-Vergleiche ändern keine Regeln. Die Beobachtung kann als Kontext für eine ausdrücklich gestellte Frage an Styx dienen. Zeitraum und bekannte Lücken stehen bei der Auswertung. Deine Rückmeldung zur Prüffrage gilt nur für die aktuelle Ansicht.
+
+**Nachlauf vergleichen** zeigt bei einem eindeutig zugeordneten Minutenhelfer den gemeldeten Wert und die erlaubten Varianten um eine oder zwei Minuten. Die Vorschau in **Styx** übernimmt dieselben Zahlen aus dem geöffneten Vergleich. „6 min 1/2“ bedeutet, dass eine von zwei beobachteten Rückkehrzeiten höchstens sechs Minuten betrug. Ob das Licht dabei angeblieben wäre, bleibt offen. Freie Vergleichswerte und deine Einschätzung bleiben lokal.
 
 Über **Standbild & Livebild** kommst du zur zugeordneten Kamera. **Standbild laden** ruft ein einzelnes Bild ab. **Standbild vergrößern** zeigt dieselbe Aufnahme mit bis zu 400 %. Verschiebe den Bildausschnitt durch Scrollen. Escape führt zum Standbild zurück. **Livebild öffnen** fordert erst im Detail Video an. Livevideo setzt eine passende HA-Kamera und HLS-Unterstützung im Browser voraus. Beim Schließen gibt die App den lokalen Player frei.
 

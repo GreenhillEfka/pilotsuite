@@ -117,6 +117,10 @@ export function memberTools(root,zone,view,current,load){
     }
     form.onsubmit=e=>{
       if(!current()||!card.isConnected||doc.hidden){e.preventDefault();return;}
+      // WebKit doesn't focus a clicked button. Keep the actual opener
+      // available for HA's normal focus return, including keyboard use.
+      // requestSubmit() from a zone or the Brain has its own visible origin.
+      if(e.submitter===submit&&appFrame(doc))submit.focus({preventScroll:true});
       const ticket=++opening,origin=doc.activeElement;
       const valid=()=>ticket===opening&&current()&&card.isConnected&&form.isConnected&&
         doc.activeElement===origin;
