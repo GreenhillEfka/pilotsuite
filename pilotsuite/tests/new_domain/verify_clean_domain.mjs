@@ -1478,8 +1478,8 @@ const pins = [
   ],
   [
     "../../DOCS.md",
-    69833,
-    "8a60ae49dda267ab0d5b792e14d939bd552f1833030576999d84250b66f07041"
+    70634,
+    "86e6262a98690f654c235b2730392d6cda38dc9a517738356fd34182fbfa4dae"
   ],
   [
     "./ha-zone-data.test.mjs",
@@ -1833,13 +1833,13 @@ const pins = [
   ],
   [
     "../../pilotsuite/web/ha-rules.mjs",
-    43037,
-    "9ebaad84e0781e42185da8ded40f4b1f7093e7209d9c58a2ef79c89d35b6a673"
+    43717,
+    "5ae919fe91b3abfc5920275d1997ec06e20aa22493b2d8cdfb69ccf17916d3c9"
   ],
   [
     "./test_app_access.py",
-    71320,
-    "2297d025378f63e3b2e84d00eafe3a8ab468a4987d2dac9c606a52ab1965bd47"
+    73256,
+    "dc34c93f95e415d43407abba7370f4524e7b437c7f0af242e3dabd0947654b25"
   ],
   [
     "./ha-actions.test.mjs",
@@ -1888,8 +1888,8 @@ const pins = [
   ],
   [
     "../alpha149_rules.test.cjs",
-    16654,
-    "df2151b18723225062f224af0ffbb639df020626c7f7f62c99c395d0c8273ef0"
+    20534,
+    "e3adf8fc0ec6483a68d897d0f9b8c01c4dc8ff67e17d5a54695742e7a5cd78ad"
   ],
   [
     "../test_alpha149_cards.py",

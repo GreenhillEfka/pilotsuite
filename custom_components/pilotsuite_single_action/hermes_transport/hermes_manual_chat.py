@@ -7,7 +7,7 @@ import re
 import ssl
 from aiohttp import ClientConnectorCertificateError,ClientError,ClientSession,ClientTimeout,DummyCookieJar
 
-from .hermes_catalog_tls import _BoundCatalogueTransport,catalogue_tls_context,MAX_BYTES
+from .hermes_catalog_tls import _BoundCatalogueTransport,catalogue_tls_context,MAX_BYTES,parse_json
 from .hermes_models_contract import DEFAULT_HERMES_BASE,ModelsRequest,canonical_base,valid_key
 
 MODEL=re.compile(r'[A-Za-z0-9][A-Za-z0-9._:/-]{0,95}\Z')
@@ -19,16 +19,6 @@ def valid_text(value):
     return (type(value) is str and 0<len(value)<=MAX_TEXT and value.strip() and
             len(value.encode('utf-8','strict'))<=MAX_UTF8 and
             all(ord(c)>=32 or c in '\n\r\t' for c in value) and '\x7f' not in value)
-
-
-def parse_json(raw):
-    def pairs(items):
-        result={}
-        for key,value in items:
-            if key in result:raise ValueError('duplicate field')
-            result[key]=value
-        return result
-    return json.loads(raw,object_pairs_hook=pairs,parse_constant=lambda _:(_ for _ in ()).throw(ValueError('invalid number')))
 
 
 @dataclass(frozen=True)
@@ -77,7 +67,7 @@ def catalogue_contains(payload,model,key):
     if type(payload) is not dict or payload.get('object')!='list' or type(payload.get('data')) is not list:
         return None
     rows=payload['data']
-    if not 1<=len(rows)<=64:return None
+    if len(rows)>64:return None
     ids=[]
     for row in rows:
         item=row.get('id') if type(row) is dict else None

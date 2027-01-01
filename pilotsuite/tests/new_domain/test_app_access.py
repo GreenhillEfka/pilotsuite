@@ -848,6 +848,35 @@ class AppAccess(unittest.TestCase):
             self.assertNotIn(secret,repr(ask.call_args))
             self.assertFalse(self.client.writes)
 
+    def test_styx_catalogue_requires_unambiguous_json_before_chat(self):
+        from unittest.mock import AsyncMock, MagicMock
+        from pilotsuite.core.hermes_manual_chat import BoundManualTransport
+        _,data=self._preview_styx(styx_chat_provider='hermes',styx_hermes_api_key='synthetic-api-material-123')
+        data.update(route=dict(primary='hermes',fallback='none'),confirmed=True)
+        for body,expected,posts in [
+            (b'{"object":"list","data":[],"data":[{"id":"hermes-agent"}]}','hermes_catalog_invalid',0),
+            (b'{"object":"list","data":[{"id":"x","id":"hermes-agent"}]}','hermes_catalog_invalid',0),
+            (b'{"object":"list","data":[{"id":"hermes-agent"}],"at":NaN}','hermes_catalog_invalid',0),
+            (b'{"object":"list","data":[]}','hermes_model_missing',0),
+            (b'{"object":"list","data":[{"id":"hermes-agent"}]}','hermes_chat_auth',1)]:
+            with self.subTest(body=body),patch('pilotsuite.core.hermes_catalog_tls.ClientSession') as sessions,\
+                    patch.object(BoundManualTransport,'complete',new_callable=AsyncMock,return_value=(401,None)) as post:
+                async def chunks(size):
+                    yield body[:20]
+                    yield body[20:]
+                session=sessions.return_value.__aenter__.return_value=MagicMock()
+                response=session.get.return_value.__aenter__.return_value=MagicMock()
+                response.status=200
+                response.content_type='application/json'
+                response.content_length=len(body)
+                response.headers={}
+                response.content.iter_chunked.side_effect=chunks
+                result=self.request('/styx',data)
+                session.get.assert_called_once()
+                self.assertEqual(post.await_count,posts)
+                self.assertEqual(result,dict(status=expected))
+                self.assertFalse(self.client.writes)
+
     def test_styx_hermes_preflight_is_distinct_from_a_dispatched_question(self):
         from unittest.mock import AsyncMock
         _,data=self._preview_styx(styx_chat_provider='hermes',styx_hermes_api_key='synthetic-api-material-123')

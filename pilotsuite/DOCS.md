@@ -190,6 +190,10 @@ Unter **Stimmung & Musik → Lichtszene vorbereiten** kannst du ein bis 32 Lampe
 
 ### Geräte, Sammelsensoren und Helfer in einer Zone
 
+Beim Ausschalten mit Nachlauf nennen Simulation und Vorschau die tatsächlich gewählte Präsenzquelle. Auch wenn der Zonenanker schon wieder Präsenz meldet, kann eine andere, weiterhin freie Sammelpräsenz das Ausschalten auslösen. Ein erneutes Einschalten des Lichts allein stoppt die Wartezeit nicht.
+
+Einen eindeutig zugeordneten **Zonenabschluss** erkennst du in der Skriptwahl. Wählst du ihn parallel zum Licht, weist die Vorschau auf ein mögliches erneutes Ausschalten hin. Prüfe vor der Übernahme, welche Geräte das Skript betrifft.
+
 Wählst du im Regelentwurf ein Licht und ein paralleles Skript, siehst du vorhandene Regelbezüge zu beiden Zielen. Eine Regel, die beide nennt, erscheint einmal. Entfernst du das Skript aus dem Entwurf, bleibt der Vergleich für das Licht. Prüfe dabei deaktivierte Regeln und offene Zuordnungen. Eine Erwähnung im Regelpfad kann auch eine Bedingung sein. Ohne Treffer bleibt offen, ob weitere Automationen das Gerät steuern.
 
 Bei einem eingebundenen Timer im Ruhezustand zeigt **Verbindungen** die gemeldete Dauer in ganzen Minuten und mögliche Abweichungen um eine oder zwei Minuten. Das sind Rechenbeispiele. Wie lange der Timer beim nächsten Start tatsächlich läuft, kann die Automation vorgeben.
@@ -335,6 +339,8 @@ Im allgemeinen HA-Aktionsformular führt **Vorschau prüfen** noch nichts aus. E
 | `hermes` | Beim vorhandenen [Hermes-Add-on](https://github.com/WolframRavenwolf/hermes-ha-addon/blob/v1.3.19/README.md) muss die API aktiv sein. Nutze das API-Passwort des Add-ons, das den Zugriff auf `https://homeassistant.local:8443` erlaubt. Der API-Aufruf benötigt keinen Benutzernamen. Die Modell-ID ist standardmäßig `hermes-agent`. Bei eigener Zertifizierungsstelle gehört das öffentliche CA-Zertifikat ins CA-Feld. Die Zertifikatsprüfung bleibt aktiv. |
 | `ollama_local` | Serveradresse im privaten Netz, z. B. `http://ollama.local:11434`, und ein dort installiertes lokales Modell mit genauem Namen. Bei einem API-Schlüssel ist HTTPS erforderlich. Prüfe am Server selbst, dass das Modell lokal läuft. |
 | `ollama_cloud` | Modellname und eigener Cloud-Schlüssel für [Ollama Cloud](https://docs.ollama.com/cloud). Die bestätigte Frage und der sichtbare Kontext können das Haus verlassen. |
+
+Vor der Frage an Hermes prüft Styx, ob das gewählte Modell angeboten wird. Eine leere Liste bedeutet, dass das Modell fehlt. Enthält die Antwort doppelte JSON-Felder, ist die Liste nicht eindeutig. In beiden Fällen bleibt die Frage in PilotSuite.
 
 **Hermes kann eigene Werkzeuge ausführen.** Prüfe die Konfiguration deines Agenten vor dem Verbinden. PilotSuite fordert eine Erklärung an und behandelt die Antwort als Text. Bei unbestätigter Verarbeitung durch den Agenten prüfe dessen Verlauf, bevor du erneut fragst. PilotSuite wiederholt eine solche Anfrage nicht automatisch. Wenn der Modellabruf scheitert, zeigt Styx je nach Befund einen Hinweis zur Zertifikatsprüfung, zum Zugriff, zur Modellliste oder zur Modellwahl. „Keine Frage an Hermes gesendet“ bezieht sich nur auf Hermes. Ein bestätigtes Ausweichziel kann die Frage erhalten. Bei einer unklaren Antwort nach Chatversand bleibt der Ausgang offen.
 
