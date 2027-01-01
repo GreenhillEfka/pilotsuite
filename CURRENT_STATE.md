@@ -1,5 +1,10 @@
 # Current state — public baseline and a separate candidate
 
+## 2027-01-01 · Alpha 192
+
+- Wenn Home Assistant die Zuordnung während des Einlesens erneut ändert, entfernt PilotSuite die veraltete Ansicht und versucht einmal, sie im offenen Tab wiederherzustellen. Du kannst jederzeit selbst aktualisieren. Kein Befehl wird wiederholt.
+- Unter „Warum?“ kannst du für ein bestimmtes Licht prüfen, ob der letzte verfügbare Regellauf einen Befehl für genau diese Leuchte enthält. Befehle für andere Ziele bleiben getrennt.
+
 ## 2027-01-01 · Alpha 191
 
 - Über „Letzten Lauf prüfen“ liest du in der Regelkarte einen Ausschnitt der jüngsten passenden HA-Laufspur. Ein abweichender Sensorzustand beim Abbruch und protokollierte Schaltbefehle bleiben von aktuellen Gerätewerten getrennt.

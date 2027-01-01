@@ -1,8 +1,8 @@
 # PilotSuite für Home Assistant
 
-> Dokumentation für PilotSuite 0.1.0-alpha.191.
+> Dokumentation für PilotSuite 0.1.0-alpha.192.
 
-- Release: `0.1.0-alpha.191`
+- Release: `0.1.0-alpha.192`
 
 ### Beim erneuten Öffnen
 
@@ -62,6 +62,8 @@ Beim kurzen Wechsel aus der App kann der Browser bis zu 90 Sekunden einen Positi
 ### Ein bestimmtes Licht prüfen
 
 **Warum?** zeigt zur gewählten Leuchte den aktuellen Zustand, bei Bedarf die gemeldete Dimmung und je Regel die verfügbaren Bindungen. Ein Dimmwert in Prozent, eine Luxgrenze und die aktuell gemessene Helligkeit beschreiben unterschiedliche Dinge. Aktuelle Werte erklären keinen früheren Abbruch. Ein gemeldeter Start allein sagt dir weder, welcher Zweig lief, noch wer das Licht geschaltet hat.
+
+Mit **Letzten Lauf prüfen** siehst du unter **Warum?**, ob der geladene Ausschnitt einen Lichtbefehl für die gewählte Leuchte enthält. An der Regel selbst siehst du auch andere Ziele. Die Anzeige umfasst höchstens sechs eindeutig zugeordnete Befehle. Fehlt ein Befehl im Ausschnitt, bleibt offen, ob er ausgeführt wurde. Ob das Licht reagiert hat, prüfst du am Gerät.
 
 Bei zwei aktiven direkten Regeln weist **Möglicher Gegenbefehl** auf entgegengesetzte Befehle für denselben Präsenzwechsel, dieselbe Wartevorgabe und überlappende HA-Ortszeiten hin. Das berücksichtigt einfache Zeitfenster auch über Mitternacht. Weitere Bedingungen, Skripte und Sonderabschlüsse prüfst du an der Originalregel. Ein fehlender direkter Ausschaltweg im Ausschnitt kann durch einen Zonenabschluss ergänzt sein.
 
@@ -203,6 +205,8 @@ Auf dem iPhone kannst du PilotSuite auch über die lokale HA-Adresse im vertraut
 Bei verzögertem Start bleibt eine Statusmeldung sichtbar. **Erneut laden** öffnet die Oberfläche neu. Wenn „Beim Start fehlte die HA-App-Verbindung“ erscheint, kontrolliere die Version und die Zeile „HA app environment“ im App-Protokoll. „missing“ bedeutet, dass die App beim Start keine Verbindungsvorgabe erhielt. „present“ bestätigt die Übergabe. Die Antwort von Home Assistant wird gesondert geprüft. Bitte keine Schlüssel, Zugangsdaten oder vollständigen Protokolle veröffentlichen.
 
 Laufende Automationen und unterstützte Zustandsmeldungen aktualisieren sich in der offenen Ansicht. Bei weiteren Änderungen liest PilotSuite die Zonen in einer ruhenden Ansicht höchstens einmal pro Minute automatisch neu ein. Du kannst jederzeit **Zonen aktualisieren** wählen. Schließe vorher einen offenen Entwurf ab.
+
+Wenn die Zuordnung kurz nacheinander zweimal abläuft, blendet PilotSuite die veralteten Bedienelemente aus. Im offenen Tab versucht die App nach Ablauf der einminütigen Lesefrist einmal, die Ansicht neu zu laden. **Zonen aktualisieren** startet die Prüfung sofort. Nur bei passender Zuordnung kehrst du in dieselbe Zone zurück. Die App wiederholt dabei keine Befehle. Bei erneutem Abbruch aktualisiere manuell.
 
 Schließt du die HA-Originalkarte, kehrt der Fokus zum auslösenden Knopf zurück, sofern du noch dieselbe Entität in derselben Ansicht geöffnet hast. Hast du inzwischen ein anderes Bedienelement gewählt, bleibt der Fokus dort.
 

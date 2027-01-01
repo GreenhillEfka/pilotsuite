@@ -710,14 +710,15 @@ const runOutcomes={finished:'Beendet',aborted:'Abgebrochen',error:'Fehler',stopp
 const runCommands={'light.turn_on':'Licht einschalten','light.turn_off':'Licht ausschalten',
   'switch.turn_on':'Schalter einschalten','switch.turn_off':'Schalter ausschalten',
   'timer.start':'Timer starten','timer.cancel':'Timer abbrechen'};
-function runExcerpt(zone,name,body,reply){
+const runEffect='Gerätewirkung offen. Die aktuelle Meldung steht am Gerät.';
+function runExcerpt(zone,name,body,reply,lightId){
   const exact=(item,keys)=>item&&typeof item==='object'&&!Array.isArray(item)&&
     Object.keys(item).length===keys.length&&keys.every(k=>Object.hasOwn(item,k));
   const keys=Object.keys(body);
   if(!exact(reply,[...keys,'status','observation'])||reply.status!=='rule-run'||
      keys.some(k=>reply[k]!==body[k]))return null;
   const run=reply.observation;
-  if(run===null)return 'Kein eindeutig zugeordneter Lauf verfügbar.';
+  if(run===null)return {text:'Kein eindeutig zugeordneter Lauf verfügbar.'};
   if(!exact(run,['start','outcome','trigger','check','actions']))return null;
   const {start,outcome,trigger,check,actions}=run;
   if(typeof start!=='string'||!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?Z$/.test(start)||
@@ -744,16 +745,20 @@ function runExcerpt(zone,name,body,reply){
     const state=v=>v==='on'?'Ein':'Aus';
     parts.push('Bedingung '+title+' im Lauf · '+state(check.state)+' gemeldet, '+state(check.wanted)+' erwartet (abweichend)');
   }
+  // Validate the entire excerpt even when displaying only one light.
+  const commands=[];
   for(const action of actions){
     if(!exact(action,['entity','operation'])||typeof action.operation!=='string'||
        !Object.hasOwn(runCommands,action.operation)||typeof action.entity!=='string'||
        !action.entity.startsWith(action.operation.split('.')[0]+'.'))return null;
     const title=local(action.entity);
     if(!title)return null;
-    parts.push('Befehl · '+title+' · '+runCommands[action.operation]);
+    if(!lightId||action.entity===lightId)commands.push('Befehl · '+title+' · '+runCommands[action.operation]);
   }
-  if(actions.length)parts.push('Gerätewirkung offen. Die aktuelle Meldung steht am Gerät.');
-  return parts.join('. ')+(actions.length?'':'.');
+  if(lightId&&commands.length)return {text:parts.join('. ')+'.',highlight:commands.join('. ')+'.'};
+  if(lightId)parts.push('Im Ausschnitt ist kein Befehl für dieses Licht belegt');
+  if(commands.length)parts.push(...commands,runEffect);
+  return {text:parts.join('. ')+(commands.length?'':'.')};
 }
 
 export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,zones,zone,facts,selected,labels,index,visit,current,showMember,
@@ -1311,12 +1316,21 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
     return p.blueprintRoles.filter(({role,row})=>Object.hasOwn(helperLabels,role)&&
       row.snapshot_id===zone.scope.snapshot_id&&rule.refs.includes(row)&&p.references.includes(row));
   }
-  function runControl(line,bar,item,rule=null){
+  function runControl(line,bar,item,rule=null,light=null){
+    const lightId=light?.entity_id,lightMember=light?.member_id;
     const {member_id,entity_id}=item,revision=rule?rule.revision:item.revision;
     const {zone_id,tag:label_id,snapshot_id}=zone.scope;
     if(!ref||!/^automation\.[a-z0-9_]+$/.test(entity_id)||!/^registry:[a-f0-9]{32}$/.test(member_id)||
        !/^[a-f0-9]{64}$/.test(revision))return;
-    const bound=()=>zone.scope.zone_id===zone_id&&zone.scope.tag===label_id&&zone.scope.snapshot_id===snapshot_id&&
+    const targetBound=()=>{
+      if(!light)return true;
+      const matches=zone.input.deviceContent.entity_metadata.filter(r=>r.member_id===lightMember||r.entity_id===lightId);
+      return matches.length===1&&matches[0]===light&&light.domain==='light'&&light.snapshot_id===snapshot_id&&
+        light.entity_id===lightId&&light.member_id===lightMember&&rule?.refs.includes(light)&&
+        brainLineRule(zone,view.rules,zone.scope,entity_id,revision)===rule&&
+        view.moduleRoutes.some(path=>path.program===rule.program&&path.to==='light'&&path.targets.includes(light));
+    };
+    const bound=()=>zone.scope.zone_id===zone_id&&zone.scope.tag===label_id&&zone.scope.snapshot_id===snapshot_id&&targetBound()&&
       item.member_id===member_id&&item.entity_id===entity_id&&(rule?
         rule.row===item&&item.snapshot_id===snapshot_id&&rule.program.startRevision===revision&&rule.revision===revision&&
         zone.programs.includes(rule.program):
@@ -1325,7 +1339,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
         !zone.hints.some(other=>other!==item&&(other.member_id===member_id||other.entity_id===entity_id)));
     if(!bound())return;
     const body={ref,mode:'rule-run',zone_id,label_id,member_id,entity_id,revision};
-    const title=rule?name(item):entity_id;
+    const title=(rule?name(item):entity_id)+(light?' · '+name(light):'');
     const toggle=make(bar??tools(line),'',async()=>{
       if(note&&!note.hidden){closeRun?.();return;}
       if(!bound())return;
@@ -1347,7 +1361,12 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
       catch{/* A read error says nothing about the outcome. */}
       if(closeRun!==clear||!current()||!toggle.isConnected||!note.isConnected)return;
       if(!bound())return clear();
-      note.textContent=runExcerpt(zone,name,body,reply)??'Lauf derzeit nicht prüfbar.';
+      const excerpt=runExcerpt(zone,name,body,reply,lightId);
+      note.textContent=excerpt?.text??'Lauf derzeit nicht prüfbar.';
+      if(excerpt?.highlight){
+        append(note,'strong','',' '+excerpt.highlight);
+        append(note,'span','',' '+runEffect);
+      }
     });
     let note;
     const label=open=>{
@@ -1583,6 +1602,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
         }
       }
       report(section,()=>stamp&&!stamp.hidden&&stamp.textContent?stamp.textContent:'Kein aktueller Laufbeleg');
+      runControl(section,null,rule.row,rule,target);
     }
     append(box,'small','ps-z-meta','Konfiguration und aktuelle Meldungen. Die Ursache des Lichtzustands bleibt offen.');
     updateWhy=()=>{for(const update of updates)update();};

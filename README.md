@@ -1,6 +1,6 @@
 # PilotSuite
 
-> **Alpha 191 · 01.01.2027** · [Anleitung zur PilotSuite-App](pilotsuite/DOCS.md). Die offizielle Home-Assistant-App-Berechtigung ersetzt die persönliche HTTPS-Einrichtung der Alpha 146. Für Zonen, Regelpfade, eigene HA-Automationen und direkte Einzelgerätebefehle genügt der bestehende App-Eintrag. Weiter unten beschriebene frühere Oberflächen und Integrationen sind historische Referenzen.
+> **Alpha 192 · 01.01.2027** · [Anleitung zur PilotSuite-App](pilotsuite/DOCS.md). Die offizielle Home-Assistant-App-Berechtigung ersetzt die persönliche HTTPS-Einrichtung der Alpha 146. Für Zonen, Regelpfade, eigene HA-Automationen und direkte Einzelgerätebefehle genügt der bestehende App-Eintrag. Weiter unten beschriebene frühere Oberflächen und Integrationen sind historische Referenzen.
 
 **Beyond Smart Home**
 

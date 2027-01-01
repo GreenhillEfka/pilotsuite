@@ -54,7 +54,7 @@ ADMIN_ZONE_DISCOVERY_READY = False
 # Disabled until genuine native management UI role-loss acceptance.
 NATIVE_MANAGEMENT_WATCH_READY = False
 # Generated source build stamp, captured by the loaded module; not a runtime file scan.
-NATIVE_BACKEND_BUILD = "60e491f8089da012cea2d5dcb17908e40b1f8a138c6a352b56ae8b81fcd43206"
+NATIVE_BACKEND_BUILD = "b3bcaf0c0859b3cdda565b2e5e7b03f985b26f60c1ac348fcfda13e56ba5e2fd"
 DOMAINS = ('light','switch','media_player','fan','input_number','input_boolean')
 READ_ONLY_COVER_CLASSES=frozenset(('blind','curtain','shade','shutter'))
 READ_ONLY_COVER_STATES=frozenset(('open','closed','opening','closing'))
