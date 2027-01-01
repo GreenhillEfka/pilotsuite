@@ -28,13 +28,13 @@ async function fixture(t,scoped=false,initialFailure=false,withLight=false){
       assert.equal(timers.size,1);
       const [[id,fn]]=timers;timers.delete(id);return fn();
     }};
-  const summary=()=>({revision:f.version,structure:f.structure,...(withLight?{signal:f.token??"a".repeat(64)}:{}),connected:true,count:f.polls,gap:false});
+  const summary=()=>({revision:f.version,...(withLight?{snapshot_revision:f.content??'9'.repeat(64)}:{}),structure:f.structure,...(withLight?{signal:f.token??"a".repeat(64)}:{}),connected:true,count:f.polls,gap:false});
   t.mock.method(globalThis,'fetch',async(path,init)=>{
     assert.equal(path,'./events');assert.equal(init.method,'POST');f.lastBody=JSON.parse(init.body);if(!scoped)assert.equal(init.body,'{}');
     ++f.polls;f.pollSignal=init.signal;
     if(f.awaitPoll)await f.awaitPoll;
     return {ok:!f.error,json:async()=>f.error?{status:f.error}:
-      {status:'events',events:{...summary(),connected:!f.offline},...(withLight?{waited_ms:15000,readings:f.readings}:{})}};
+      {status:'events',events:{...summary(),connected:!f.offline},...(withLight?{waited_ms:15000,readings:f.readings,running:f.running??[]}:{})}};
   });
   const request=async(path,signal)=>{
     assert.equal(path,'./snapshot');++f.reads;
@@ -458,6 +458,57 @@ test('A quiet poll after a live light change does not reread the house, another 
   assert.equal(f.reads,1);
   assert.equal(f.root.children[0],page);
   f.version='c'.repeat(64);
+  f.content='8'.repeat(64);
   await f.tick();
   assert.equal(f.reads,2);
+});
+
+test('A run count does not rebuild the view. A simultaneous non-streamed change still refreshes.',async t=>{
+  const f=await fixture(t,true,false,true);
+  await new Promise(resolve=>setImmediate(resolve));
+  const page=f.root.children[0];
+  f.version='b'.repeat(64);
+  f.token='e'.repeat(64);
+  await f.tick();
+  assert.equal(f.reads,1);
+  await f.tick();
+  assert.equal(f.reads,1);
+  await f.tick();
+  assert.equal(f.reads,1);
+  assert.equal(f.root.children[0],page);
+  assert.equal(f.commands,undefined);
+  f.version='c'.repeat(64);
+  f.content='8'.repeat(64);
+  f.token='f'.repeat(64);
+  f.readings=[{member_id:'registry:'+'2'.repeat(32),entity_id:'light.a',device_id:null,state:'on',
+    attributes:{brightness:102},last_updated:'2026-12-20T10:00:01Z'}];
+  await f.tick();
+  f.readings=undefined;
+  await f.tick();
+  assert.equal(f.reads,2);
+  assert.equal(f.commands,undefined);
+});
+
+test('Frequent non-streamed changes coalesce while the live watch and manual refresh remain usable',async t=>{
+  let at=100;
+  t.mock.method(performance,'now',()=>at);
+  const f=await fixture(t);
+  f.version='v2';
+  await f.tick();
+  assert.equal(f.reads,2);
+  const page=f.root.children[0];
+  for(let n=3;n<=6;n++){
+    at+=12000;
+    f.version='v'+n;
+    await f.tick();
+    assert.equal(f.reads,2);
+    assert.equal(f.root.children[0],page);
+  }
+  at+=12000;
+  await f.tick();
+  assert.equal(f.reads,3);
+  f.version='v7';
+  await f.app.refresh();
+  assert.equal(f.reads,4);
+  assert.equal(f.commands,undefined);
 });

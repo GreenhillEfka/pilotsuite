@@ -25,6 +25,7 @@ export function selectedMeasurement(zone,member,reply){
 
 export async function readMeasurement(body, signal){
   const r=await fetch('./history',{method:'POST',credentials:'same-origin',mode:'same-origin',
+    referrerPolicy:globalThis.location?.protocol==='http:'?'strict-origin':'',
     headers:{'X-PilotSuite-View':'zones','Content-Type':'application/json'},
     body:JSON.stringify(body),redirect:'error',cache:'no-store',signal});
   const data=await r.json();
@@ -71,7 +72,8 @@ export function inlineOriginal(doc,selection,current){
   return (async()=>{
     try{
       if(!valid())return false;
-      const r=await fetch('./original',{method:'POST',mode:'same-origin',credentials:'same-origin',
+      const r=await fetch('./original',{method:'POST',mode:'same-origin',
+        referrerPolicy:globalThis.location?.protocol==='http:'?'strict-origin':'',credentials:'same-origin',
         redirect:'error',cache:'no-store',signal:AbortSignal.timeout(15000),
         headers:{'Content-Type':'application/json','X-PilotSuite-View':'zones'},
         body:JSON.stringify(selection)});

@@ -292,7 +292,7 @@ class Events:
         self.last = None
         self.stop = Event()
         self._instance = secrets.token_hex(16)
-        self._revision = self._structure = 0
+        self._revision = self._snapshot_revision = self._structure = 0
         self._members = None
         self._rules, self._starts = {}, {}
         self._running, self._sampling = {}, {}
@@ -319,6 +319,7 @@ class Events:
             # The next successful narrowed snapshot supplies the new membership.
             # Until then a newly admitted state must not be missed during the read.
             self._revision += 1
+            self._snapshot_revision = self._revision
             self._structure += 1
             self._members = None
             self._rules.clear()
@@ -333,6 +334,7 @@ class Events:
             return dict(connected=self.connected, gap=self.gap, count=self.count,
                         since=self.since, last=self.last, signal=self._cursor(),
                         structure=digest([self._instance,self._structure]),
+                        snapshot_revision=digest([self._instance, self._snapshot_revision]),
                         revision=digest([self._instance, self._revision])), self._structure
 
     def summary(self):
@@ -397,6 +399,26 @@ class Events:
         with self.lock:
             if owner in self._sampling:
                 self._sampling[owner].update((eid, (uid, None)) for eid, uid in rules.items())
+
+    def _activity_only(self, eid, old, new):
+        # The existing live channel supplies counts for this exact rule.
+        # A toggle, changed definition or uncertain report still needs a snapshot.
+        key = self._rules.get(eid)
+        if not key:
+            return False
+        for row in (old, new):
+            if (not isinstance(row, dict) or row.get("entity_id") != eid
+                    or row.get("state") not in ("on", "off")):
+                return False
+            attrs = row.get("attributes")
+            if (not isinstance(attrs, dict) or attrs.get("id") != key[0]
+                    or type(attrs.get("current")) is not int
+                    or not 0 <= attrs["current"] <= 9007199254740991
+                    or any(attrs.get(k, False) is not False for k in ("restored", "assumed_state"))):
+                return False
+        def stable(row):
+            return {k: v for k, v in row["attributes"].items() if k not in ("current", "last_triggered")}
+        return old["state"] == new["state"] and stable(old) == stable(new)
 
     def _count_changed(self, eid, state):
         # Capture even a zero while the last get_states is in flight. Scope
@@ -542,12 +564,20 @@ class Events:
                     if data.get("old_state", False) is None or data.get("new_state", False) is None:
                         self._invalidate()
                     else:
-                        if self._members is None or eid in self._members:
-                            self._revision += 1
+                        streamed = False
                         if eid.startswith("automation."):
+                            streamed = self._activity_only(eid, data.get("old_state"), data.get("new_state"))
                             self._count_changed(eid, data.get("new_state"))
                         elif eid in self._readings:
+                            before = self._signal
                             self._reading_changed(eid, data.get("new_state"))
+                            streamed = self._signal != before
+                        if self._members is None or eid in self._members:
+                            # Keep revalidation strict even for an update delivered in place.
+                            # A simultaneous temperature change must survive a light or run update.
+                            self._revision += 1
+                            if not streamed:
+                                self._snapshot_revision = self._revision
 
     def lost(self):
         with self.lock:

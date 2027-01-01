@@ -33,8 +33,47 @@ finally:
     case.doCleanups()
 `],{cwd:root,encoding:'utf8'}));
 
+// HA Core adds no-referrer to its small HTML responses. Reproduce this
+// on an intercepted, fictional LAN origin. No request goes to a network.
+async function localEntry(browser,samples){
+  const origin='http://192.168.3.8:8123',ingress=origin+'/api/hassio_ingress/fictitious/';
+  const page=await browser.newPage({viewport:{width:393,height:852},serviceWorkers:'block'});
+  const faults=[],reads=[];
+  try{
+    await page.routeWebSocket('**/*',ws=>{faults.push('unexpected socket');ws.close()});
+    await page.route('**/*',async route=>{
+      const req=route.request(),url=req.url();
+      const headers={'Referrer-Policy':'no-referrer'};
+      if(url===origin+'/app'&&req.method()==='GET')return route.fulfill({contentType:'text/html',
+        headers,body:'<link rel="icon" href="data:,"><iframe src="'+ingress+'"></iframe>'});
+      const name=url.startsWith(ingress)?url.slice(ingress.length):null;
+      if(req.method()==='POST'&&['snapshot','events'].includes(name)){
+        const h=await req.allHeaders();
+        reads.push([name,h.origin===origin,h.referer===origin+'/',h['x-pilotsuite-view']==='zones']);
+        if(name==='events')return route.fulfill({json:{status:'events',events:{connected:false}}});
+        const events={connected:true,signal:'a'.repeat(64),structure:'b'.repeat(64),revision:'c'.repeat(64)};
+        return route.fulfill({json:{...samples.snapshot,events}});
+      }
+      const file=name===''?'index.html':name;
+      if(req.method()==='GET'&&samples.assets.includes(file)){
+        const source=file==='index.html'?'ha-index.html':
+          samples.anatomy.includes(file)?path.join('app-panel',file):file;
+        return route.fulfill({contentType:samples.contentTypes[path.extname(file)],
+          headers,body:await fs.readFile(path.join(web,source))});
+      }
+      faults.push('unexpected request');return route.abort();
+    });
+    const checked=page.waitForResponse(ingress+'events',{timeout:15000});
+    await Promise.all([page.goto(origin+'/app'),checked]);
+    assert.deepEqual(reads,[['snapshot',true,true,true],['events',true,true,true]]);
+    assert.deepEqual(faults,[]);
+    console.log('Local HA panel: snapshot and watch carry the browser origin only');
+  }finally{await page.close();}
+}
+
 module.exports=async function directJourney(browser){
   const samples=fixture();
+  await localEntry(browser,samples);
   for(const width of [320,393,1280]){
     const page=await browser.newPage({viewport:{width,height:800},serviceWorkers:'block'});
     const trips=[],faults=[];

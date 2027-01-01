@@ -57,7 +57,11 @@ export async function post(path, signal, review=false){
     windowKey??=Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');
     headers['X-PilotSuite-Window']=windowKey;
   }
+  // Core serves the embedded document with no-referrer. For our own
+  // same-origin POSTs let the browser supply just the origin, never an
+  // ingress path. This also covers WebKit on local HTTP without Fetch Metadata.
   const r=await fetch(path,{method:'POST',credentials:'same-origin',mode:'same-origin',
+    referrerPolicy:globalThis.location?.protocol==='http:'?'strict-origin':'',
     headers,redirect:'error',cache:'no-store',signal});
   const data=await r.json();
   if(!r.ok)throw new Error(messages.has(data?.status)?data.status:'ha_unavailable');
@@ -119,6 +123,7 @@ export function designFor({zones,slots},showMembers=false){
 
 export async function saveLayout(data,signal){
   const res=await fetch('./layout',{method:'POST',credentials:'same-origin',mode:'same-origin',
+    referrerPolicy:globalThis.location?.protocol==='http:'?'strict-origin':'',
     headers:{'X-PilotSuite-View':'zones','Content-Type':'application/json'},
     body:JSON.stringify(data),redirect:'error',cache:'no-store',signal});
   const result=await res.json();
@@ -946,7 +951,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
   // A register event can expire the server's view while HA is still online.
   // One fresh, independent snapshot per minute at most. No operation, form
   // contents, old callback or expired reference crosses this boundary.
-  let renewedAt=-Infinity;
+  let renewedAt=-Infinity,automaticAt=-Infinity;
   function watch(view,local,current){
     const events=view.events;
     if(!events)return;
@@ -991,8 +996,22 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
         // Only time actually spent waiting for HA precedes the sample.
         refreshStarts?.(reply.starts,Math.max(0,performance.now()-t-(live?reply.waited_ms:0)),reply.running,signaled);
         if(reply.events.revision!==applied){
-          if(updated)applied=reply.events.revision;
-          if(!signaled&&!updated&&quiet())return read(true);
+          // Only a matching snapshot cursor certifies that a new run count
+          // didn't also bring an unstreamed change. Revalidate tabs against
+          // the full, original revision even after a successful live update.
+          const tracked=live&&validCursor(events.snapshot_revision)&&validCursor(reply.events.snapshot_revision);
+          const streamed=tracked&&events.snapshot_revision===reply.events.snapshot_revision;
+          const counts=signaled&&reply.readings===undefined&&Array.isArray(reply.running);
+          if(tracked?streamed&&(updated||counts):updated)applied=reply.events.revision;
+          if(reply.events.revision!==applied&&!signaled&&!updated&&quiet()){
+            const at=performance.now();
+            if(at-automaticAt>=60000){
+              automaticAt=at;
+              return read(true);
+            }
+            notify('Weitere Änderungen vorgemerkt. „Zonen aktualisieren“ liest sie sofort ein.');
+            schedule();return;
+          }
           if(!quiet())interacted=true;
           notify(live&&view.hasReadings?
             'Licht, Binärsensoren, Schalter, Helfer und Player werden abgeglichen. Weitere Daten über „Zonen aktualisieren“.':

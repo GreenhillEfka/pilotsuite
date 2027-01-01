@@ -128,6 +128,8 @@ Auf dem iPhone kannst du PilotSuite auch über die lokale HA-Adresse im vertraut
 
 Bei verzögertem Start bleibt eine Statusmeldung sichtbar. **Erneut laden** öffnet die Oberfläche neu. Wenn „Beim Start fehlte die HA-App-Verbindung“ erscheint, kontrolliere die Version und die Zeile „HA app environment“ im App-Protokoll. „missing“ bedeutet, dass die App beim Start keine Verbindungsvorgabe erhielt. „present“ bestätigt die Übergabe. Die Antwort von Home Assistant wird gesondert geprüft. Bitte keine Schlüssel, Zugangsdaten oder vollständigen Protokolle veröffentlichen.
 
+Laufende Automationen und unterstützte Zustandsmeldungen aktualisieren sich in der offenen Ansicht. Bei weiteren Änderungen liest PilotSuite die Zonen in einer ruhenden Ansicht höchstens einmal pro Minute automatisch neu ein. Du kannst jederzeit **Zonen aktualisieren** wählen. Schließe vorher einen offenen Entwurf ab.
+
 Wenn der Ereignisabgleich unterbrochen wurde oder sich die Struktur der Hausdaten geändert hat, wähle **Zonen aktualisieren**. So lädt PilotSuite die aktuell gemeldeten Zuordnungen neu.
 
 ## Eine Zone auswählen

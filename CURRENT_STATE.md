@@ -2,6 +2,8 @@
 
 ## 2027-01-01 · Alpha 174
 
+- Im Heimnetz sendet der Browser bei lokalen HTTP-Anfragen an dieselbe HA-Adresse die erforderliche Herkunft ohne Seitenpfad. Dadurch kann PilotSuite auch in einem eingebetteten WebKit-Fenster den regulären Einstieg prüfen.
+- Ändert sich allein die Zahl laufender Automationen, bleibt die Ansicht stehen. Bei häufigen weiteren Meldungen bündelt PilotSuite das automatische Neulesen der Zonen. Der Liveabgleich läuft weiter.
 - Im Brain wählst du eine Region und zoomst von den wichtigsten Geräten und Helfern zu den einzelnen Entitäten. In der Habituszone öffnet sich das zugehörige 3D-Segment mit derselben Bedienung.
 - Der Modulplan zeigt, welche Regeln über denselben Helfer verbunden sind und wo Helligkeit, Tageszeit oder Musik ins Spiel kommen. Hinweise auf fehlende Zonenlabels, Vorlagen und Nachlaufvergleiche lassen den Bestand unverändert.
 - Ein blauer Ring markiert die laufende Regel. Wartende Läufe können mitzählen. Ein gemeldeter Start allein zeigt weder den gewählten Zweig noch die Wirkung am Gerät. Regelpfade mit mehr als 128 Schritten erscheinen als Ausschnitt.
