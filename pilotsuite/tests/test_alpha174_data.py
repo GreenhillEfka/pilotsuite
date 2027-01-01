@@ -12,6 +12,32 @@ class ConfiguredBranches(unittest.TestCase):
         self.event = {"trigger": "event", "event_type": "timer.finished",
                       "event_data": {"entity_id": "timer.wait"}, "id": "private-event"}
 
+    def test_script_input_is_not_a_command_target(self):
+        for action in ("action", "service"):
+            for value in ("light.desk", ["light.desk", "script.other"], "{{ private }}"):
+                flow = gateway.configured_flow({"actions": [{action: "script.music",
+                    "data": {"entity_id": value}}]}, self.local | {"light.desk", "script.other"})
+                self.assertEqual(flow["steps"][0]["entity"], "script.music")
+                self.assertEqual(flow["steps"][0]["references"], ["script.music"])
+                self.assertTrue(flow["partial"])
+                self.assertNotIn("private", str(flow))
+        async_call = gateway.configured_flow({"actions": [{"action": "script.turn_on",
+            "target": {"entity_id": "script.music"}, "data": {"variables": {"entity_id": "light.desk"}}}]},
+            self.local | {"light.desk"})
+        self.assertEqual(async_call["steps"][0]["references"], ["script.music"])
+
+    def test_omitted_trigger_preserves_original_ha_position_and_multiple_bindings(self):
+        sensor = dict(trigger="state", entity_id="binary_sensor.motion")
+        flow = gateway.configured_flow({"triggers": [dict(sensor, enabled=False, id="private"),
+            sensor, dict(sensor, id="shared"), dict(sensor, id="shared")],
+            "conditions": [dict(condition="trigger", id="1"), dict(condition="trigger", id="shared"),
+                           dict(condition="trigger", id="private")]}, self.local)
+        self.assertTrue(flow["partial"])
+        self.assertEqual([s.get("trigger_position") for s in flow["steps"][:3]], [2,3,4])
+        self.assertEqual([s["trigger_nodes"] for s in flow["steps"][3:]], [[0],[1,2],[]])
+        self.assertNotIn("private", str(flow))
+        self.assertNotIn("shared", str(flow))
+
     def test_scoped_timer_via_legacy_event_or_native_trigger(self):
         for trigger in (self.event, {"trigger": "timer.finished", "target": {"entity_id": "timer.wait"}}):
             with self.subTest(trigger=trigger):

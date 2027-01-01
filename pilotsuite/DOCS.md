@@ -1,8 +1,8 @@
 # PilotSuite für Home Assistant
 
-> Dokumentation für PilotSuite 0.1.0-alpha.174.
+> Dokumentation für PilotSuite 0.1.0-alpha.175.
 
-- Release: `0.1.0-alpha.174`
+- Release: `0.1.0-alpha.175`
 
 ## Vom Sensor zur Wirkung
 
@@ -15,7 +15,7 @@
 
 ## Sammelsensoren und Zahlenhelfer vorbereiten
 
-Öffne in der Zone **Anwesenheit**, **Helligkeit** oder **Raumklima**. Wähle unter **Sammelsensor vorbereiten** die passende Messgröße und Einheit. Prüfe die markierten Quellen und bei Messwerten die Berechnungsmethode. Eine Raumreferenz zählt nicht zusätzlich. Bei veränderten Quellen öffne den Vorschlag erneut.
+Öffne in der Zone **Anwesenheit**, **Helligkeit** oder **Raumklima**. Wähle unter **Sammelsensor vorbereiten** die passende Messgröße und Einheit. Prüfe die markierten Quellen und bei Messwerten die Berechnungsmethode. Eine Raumreferenz zählt nicht zusätzlich. PilotSuite wählt abgeleitete Werte wie Vorlagensensoren nicht automatisch mit aus. Wenn du sie unter **Sammelsensoren & Helfer** einzeln auswählst, prüfe zuerst, ob sie eine bereits gewählte Messung verwenden. Vorhandene Raumreferenzen bleiben erhalten. Bei veränderten Quellen öffne den Vorschlag erneut.
 
 Im Regelpfad kannst du einen Helfer für einen festen Wert vorbereiten. Bei mehreren Angaben wählst du den Anfangswert selbst. **Zurück zum Regelpfad** verlässt die Vorbereitung ohne Anlage. Erst nach Vorschau und ausdrücklicher Bestätigung wird ein Helfer angelegt. Eine vorhandene Automation bleibt dabei unverändert.
 
@@ -51,7 +51,7 @@ Unter **Verbindungen** siehst du die Regelpfade der Zone. **Tageszeit** zeigt au
 
 **Hausweite Labelprüfung unvollständig** erscheint unter **Verwalten** und **Verbindungen**, wenn ein Teil der Daten fehlt. Der Hinweis nennt die erreichte Abruf- oder Zeitgrenze und weist getrennt auf nicht auswertbare Daten hin. Jeder Abruf einer Regelkonfiguration und jeder zusätzliche Abruf einer gespeicherten Definition zählt einzeln. Die Grenze von 256 gilt für alle diese Abrufe im Haus zusammen. Eine Regel kann zwei Abrufe benötigen. PilotSuite überspringt das Nachlesen der gespeicherten Vorlage, wenn die Zonenbezüge einen Treffer bereits ausschließen. Bei noch nicht zugeordneten Regeln kann das passende Licht erst in der Vorlage stehen.
 
-Klappe **Nicht auswertbar** auf, um die betroffenen Regel-IDs und den jeweiligen Grund zu sehen. Diese Liste gilt für das ganze Haus. **Nicht geprüft** zählt separat die wegen der Abruf- oder Zeitgrenze offenen Regeln. Ein Hinweis auf eine ungeklärte Regel bleibt von bestätigten Vorschlägen für die Zone getrennt.
+Klappe **Nicht auswertbar** auf, um die betroffenen Regel-IDs und den jeweiligen Grund zu sehen. Diese Liste gilt für das ganze Haus. Ein Timeout beim Lesen einer einzelnen gespeicherten Definition betrifft diesen Abruf. Bei einer unlesbaren Antwort bleibt der zugehörige Vorlagenbezug offen. **Nicht geprüft** zählt separat die wegen der Abruf- oder Zeitgrenze offenen Regeln. Ein Hinweis auf eine ungeklärte Regel bleibt von bestätigten Vorschlägen für die Zone getrennt.
 
 Wenn die Zeit abgelaufen ist und noch Abrufe übrig sind, kannst du **Labelprüfung vertiefen** wählen. PilotSuite liest die Zonen neu ein und gibt der Regelprüfung einmal bis zu 25 statt 7 Sekunden. Das Laden des Inventars kann zusätzliche Zeit beanspruchen. Die vertiefte Prüfung ersetzt den vorherigen Stand. Eine verbleibende Grenze oder nicht auswertbare Meldung wird angezeigt. Labels, Helfer und Regeln bleiben unverändert.
 
@@ -136,7 +136,7 @@ Wenn der Ereignisabgleich unterbrochen wurde oder sich die Struktur der Hausdate
 
 Wähle die **Habituszone**. Das gemeinsame Kennzeichen ist standardmäßig `habitus_zone`. Der jeweilige sichtbare binäre Anwesenheitssensor trägt es und sein Zonenlabel und meldet die Geräteklasse `occupancy` oder `presence`. Wenn HA Bereichslabels meldet, muss genau ein passendes Label des Sensors zu seinem eindeutigen Bereich gehören. Dasselbe Zonenlabel darf an mehreren HA-Bereichen stehen. Ein sichtbares Gerät erscheint in jeder Zone, deren Label an der Entität oder am zugehörigen Gerät steht. Dasselbe Label an Gerät und Entität ergibt nur einen Eintrag. Der Bereich allein ordnet kein Gerät zu. Automationen, Szenen und Skripte benötigen ihr eigenes Label. Ein geteilter Lautsprecher behält in allen Zonen seine HA-Identität. Temperatur und Feuchte richten sich nach den Sensorreferenzen des jeweiligen HA-Bereichs, der Geräteklasse und der Einheit. **Zonen aktualisieren** holt einen neuen Stand.
 
-**Automationen**, **Szenen** und **Skripte** zeigen direkte Zuordnungen. Öffne den Regelpfad oder folge einem verknüpften Gerät. Der Graph zeigt auslesbare Konfiguration. Dynamische Ziele und fehlende Definitionen bleiben offen. Aktiviert bedeutet, dass HA die Automation eingeschaltet meldet. Ob sie lief und ob eine Wirkung eintrat, sind getrennte Fragen.
+**Automationen**, **Szenen** und **Skripte** zeigen direkte Zuordnungen. Öffne den Regelpfad oder folge einem verknüpften Gerät. Die Bedingung **Auslöser prüfen** nennt die möglichen Schritte im selben Regelpfad. Mehrere Auslöser können dieselbe Kennung haben. MQTT-Nachrichten und HA-Ereignisse ohne eigene Entität erscheinen im Brain als Text. Wer sie ausgelöst hat, bleibt dabei offen. Fehlt im Ausschnitt ein früherer Auslöser, steht die abweichende Position in der HA-Liste am jeweiligen Schritt. Bei **Skript aufrufen und warten** wartet der aufrufende Zweig auf die Rückkehr aus dem Skript. Bei **Skript im Hintergrund starten** kann er schon vorher fortfahren. Beides beschreibt die Konfiguration. Ob das Skript tatsächlich gestartet wurde oder erfolgreich war, bleibt ohne Laufbeleg offen. Eine als Parameter übergebene Entität ist kein bestätigtes Schaltziel. Der Graph zeigt auslesbare Konfiguration. Dynamische Ziele und fehlende Definitionen bleiben offen. Aktiviert bedeutet, dass HA die Automation eingeschaltet meldet. Ob sie lief und ob eine Wirkung eintrat, sind getrennte Fragen.
 
 Die Hausübersicht zählt Zonen mit bestätigter Meldung und macht fehlende Abdeckung sichtbar. Temperatur, Sollwerte, Medienquelle, Lautstärke und Stummschaltung stammen vom jeweiligen Gerät. Ein aktiver HA-Timer nennt seine geplante Endzeit, ein pausierter seine gemeldete Restdauer, soweit verfügbar. Die Regelwartezeit und der Timerstatus sind getrennte Angaben. Der Helligkeitsregler erscheint bei eingeschaltetem Licht mit gemeldeter Helligkeit. Er sendet den gewählten Wert von 1 bis 100 Prozent. Die Gerätemeldung zeigt anschließend den von Home Assistant zurückgegebenen Stand.
 

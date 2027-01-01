@@ -156,3 +156,30 @@ test('Configured HA local time and both parallel branches stay visible without a
   const x=await fixture([trigger,{...timed,references:['sensor.foreign']},light],[[0,1],[1,2]]);
   assert.deepEqual(x.render().binding.captions,[]);
 });
+
+test('Trigger selectors stay textual and carry their two real edges into the Brain',async()=>{
+  for(const [ids,expected] of [[[0],'Schritt 1'],[[],'Zuordnung offen']]){
+    const selector={...step('condition','trigger'),trigger_nodes:ids,branch:['Wenn']};
+    const {render}=await fixture([trigger,selector,light],[[0,1],[1,2]]);
+    const {binding,captions}=render();
+    assert.deepEqual(binding.captions.map(p=>[p.edge.edge_id,p.drawn,p.status]),[['e0',false,'configured'],['e1',false,'configured']]);
+    assert.equal(binding.edges.length,0);
+    assert.ok(captions.every(c=>c.includes('Auslöser prüfen · '+expected)));
+    assert.match(captions[0],/Wenn/);
+  }
+});
+
+test('Event and MQTT sources stay legible without an invented device, person or observed run',async()=>{
+  for(const [kind,title] of [['mqtt','MQTT-Nachricht'],['event','HA-Ereignis']]){
+    const src={...step('trigger',kind),trigger_position:2};
+    const selector={...step('condition','trigger'),trigger_nodes:[0]};
+    const {render}=await fixture([src,selector,light],[[0,1],[1,2]]);
+    const {binding,captions}=render();
+    assert.equal(binding.captions.length,2);
+    assert.ok(captions[0].includes(title+' · HA-Auslöser 2 → Auslöser prüfen · Schritt 1'));
+    assert.equal(binding.edges.length,0);
+    assert.ok(binding.captions.every(p=>!p.drawn&&p.status==='configured'));
+    const foreign=await fixture([{...src,references:['binary_sensor.foreign']},light],[[0,1]]);
+    assert.equal(foreign.render().captions.length,0);
+  }
+});

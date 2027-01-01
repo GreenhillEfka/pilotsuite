@@ -1,6 +1,7 @@
 // Zone management reuses the loaded registry links and the existing zone cards.
 // Only a matching HA preview can expose the separate, single-use create step.
 import {exchange} from './ha-actions.mjs';
+import {isDerivedOrigin} from './ha-profile.mjs';
 
 const kinds={
   presence:{title:'Sammelsensor · Präsenz',domain:'binary_sensor',unit:null},
@@ -125,7 +126,9 @@ function reference(zone,local,key){
   return {caption:prefix+report(zone,row,value),hold:grouped(zone,row)||!available(value)||!suitable(spec,row,value)};
 }
 
-// Only prefill a whole, unambiguous set. Leave the method and HA preview to the user.
+// HA identifies derivations, not the IDs of all their inputs. Never count a
+// derivation alongside a possible input by default. Keep manual review available.
+const derivedReading=(zone,row)=>row.domain==='sensor'&&isDerivedOrigin(zone.platforms?.get(row.member_id));
 function proposals(zone,local,key){
   const spec=kinds[key],sets=new Map();
   if(key==='scene'){
@@ -141,7 +144,7 @@ function proposals(zone,local,key){
   for(const [row,value] of local){
     if(!matches(spec,row))continue;
     if(grouped(zone,row))return new Map();
-    if(!suitable(spec,row,value)||!available(value))continue;
+    if(derivedReading(zone,row)||!suitable(spec,row,value)||!available(value))continue;
     const unit=key==='presence'?null:value.unit;
     if(!sets.has(unit))sets.set(unit,[]);
     sets.get(unit).push(row);
@@ -331,9 +334,11 @@ export function bindZoneHelpers({panel,zone,view,ref,current,refresh,visit,initi
         const label=add(add(options,'div','','ps-z-actions'),'label');
         const el=add(label,'input');el.name='sources';el.type='checkbox';el.value=row.entity_id;
         el.disabled=!available(value);el.checked=!el.disabled&&selected.includes(row);
-        add(label,'span',' '+report(zone,row,value));
+        add(label,'span',' '+report(zone,row,value)+(derivedReading(zone,row)?' · Abgeleiteter Wert':''));
         el.onchange=reset;sources.push({el,row,id:row.entity_id,unit:method?value.unit:null});
       }
+      if(sources.some(s=>derivedReading(zone,s.row)))
+        add(options,'p','Abgeleitete Werte sind nicht vorausgewählt. Prüfe, ob zwei Quellen dieselbe Messung verwenden.','ps-z-meta');
       if(sources.filter(s=>!s.el.disabled).length<(scene?1:2))
         add(options,'p',scene?'Keine geeigneten Einzellampen mit Ein- oder Aus-Meldung in dieser Zone.':'Weniger als zwei geeignete Quellen gemeldet.');
     }
