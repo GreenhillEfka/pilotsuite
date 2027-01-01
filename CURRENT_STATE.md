@@ -1,5 +1,11 @@
 # Current state — public baseline and a separate candidate
 
+## 2027-01-01 · Alpha 191
+
+- Über „Letzten Lauf prüfen“ liest du in der Regelkarte einen Ausschnitt der jüngsten passenden HA-Laufspur. Ein abweichender Sensorzustand beim Abbruch und protokollierte Schaltbefehle bleiben von aktuellen Gerätewerten getrennt.
+- Wenn ein verknüpfter Zahlenhelfer einen neuen Wert meldet, behältst du deine Eingaben. Vor dem Speichern prüfst du den Entwurf mit dem neuen Wert erneut.
+- Im Modulplan siehst du, wie viele gespeicherte Definitionen zu langsam antworteten. Eine aussichtsreiche Regel ohne direkte Zuordnung kann bei mehreren Abrufen mehr vom vorhandenen Zeitbudget nutzen.
+
 ## 2027-01-01 · Alpha 190
 
 - Im Gerätezoom öffnet ein Klick auf den Punkt die passende Karte. Ein getrennter Knopf übernimmt die Steuerung. Kamerabilder und Video starten erst auf Wunsch.

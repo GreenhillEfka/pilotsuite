@@ -1905,8 +1905,7 @@ def _rule_reads(link, entities, deadline):
 _SOURCE_SLOTS = BoundedSemaphore(2)
 
 
-def _stored_reads(source, requests, deadline, *, review=False):
-    per_source = BLUEPRINT_REVIEW_TIMEOUT if review is True else 2
+def _stored_reads(source, requests, deadline, *, review=False, preferred=None):
     pending = iter(requests)
     admission = Lock()
 
@@ -1927,6 +1926,7 @@ def _stored_reads(source, requests, deadline, *, review=False):
                 remaining = deadline - now()
                 if remaining <= .05:
                     break
+                per_source = BLUEPRINT_REVIEW_TIMEOUT if review is True else (4 if eid == preferred else 2)
                 replies[eid] = source(uid, min(per_source, remaining)), None
             except TimeoutError:
                 replies[eid] = None, "source_timeout"
@@ -1982,6 +1982,9 @@ def zone_programs(link, marker, managed=lambda _: False, *, source=None, observe
     deadline = now() + (25 if review is True else 7)
     configs, blueprints, expanded, inputs_by_rule, roles_by_rule = {}, {}, {}, {}, {}
     helpers = _helper_scope(raw, view, marker) if possible else {}
+    # Keep two distinct revisions: a stored blueprint proposal can have
+    # different source bytes from the loaded rule that Core traces.
+    loaded_revisions = {}
     motion = {eid for _, eid in members if eid.startswith("binary_sensor.")}
     lights = {eid for _, eid in members if eid.startswith("light.")}
     eligible = motion | lights | helpers.keys()
@@ -2028,6 +2031,8 @@ def zone_programs(link, marker, managed=lambda _: False, *, source=None, observe
         if eid in ids and (motion.isdisjoint(matched) or lights.isdisjoint(matched)
                            or matched.isdisjoint(helpers)):
             continue
+        if eid not in ids:
+            loaded_revisions[eid] = digest(cfg)
         expanded[eid] = matched
         if "use_blueprint" in cfg:
             block = cfg["use_blueprint"]
@@ -2057,7 +2062,21 @@ def zone_programs(link, marker, managed=lambda _: False, *, source=None, observe
     # Preserve unassigned rule discovery before optional tagged helper hints.
     ranked = sorted(candidates, key=priority)
     requests = [(eid, candidates[eid][0]) for eid in ranked[:256-config_reads]]
-    replies = _stored_reads(source, requests, deadline, review=review)
+    # Under concurrent load one strong, unassigned candidate may use more
+    # of the same deadline. Bind the allowance by ID before workers start.
+    # This only sets a timeout. Suggestions still require both inventories
+    # and the actual stored blueprint, including its zone reference.
+    preferred = None
+    if review is not True and len(requests) > 1:
+        for eid, _ in requests:
+            refs = candidates[eid][1]
+            if eid in ids or not refs.intersection(helpers):
+                continue
+            local = {tag for ref in refs & motion for tag in tags_by_member[ref]}
+            if any(local.intersection(tags_by_member[ref]) for ref in refs & lights):
+                preferred = eid
+                break
+    replies = _stored_reads(source, requests, deadline, review=review, preferred=preferred)
     reads += len(replies)
     pending = len(ranked) - len(replies)
     if pending:
@@ -2253,10 +2272,52 @@ def zone_programs(link, marker, managed=lambda _: False, *, source=None, observe
     view["_bindings"] = ha_insights.bindings(raw,view,marker)
     view["_program_keys"] = {eid:(ids[eid][1],programs[eid]["revision"]) for eid in configs
                               if eid in programs and ids[eid][0]}
+    run_hints = {}
+    for hint in view["automation_hints"]:
+        eid = hint["entity_id"]
+        if eid in loaded_revisions and eid in latest and eid not in current:
+            k = tuple(hint[name] for name in ("zone_id", "label_id", "member_id", "entity_id", "revision"))
+            run_hints[k] = (latest[eid][1], loaded_revisions[eid], hint.get("kind"), hint["lights"][0]["entity_id"])
+    if run_hints:
+        view["_run_hints"] = run_hints
     keys = view["_program_keys"]
     view["_running_counts"] = {eid: _current_runs(eid, keys[eid][0], state)
                                for state in raw["states"] if (eid := state["entity_id"]) in keys}
     return view
+
+
+def _last_run(link, uid, revision, allowed):
+    """Core can list runs oldest first. Never substitute an older successful one."""
+    rows = link.ask("trace/list", domain="automation", item_id=uid)
+    if not isinstance(rows, list) or not 1 <= len(rows) <= 256:
+        return None
+    ordered, seen = {}, set()
+    for row in rows:
+        if (not isinstance(row, dict) or row.get("domain") != "automation"
+                or row.get("item_id") != uid or not isinstance(row.get("timestamp"), dict)):
+            return None
+        run = row.get("run_id")
+        if not isinstance(run, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", run) or run in seen:
+            return None
+        try:
+            stamp = datetime.fromisoformat(row["timestamp"]["start"])
+        except (KeyError, ValueError, TypeError, OverflowError):
+            return None
+        if stamp.tzinfo is None or stamp in ordered:
+            return None
+        seen.add(run)
+        ordered[stamp] = row
+    latest = ordered[max(ordered)]
+    if latest.get("state") != "stopped" or latest.get("not_triggered"):
+        return None
+    run = latest["run_id"]
+    raw = link.ask("trace/get", domain="automation", item_id=uid, run_id=run)
+    if (not isinstance(raw, dict) or not isinstance(raw.get("timestamp"), dict)
+            or raw["timestamp"].get("start") != latest["timestamp"]["start"]
+            or raw.get("script_execution") != latest.get("script_execution")
+            or raw.get("last_step") != latest.get("last_step")):
+        return None
+    return ha_insights.trace_observation(raw, uid, run, revision, allowed, digest)
 
 
 def explanation_messages(question, facts):
@@ -2342,6 +2403,7 @@ class InstalledApp(ha.HomeAssistant):
             result["eligible"] = [k for k,v in layout.insights.items() if v[2] in ("motion","light")]
             readers[slot] = (layout, structure)
             layout.program_keys = result["rows"].pop("_program_keys", {})
+            layout.run_hints = result["rows"].pop("_run_hints", {})
             counts = result["rows"].pop("_running_counts", {})
             base = _reading_base(layout, result["rows"], self.marker)
             layout.reading_base = {eid: (binding, stamp) for eid, (binding, stamp, _) in base.items()}
@@ -2554,7 +2616,84 @@ class InstalledApp(ha.HomeAssistant):
             raise Problem("selection_expired")
         return out
 
+    def _rule_run(self, link, user, scope, data):
+        """Read one trace for a previously admitted automation. No raw trace leaves this call."""
+        parts = ("zone_id", "label_id", "member_id", "entity_id", "revision")
+        if (set(data) != {"mode", "ref", *parts} or data["mode"] != "rule-run"
+                or not all(isinstance(v, str) and 0 < len(v) <= 255 for v in data.values())):
+            raise Problem("invalid_request")
+        key = tuple(data[k] for k in parts)
+        zone, tag, member, eid, revision = key
+        layout = self._reader(user, scope, data["ref"])
+        if ((zone, tag) not in layout.allowed or not re.fullmatch(r"automation\.[a-z0-9_]{1,192}", eid)
+                or not re.fullmatch(r"registry:[a-f0-9]{32}", member)
+                or not re.fullmatch(r"[a-f0-9]{64}", revision)):
+            raise Problem("selection_expired")
+        direct = key[:-1] in layout.members
+        proof = layout.program_keys.get(eid) if direct else layout.run_hints.get(key)
+        if not proof or (direct and proof[1] != revision):
+            raise Problem("selection_expired")
+        uid, loaded_revision = proof[:2]
+        if not isinstance(uid, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", uid):
+            raise Problem("selection_expired")
+
+        def verify():
+            if self._reader(user, scope, data["ref"]) is not layout:
+                raise Problem("selection_expired")
+            raw = ha.read_view(lambda _, kind, **kw: link.ask(kind, **kw), None)
+            view = ha.narrow(raw, self.marker)
+            current = member_view.candidates(view, self.marker)
+            anchor = layout.service_anchors.get((zone, tag))
+            names = [i for i in view["entities"] if i["entity_id"] == anchor
+                     and "ha-zone-" + str(i.get("id")) == zone]
+            matched = [r for r in raw["entities"] if r["entity_id"] == eid]
+            owners = [s["entity_id"] for s in raw["states"] if s["entity_id"].startswith("automation.")
+                      and (s.get("attributes") or {}).get("id") == uid]
+            if (len(names) != 1 or tag not in names[0]["labels"] or self.marker not in names[0]["labels"]
+                    or owners != [eid] or len(matched) != 1 or matched[0].get("id") != member[9:]
+                    or matched[0].get("disabled_by") is not None or matched[0].get("hidden_by") is not None
+                    or matched[0].get("unique_id", uid) != uid or matched[0].get("platform") != "automation"):
+                raise Problem("selection_expired")
+            if direct:
+                if current.get(key[:-1]) != layout.members[key[:-1]]:
+                    raise Problem("selection_expired")
+            else:
+                # A hint is never a membership. Recheck its independent source
+                # revision and local references alongside the loaded definition.
+                possible, refs = _hint_scope(raw, view, self.marker, include_anchor=True)
+                candidate = possible.get(eid)
+                if not candidate or candidate[1] != uid or tag in candidate[2]:
+                    raise Problem("selection_expired")
+                if proof[2] == "anchor_light":
+                    targets = _anchor_light_proofs(raw, view, self.marker).get(anchor)
+                    if not targets or targets[0] != tag or proof[3] not in targets[3] or candidate[2]:
+                        raise Problem("selection_expired")
+                else:
+                    source = blueprint_source(self.key, uid, BLUEPRINT_REVIEW_TIMEOUT)
+                    if not isinstance(source, dict) or digest(source) != revision:
+                        raise Problem("selection_expired")
+                    hint = _automation_hint(eid, source, candidate, refs, refs)
+                    if not hint or tuple(hint[k] for k in parts) != key:
+                        raise Problem("selection_expired")
+            reply = link.ask("automation/config", entity_id=eid)
+            cfg = reply.get("config") if isinstance(reply, dict) else None
+            if not isinstance(cfg, dict) or cfg.get("id") != uid or digest(cfg) != loaded_revision:
+                raise Problem("selection_expired")
+            members = {k:v for k,v in layout.members.items() if k[:2] == (zone, tag)}
+            if members != {k:v for k,v in current.items() if k[:2] == (zone, tag)}:
+                raise Problem("selection_expired")
+            link.human(user)
+            return frozenset([anchor, *(k[3] for k in members)])
+
+        allowed = verify()
+        row = _last_run(link, uid, loaded_revision, allowed)
+        if verify() != allowed or self._reader(user, scope, data["ref"]) is not layout:
+            raise Problem("selection_expired")
+        return dict(data, status="rule-run", observation=row)
+
     def _insights(self, link, user, scope, data):
+        if data.get("mode") == "rule-run":
+            return self._rule_run(link, user, scope, data)
         if set(data)!={"ref","mode","members"}:
             raise Problem("invalid_request")
         layout = self._reader(user,scope,data["ref"])

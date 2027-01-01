@@ -146,7 +146,7 @@ def config_request(key, uid, config=None):
     return _config_exchange(key, uid, config, 12)
 
 
-# Hard ceiling for an explicit extended review. Ordinary reads pass at most 2 s.
+# Extended review only. Normal reads use 2 s, or 4 s once for a strong unassigned match.
 BLUEPRINT_REVIEW_TIMEOUT = 5
 
 

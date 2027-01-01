@@ -145,11 +145,65 @@ class Limits(unittest.TestCase):
 
         wire.fixture.source = stored
         view = wire.read()
-        self.assertEqual(dict(wire.fixture.calls), {"rule-1": 2, "r_145": 2, "r_146": .25})
+        self.assertEqual(dict(wire.fixture.calls), {"rule-1": 4, "r_145": 2, "r_146": .25})
         self.assertEqual(view["hint_limits"], dict(config_reads=201, source_reads=3,
                                                   read=False, count=False, time=True))
         self.assertEqual(view["hint_diagnostics"], dict(skipped_time=6, skipped_budget=0, issues=[]))
         self.assertEqual([x["entity_id"] for x in view["automation_hints"]], [RULE])
+
+    def test_single_pass_keeps_the_unassigned_light_hint_on_busy_inventory(self):
+        wire = BusyInventory(8)
+        saved = wire.fixture.source
+
+        def stored(uid, timeout):
+            result = saved(uid, timeout)
+            if timeout < 3:
+                raise TimeoutError
+            return result
+
+        wire.fixture.source = stored
+        view = wire.read()
+        self.assertEqual([r["entity_id"] for r in view["automation_hints"]], [RULE])
+        self.assertEqual(len(view["helper_hints"]), 2)
+        self.assertEqual(len(wire.fixture.calls), 9)
+        self.assertEqual(len(wire.configs()), 201)
+        self.assertEqual(dict(wire.fixture.calls),
+                         {"rule-1": 4, **{f"r_{i}": 2 for i in range(145, 153)}})
+        self.assertEqual({i["entity_id"] for i in view["hint_diagnostics"]["issues"]}, wire.weaker)
+        self.assertTrue(view["hints_incomplete"])
+        self.assertNotIn("extended", view["hint_limits"])
+
+    def test_no_bonus_for_motion_only_already_assigned_or_targets_in_a_different_zone(self):
+        from tests.test_alpha157_automation_hints import add, TAG
+        for reason in ("motion", "assigned", "other_zone", "no_helper"):
+            with self.subTest(reason=reason):
+                wire = BusyInventory(4)
+                fixture = wire.fixture
+                if reason == "motion":
+                    fixture.cfg["actions"] = []
+                elif reason == "assigned":
+                    fixture.registry[RULE]["labels"] = [TAG]
+                elif reason == "other_zone":
+                    fixture.rows["areas"].append(dict(area_id="other_room", labels=["other"]))
+                    add(fixture.rows, "binary_sensor.second", 990, ["other", MARKER], device_class="occupancy")
+                    fixture.rows["entities"][-1]["area_id"] = "other_room"
+                    add(fixture.rows, "light.second", 991, ["other"])
+                    fixture.rows["entities"][-1]["area_id"] = "other_room"
+                    fixture.cfg["actions"][0]["target"]["entity_id"] = "light.second"
+                else:
+                    fixture.cfg["conditions"] = []
+                    fixture.cfg["actions"] = fixture.cfg["actions"][:1]
+                wire.read()
+                self.assertEqual(len(fixture.calls),5)
+                self.assertTrue(all(t == 2 for _,t in fixture.calls))
+
+    def test_even_preferred_source_cannot_overrun_the_remaining_time(self):
+        wire = BusyInventory(3)
+        wire.latency = 6.75/26
+        wire.read()
+        self.assertEqual(len(wire.fixture.calls), 4)
+        for _, t in wire.fixture.calls:
+            self.assertAlmostEqual(t, .25)
 
     def test_only_explicit_review_can_finish_slow_definitions_without_retries(self):
         slow = {"rule-1", "r_145", "r_146", "r_147", "r_148"}
@@ -172,7 +226,9 @@ class Limits(unittest.TestCase):
                 self.assertEqual(len(wire.configs()), 201)
                 self.assertEqual(len(wire.fixture.calls), 9)
                 self.assertEqual(len(dict(wire.fixture.calls)), 9)
-                self.assertEqual({t for _, t in wire.fixture.calls}, {5 if extended else 2})
+                self.assertEqual(dict(wire.fixture.calls),
+                                 {"rule-1": 5 if extended else 4,
+                                  **{f"r_{i}": 5 if extended else 2 for i in range(145, 153)}})
                 self.assertEqual(view["hint_limits"], dict(config_reads=201, source_reads=9,
                     read=not extended, count=False, time=False, **({"extended": True} if extended else {})))
                 if extended:
@@ -181,8 +237,9 @@ class Limits(unittest.TestCase):
                     self.assertEqual(len(view["helper_hints"]), 2)
                 else:
                     self.assertEqual([issue["reason"] for issue in view["hint_diagnostics"]["issues"]],
-                                     ["source_timeout"] * 5)
-                    self.assertFalse(view["automation_hints"] or view["helper_hints"])
+                                     ["source_timeout"] * 4)
+                    self.assertEqual([h["entity_id"] for h in view["automation_hints"]], [RULE])
+                    self.assertEqual(len(view["helper_hints"]), 2)
 
     def test_review_source_uses_only_remaining_time_and_transport_caps_at_five(self):
         wire = Wire(extra=0, latency=24.75)

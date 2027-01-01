@@ -268,6 +268,8 @@ test('Einzelzeitlimit · vertiefte Prüfung nur für belegte Zeitüberschreitung
     const buttons=walk(panel).filter(n=>n.tag==='button'&&n.textContent==='Labelprüfung vertiefen');
     const message=walk(panel).map(n=>n.textContent).join(' ');
     assert.doesNotMatch(message,/Zeitgrenze erreicht|Nicht geprüft/);
+    if(!Object.keys(overrides).length&&issues===expired)
+      assert.match(message,/5 von 9 gespeicherten Definitionen.*Zeitlimit/);
     assert.equal(buttons.length,Number(expected),module+' '+JSON.stringify(overrides));
     assert.equal(clicks,0);
     if(expected){

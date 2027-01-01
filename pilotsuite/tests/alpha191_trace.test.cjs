@@ -1,0 +1,157 @@
+'use strict';
+// Integrated rule cards on a synthetic HA snapshot. The only transport is the
+// injected queue below. No gateway, service invocation or real clock is needed.
+const test=require('node:test');
+const assert=require('node:assert/strict');
+const web='../pilotsuite/web/';
+const all=n=>[n,...n.children.flatMap(all)];
+const find=(box,key)=>all(box).find(key);
+const text=box=>all(box).map(n=>n.textContent).join(' ');
+const button=(box,label='Letzten Lauf prüfen')=>find(box,n=>n.tag==='button'&&n.textContent===label);
+const tick=()=>new Promise(resolve=>setImmediate(resolve));
+const one='automation.first',two='automation.second',hint='automation.suggested';
+const anchor='binary_sensor.room',sensor='binary_sensor.motion',lamp='light.left',other='light.right';
+const ref='r'.repeat(24),revision='a'.repeat(64);
+const trace={start:'2027-01-01T14:15:16.123456Z',outcome:'finished',trigger:2,check:null,
+  actions:[{entity:other,operation:'light.turn_off'}]};
+
+function documentStub(){
+  const doc={getElementById:()=>null,createElement:tag=>({
+    tag,dataset:{},children:[],ownerDocument:doc,attributes:{},
+    setAttribute(k,v){this.attributes[k]=v;},removeAttribute(k){delete this.attributes[k];},
+    get isConnected(){return this===doc.root||!!this.parentElement?.isConnected;},
+    remove(){if(this.parentElement)this.parentElement.children=this.parentElement.children.filter(n=>n!==this);this.parentElement=null;},
+    append(...nodes){for(const n of nodes){n.remove();this.children.push(n);n.parentElement=this;}},
+    prepend(n){n.remove();this.children.unshift(n);n.parentElement=this;},
+    before(n){n.remove();const p=this.parentElement;p.children.splice(p.children.indexOf(this),0,n);n.parentElement=p;},
+    replaceWith(n){this.before(n);this.remove();},
+    replaceChildren(){for(const n of this.children)n.parentElement=null;this.children=[];},
+    get textContent(){return this._text??'';},set textContent(s){this._text=s;this.replaceChildren();},
+    contains(n){return all(this).includes(n);},
+    querySelector(s){return find(this,n=>s===n.tag||s==='.'+n.className);},
+    querySelectorAll(){return [];}
+  })};
+  doc.root=doc.createElement('div');
+  return doc;
+}
+
+async function setup(edit=()=>{}){
+  const {prepareHaZones}=await import(web+'ha-zone-data.mjs');
+  const {showZoneControls,zoneFacts}=await import(web+'ha-zone-controls.mjs');
+  const {cardLabels}=await import(web+'ha-member.mjs');
+  const entities=[],states=[];
+  function add(entity_id,friendly_name,device_class){
+    const id=(entities.length+1).toString().padStart(32,'0');
+    entities.push({entity_id,id,labels:entity_id===anchor?['habitus_zone','room']:['room'],
+      hidden_by:null,disabled_by:null});
+    states.push({entity_id,state:'on',attributes:{friendly_name,device_class}});
+    return {member_id:'registry:'+id,entity_id};
+  }
+  add(anchor,'Werkraum','occupancy');
+  const motion=add(sensor,'Türmelder','motion'),left=add(lamp,'Licht');
+  add(other,'Licht');const a=add(one,'Start');add(two,'Start');
+  const program=(r,e)=>({managed:false,revision:r.repeat(64),partial:false,edges:[[0,1]],steps:[
+    {kind:'trigger',label:'state',entity:anchor,references:[anchor],from:'off',to:'on'},
+    {kind:'action',label:'light.turn_on',entity:e,references:[e]}]});
+  const zone_id='ha-zone-'+entities[0].id,label_id='room';
+  const proposal={zone_id,label_id,entity_id:hint,member_id:'registry:'+'f'.repeat(32),revision:'c'.repeat(64),
+    state:'off',motion:[motion],lights:[left]};
+  const {zones}=prepareHaZones({labels:['habitus_zone',label_id].map(label_id=>({label_id,name:label_id})),
+    entities,states,areas:[],devices:[],programs:{[one]:program('a',other),[two]:program('b',lamp)},
+    automation_hints:[proposal]},'snapshot');
+  const [zone]=zones;edit(zone);
+  const rows=zone.input.deviceContent.entity_metadata,names=cardLabels(rows);
+  const labels=new Map(rows.map(r=>[r.member_id,names.get(r)??r.label]));
+  const doc=documentStub(),host=doc.createElement('main'),brain=doc.createElement('section');
+  const slot=doc.createElement('div'),canvas=doc.createElement('canvas');
+  slot.className='ps-brain-3d__limit';brain.append(slot,canvas);doc.root.append(host,brain);
+  const queue=[];
+  const serviceRequest=(route,body,signal)=>new Promise(resolve=>queue.push({route,body,signal,
+    send:(observation,overrides)=>resolve({...body,status:'rule-run',observation,...overrides})}));
+  let active=true;
+  const live=showZoneControls({host,brain,selected:true,zones,zone,labels,ref,current:()=>active,serviceRequest,
+    facts:new Map([[zone,zoneFacts(zone)]]),format:v=>v.state,visit:el=>{doc.focus=el;return true;},goBrain:()=>true,
+    preferences:{module:'rules',section:'detail',defaults:new Map()}});
+  const line=id=>find(doc.root,n=>n.dataset.rule===id);
+  const suggestion=find(host,n=>n.className==='ps-z-item ps-tag-hint');
+  return {zone,queue,doc,live,canvas,brain,line,suggestion,host,expire:()=>{active=false;},
+    body:{ref,mode:'rule-run',zone_id,label_id,...a,revision},proposal};
+}
+
+test('Nur bewusste Abfrage am richtigen gleichnamigen Eintrag, Befehle bleiben von der Wirkung getrennt',async()=>{
+  const {queue,line,body,doc}=await setup();
+  const b=button(line(one)),second=button(line(two));
+  assert.notEqual(b.attributes['aria-label'],second.attributes['aria-label']);
+  assert.equal(queue.length,0);assert.equal(b.attributes['aria-expanded'],'false');
+  doc.focus=b;b.onclick();
+  assert.equal(queue.length,1);assert.equal(queue[0].route,'insights');
+  assert.deepEqual(queue[0].body,body);assert.ok(queue[0].signal instanceof AbortSignal);
+  queue[0].send(trace);await tick();
+  const note=find(line(one),n=>n.attributes.role==='status');
+  assert.match(text(note),/Beendet.*Ausschnitt.*Auslöser 2.*Befehl.*Licht \(light.right\).*ausschalten.*Gerätewirkung offen/);
+  assert.doesNotMatch(text(note),/registry:|light\.left|automatisch|ausgeschaltet/);
+  assert.doesNotMatch(text(line(two)),/Ausschnitt/);
+  assert.equal(doc.focus,b);assert.equal(b.attributes['aria-expanded'],'true');
+  b.onclick();assert.ok(note.hidden);assert.equal(text(note),'');assert.equal(queue.length,1);
+});
+
+test('Taghinweis prüft die konkrete Fremdregel und den damaligen lokalen Sensor, ohne neue Zuordnung',async()=>{
+  const {queue,suggestion,proposal,zone}=await setup();
+  const before=text(suggestion);button(suggestion).onclick();
+  const {zone_id,label_id,member_id,entity_id,revision}=proposal;
+  assert.deepEqual(queue[0].body,{ref,mode:'rule-run',zone_id,label_id,member_id,entity_id,revision});
+  queue[0].send({...trace,start:'2027-01-01T10:11:12Z',outcome:'aborted',trigger:null,
+    check:{entity:sensor,state:'off',wanted:'on'},actions:[]});await tick();
+  assert.match(text(suggestion),/Abgebrochen.*Türmelder.*Aus gemeldet, Ein erwartet \(abweichend\)/);
+  assert.doesNotMatch(text(suggestion),/Auslöser|Befehl|deshalb|Ursache/);
+  assert.ok(zone.hints.includes(proposal));assert.ok(!zone.programs.some(p=>p.row.entity_id===hint));
+  button(suggestion,'Lauf schließen').onclick();
+  assert.equal(text(suggestion).trim(),before.trim());
+  const duplicate=await setup(z=>{z.hints[0].member_id=z.input.deviceContent.entity_metadata[0].member_id;});
+  assert.equal(button(duplicate.suggestion),undefined);
+});
+
+test('Fehlender Lauf, ungültige Zuordnung oder fremde Einträge bleiben neutral',async()=>{
+  const {queue,line}=await setup();
+  const card=line(one),b=button(card);
+  b.onclick();queue.at(-1).send(null);await tick();
+  assert.match(text(card),/Kein eindeutig zugeordneter Lauf/);b.onclick();
+  for(const bad of [{revision:'b'.repeat(64)},{ref:'s'.repeat(24)},{label_id:'other'},{zone_id:'outside'},
+    {entity_id:two},{member_id:'registry:'+'f'.repeat(32)},{status:'failed'},{extra:1},
+    ...[{start:'2027-02-31T10:11:12Z'},{start:'2027-01-01T10:11:12'},{trigger:193},{trigger:0},
+      {outcome:'aborted',check:{entity:'binary_sensor.far',state:'off',wanted:'on'}},
+      {outcome:'aborted',check:{entity:lamp,state:'off',wanted:'on'}},
+      {outcome:'aborted',check:{entity:anchor,state:'on',wanted:'on'}},
+      {outcome:'stopped',check:{entity:anchor,state:'on',wanted:'off'}},
+      {actions:[{entity:'light.far',operation:'light.turn_on'}]},
+      {actions:[{entity:lamp,operation:'timer.start'}]},{actions:Array(7).fill(trace.actions[0])}]
+    .map(v=>({observation:{...trace,...v}}))]){
+    b.onclick();queue.at(-1).send(trace,bad);await tick();
+    assert.match(text(card),/Lauf derzeit nicht prüfbar/);
+    assert.doesNotMatch(text(card),/Ausschnitt|Beendet|Befehl/);b.onclick();
+  }
+});
+
+test('Schließen, erneute Prüfung, Modulwechsel und abgelöste Ansicht verwerfen alte Antworten',async()=>{
+  const {queue,line,expire,host}=await setup(),card=line(one),b=button(card);
+  b.onclick();b.onclick();b.onclick();
+  queue[1].send({...trace,outcome:'aborted',check:{entity:anchor,state:'on',wanted:'off'}});await tick();
+  queue[0].send(trace);await tick();
+  assert.match(text(card),/Abgebrochen.*Zonenpräsenz/);assert.doesNotMatch(text(card),/Beendet/);
+  b.onclick();b.onclick();find(host,n=>n.dataset.module==='time').onclick();
+  queue[2].send(trace);await tick();assert.doesNotMatch(text(host),/Beendet/);
+  find(host,n=>n.dataset.module==='rules').onclick();
+  button(line(one)).onclick();expire();queue[3].send(trace);await tick();
+  assert.doesNotMatch(text(host),/Beendet/);
+});
+
+test('Aus dem Brain dieselbe Regelkarte, kein Nachladen beim Öffnen oder nach dem Rückweg',async()=>{
+  const {queue,line,host,brain,canvas,live,doc}=await setup();
+  const card=line(one);find(host,n=>n.className==='ps-z-brain').onclick();
+  assert.equal(live.openRulePath(one,revision,canvas),true);
+  assert.ok(brain.contains(card));assert.equal(queue.length,0);
+  button(card).onclick();button(card,'Zurück zum Brain').onclick();
+  queue[0].send(trace);await tick();
+  assert.equal(doc.focus,canvas);assert.ok(host.contains(card));assert.doesNotMatch(text(card),/Beendet/);
+  assert.equal(button(card).attributes['aria-expanded'],'false');
+});
