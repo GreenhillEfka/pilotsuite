@@ -850,7 +850,8 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
           draft,refresh:resume=>read(false,null,null,null,resume),devices,grouped,house:out.result.appView.houseState,host:doc.getElementById?.('ps-zones'),zones,zone,facts,
           reviewLabels:()=>{if(current())void read(false,null,null,{...zone.scope,pins:profile.pinSelection()});},
           selected:!!chosen,current,labels,index:profile.index,preferences,goBrain,goRule:open,edit:editorLink,actions,format:reportText,visit,
-          brain:root.querySelector('.ps-brain-3d'),firstMember:[...cards].find(([,card])=>card)?.[0],
+          brain:root.querySelector('.ps-brain-3d'),
+          browseMembers:[...cards.values()].some(Boolean)?()=>visit(restoreSearch(doc,'',null)):null,
           showMember:(member,b)=>revealMember(root,member,b),
           goZone:next=>{
             picker.focus({preventScroll:true});
@@ -1769,7 +1770,12 @@ function restoreSearch(doc,value,member){
   const search=doc.querySelector('#ps-jumps .ps-member-search');
   const field=search?.querySelector('input[type="search"]');
   if(!field)return null;
-  search.open=true;field.value=value;field.oninput();
+  // The fallback is a way into the same zone search, not a choice of
+  // its first device. Recreate the unfiltered list on a verified return.
+  search.open=true;field.value=value;
+  if(!value)field.dataset.browse='true';
+  field.oninput();
+  if(!member)return field;
   return byKey(search,'[data-search-member]','data-search-member',member)??field;
 }
 function bindMemberSearch(doc,box,root,zone,current,cards){
@@ -1789,8 +1795,8 @@ function bindMemberSearch(doc,box,root,zone,current,cards){
     if(!current()||!field.isConnected)return;
     const q=fold(field.value);
     results.textContent='';note.textContent='';
-    if(!q)return;
-    const matches=rows.filter(({keys})=>keys.some(k=>k.includes(q)));
+    if(!q&&field.dataset.browse!=='true')return;
+    const matches=q?rows.filter(({keys})=>keys.some(k=>k.includes(q))):rows;
     note.textContent=matches.length===0?'Kein Treffer in dieser Zone.':
       matches.length>12?'12 von '+matches.length+' Treffern · Bitte genauer suchen.':matches.length+' Treffer';
     for(const {m} of matches.slice(0,12)){

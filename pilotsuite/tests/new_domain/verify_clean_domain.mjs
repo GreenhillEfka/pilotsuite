@@ -1458,8 +1458,8 @@ const pins = [
   ],
   [
     "../../pilotsuite/web/ha-presentation.mjs",
-    117870,
-    "b8d6fba310f3daa8f3434833f9b56c4254e7d676cf4f8bb2e4edc01dafcfc6fd"
+    118175,
+    "c9b15b1458133061c4621751ebfcb1a2fb79a348e3960fee87b3a4ac3480983b"
   ],
   [
     "../../pilotsuite/web/connected.html",
@@ -1848,8 +1848,8 @@ const pins = [
   ],
   [
     "../../../scripts/direct_app_journey.cjs",
-    19607,
-    "cdfeccb4bade1f9ae08e5b551bbc1ad7539b0bc9755b251dfc4ceb87d4550106"
+    20361,
+    "c6b57c8720a9bfd790c51692096b00917a797bbc63c3a3a73a8b06f7f4c93fdb"
   ],
   [
     "../../../scripts/direct_installed_core.py",
@@ -1993,8 +1993,8 @@ const pins = [
   ],
   [
     "../../pilotsuite/web/ha-zone-controls.mjs",
-    146462,
-    "e0cd39bf976699f6e3c5ead06eff316846b1dc8d66e5a2b3be988a22af55c1c2"
+    146451,
+    "0b31c7c273ffd2941dedc88d7abb25d07cddaf9982af56e95c53ec3d4ac77b01"
   ],
   [
     "../../ha_zone_helpers.py",

@@ -705,7 +705,7 @@ export function zoneModuleNames(ref=true,hasSwitches=true){
 }
 
 export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,zones,zone,facts,selected,labels,index,visit,current,showMember,
-  goZone,goBrain,goRule,edit,actions,format,preferences,brain,firstMember,devices=[],grouped,openOriginal,cameraFor,moodPanel,pin,presentHere,insights,attention,ref,reviewLabels,draft,refresh:reloadZone,serviceRequest=exchange}){
+  goZone,goBrain,goRule,edit,actions,format,preferences,brain,browseMembers,devices=[],grouped,openOriginal,cameraFor,moodPanel,pin,presentHere,insights,attention,ref,reviewLabels,draft,refresh:reloadZone,serviceRequest=exchange}){
   if(!host?.replaceChildren)return;
   host.replaceChildren();host.hidden=false;
   const doc=host.ownerDocument,view=facts.get(zone),allCards=new Map(),badges=new Map();
@@ -2251,7 +2251,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
     fallbackPresence=append(routes,'span','ps-brain-presence',zone.title+' · '+signalText(view.presence));
     fallbackPresence.dataset.presence=view.presence??'unknown';
     make(routes,'Zur Zonenübersicht',overview);
-    if(firstMember)make(routes,'Zu den Geräten',b=>showMember(firstMember,b));
+    if(browseMembers)make(routes,'Zu den Geräten',browseMembers);
     if(view.rules.length)make(routes,'Zu den Verbindungen',()=>draw('rules',true));
   }
   function enterBrain(b){
