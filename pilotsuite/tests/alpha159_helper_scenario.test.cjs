@@ -300,20 +300,24 @@ async function compareLight(t,f,report=sample){
     removeAttribute(key){delete this[key];},get valueAsNumber(){return Number(this.value);},checkValidity(){return true;}
   })};
   const panel=doc.createElement('details'),all=n=>[n,...n.children.flatMap(all)],rows=()=>all(panel);
-  const requests=[];
+  const requests=[],evidence=new Map();
+  let lookups=0;
   const mock=t.mock.method(globalThis,'fetch',async(url,options)=>{
     requests.push([url,JSON.parse(options.body)]);
     return {ok:true,json:async()=>report};
   });
   try{
     bindInsights(doc,{layout_ref:'scope',zones:[zone],eligible:[light.member_id]},zone,()=>true,
-      assert.fail,assert.fail,()=>{},selected=>f.lightAfterrun(zone,view,selected));
+      assert.fail,assert.fail,(mode,text)=>evidence.set(mode,text),selected=>{
+        lookups++;return f.lightAfterrun(zone,view,selected);
+      });
     assert.deepEqual(requests,[]);
     panel.open=true;
     const select=rows().find(n=>n.tag==='select');
     select.value=light.member_id;select.onchange();
     await rows().find(n=>n.textContent==='Präsenz und Licht vergleichen').onclick();
     return {rows,requests,clear(){select.value='';select.onchange();},light,
+      get evidence(){return evidence.get('habitus');},get lookups(){return lookups;},
       text:()=>rows().map(n=>n.textContent).join(' ')};
   }finally{mock.mock.restore();}
 }
@@ -325,23 +329,42 @@ test('Gebundener 7-min-Nachlauf und freie Rechnung nutzen dieselben beiden Rück
   const lines=()=>ui.rows().filter(n=>n.tag==='li'&&n.textContent.includes('Abständen')).map(n=>n.textContent);
   assert.deepEqual(lines().map(s=>s.split(' Abständen')[0]),[0,1,1,2,2].map((n,i)=>(5+i)+' Min. · '+n+' von 2'));
   assert.match(lines()[2],/gemeldet/);
+  const context=ui.evidence;
+  assert.ok(context.includes(ui.rows().find(n=>n.getAttribute?.('role')==='status'||n.role==='status').textContent));
+  assert.match(context,/Nachlauf beim Vergleich · input_number\.minutes · gemeldet 7 min · automation\.a \(aktiviert\)/);
+  assert.match(context,/Hypothetisch ab Freimeldung für die Präsenzabstände · 5 min 0\/2, 6 min 1\/2, 7 min 1\/2, 8 min 2\/2, 9 min 2\/2\. Keine Wirkung belegt\.$/);
+  assert.equal(ui.lookups,1);
   const input=ui.rows().find(n=>n.type==='number');
   input.value='6';input.oninput();
   assert.ok(lines().some(s=>s.startsWith('6 Min. · 1 von 2')&&s.includes('Vergleichswert')));
+  assert.equal(ui.evidence,context);
   assert.equal(JSON.stringify(f.zone.input),before);
   ui.clear();assert.doesNotMatch(ui.text(),/input_number|Nachlauf vergleichen/);
+  assert.equal(ui.evidence,'');
   assert.deepEqual(ui.requests,[['./insights',{ref:'scope',mode:'habitus',members:[ui.light.member_id]}]]);
 });
 test('Nur zulässige Schritte des gemeldeten Helfers, keine Zuordnung bei mehrdeutigem Bezug oder Lücken',async t=>{
   const ui=await compareLight(t,await fixture({state:'7',min:5,max:9,step:2}));
   assert.match(ui.text(),/5 Min\..*7 Min\..*9 Min\./);
   assert.doesNotMatch(ui.text(),/[68] Min\. ·/);
+  assert.match(ui.evidence,/5 min 0\/2, 7 min 1\/2, 9 min 2\/2/);
   for(const [args,report] of [[{external:{from:'on',to:'off'}}],[{partial:true}],[{state:'unavailable'}],
+    [{},{...sample,timeline:[[300e6,'gap',null]]}],
     [{},{...sample,coverage:'gaps'}],[{},{...sample,return_seconds:[]}]]){
     const negative=await compareLight(t,await fixture(args),report);
     assert.doesNotMatch(negative.text(),/input_number|automation\./);
+    assert.doesNotMatch(negative.evidence,/Nachlauf|input_number|automation\.|Hypothetisch/);
     if(report?.return_seconds.length!==0)assert.match(negative.text(),/Vergleichswert in Minuten/);
   }
+});
+test('Styx zeigt beim Vergleich auch 0 min und übernimmt keine freiwillige Einschätzung',async t=>{
+  const ui=await compareLight(t,await fixture({state:'0'}),{...sample,with_light:2});
+  assert.match(ui.evidence,/gemeldet 0 min.*0 min 0\/2, 1 min 0\/2, 2 min 0\/2/);
+  const line=ui.evidence,answer=ui.rows().find(n=>n.textContent==='Hilfreich');
+  answer.onclick({currentTarget:answer});
+  assert.match(ui.text(),/Deine Einschätzung · Hilfreich/);
+  assert.equal(ui.evidence,line);
+  assert.equal(ui.requests.length,1);
 });
 test('Kein Nachlauf aus Belegtmeldung, fremdem Licht, anderem Anker oder veralteter Regel',async()=>{
   const f=await fixture({state:'7'}),{zone,view}=f;

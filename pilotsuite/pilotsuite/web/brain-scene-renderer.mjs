@@ -1187,7 +1187,7 @@ export function renderBrainScene3D(document,scene,options={}){
         allButtons.add(originalButton);
         listen(originalButton,'click',()=>{
           if(usable()&&focusedMember&&focused===selection&&currentMember(focusedMember.member_id))
-            zoneTools.original(focusedMember.member_id);
+            zoneTools.original(focusedMember.member_id,originalButton);
         });
         const classic=button(document,'Zur Habituszone · '+formatZone(selection?.scope.zone_id));
         classic.hidden=!selection;classic.dataset.zoneDetail='';openCard.parentElement.append(classic);
@@ -1541,7 +1541,7 @@ export function renderBrainScene3D(document,scene,options={}){
         segmentAction(action);
         if(tools.more?.(id))control('Weitere HA-Aktionen',(key,b)=>tools.more(key)?.(b));
         control('Gerätekarte',(key,b)=>tools.visit(key,b)).dataset.cardOrigin='segment';
-        control('Original in HA',key=>tools.original(key));
+        control('Original in HA',(key,b)=>tools.original(key,b)).dataset.originalLaunch='';
         dimmer=segmentDim(action);
         volume=tools.volume?.(id,commands,'segment-volume',()=>usable()?selected():null);
       }

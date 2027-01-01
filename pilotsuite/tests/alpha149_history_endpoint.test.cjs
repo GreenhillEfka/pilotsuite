@@ -134,3 +134,35 @@ test('explicit original opens the exact HA dialog in the app frame only after ve
   assert.equal(begin(),null);
   assert.equal(requests.length,5);assert.equal(seen.length,1);
 });
+
+test('mouse activation of the native card keeps its own focus, indirect requests preserve their origin',async t=>{
+  const {memberTools}=await import('../pilotsuite/web/ha-member.mjs');
+  const frame=new EventTarget(),view={frameElement:frame},host={localName:'ha-panel-app'};
+  Object.assign(frame,{localName:'iframe',isConnected:true,contentWindow:view,getRootNode:()=>({host})});
+  const doc={defaultView:view,hidden:false,body:{},createElement(tag){
+    return {tag,items:[],isConnected:true,append(...els){this.items.push(...els)},setAttribute(){},
+      focus(options){assert.equal(options.preventScroll,true);doc.activeElement=this;}};
+  }};
+  const row={member_id:'m',label:'Lampe',entity_id:'light.test',domain:'light'};
+  const card=Object.assign(doc.createElement('li'),{querySelector:()=>null,getAttribute:()=>row.member_id});
+  const zone={scope:{zone_id:'z',tag:'t'},input:{deviceContent:{entity_metadata:[row]},
+    scopeAliasInput:{preparation:{registry_member_links:[]}}}};
+  const seen=[];
+  frame.addEventListener('hass-more-info',()=>seen.push(doc.activeElement));
+  t.mock.method(globalThis,'fetch',async()=>({ok:true,json:()=>({status:'verified',entity_id:row.entity_id})}));
+  const controls=memberTools({ownerDocument:doc,querySelectorAll:()=>[card]},zone,{layout_ref:'view'},()=>true);
+  const launch=controls.get('m'),form=card.items[0].items[0],fromBrain=doc.createElement('button');
+  doc.activeElement=doc.body;
+  form.onsubmit({submitter:launch,preventDefault(){}});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(seen.length,1);
+  assert.equal(seen[0]===launch,true,'WebKit pointer must leave a focus target for the native dialog');
+  doc.activeElement=fromBrain;
+  form.onsubmit({submitter:null,preventDefault(){}});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(seen[1]===fromBrain,true);
+  form.onsubmit({submitter:launch,preventDefault(){}});
+  doc.activeElement=fromBrain;
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(seen.length,2,'a focus change cancels a delayed original');
+});

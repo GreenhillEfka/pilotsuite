@@ -14,7 +14,7 @@ const rule=(rev,...steps)=>({revision:rev.repeat(64),managed:false,partial:false
 const anchor='binary_sensor.anchor',lamp='light.desk',lux='sensor.sun',scene='scene.late';
 const presence=step('trigger','state',anchor,{from:'on',to:'off',declared:{role:'duration',value:5}});
 const light=step('action','light.turn_off',lamp);
-async function mount({programs={},extra=[],incomplete=false,hints=false,helperHints=[],view='rules',sensor='0',lampState='on'}={}){
+async function mount({programs={},extra=[],incomplete=false,hints=false,helperHints=[],view='rules',sensor='0',lampState='on',added=[],scope='a',draft}={}){
   const {prepareHaZones,acceptReadings}=await import(web+'ha-zone-data.mjs');
   const {showZoneControls,zoneFacts}=await import(web+'ha-zone-controls.mjs');
   const {bindRules}=await import(web+'ha-rules.mjs');
@@ -29,6 +29,7 @@ async function mount({programs={},extra=[],incomplete=false,hints=false,helperHi
   if(sensor!==null)add(lux,sensor,{device_class:'illuminance',unit_of_measurement:'lx'});
   for(const args of extra)add(...args);
   for(const id of Object.keys(programs))add(id);
+  for(const args of added)add(...args);
   const helper_hints=helperHints.map(([role,entity_id,automation])=>({role,entity_id,automation,zone:'ha-zone-'+entities[0].id}));
   const {zones}=prepareHaZones({labels,entities,areas:[],devices:[],states,programs,incomplete,hints_incomplete:hints,helper_hints},'snapshot');
   const [zone]=zones,facts=new Map([[zone,zoneFacts(zone)]]);
@@ -45,15 +46,16 @@ async function mount({programs={},extra=[],incomplete=false,hints=false,helperHi
   const host=doc.createElement('main'),editor=doc.createElement('details'),calls=[];
   let active=true;
   const current=()=>active,visit=el=>{doc.focus=el;return true;},refresh=()=>assert.fail();
-  const edit=bindRules(doc,zone,{layout_ref:'scope'},current,null,visit,refresh,()=>assert.fail());
-  const live=showZoneControls({host,zones,zone,facts,labels:new Map(),current,edit,visit,ref:'scope',refresh,
+  const edit=bindRules(doc,zone,{layout_ref:'scope',draft_scope:scope.repeat(64)},current,null,visit,refresh,()=>assert.fail());
+  const live=showZoneControls({host,zones,zone,facts,labels:new Map(),current,edit,visit,ref:'scope',refresh,draft,
+    showMember:id=>calls.push(['member',id]),goRule:id=>calls.push(['rule',id]),
     format:v=>v.state,actions:{openQuick:(row,_,b,action)=>calls.push(action),openEntity:()=>assert.fail()},
     preferences:{section:'detail',module:view,defaults:new Map()}});
   const panel=find(host,n=>n.className==='ps-z-panel');
   const row=id=>zone.input.deviceContent.entity_metadata.find(r=>r.entity_id===id);
   const change=(id,state,second=1)=>live.readings(acceptReadings(zones,[{member_id:row(id).member_id,entity_id:id,
     device_id:null,state,attributes:{},last_updated:'2027-01-01T10:00:0'+second+'Z'}]));
-  return {zone,panel,editor,doc,calls,live,change,expire:()=>{active=false;},row,open:id=>attr(host,'module',id).onclick()};
+  return {zone,panel,editor,doc,calls,live,change,edit,rules:facts.get(zone).rules,expire:()=>{active=false;},row,open:id=>attr(host,'module',id).onclick()};
 }
 
 test('Modulplan verbindet echte Regeln am identischen Helfer und hält die Sonderregel getrennt',async()=>{
@@ -264,4 +266,44 @@ test('Direkte Karten wechseln mit HA; keine alten Lautstärken, keine Befehle du
     assert.equal(toggle.textContent,'Ausschalten');change(id,'unavailable',2);
     assert.ok(toggle.hidden);toggle.onclick();assert.deepEqual(calls,[]);
   }
+});
+
+
+test('Fester Regelwert · Anlage kehrt zu genau einem unveränderten Regelpfad und zum neuen Helfer zurück',async()=>{
+  const id='automation.evening',helper='input_number.delay';
+  const programs={[id]:rule('a',presence,light),'automation.other':rule('b',presence,light)};
+  const origin=await mount({programs});
+  const take=origin.edit.fixedHandoff(origin.rules.find(r=>r.id===id),'duration');
+  const member='registry:'+'7'.padStart(32,'0');
+  const created={status:'helper_created',kind:'duration',entity_id:helper,member_id:member};
+  assert.equal(take({...created,kind:'threshold'}),undefined);
+  assert.equal(take({...created,status:'helper_preview'}),undefined);
+  const draft=take(created);
+  assert.ok(draft);assert.deepEqual(origin.calls,[]);
+  const settings={unit_of_measurement:'min',min:0,max:1440,step:1};
+  const options={view:'manage',programs,draft,added:[[helper,'7',settings]]};
+  const next=await mount(options);
+  const box=attr(next.panel,'fixedReturn',id);
+  assert.ok(box);
+  assert.match(words(box),/Dauer · 5 min fest/);
+  assert.match(words(box),/input_number\.delay/);
+  assert.match(words(box),/nicht verknüpft/);
+  assert.equal(next.rules.find(r=>r.id===id).state,'off');
+  assert.deepEqual(next.calls,[]);
+  button(box,'Zum angelegten Helfer').onclick();
+  button(box,'Zur bestehenden Regel').onclick();
+  assert.deepEqual(next.calls,[['member',member],['rule',id]]);
+  for(const overrides of [
+    {scope:'b'}, {added:[]}, {added:[[helper,'7',{...settings,unit_of_measurement:'lx'}]]},
+    {added:[['input_boolean.another'],...options.added]},
+    {programs:{...programs,[id]:rule('c',presence,light)}},
+    {programs:{...programs,[id]:rule('a',{...presence,declared:{role:'duration',value:6}},light)}},
+    {programs:{...programs,[id]:{...programs[id],partial:true}}}
+  ]){
+    const other=await mount({...options,...overrides});
+    assert.ok(!attr(other.panel,'fixedReturn',id));
+    assert.deepEqual(other.calls,[]);
+  }
+  origin.expire();
+  assert.equal(take(created),undefined);
 });

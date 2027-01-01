@@ -151,6 +151,7 @@ export function feedbackCaption(previous,scope,light,r){
 }
 function showLearning(box,r,chosen,reveal,previous,answerQuestion,afterrun){
   const light=chosen[0];
+  let comparison='';
   el(box,'h3','Zonenpräsenz und Licht · 15 Minuten');
   button(box,light.name+' · Zur Gerätekarte',event=>reveal(light.id,event.currentTarget));
   el(box,'p',r.starts?'Licht an in der Minute nach einer Ein-Meldung der Zone in '+r.with_light+
@@ -163,6 +164,7 @@ function showLearning(box,r,chosen,reveal,previous,answerQuestion,afterrun){
     const compare=(list,n,caption='')=>{
       const covered=r.return_seconds.filter(g=>g<=n*60).length;
       el(list,'li',n+' Min. · '+covered+' von '+r.return_seconds.length+' Abständen'+caption);
+      return covered;
     };
     const bound=r.coverage==='limited'&&r.first_common_us!=null&&!r.timeline.some(([,kind])=>kind==='gap')&&afterrun?.(light);
     if(bound){
@@ -170,7 +172,13 @@ function showLearning(box,r,chosen,reveal,previous,answerQuestion,afterrun){
       el(sim,'p','Nachlauf ab Freimeldung · '+bound.rule+' ('+status+') · '+bound.helper+' · gemeldet '+bound.minutes+' min');
       const list=el(sim,'ul');
       const values=[bound.minutes,...bound.variants.filter(v=>v.valid).map(v=>v.minutes)];
-      for(const n of values.sort((a,b)=>a-b))compare(list,n,n===bound.minutes?' · gemeldeter Wert':'');
+      const counts=values.sort((a,b)=>a-b).map(n=>{
+        const covered=compare(list,n,n===bound.minutes?' · gemeldeter Wert':'');
+        return n+' min '+covered+'/'+r.return_seconds.length;
+      });
+      comparison=' Nachlauf beim Vergleich · '+bound.helper+' · gemeldet '+bound.minutes+' min · '+
+        bound.rule+' ('+status+'). Hypothetisch ab Freimeldung für die Präsenzabstände · '+
+        counts.join(', ')+'. Keine Wirkung belegt.';
     }
     const label=el(sim,'label',bound?'Freier Vergleichswert in Minuten':'Vergleichswert in Minuten');
     const minutes=el(label,'input');
@@ -211,6 +219,7 @@ function showLearning(box,r,chosen,reveal,previous,answerQuestion,afterrun){
       }).setAttribute('aria-pressed','false');
     }
   }
+  return comparison;
 }
 
 export function bindInsights(doc,view,zone,current,selectZone,reveal,evidence,afterrun){
@@ -252,8 +261,9 @@ export function bindInsights(doc,view,zone,current,selectZone,reveal,evidence,af
         if(!validResult(r,mode,rows))throw Error('history_unavailable');
         const text=insightWindow(r);
         note.textContent=text;
+        let comparison='';
         if(mode==='motion')showMap(result,r,rows,id=>{if(current())selectZone(id);});
-        else showLearning(result,r,rows,(id,opener)=>{if(current())reveal(id,opener);},
+        else comparison=showLearning(result,r,rows,(id,opener)=>{if(current())reveal(id,opener);},
           feedbackCaption(feedback,zone.scope,rows[0],r)||feedbackUnavailable(feedback,zone.scope,rows[0],r),(choice,button)=>{
             if(!current()||!panel.open||!button.isConnected||selected()[0]!==rows[0])return false;
             feedback=feedbackFor(zone.scope,rows[0],r,choice);
@@ -261,7 +271,7 @@ export function bindInsights(doc,view,zone,current,selectZone,reveal,evidence,af
           },afterrun);
         evidence(mode,describe(mode)+' · '+text+' · '+(mode==='motion'?
           r.pairs.reduce((n,x)=>n+x[2],0)+' gerichtete Sensorfolgen in der Auswahl. Keine Personen- oder Wegerkennung.':
-          rows[0].name+' · '+r.with_light+' Fenster mit Licht danach, '+r.reference+' davor, '+r.starts+' betrachtet. Ursache unklar.'));
+          rows[0].name+' · '+r.with_light+' Fenster mit Licht danach, '+r.reference+' davor, '+r.starts+' betrachtet. Ursache unklar.'+comparison));
       }catch(error){
         if(valid()){
           result.replaceChildren();note.textContent=error.message==='selection_expired'?'Auswahl abgelaufen. Bitte die Zonen aktualisieren.':'Verlauf nicht eindeutig verfügbar.';

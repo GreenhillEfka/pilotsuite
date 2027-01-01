@@ -572,3 +572,68 @@ test('Continuous player signals cannot starve a pending non-streamed change',asy
   assert.equal(f.reads,2);
   assert.equal(f.commands,undefined);
 });
+
+// A return poll is cumulative. A new HA run or second light can accompany
+// the exact reading that the visible view already applied.
+for(const mode of ['counter','two-lights','duplicate','same-percent','device','stamp','unseen','gap','snapshot','same-revision-conflict']){
+  test('cumulative return retains only identical verified observations: '+mode,async t=>{
+    const f=await fixture(t,true,false,true);
+    await new Promise(resolve=>setImmediate(resolve));
+    f.sensor={entity_id:'light.b',state:'off',attributes:{friendly_name:'Decke'},last_updated:'2026-12-20T10:00:00Z'};
+    await f.app.refresh();
+    await new Promise(resolve=>setImmediate(resolve));
+    const lamp={member_id:'registry:'+'2'.repeat(32),entity_id:'light.a',device_id:null,state:'on',
+      attributes:{brightness:127},last_updated:'2026-12-20T10:00:01.000005Z'};
+    f.version='b'.repeat(64);f.token='e'.repeat(64);
+    f.readings=[structuredClone(lamp)];
+    await f.tick();
+    assert.equal(f.reads,2);
+    f.doc.hidden=true;f.fire('visibilitychange');
+    assert.equal(f.root.textContent,'');
+    if(mode!=='same-revision-conflict'){f.version='c'.repeat(64);f.token='f'.repeat(64);}
+    f.readings=[structuredClone(lamp)];
+    if(mode==='two-lights')f.readings.unshift({...lamp,member_id:'registry:'+'3'.repeat(32),
+      entity_id:'light.b',attributes:{brightness:204},last_updated:'2026-12-20T10:00:02Z'});
+    if(mode==='duplicate')f.readings.push(structuredClone(lamp));
+    if(mode==='same-percent'||mode==='same-revision-conflict')f.readings[0].attributes.brightness=128;
+    if(mode==='device')f.readings[0].device_id='other';
+    if(mode==='stamp')f.readings[0].last_updated='2026-12-20T10:00:01.000004Z';
+    if(mode==='unseen')f.readings=[{...lamp,member_id:'registry:'+'3'.repeat(32),entity_id:'light.b',
+      state:'off',attributes:{},last_updated:f.sensor.last_updated}];
+    if(mode==='gap')f.gap=true;
+    if(mode==='snapshot')f.content='7'.repeat(64);
+    f.doc.hidden=false;f.fire('visibilitychange');
+    await new Promise(resolve=>setImmediate(resolve));
+    const reuse=mode==='counter'||mode==='two-lights';
+    assert.equal(f.reads,reuse?2:3);
+    if(reuse)assert.match(f.root.textContent,/Ein · 50 %/);
+    if(mode==='two-lights')assert.match(f.root.textContent,/Ein · 80 %/);
+    assert.equal(f.commands,undefined);
+    assert.equal(f.timers.size,1);
+  });
+}
+
+for(const mode of ['same','different-raw','older','duplicate','other-snapshot','new-stamp']){
+  test('second visible return checks cumulative rows even with unchanged revision: '+mode,async t=>{
+    const f=await fixture(t,true,false,true);
+    await new Promise(resolve=>setImmediate(resolve));
+    const hide=()=>{f.doc.hidden=true;f.fire('visibilitychange');};
+    const show=async()=>{f.doc.hidden=false;f.fire('visibilitychange');await new Promise(resolve=>setImmediate(resolve));};
+    hide();
+    f.token='b'.repeat(64);f.version='e'.repeat(64);
+    const sample={member_id:'registry:'+'2'.repeat(32),entity_id:'light.a',device_id:null,state:'on',
+      attributes:{brightness:127},last_updated:'2026-12-20T10:00:01.000005Z'};
+    f.readings=[sample];await show();
+    assert.equal(f.reads,1);assert.match(f.root.textContent,/Ein · 50 %/);
+    hide();
+    f.readings=[structuredClone(sample)];
+    if(mode==='different-raw')f.readings[0].attributes.brightness=128;
+    if(mode==='older')f.readings[0].last_updated='2026-12-20T10:00:01.000004Z';
+    if(mode==='new-stamp')f.readings[0].last_updated='2026-12-20T10:00:01.000006Z';
+    if(mode==='duplicate')f.readings.push(structuredClone(sample));
+    if(mode==='other-snapshot')f.content='7'.repeat(64);
+    await show();
+    assert.equal(f.reads,mode==='same'?1:2);
+    assert.equal(f.commands,undefined);
+  });
+}

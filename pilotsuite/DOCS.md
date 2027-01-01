@@ -1,8 +1,8 @@
 # PilotSuite für Home Assistant
 
-> Dokumentation für PilotSuite 0.1.0-alpha.178.
+> Dokumentation für PilotSuite 0.1.0-alpha.179.
 
-- Release: `0.1.0-alpha.178`
+- Release: `0.1.0-alpha.179`
 
 ## Vom Sensor zur Wirkung
 
@@ -130,6 +130,8 @@ Bei verzögertem Start bleibt eine Statusmeldung sichtbar. **Erneut laden** öff
 
 Laufende Automationen und unterstützte Zustandsmeldungen aktualisieren sich in der offenen Ansicht. Bei weiteren Änderungen liest PilotSuite die Zonen in einer ruhenden Ansicht höchstens einmal pro Minute automatisch neu ein. Du kannst jederzeit **Zonen aktualisieren** wählen. Schließe vorher einen offenen Entwurf ab.
 
+Beim Öffnen der HA-Originalkarte merkt sich PilotSuite den auslösenden Knopf. Kehrst du nach einem kurzen Tabwechsel zurück, prüft PilotSuite zuerst die Meldungen. Hat HA bekannte Werte zusammen mit neuen Ereignissen erneut geliefert, kann die Ansicht sie direkt abgleichen. Bei widersprüchlichen Meldungen, Änderungen außerhalb des Live-Abgleichs oder einem abgelaufenen Datenstand liest PilotSuite den Hausstand neu ein.
+
 Wenn der Ereignisabgleich unterbrochen wurde oder sich die Struktur der Hausdaten geändert hat, wähle **Zonen aktualisieren**. So lädt PilotSuite die aktuell gemeldeten Zuordnungen neu.
 
 ## Eine Zone auswählen
@@ -184,6 +186,8 @@ Am Gerät öffnet **Verlauf · 2 Stunden** die gespeicherten Werte eines Sensors
 
 **Habitus** vergleicht auf Wunsch die letzten 15 Minuten von Zonenpräsenz und einem ausgewählten Licht. Zeitliche Nähe belegt keine Ursache und keine manuelle Bedienung. Lücken, Rückmeldungen und Was-wäre-wenn-Vergleiche ändern keine Regeln. Die Beobachtung kann als Kontext für eine ausdrücklich gestellte Frage an Styx dienen. Zeitraum und bekannte Lücken stehen bei der Auswertung. Deine Rückmeldung zur Prüffrage gilt nur für die aktuelle Ansicht.
 
+**Nachlauf vergleichen** zeigt bei einem eindeutig zugeordneten Minutenhelfer den gemeldeten Wert und die erlaubten Varianten um eine oder zwei Minuten. Die Vorschau in **Styx** übernimmt dieselben Zahlen aus dem geöffneten Vergleich. „6 min 1/2“ bedeutet, dass eine von zwei beobachteten Rückkehrzeiten höchstens sechs Minuten betrug. Ob das Licht dabei angeblieben wäre, bleibt offen. Freie Vergleichswerte und deine Einschätzung bleiben lokal.
+
 Über **Standbild & Livebild** kommst du zur zugeordneten Kamera. **Standbild laden** ruft ein einzelnes Bild ab. **Standbild vergrößern** zeigt dieselbe Aufnahme mit bis zu 400 %. Verschiebe den Bildausschnitt durch Scrollen. Escape führt zum Standbild zurück. **Livebild öffnen** fordert erst im Detail Video an. Livevideo setzt eine passende HA-Kamera und HLS-Unterstützung im Browser voraus. Beim Schließen gibt die App den lokalen Player frei.
 
 ## Aktionen und Verlauf
@@ -217,6 +221,8 @@ Als Ausweichziel kannst du das mitgelieferte Modell oder einen anderen eingerich
 ### Regeln, Module und Ereignisse
 
 **Module verbinden** führt vom Modul zu den zugehörigen Regeln. Achte auf den Unterschied zwischen einer in der Regel fest eingetragenen Dauer, dem gemeldeten Zahlenhelfer und dem Timerzustand. Bei eindeutiger Zuordnung zeigt der Nachlaufvergleich unter **Habitus** die zulässigen Varianten um eine und zwei Minuten. Sie sind hypothetisch. Bei einer unklaren Grundlage bleibt die Wertung offen.
+
+**Vom festen Wert zum Helfer** · Öffne in **Verbindungen** den Regelpfad und wähle beispielsweise **Dauer als Helfer vorbereiten**. Prüfe die Vorschau und bestätige die Anlage. Wenn Home Assistant die unveränderte Regel und den neuen Zahlenhelfer in derselben Zone bestätigt, stehen unter **Verwalten** beide Kennungen und der bisherige feste Wert. **Zum angelegten Helfer** öffnet die Karte. **Zur bestehenden Regel** zeigt die HA-Regel. Prüfe und ändere ihre Bindung bei Bedarf in Home Assistant. Bei einer bearbeitbaren eigenen Regel führt **Regel prüfen und anpassen** in den Editor. Die Anlage allein ersetzt keinen Wert und aktiviert keine Regel.
 
 Möchtest du beim Entwerfen einer Regel einen fehlenden Zahlenhelfer ergänzen, prüfe und bestätige seine Anlage einzeln. Mit **Entwurf fortsetzen** kannst du danach im selben Fenster zur passenden Zone zurückkehren. Wähle den neuen Helfer ausdrücklich aus. Eine neue Regel braucht weiterhin die eigene Bestätigung. Die bloße Rückkehr schaltet kein Gerät.
 

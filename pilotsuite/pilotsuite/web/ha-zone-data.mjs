@@ -923,9 +923,14 @@ function readingStamp(s){
   return Number.isSafeInteger(stamp)?stamp:null;
 }
 
+// Revalidation can include live rows already delivered to this document.
+// Key the exact wire observation by its accepted record, not a rounded
+// percentage or an entity name. Retired views leave no persistent history.
+const acceptedLive=new WeakMap();
+
 // The existing scoped snapshot owns membership and controls. Only update
 // observations on those same objects. No new member or range from an event.
-export function acceptReadings(zones,samples){
+export function acceptReadings(zones,samples,repeats=null){
   const changed=new Map();
   if(!Array.isArray(samples)||!samples.length)return changed;
   const unique=new Map();
@@ -943,22 +948,31 @@ export function acceptReadings(zones,samples){
       const anchor=zone.anchorReport;
       if(anchor?.member_id===id){
         const {source,alias,report}=anchor;
-        if(anchor.stamp===null||stamp<=anchor.stamp||s.device_id!==anchor.device_id||
+        if(anchor.stamp===null||stamp<anchor.stamp||s.device_id!==anchor.device_id||
            zone.input.scopeAliasInput.presenceAnchor!==source||source.record!==report||
            currentAnchor(zone)!==alias||alias.member_id!==id||alias.entity_id!==s.entity_id||
            report.snapshot_id!==zone.scope.snapshot_id||report.entity?.entity_id!==s.entity_id||
            Object.keys(s.attributes).length||(known&&!['on','off'].includes(next.state)))continue;
+        if(stamp===anchor.stamp){
+          if(repeats&&acceptedLive.get(report)===JSON.stringify(s))repeats.add(id);
+          continue;
+        }
         source.record=anchor.report=observation(zone.scope.snapshot_id,alias,{last_updated:s.last_updated},next);
+        acceptedLive.set(anchor.report,JSON.stringify(s));
         anchor.stamp=stamp;
         changed.set(id,next);
         continue;
       }
       const binding=zone.liveReports?.get(id);
-      if(!binding||binding.stamp===null||stamp<=binding.stamp)continue;
+      if(!binding||binding.stamp===null||stamp<binding.stamp)continue;
       const {link,row,report,unit}=binding;
       if(row.member_id!==id||row.entity_id!==s.entity_id||row.device_id!==s.device_id||
          row.snapshot_id!==zone.scope.snapshot_id||zone.deviceLinks.get(link)?.row!==row||
          link.stock_member.id!==s.entity_id||report.member_id!==id)continue;
+      if(stamp===binding.stamp){
+        if(repeats&&acceptedLive.get(report.record)===JSON.stringify(s))repeats.add(id);
+        continue;
+      }
       if(row.domain==='light'){
         if(known&&!['on','off'].includes(next.state))continue;
         if(next.state==='on'&&s.attributes.brightness!=null&&next.brightnessPct==null)continue;
@@ -987,6 +1001,7 @@ export function acceptReadings(zones,samples){
       for(const k of ['state','brightnessPct','unit','numeric'])delete value[k];
       Object.assign(value,next);
       report.record=observation(zone.scope.snapshot_id,row,s,value);
+      acceptedLive.set(report.record,JSON.stringify(s));
       for(const caption of binding.captions??[])caption.update(value);
       binding.stamp=stamp;
       changed.set(id,next);

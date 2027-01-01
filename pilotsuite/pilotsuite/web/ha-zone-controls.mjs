@@ -849,7 +849,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
     if(intent)updateSwitch();
     const camera=row.domain==='camera'&&cameraFor?.(row);
     make(bar,camera?.title??'Gerätekarte',b=>camera?camera.invoke(b):show(row,b)).dataset.cardOrigin='zone';
-    if(openOriginal)make(bar,'Original in HA',()=>openOriginal(row.member_id));
+    if(openOriginal)make(bar,'Original in HA',b=>openOriginal(row.member_id,b)).dataset.originalLaunch='';
     slider=attachDimmer(card,row,value,actions,current,name(row));
     if(zone.liveReports?.has(row.member_id))cardsLive.set(card,()=>{
       readingLabel.textContent=zone.cardReadings?.get(row)??format(value);
@@ -1182,7 +1182,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
     const button=make(parent,label,()=>{
       if(rule&&helperAvailability(zone,kind,rule,choices)!=='offer')return;
       const fixed=rule?.program.parameters.filter(p=>p.role===kind);
-      helpersOpen(kind,null,{
+      helpersOpen(kind,rule?edit?.fixedHandoff?.(rule,kind):null,{
         proposal,rule:rule?{id:rule.id,value:fixed.length===1?fixed[0].value:null}:null,
         backLabel:rule?'Zurück zum Regelpfad':'Zurück zu '+names[from],
         back:()=>{
@@ -1329,7 +1329,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
       update(value);
     }
     make(details,'Zur Helferkarte',b=>show(row,b));
-    if(openOriginal)make(details,'Original in HA',()=>openOriginal(row.member_id));
+    if(openOriginal)make(details,'Original in HA',b=>openOriginal(row.member_id,b));
     return details;
   }
   function rulePath(line,r,paths,roles,state){
@@ -1471,7 +1471,20 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
     }
   }
   function manage(initialKind,carry,entry){
-    if(draft)edit?.offerDraft?.(panel,draft);
+    if(draft?.fixed){
+      const pair=edit?.fixedReturn?.(draft,view.rules);
+      if(pair){
+        const {rule,field,helper}=pair;
+        const note=append(panel,'div','ps-module-hints');
+        note.dataset.fixedReturn=rule.id;
+        append(note,'strong','','Helfer angelegt · '+helper.entity_id);
+        append(note,'p','ps-z-meta',rule.id+' · '+field.title+' · '+field.value+' '+field.unit+' fest · Helfer noch nicht verknüpft.');
+        const bar=tools(note);
+        make(bar,'Zum angelegten Helfer',b=>show(helper,b));
+        make(bar,edit.canEdit(rule.program)?'Regel prüfen und anpassen':'Zur bestehenden Regel',b=>goRule(rule.id,b));
+        if(!edit.canEdit(rule.program))append(note,'small','ps-z-meta','Prüfe die Bindung in Home Assistant. Deine bestehende Regel bleibt unverändert.');
+      }
+    }else if(draft)edit?.offerDraft?.(panel,draft);
     tagSuggestions();
     const helper=ref&&reloadZone?bindZoneHelpers({panel,zone,view,ref,current,
       refresh:created=>reloadZone(carry?.(created)),visit,initialKind,entry}):null;

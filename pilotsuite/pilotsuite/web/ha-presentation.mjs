@@ -587,7 +587,9 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
             const tools=controls(target);
             const path=target.querySelector('details.ps-rule-flow__path');
             if(path)target.insertBefore(tools,path);
-            const returnTo=button(tools,origin?.closest?.('.ps-z-rule')?'Zurück zur Regel':'Zurück zum Brain',()=>{if(current()&&visit(origin))tools.remove();});
+            const caption=origin?.closest?.('[data-fixed-return]')?'Zurück zu Verwalten':
+              origin?.closest?.('.ps-z-rule')?'Zurück zur Regel':'Zurück zum Brain';
+            const returnTo=button(tools,caption,()=>{if(current()&&visit(origin))tools.remove();});
             tools.classList.add('ps-rule-return');
             for(const old of target.querySelectorAll('.ps-rule-return'))if(old!==tools)old.remove();
             // Keep the rule name and revision above the focused return link.
@@ -622,10 +624,11 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
           if(target.disabled)brain.addEventListener('ps-atlas-ready',zoom,{once:true});else zoom();
           return true;
         };
-        const original=member=>{
+        const original=(member,opener)=>{
           const form=cards.get(member)?.querySelector('form');
-          if(current()&&form?.isConnected&&form.getAttribute('action')==='./original')
-            form.requestSubmit();
+          if(!current()||!form?.isConnected||form.getAttribute('action')!=='./original')return;
+          if(opener?.isConnected)opener.focus({preventScroll:true});
+          if(current()&&form.isConnected)form.requestSubmit();
         };
         // A camera point only reveals the same card. The user chooses a
         // still or the existing live view there, never by picking a point.
@@ -912,7 +915,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
     const surface=within('dialog,.ps-camera,input,textarea')?null:
       direct?'device':card?'card':within('.ps-zone-segment')?'segment':
       within('[data-brain-original]')?'original':inBrain?'brain':null;
-    return {selected,surface,member:direct??card,brain:captureBrainView(panel),
+    return {selected,surface,member:direct??card,original:!!within('[data-original-launch]'),brain:captureBrainView(panel),
       docked:!!(panel&&board&&panel.contains(board)),expansion:zoneDisclosures(board),
       x:doc.defaultView?.scrollX,y:doc.defaultView?.scrollY};
   }
@@ -941,11 +944,14 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
       if(restored&&position.docked)dockZone?.(true);
       restoreDisclosures(board,position.expansion);
       let target;
-      if(surface==='device'&&board)
-        target=byKey(board,'[data-direct-member]','data-direct-member',member)?.querySelector('.ps-z-name');
+      if(surface==='device'&&board){
+        const entry=byKey(board,'[data-direct-member]','data-direct-member',member);
+        target=(position.original&&entry?.querySelector('[data-original-launch]'))||entry?.querySelector('.ps-z-name');
+      }
       if(surface==='card')target=mountedCards(root).get(member)?.querySelector('form[action="./original"] button');
       if(restored){
-        if(surface==='segment')target=board?.querySelector('.ps-segment-select');
+        if(surface==='segment')target=(position.original&&board?.querySelector('.ps-zone-segment [data-original-launch]'))||
+          board?.querySelector('.ps-segment-select');
         if(surface==='original')target=panel.querySelector('[data-brain-original]');
         if(surface==='brain')target=panel.querySelector('.ps-brain-3d__canvas');
       }
@@ -978,19 +984,27 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
   // to this layout. A changed snapshot cursor means at least one piece
   // of information cannot be updated through the live channel.
   function resumeReadings(view,reply){
-    const from=view.events,to=reply.events;
+    const from=view.events,to=reply.events,rows=reply.readings;
+    const same=from.revision===to.revision;
+    if(same){
+      if(from.signal!==to.signal||from.snapshot_revision!==to.snapshot_revision||to.gap!==false)return false;
+      if(rows===undefined||Array.isArray(rows)&&!rows.length)return true;
+    }
     if(!(view.hasRules||view.hasReadings)||from.gap!==false||to.gap!==false||
        !validCursor(from.snapshot_revision)||from.snapshot_revision!==to.snapshot_revision||
        !validCursor(from.signal)||!validCursor(to.signal)||!validCursor(to.revision)||
        !Array.isArray(reply.running))return false;
-    if(view.appliedRevision===to.revision)return true;
-    if(from.signal===to.signal)return false;
-    const rows=reply.readings;
+    if(!same&&from.signal===to.signal)return false;
     if(rows===undefined)return true;
     if(!view.hasReadings||!Array.isArray(rows)||!rows.length)return false;
-    // Non-increasing timestamps, unknown identities and duplicate reports
-    // must not certify a partial update. Remount only after the whole batch.
-    return acceptReadings(view.zones,rows).size===rows.length;
+    // A return poll includes the latest observation per member since the
+    // snapshot. Repeats can account for a row but never count as new activity.
+    // Repeated IDs in one batch, foreign or conflicting rows force a reread.
+    const verified=new Set();
+    const changed=acceptReadings(view.zones,rows,verified);
+    if(same&&changed.size)return false;
+    for(const id of changed.keys())verified.add(id);
+    return verified.size===rows.length;
   }
   function watch(view,local,current){
     const events=view.events;
@@ -1042,8 +1056,6 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
           const streamed=tracked&&events.snapshot_revision===reply.events.snapshot_revision;
           const counts=signaled&&reply.readings===undefined&&Array.isArray(reply.running);
           if(tracked?streamed&&(updated||counts):updated)applied=reply.events.revision;
-          if(streamed&&(counts||updated&&changes.size===reply.readings.length))
-            view.appliedRevision=applied;
           // A busy player may prevent an idle poll indefinitely. Measure
           // from the first pending snapshot change, never the latest wake.
           const at=performance.now();
@@ -1120,7 +1132,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
         if(reply){
           if(reply.status!=='events'||!streamReady(reply.events))throw Error('ha_unavailable');
           revalidated=reply.events.structure===old.events.structure;
-          if(revalidated&&(reply.events.revision===old.events.revision||resumeReadings(old,reply)))
+          if(revalidated&&resumeReadings(old,reply))
             data={...old,events:reply.events,starts:reply.starts,running:reply.running};
         }
         if(!data){
