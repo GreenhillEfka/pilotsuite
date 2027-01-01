@@ -1,4 +1,5 @@
-import {zoneModuleNames,zonePages,brainLineRule,controlSetKey,restoreControlSet,showControlGroup,zoneFacts,lightAfterrun,showZoneControls,quickIntent,climateIntent,stepLinks,attachDimmer,attachVolume,volumeAvailable} from './ha-zone-controls.mjs';
+import {zoneModuleNames,zonePages,brainLineRule,controlSetKey,restoreControlSet,showControlGroup,zoneFacts,lightAfterrun,showZoneControls,quickIntent,bindPlayerPress,playerPressMatches,climateIntent,stepLinks,attachDimmer,attachPlayerControls,volumeAvailable} from './ha-zone-controls.mjs';
+import {refreshInventoryReport} from './zone-device-inventory-visual.mjs';
 import {cameraView} from './ha-camera.mjs';
 import {profileFor} from './ha-profile.mjs';
 import {refreshRuleLabels} from './rule-flow-visual.mjs';
@@ -7,8 +8,8 @@ import {bindRules,windowStarts,windowRuns} from './ha-rules.mjs';
 import {deviceSymbol,brainShapeKeys,brainVolumeSlot,connectBrainRules,refreshBrainReadings,releasedBrainZoom,captureBrainView,restoreBrainView} from './brain-scene-renderer.mjs';
 import {exchange} from './ha-actions.mjs';
 import {cardLabels,memberTools,readMeasurement,selectedMeasurement} from './ha-member.mjs';
-import {collectHaZones,zoneDeviceGroups,acceptReadings,anchorReading} from './ha-zone-data.mjs';
-import {composeSelectedStockZonePane} from './stock-selected-zone-pane.mjs';
+import {collectHaZones,zoneDeviceGroups,acceptReadings,anchorReading,liveMetric} from './ha-zone-data.mjs';
+import {composeSelectedStockZonePane,composeSelectedStockHistory} from './stock-selected-zone-pane.mjs';
 import {mountPilotSuitePresentation} from './passive-presentation-entry.mjs';
 import {BRAIN_DESIGN_MESH} from './brain-semantic-mesh.mjs';
 
@@ -425,7 +426,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
       const all=doc.createElement('option');
       all.value='';all.textContent='Alle Zonen';picker.append(all);
     }
-    let detailSeq=0,showRulePath=null;
+    let showRulePath=null;
     // A line in another region uses the same zone remount as a region tap.
     // Preserve the overview pose, but never retain an element from the old frame.
     function focusRegion(zoneId,shapeId,line=null){
@@ -460,7 +461,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
       else activate();
       return true;
     }
-    function choose(id,history=null){
+    function choose(id){
       if(generationId!==active||stopped||!root.isConnected)return;
       showRulePath=null;
       dockZone?.(false);dockZone=null;
@@ -476,16 +477,14 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
         if(!otherViews.has(z))otherViews.set(z,otherZoneView(doc,z.input,plan));
         return otherViews.get(z);
       });
-      const input={...(history?.input??zone.input),otherZoneViews};
+      const input={...zone.input,otherZoneViews};
       closeCameras();closeCameras=()=>{};
-      detailSeq++;
       generation++;
       if(session.select({generation,context}).status!=='selected')throw new Error('display');
       const out=session.deliver({delivery:{generation,context,input},brainLayout});
       if(out.status!=='mounted'||out.presentation?.house_status!=='presented'||
           out.result.device_content_status!=='included')throw new Error('display');
-      // Never carry a measurement request or its transient module to another zone.
-      if(!history)otherViews.set(zone,out.result.appView.zoneViews[0]);
+      otherViews.set(zone,out.result.appView.zoneViews[0]);
       actions?.releaseZone();
       if(selected!==id){
         preferences.module=null;
@@ -505,8 +504,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
       const ticket=generation;
       const current=()=>generationId===active&&ticket===generation&&!stopped&&!doc.hidden&&
         root.isConnected&&selected===id&&picker.value===(homePick?'':id);
-      const buttons=memberTools(root,zone,result,current,async (fields,opener)=>{
-        const job=++detailSeq;
+      memberTools(root,zone,result,current,async (fields,opener,active)=>{
         let reply;
         try{
           reply=await readSeries(fields,AbortSignal.any([generationId.signal,AbortSignal.timeout(45000)]));
@@ -516,29 +514,10 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
           }
           throw e;
         }
-        if(!current()||detailSeq!==job||!opener.isConnected)throw new Error('selection_expired');
-        const requested=selectedMeasurement(zone,fields.member_id,reply);
-        if(doc.activeElement!==opener)throw new Error('selection_expired');
-        picker.focus({preventScroll:true});
-        if(doc.activeElement!==picker||!current())throw new Error('selection_expired');
-        const origin=opener.closest?.('.ps-device-inventory__member-row')
-          ?.querySelector('.ps-return-link [data-return-shape]')?.dataset.returnShape;
-        const fromSearch=opener.closest?.('.ps-device-inventory__member-row')
-          ?.querySelector('.ps-return-link [data-search-origin]')?.dataset.searchOrigin;
-        const search=fromSearch===fields.member_id?doc.querySelector('#ps-jumps .ps-member-search input')?.value:null;
-        try{choose(id,{input:requested,member:fields.member_id,origin,search});}
-        catch{choose(id);throw new Error('history_unavailable');}
-      });
-      if(history){
-        const opener=buttons?.get(history.member);
-        if(opener){
-          const {member,origin}=history;
-          const placed=brainLayout?.zones.find(z=>z.scope.zone_id===id&&z.geometry.shape_id===origin)
-            ?.placements?.some(p=>p.member_id===member);
-          if(placed)restoreBrainLink(root,opener,member,origin,current);
-          visit(opener);
-        }
-      }
+        if(!active()||!cards.get(fields.member_id)?.contains(opener))return null;
+        const input=selectedMeasurement(zone,fields.member_id,reply);
+        return composeSelectedStockHistory(doc,input,{plan,stockSnapshotText:reportText});
+      },context=>note?.history(context));
       const inspector=root.querySelector?.('.ps-anatomical .ps-brain-inspector');
       if(inspector&&markers&&brainLayout?.zones.length){
         const toggle=button(inspector,markers.checked?'Gerätepunkte ausblenden':'Gerätepunkte einblenden',()=>{
@@ -635,7 +614,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
       const ruleRows=firstById(root,'article[data-rule-id]','data-rule-id');
       const local=facts.get(zone);
       const entries=new Map(Object.values(local.groups).flat().map(x=>[x.row.member_id,x]));
-      const detailVolumes=bindZoneNavigation(doc,root,zone,current,actions,history,cards,own,nativeRows,ruleRows,
+      const detailVolumes=bindZoneNavigation(doc,root,zone,current,actions,cards,own,nativeRows,ruleRows,
         !!editor&&!!result.layout_ref&&!brainLayout?.zones.length,labels,entries);
       actions?.membership?.(()=>current()?profile.index:null,row=>{
         if(!current()||!/^registry:[a-f0-9]{32}$/.test(row.member_id)||
@@ -700,7 +679,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
               const saved=view.brain;
               const restored=panel&&saved&&restoreBrainView(panel,saved);
               if(restored&&view.docked)dockZone?.(true);
-              if(part==='detail-brightness'||part==='detail-switch'||part==='detail-volume'){
+              if(part==='detail-brightness'||part==='detail-switch'||/^detail-volume(?:-previous|-next)?$/.test(part)){
                 const control=card?.querySelector('[data-direct-part="'+part+'"]');
                 // A fresh report can remove a toggle or slider. The
                 // exact member still owns the return link and disclosure.
@@ -738,11 +717,11 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
                   return land(card,card.querySelector('.ps-tools button:not([hidden])')??card);
                 }
               }
-              if(['brain-brightness','brain-volume'].includes(part)&&restored&&saved.member_id===row.member_id){
+              if(/^brain-(?:brightness|volume(?:-previous|-next)?)$/.test(part)&&restored&&saved.member_id===row.member_id){
                 const control=panel.querySelector('[data-direct-part="'+part+'"]');
                 if(control)return land(control);
               }
-              if(['segment','segment-brightness','segment-volume'].includes(part)&&restored&&saved.segmentMember===row.member_id){
+              if(/^segment(?:-brightness|-volume(?:-previous|-next)?)?$/.test(part)&&restored&&saved.segmentMember===row.member_id){
                 const dock=zoneHost?.querySelector('.ps-zone-segment');
                 const pick=dock?.querySelector('select');
                 if(pick?.value===row.member_id)return land(dock.querySelector('[data-direct-part="'+part+'"]')??pick);
@@ -858,8 +837,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
           if(!camera?.isConnected)return null;
           return {title:'Standbild & Livebild',invoke:origin=>{
             if(!current()||!origin?.isConnected||!camera.isConnected||!card.contains(camera))return;
-            linkMember(root,card,origin,origin.closest('.ps-brain-3d')?chosen?.geometry.shape_id:null);
-            visit(camera);
+            revealMember(root,row.member_id,origin,origin.closest('.ps-brain-3d')?chosen?.geometry.shape_id:null);
           }};
         };
         const attention=reports?.querySelector?.('details[data-group="attention"]');
@@ -905,7 +883,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
           return focusRegion(scope.zone_id,shape.geometry.shape_id,{scope,id,revision,edgeId});
         };
         showRulePath=openRulePath;
-        const volumePoint=member=>!!(current()&&actions?.openQuick&&cards.get(member)?.isConnected&&volumeAvailable(entries.get(member)));
+        const volumePoint=member=>!!(current()&&actions?.openQuick&&cards.get(member)?.isConnected&&(volumeAvailable(entries.get(member))||entries.get(member)?.speaker?.()));
         const legend=connectBrainRules(root.querySelector('.ps-anatomical'),open,
           new Map([...rules].map(([id,item])=>[id,item.row.member_id])),
           new Map(rows.map(row=>{
@@ -943,20 +921,21 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
             }};
             const intent=entry&&quickIntent(entry);
             if(!card?.isConnected||!intent||!actions?.openQuick)return null;
-            return {title:intent.title,
+            return {title:intent.title,bindPress:b=>bindPlayerPress(b,intent),
               dim:(host,part,selected)=>attachDimmer(host,entry.row,entry.value,actions,
                 ()=>current()&&card.isConnected&&selected()===member,labels.get(member)??entry.row.label,part),
               invoke:origin=>{
-              if(!current()||!card.isConnected||quickIntent(entry)?.action!==intent.action)return;
+              if(!current()||!card.isConnected||!playerPressMatches(origin,intent)||
+                 JSON.stringify(quickIntent(entry))!==JSON.stringify(intent))return;
               if(entry.row.domain==='scene')linkMember(root,card,origin,chosen.geometry.shape_id);
               actions.openQuick(entry.row,current,origin,intent.action,{},
-                {name:labels.get(member),title:intent.title,state:entry.value.state});
+                {name:labels.get(member),title:intent.title,state:entry.value.state,...(intent.group?{group:intent.group}:{})});
             }};
           },{host:doc.getElementById('ps-zones')?.querySelector('.ps-zone-segment'),devices,original,
              openRulePath,closeRulePath:()=>{if(current())activity?.closeRulePath?.();},
              regionInventory,zonePresence,pin,watchPins:localProfile?.watchPins,helpers:activity?.helpers,openHelper:activity?.openHelper,volumeAvailable:volumePoint,
              volume:(member,host,part,selected)=>volumePoint(member)?
-               attachVolume(host,entries.get(member),actions,
+               attachPlayerControls(host,entries.get(member),actions,
                  ()=>current()&&cards.get(member)?.isConnected&&selected()===member,
                  labels.get(member)??entries.get(member).row.label,part):null,
              // Reuse the card's HA action catalog for points without a
@@ -1033,17 +1012,33 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
           const expiry=[...valid.values(),...runs.values()].map(x=>x.remaining);
           if(expiry.length)clearTimer=doc.defaultView.setTimeout(()=>refreshNow(),Math.ceil(Math.min(...expiry)));
         };
+        // A peer can invalidate a group without a new report from this player.
+        // Invalidate its presentation only, never manufacture a fresh event.
+        const playerLabels=new Map();
+        for(const [id,{row}] of entries)if(row.domain==='media_player')
+          playerLabels.set(id,zone.cardReadings?.get(row));
         refreshValues=changes=>{
           if(!current())return;
           otherViews.clear();
           const localChanges=new Map();
-          for(const [id,value] of changes){
+          let updates=changes;
+          for(const [id,prior] of playerLabels){
+            const entry=entries.get(id),label=zone.cardReadings?.get(entry.row);
+            if(label===prior)continue;
+            playerLabels.set(id,label);
+            if(!changes.has(id)){
+              if(updates===changes)updates=new Map(changes);
+              updates.set(id,entry.value);
+            }
+          }
+          for(const [id,value] of updates){
             const entry=entries.get(id);
             if(!entry||!zone.liveReports.has(id))continue;
-            const text=reportText(entry.value),card=cards.get(id);
-            localChanges.set(id,{...value,text});
-            const report=card?.querySelector('.ps-device-inventory__report-value');
-            if(report)report.textContent=text;
+            const metric=entry.row.domain==='sensor';
+            if(metric&&!liveMetric(zone,id))continue;
+            const text=playerLabels.get(id)??reportText(entry.value),card=cards.get(id);
+            localChanges.set(id,{...value,text,metric});
+            refreshInventoryReport(card,id,entry.value.state,text);
             if(entry.row.domain==='script'){
               const state=nativeRows.get(entry.row.entity_id)?.querySelector('.ps-house-overview__native-state');
               if(state)state.textContent=text;
@@ -1056,7 +1051,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
                 attachDimmer(tools,entry.row,entry.value,actions,current,labels.get(id)??entry.row.label,'detail-brightness');
             }
           }
-          activity?.readings?.(changes);
+          activity?.readings?.(updates);
           const anchorUpdated=zone.anchorReport&&changes.has(zone.anchorReport.member_id);
           if(!localChanges.size&&!anchorUpdated)return;
           const labelsByRule=new Map();
@@ -1338,7 +1333,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
           }
           if(!quiet())interacted=true;
           notify(live&&view.hasReadings?
-            'Licht, Binärsensoren, Schalter, Helfer, Lüfter, Player und Skripte werden abgeglichen. Weitere Daten über „Zonen aktualisieren“.':
+            'Live · Gerätezustände und geeignete Temperatur-, Feuchte- und Luxwerte. Weitere Daten über „Zonen aktualisieren“.':
             live?'Automationsstarts live · '+manual:manual);
         }
         schedule();
@@ -1601,8 +1596,7 @@ function button(box,text,action){
   const b=box.ownerDocument.createElement('button');b.type='button';
   b.textContent=text;b.onclick=()=>action(b);box.append(b);return b;
 }
-// The chart replaces the detached pane. Resolve the user's return against the
-// new DOM only on request, within the same snapshot, selected zone and member.
+// Resolve a restored return only within the same snapshot, zone and member.
 function restoreBrainLink(root,opener,id,shape,current){
   const card=opener.closest('.ps-device-inventory__member-row');
   const panel=root.querySelector('.ps-anatomical');
@@ -1680,6 +1674,15 @@ export function deviceSheetOrigin(surface,id,local,zoneHost,panel,restored){
   let opener;
   if((surface==='zone'||surface==='name')&&local?.dataset.directMember===id)
     opener=local.querySelector(surface==='zone'?'[data-card-origin="zone"]':'.ps-z-name');
+  // A verified snapshot retires the HomeKit candidate list. Keep the
+  // exact device sheet, but return to the current module's explicit opener.
+  // Re-reading the list is a separate user decision.
+  else if(surface==='homekit')
+    opener=zoneHost?.querySelector('[data-active="homekit"] .ps-service > button[data-card-origin="homekit"]');
+  else if(surface==='segment-point'&&restored?.segmentMember===id)
+    opener=zoneHost?.querySelector('.ps-segment-view');
+  else if(surface==='brain-point'&&restored?.member_id===id)
+    opener=panel?.querySelector('.ps-brain-3d__canvas');
   else if(surface==='segment'&&restored?.segmentMember===id)
     opener=zoneHost?.querySelector('[data-card-origin="segment"]');
   else if(surface==='brain'&&restored?.member_id===id)
@@ -1730,8 +1733,7 @@ function linkMember(root,card,origin,shape=null){
       link.dataset.cardOrigin='name';
     else if(origin.dataset?.brainMember===card.dataset.memberId)link.dataset.cardOrigin='brain-marker';
     if(origin.dataset?.searchMember)link.dataset.searchOrigin=origin.dataset.searchMember;
-    // The member's .ps-tools owns the live controls even when a new
-    // history view restores this return link before wiring HA actions.
+    // The member's .ps-tools owns the live controls, separately from the return link.
     link.parentElement.className='ps-return-link';
     card.prepend?.(link.parentElement);
   }
@@ -1770,7 +1772,7 @@ function restoreSearch(doc,value,member){
   search.open=true;field.value=value;field.oninput();
   return byKey(search,'[data-search-member]','data-search-member',member)??field;
 }
-function bindMemberSearch(doc,box,root,zone,current,history,cards){
+function bindMemberSearch(doc,box,root,zone,current,cards){
   const fold=value=>value.normalize('NFKC').toLocaleLowerCase('de-DE').trim();
   const rows=zone.input.deviceContent.entity_metadata.filter(m=>cards.get(m.member_id))
     .map(m=>({m,keys:[m.entity_id,m.label,m.device_label,...m.aliases].filter(Boolean).map(fold)}));
@@ -1783,7 +1785,7 @@ function bindMemberSearch(doc,box,root,zone,current,history,cards){
   field.setAttribute('aria-label','Gerät in dieser Zone finden');
   note.setAttribute('role','status');
   panel.append(head,field,note,results);box.append(panel);
-  const draw=restore=>{
+  const draw=()=>{
     if(!current()||!field.isConnected)return;
     const q=fold(field.value);
     results.textContent='';note.textContent='';
@@ -1799,13 +1801,9 @@ function bindMemberSearch(doc,box,root,zone,current,history,cards){
         revealMember(root,m.member_id,b);
       });
       item.dataset.searchMember=m.member_id;
-      if(restore===m.member_id)linkMember(root,card,item);
     }
   };
-  field.oninput=()=>draw(null);
-  if(history?.search){
-    panel.open=true;field.value=history.search;draw(history.member);
-  }
+  field.oninput=draw;
 }
 // Build only for this mount. Preserve byKey's first-match semantics and
 // leave later live navigation and return targets resolved against current DOM.
@@ -1817,7 +1815,7 @@ function firstById(root,selector,key){
   }
   return rows;
 }
-function bindZoneNavigation(doc,root,zone,current,actions,history,cards,own,nativeRows,ruleRows,setup,labels,entries){
+function bindZoneNavigation(doc,root,zone,current,actions,cards,own,nativeRows,ruleRows,setup,labels,entries){
   const jump=doc.getElementById?.('ps-jumps');
   if(!jump||!root.querySelectorAll)return;
   jump.textContent='';jump.hidden=false;
@@ -1850,7 +1848,7 @@ function bindZoneNavigation(doc,root,zone,current,actions,history,cards,own,nati
     });
     setupButton.setAttribute('data-brain-setup','');
   }
-  bindMemberSearch(doc,jump,root,zone,current,history,cards);
+  bindMemberSearch(doc,jump,root,zone,current,cards);
   const links=new Map(zone.input.scopeAliasInput.preparation.registry_member_links.map(x=>[x.entity_id,x]));
   for(const {row,references,partial,hasGraph,managed} of items){
     const target=nativeRows.get(row.entity_id);
@@ -1893,7 +1891,7 @@ function bindZoneNavigation(doc,root,zone,current,actions,history,cards,own,nati
       syncDetailSwitch(tools,entry,actions,current,name);
       if(row.domain==='light')attachDimmer(tools,row,entry.value,actions,current,name,'detail-brightness');
       if(row.domain==='media_player'){
-        const volume=attachVolume(tools,entry,actions,current,name,'detail-volume');
+        const volume=attachPlayerControls(tools,entry,actions,current,name,'detail-volume');
         if(volume)volumes.set(row.member_id,volume.refresh);
       }
     }
@@ -1910,10 +1908,10 @@ function syncDetailSwitch(tools,entry,actions,current,label){
   const next=quickIntent(entry);
   const send=origin=>{
     const action=quickIntent(entry);
-    if(!current()||!origin.isConnected||origin.hidden||!action||action.title!==origin.textContent||
+    if(!current()||!origin.isConnected||origin.hidden||!playerPressMatches(origin,action)||!action||action.title!==origin.textContent||
        origin.dataset.liveSwitch!==row.member_id)return;
     actions.openQuick(row,current,origin,action.action,{},
-      {name:label??row.label??row.entity_id,title:action.title,state:value.state});
+      {name:label??row.label??row.entity_id,title:action.title,state:value.state,...(action.group?{group:action.group}:{})});
   };
   if(!toggle&&next){
     toggle=button(tools,next.title,send);
@@ -1924,6 +1922,7 @@ function syncDetailSwitch(tools,entry,actions,current,label){
     toggle.hidden=!next;
     if(next)toggle.textContent=next.title;
   }
+  if(toggle&&next)bindPlayerPress(toggle,next);
 }
 
 const styxProviders=new Map([
@@ -1957,6 +1956,13 @@ export function bindStyx(doc,zone,view,ref,current,route){
     base=now;
     const next=evidenceText([base.split('\n')[0],...selected.values(),...base.split('\n').slice(1)]);
     if(next!==facts){facts=next;preview.textContent=facts;changed();}
+  };
+  update.history=styxContext=>{
+    if(!current()||!preview.isConnected)return;
+    // Keep the mounted zone, selected evidence, local question and providers.
+    // Reuse the ordinary refresh to expire any consent on changed evidence.
+    view={...view,styxContext};
+    update.refresh();
   };
   // Only an absent route retains the former bundled-only contract.
   const {primary,fallback,ready}=route===undefined?{primary:'bundled',fallback:'none',ready:true}:route??{};
@@ -2083,8 +2089,10 @@ export function zoneEvidence(zone,view){
       const m=zone.input.deviceContent.entity_metadata.find(row=>row.member_id===h.member_id);
       const n=h.recorded.last_recorded;
       const at=t=>new Date(t/1000).toLocaleString('de-DE');
-      const report=Date.parse(h.current.reported_at);
-      if(m)facts.push(m.label+' · aktuell '+(h.current.value??'unbekannt')+' '+(h.current.unit??'')+
+      const live=liveMetric(zone,h.member_id);
+      const report=Date.parse(live?live.report.record.reported_at:h.current.reported_at);
+      const text=live?reportText(live.link.stock_member):(h.current.value??'unbekannt')+' '+(h.current.unit??'');
+      if(m)facts.push(m.label+' · aktuell '+text+
         ' · '+(Number.isFinite(report)?'gemeldet '+new Date(report).toLocaleString('de-DE'):'Meldezeit unbekannt'),
         'Recorder · 2 Stunden · '+at(h.window.start_us)+' – '+at(h.window.end_us)+' · '+
         (n?'letzter Messpunkt '+n.value+' '+n.unit+' um '+at(n.timestamp_us):'kein gesicherter Messpunkt')+

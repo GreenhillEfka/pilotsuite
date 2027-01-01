@@ -7,6 +7,22 @@ const other={...light,entity_id:'light.floor',member_id:'registry:'+'b'.repeat(3
 function zone(title,rows){return {scope:{zone_id:title},title,input:{deviceContent:{entity_metadata:rows}}};}
 const z=zone('A',[light,other]),y=zone('B',[other]);
 
+test('HomeKit nach Direktaktion hält die Karte am frischen Modulöffner ohne erneuten Abruf',async()=>{
+ const {deviceSheetOrigin}=await import('../pilotsuite/web/ha-presentation.mjs');
+ const opener={dataset:{cardOrigin:'homekit'},isConnected:true,closest:()=>null,checkVisibility:()=>true};
+ let active=true;
+ const host={querySelector:selector=>{
+   assert.equal(selector,'[data-active="homekit"] .ps-service > button[data-card-origin="homekit"]');
+   return active?opener:null;
+ }};
+ const pick=()=>deviceSheetOrigin('homekit',light.member_id,null,host,null,null);
+ assert.equal(pick(),opener);
+ active=false;assert.equal(pick(),null);
+ active=true;opener.disabled=true;assert.equal(pick(),null);
+ opener.disabled=false;opener.isConnected=false;assert.equal(pick(),null);
+ opener.isConnected=true;opener.checkVisibility=()=>false;assert.equal(pick(),null);
+});
+
 test('Gerätekarte nach Direktaktion bleibt am identischen Öffner in Zone, Segment oder Brain',async()=>{
  const {deviceSheetOrigin}=await import('../pilotsuite/web/ha-presentation.mjs');
  const id=light.member_id;
@@ -22,6 +38,8 @@ test('Gerätekarte nach Direktaktion bleibt am identischen Öffner in Zone, Segm
  assert.equal(pick('zone'),zone);assert.equal(pick('name'),name);
  assert.equal(pick('segment'),segment);assert.equal(pick('brain'),brain);
  assert.equal(pick('brain-marker'),marker);
+ assert.equal(pick('segment-point'),segment);assert.equal(pick('brain-point'),brain);
+ assert.equal(pick('segment-point',false),null);assert.equal(pick('brain-point',false),null);
  marker.isConnected=false;
  assert.equal(pick('brain-marker'),null);
  marker.isConnected=true;
@@ -29,6 +47,7 @@ test('Gerätekarte nach Direktaktion bleibt am identischen Öffner in Zone, Segm
  saved.segmentMember=other.member_id;
  assert.equal(pick('segment'),null);assert.equal(pick('brain'),brain);
  saved.member_id=other.member_id;
+ assert.equal(pick('segment-point'),null);assert.equal(pick('brain-point'),null);
  assert.equal(pick('brain'),null);assert.equal(pick('brain-marker'),null);assert.equal(pick('other'),null);
  local.dataset.directMember=other.member_id;
  assert.equal(pick('name'),null);assert.equal(pick('zone'),null);
@@ -210,9 +229,9 @@ test('Wiedergabe und Stimmung folgen der Live-Meldung, alte Klangoptionen lösen
  const old=find('Pause prüfen'),mute=find('Stummschalten prüfen'),mode=find('Klangmodus prüfen');
  assert.ok(old&&mute&&mode&&find('Lautstärke prüfen'));
  old.focus();
- function update(i,state){
+ function update(i,state,media_info){
    const changes=acceptReadings(v.zones,[{entity_id:row.entity_id,member_id:id,device_id:null,
-     last_updated:stamp(i),state,attributes:{}}]);
+     last_updated:stamp(i),state,attributes:{},...(media_info?{media_info}:{})}]);
    f.refresh(changes);
  }
  update(1,'paused');
@@ -236,6 +255,15 @@ test('Wiedergabe und Stimmung folgen der Live-Meldung, alte Klangoptionen lösen
  play.onclick();assert.equal(calls.length,1);
  assert.ok(all(profile).some(n=>n.textContent.includes('Ruhe')&&n.textContent.includes('unavailable')));
  update(4,'playing');assert.ok(find('Pause prüfen'));assert.equal(calls.length,1);
+ const pending=find('Pause prüfen');
+ update(5,'playing',{members:null,volume_level:0});
+ assert.equal(find('Pause prüfen'),undefined);
+ assert.ok(find('Lautstärke prüfen'));
+ pending.onclick();assert.equal(calls.length,1);
+ update(6,'paused',{members:[id]});
+ assert.equal(find('Fortsetzen prüfen'),undefined);
+ update(7,'playing');
+ assert.equal(find('Pause prüfen'),undefined);
 });
 
 test('Brain-Linie bindet Regel, Revision und optionalen Zweig an genau eine Zone im aktiven Snapshot',async()=>{

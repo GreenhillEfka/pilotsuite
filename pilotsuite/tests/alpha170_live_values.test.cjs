@@ -144,3 +144,157 @@ test('A new report cannot be ordered against a missing snapshot timestamp',async
   assert.equal(value(0,0).state,'off');
   assert.equal(value(0,1).numeric,5);
 });
+
+// Metrics are only streamed for a stable direct HA measurement. This is the
+// same stock member used by the device cards, not a separate sensor inventory.
+async function metricFixture({kind='illuminance',unit='lx',state='0',updated=ts(0),reported,
+                              metadata={},attributes={},device=true}={}){
+  const {prepareHaZones,acceptReadings}=await import(web+'ha-zone-data.mjs');
+  const labels=['habitus_zone','a','b','c'].map(label_id=>({label_id}));
+  const entities=[],states=[];
+  for(const tag of ['a','b','c']){
+    const entity_id='binary_sensor.'+tag;
+    entities.push({entity_id,id:id(entities.length+1),labels:['habitus_zone',tag],hidden_by:null,disabled_by:null});
+    states.push({entity_id,state:'off',attributes:{device_class:'presence'},last_updated:ts(0)});
+  }
+  const entity_id='sensor.measure',member_id='registry:'+id(4);
+  const props={device_class:kind,unit_of_measurement:unit};
+  entities.push({entity_id,id:id(4),labels:['a','b'],device_id:id(9),hidden_by:null,disabled_by:null,...metadata});
+  const device_id=entities.at(-1).device_id;
+  states.push({entity_id,state,last_updated:updated,...(reported===undefined?{}:{last_reported:reported}),
+    attributes:{friendly_name:'Messpunkt',...props,...attributes}});
+  const {zones}=prepareHaZones({labels,entities,states,devices:device?[{id:id(9)}]:[],areas:[]},'sample');
+  const sample={entity_id,member_id,device_id,state:'12.3',attributes:props,last_updated:ts(1)};
+  const submit=(changes={},seen)=>acceptReadings(zones,[{...sample,...changes}],seen);
+  const values=zones.slice(0,2).map(z=>z.input.scopeAliasInput.preparation.registry_member_links[0].stock_member);
+  return {sample,zones,values,submit,bindings:zones.map(z=>z.liveReports.get(member_id))};
+}
+
+test('A metric updates both zone observations, including the timestamp alone and exact replays',async()=>{
+  const {sample,zones,values,submit,bindings}=await metricFixture();
+  assert.equal(bindings[2],undefined);
+  assert.equal(zones[2].input.scopeAliasInput.native_observations.records.length,0);
+  const repeat=new Set();
+  assert.deepEqual(submit({},repeat).get(sample.member_id),{state:'12.3',unit:'lx',numeric:12.3});
+  assert.equal(repeat.size,0);
+  assert.equal(submit({state:'13'},repeat).size,0);
+  assert.equal(repeat.size,0);
+  assert.equal(submit({},repeat).size,0);
+  assert.deepEqual([...repeat],[sample.member_id]);
+  assert.equal(submit({last_updated:ts(2)}).size,1);
+  assert.equal(submit({state:'77'}).size,0);
+  for(const [i,value] of values.entries()){
+    assert.equal(bindings[i].link.stock_member,value);
+    assert.equal(value.numeric,12.3);
+    const record=zones[i].input.scopeAliasInput.native_observations.records[0].record;
+    assert.equal(record.reported_at,ts(2));
+    assert.equal(record.numeric,12.3);
+    assert.equal(record.entity.attributes.unit_of_measurement,'lx');
+  }
+});
+
+test('Unknown measurements keep the unit for validation only, with no substitute reading',async()=>{
+  const {ruleChoices}=await import(web+'ha-rules.mjs');
+  for(const [kind,unit,low] of [['temperature','°C','-273.15'],['temperature','°F','-459.67'],
+                               ['humidity','%','0'],['illuminance','lx','0']]){
+    const {bindings,sample,zones,values,submit}=await metricFixture({kind,unit,state:'unavailable',metadata:{device_id:null}});
+    assert.equal(bindings[0]?.unit,unit);
+    assert.equal(values[0].unit,undefined);
+    assert.equal(submit({state:low}).get(sample.member_id)?.numeric,Number(low));
+    for(const state of ['unknown','unavailable']){
+      assert.deepEqual(submit({state,last_updated:ts(state==='unknown'?2:3)}).get(sample.member_id),{state});
+      for(const [i,value] of values.entries()){
+        assert.equal(value.numeric,undefined);
+        assert.equal(value.unit,undefined);
+        assert.equal(bindings[i].unit,unit);
+        assert.equal(bindings[i].report.record.numeric,undefined);
+        assert.equal(bindings[i].report.record.entity.state,state);
+        if(kind==='illuminance')assert.match(ruleChoices(zones[i]).sensors[0].name,/Messwert fehlt/);
+      }
+    }
+    assert.equal(submit({state:'0',last_updated:ts(4)}).size,1);
+    assert.equal(values[0].numeric,0);
+    assert.equal(values[0].unit,unit);
+    if(kind==='illuminance')assert.doesNotMatch(ruleChoices(zones[0]).sensors[0].name,/Messwert fehlt/);
+  }
+});
+
+test('A changed identity, invalid value, new metadata or ambiguous order requires a fresh snapshot',async()=>{
+  const {sample,values,submit,zones}=await metricFixture({kind:'humidity',unit:'%',state:'55'});
+  const attrs=sample.attributes;
+  for(const change of [{entity_id:'sensor.foreign'},{member_id:'registry:'+id(66)},{device_id:null},
+      {state:'NaN'},{state:'1e999'},{state:'-1'},{state:'100.01'},{state:'1e-999'},{state:'on'},
+      {last_updated:ts(0)},{last_updated:'bad'},{last_updated:'2028-02-30T10:00:00Z'},
+      {last_reported:ts(3)},{attributes:{...attrs,friendly_name:'Other'}},{attributes:{...attrs,restored:true}},
+      {attributes:{...attrs,device_class:'illuminance'}},{attributes:{...attrs,unit_of_measurement:'lx'}},
+      {state:'unknown',attributes:{}},{state:'unavailable',attributes:{device_class:'humidity'}}]){
+    assert.equal(submit(change).size,0,JSON.stringify(change));
+    assert.equal(values[0].numeric,55);
+  }
+  const {acceptReadings}=await import(web+'ha-zone-data.mjs');
+  assert.equal(acceptReadings(zones,[sample,sample]).size,0);
+  assert.equal(submit({state:'100'}).size,1);
+  for(const [kind,unit,state] of [['temperature','°C','-273.16'],['temperature','°F','-459.68'],['illuminance','lx','-0.1']]){
+    assert.equal((await metricFixture({kind,unit})).submit({state}).size,0);
+  }
+});
+
+test('Only explicit, unambiguous HA sensor metadata and scoped registry rows admit deltas',async()=>{
+  for(const options of [{metadata:{value_origin:'group'}},{metadata:{value_origin:'min_max'}},
+      {metadata:{device_class:'humidity'}},{device:false},{kind:'power',unit:'W'},{kind:'temperature',unit:'K'},
+      {metadata:{device_class:'illuminance'},attributes:{device_class:undefined}},
+      {attributes:{unit_of_measurement:undefined}},{attributes:{assumed_state:true}},
+      {updated:null},{reported:'bad'},{reported:null},{attributes:{friendly_name:42}}]){
+    const {bindings,submit}=await metricFixture(options);
+    assert.equal(bindings[0],undefined,JSON.stringify(options));
+    assert.equal(submit().size,0);
+  }
+  const stamp=n=>'2026-12-20T10:00:00.00000'+n+'+01:00';
+  const {zones,values,submit}=await metricFixture({reported:stamp(2)});
+  assert.equal(submit({last_updated:stamp(1)}).size,0);
+  assert.equal(submit({last_updated:stamp(2)}).size,0);
+  assert.equal(submit({last_updated:stamp(3)}).size,1);
+  zones[0].scope={...zones[0].scope,tag:'other'};
+  assert.equal(submit({state:'9',last_updated:stamp(4)}).size,1);
+  assert.equal(values[0].numeric,12.3);
+  assert.equal(values[1].numeric,9);
+});
+
+test('Only the same accepted sensor record may supersede a house snapshot after reopening',async()=>{
+  const {liveMetric}=await import(web+'ha-zone-data.mjs');
+  const {sample,zones,bindings,submit}=await metricFixture({kind:'temperature',unit:'°C'});
+  const id=sample.member_id;
+  assert.equal(liveMetric(zones[0],id),null);
+  assert.equal(submit({state:'unknown'}).size,1);
+  for(const i of [0,1])assert.equal(liveMetric(zones[i],id),bindings[i]);
+  assert.equal(liveMetric(zones[2],id),null);
+  assert.equal(submit({last_updated:ts(2)}).size,1);
+  assert.equal(liveMetric(zones[0],id).link.stock_member.numeric,12.3);
+  zones[0].input.scopeAliasInput.native_observations.records[0]={...bindings[0].report};
+  assert.equal(liveMetric(zones[0],id),null);
+  assert.equal(liveMetric(zones[1],id),bindings[1]);
+  zones[1].scope={...zones[1].scope,revision:'new'};
+  assert.equal(liveMetric(zones[1],id),null);
+});
+
+test('Live report updates the value and its status together, even after missing data',async()=>{
+  const {refreshInventoryReport}=await import('../pilotsuite/web/zone-device-inventory-visual.mjs');
+  let value=null,state='unknown';
+  const status={textContent:'Meldung unbekannt',before:p=>{assert.equal(value,null);value=p;}};
+  const card={isConnected:true,getAttribute:()=> 'a',setAttribute:(k,v)=>{assert.equal(k,'data-report-status');state=v;},
+    ownerDocument:{createElement:()=>({setAttribute(){},remove(){value=null;}})},
+    querySelector:key=>key.endsWith('status')?status:value};
+  const update=(s,text)=>refreshInventoryReport(card,'a',s,text);
+  update('0','0 lx');
+  assert.equal(state,'supplied');assert.equal(value.textContent,'0 lx');
+  assert.equal(status.textContent,'Meldung geliefert');
+  refreshInventoryReport(card,'b','12','12 lx');
+  assert.equal(value.textContent,'0 lx');
+  update('unknown','Unbekannt');
+  assert.equal(value,null);assert.equal(status.textContent,'Meldung unbekannt');
+  update('unavailable','Nicht verfügbar');
+  assert.equal(value,null);assert.equal(status.textContent,'Meldung nicht verfügbar');
+  update('105','105 lx');
+  assert.equal(value.textContent,'105 lx');assert.equal(state,'supplied');
+  assert.equal(status.textContent,'Meldung geliefert');
+});

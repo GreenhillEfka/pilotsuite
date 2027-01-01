@@ -3,7 +3,7 @@ import test from 'node:test';
 import {prepareHaZones,collectHaZones,acceptReadings} from '../../pilotsuite/web/ha-zone-data.mjs';
 import {makeStockPresentationDocument} from './independent-selected-stock-apprequests.test.mjs';
 import planner from '../../pilotsuite/web/native-habitus-layout.js';
-import {composeSelectedStockZonePane} from '../../pilotsuite/web/stock-selected-zone-pane.mjs';
+import {composeSelectedStockZonePane,composeSelectedStockHistory} from '../../pilotsuite/web/stock-selected-zone-pane.mjs';
 import {mountPilotSuitePresentation} from '../../pilotsuite/web/passive-presentation-entry.mjs';
 const marker='habitus_zone';
 function fixture(){
@@ -195,6 +195,100 @@ test('one selected numeric member gets one figure below its current reading, pre
   assert.equal(figures[0].getAttribute('data-history-request-id'),reports[0].request_id);
   assert.equal(z.input.appRequests,undefined);
 });
+test('Recorder inserts only one checked figure in the existing card and updates the same Styx preview',async()=>{
+  const {z,member,reply}=historySelection();
+  const doc=makeStockPresentationDocument();
+  doc.createElementNS=(ns,tag)=>Object.assign(doc.createElement(tag),{namespaceURI:ns});
+  const mounted=compose(z,doc),root=mounted.assembly.element,area=doc.createElement('details');
+  doc.body.append(root,area);
+  doc.getElementById=id=>id==='ps-styx'?area:null;
+  let current=true,release;
+  const view={layout_ref:'view'},active=()=>current;
+  const note=bindStyx(doc,z,mounted.appView,view.layout_ref,active);
+  note('context','Vorhandener Hinweis');
+  const preview=area.children.find(e=>e.tagName==='pre'),question=area.children.find(e=>e.tagName==='textarea');
+  question.value='Was meldet der Raum?';
+  const cards=doc.created.filter(e=>e.className==='ps-device-inventory__member-row');
+  const card=cards.find(e=>e.getAttribute('data-member-id')===member);
+  for(const row of cards)row.querySelector=()=>null;
+  root.querySelectorAll=()=>cards;
+  const back=doc.createElement('button');
+  card.append(back);
+  const calls=[],start=doc.created.length;
+  const tools=memberTools(root,z,view,active,async (fields,opener,valid)=>{
+    calls.push(fields.entity_id);
+    const answer=await new Promise(resolve=>{release=resolve;});
+    if(!valid())return;
+    return composeSelectedStockHistory(doc,selectedMeasurement(z,fields.member_id,answer),{
+      plan:()=>assert.fail('A history request cannot lay out a second zone'),stockSnapshotText:m=>m.state});
+  },note.history);
+  const opener=tools.get(member),figures=()=>card.children.filter(e=>e.className==='ps-device-inventory__history');
+  const pending=opener.onclick();
+  await opener.onclick();
+  assert.deepEqual(calls,['sensor.temp']);
+  release(reply);await pending;
+  assert.equal(doc.activeElement,opener);
+  assert.equal(opener.getAttribute('aria-busy'),'false');
+  assert.ok(card.contains(back)&&back.isConnected);
+  assert.equal(figures().length,1);
+  assert.equal(figures()[0].getAttribute('data-history-request-id'),'history:'+member);
+  assert.match(preview.textContent,/Vorhandener Hinweis/);
+  assert.match(preview.textContent,/aktuell 0 °C.*gemeldet/);
+  assert.match(preview.textContent,/Recorder · 2 Stunden.*2 °C.*1 Lückenmeldung/);
+  assert.equal(question.value,'Was meldet der Raum?');
+  const initialFigure=figures()[0];
+  const sample={entity_id:'sensor.temp',member_id:member,device_id:'dev',
+    attributes:{device_class:'temperature',unit_of_measurement:'°C'}};
+  for(const [sec,state,now] of [[6,'23.5','23.5 °C'],[7,'unavailable','Nicht verfügbar'],[8,'0','0 °C']]){
+    assert.equal(acceptReadings([z],[{...sample,state,last_updated:'2026-01-02T03:04:0'+sec+'Z'}]).size,1);
+    note.refresh();
+    if(state==='unavailable'){
+      const reload=opener.onclick();
+      release({...reply,samples:reply.samples.map(s=>s.value===2?{...s,value:3}:s)});
+      await reload;
+      assert.equal(figures().length,1);
+      assert.notEqual(figures()[0],initialFigure);
+      assert.throws(()=>selectedMeasurement(z,member,{...reply,unit:'°F'}),/history_unavailable/);
+    }
+    assert.ok(preview.textContent.includes('aktuell '+now+' · gemeldet'));
+    assert.match(preview.textContent,sec===6?/Recorder · 2 Stunden.*2 °C.*1 Lückenmeldung/:
+      /Recorder · 2 Stunden.*3 °C.*1 Lückenmeldung/);
+  }
+  const first=figures()[0],again=opener.onclick();
+  release({...reply,samples:[]});await again;
+  assert.equal(first.isConnected,false);
+  assert.equal(figures().length,1);
+  assert.match(preview.textContent,/kein gesicherter Messpunkt/);
+  const keep=figures()[0],text=preview.textContent;
+  for(const leave of [()=>back.focus(),()=>{view.layout_ref='new';},()=>{current=false;}]){
+    const late=opener.onclick();
+    leave();release(reply);await late;
+    assert.equal(figures()[0],keep);
+    assert.equal(preview.textContent,text);
+    assert.equal(opener.getAttribute('aria-busy'),'false');
+  }
+  assert.equal(doc.created.slice(start).filter(e=>e.className==='ps-device-inventory__member-row').length,0);
+  assert.equal(z.input.appRequests,undefined);
+  assert.deepEqual(calls,Array(6).fill('sensor.temp'));
+});
+
+test('One detached measurement cannot be borrowed by a different row, scope or Styx selection',()=>{
+  const {z,member,reply}=historySelection();
+  const doc=makeStockPresentationDocument();
+  const selected=()=>selectedMeasurement(z,member,reply);
+  for(const alter of [
+    i=>{i.deviceContent.historyBindings[0].member_id='other';},
+    i=>{i.deviceContent.historyBindings.push(i.deviceContent.historyBindings[0]);},
+    i=>{i.appRequests.styxSelection.historySelection.member_id='other';}
+  ]){
+    const input=selected();alter(input);
+    assert.equal(composeSelectedStockHistory(doc,input,{plan:planner.plan,stockSnapshotText:m=>m.state}),null);
+  }
+  const foreign=selected();
+  foreign.appRequests.historyRequests[0].context.scope.zone_id='other';
+  assert.throws(()=>composeSelectedStockHistory(doc,foreign,{plan:planner.plan,stockSnapshotText:m=>m.state}));
+});
+
 test('a different member, unit or time range cannot reuse a sensor reply',()=>{
   const {z,member,reply}=historySelection();
   for(const other of [{unit:'W'},{entity_id:'sensor.other'},{status:'expired'},{window:{start_us:1,end_us:2}}])
@@ -738,4 +832,26 @@ test('HA display names beat technical keys and a confirmed alias beats a nameles
   assert.deepEqual(views.map(x=>x.label),['Fensterplatz','Fensterplatz']);
   assert.equal(views[0].member_id,views[1].member_id);
   assert.equal(views[0].entity_id,'light.common');
+});
+
+test('Verlauf bleibt bei eindeutig gebundener Sensoreinheit auch vor dem ersten Zahlenwert erreichbar',()=>{
+  const f=fixture(),state=f.states.find(s=>s.entity_id==='sensor.temp');
+  state.state='unavailable';
+  const z=prepare(f).zones[0],{member,reply}=historySelection();
+  const doc=makeStockPresentationDocument();
+  doc.createElementNS=(ns,tag)=>Object.assign(doc.createElement(tag),{namespaceURI:ns});
+  const root=compose(z,doc).assembly.element;
+  doc.body.append(root);
+  const cards=doc.created.filter(e=>e.className==='ps-device-inventory__member-row');
+  for(const row of cards)row.querySelector=()=>null;
+  root.querySelectorAll=()=>cards;
+  const tools=memberTools(root,z,{layout_ref:'view'},()=>true,()=>assert.fail('no automatic call'));
+  assert.equal(tools.get(member)?.textContent,'Verlauf · 2 Stunden');
+  const binding=z.liveReports.get(member);
+  assert.equal(binding.link.stock_member.unit,undefined);
+  assert.equal(binding.link.stock_member.numeric,undefined);
+  assert.equal(selectedMeasurement(z,member,reply).appRequests.historyRequests[0].context.unit,'°C');
+  const other=prepare(f).zones[0];
+  other.liveReports.set(member,binding);
+  assert.throws(()=>selectedMeasurement(other,member,reply),/history_unavailable/);
 });

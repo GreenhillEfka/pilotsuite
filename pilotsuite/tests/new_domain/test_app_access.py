@@ -128,6 +128,159 @@ class AppAccess(unittest.TestCase):
         return dict(direct=dict(ref=snap["layout_ref"],zone_id=zid,label_id=tag,entity_id=eid,member_id="registry:"+"f"*32),
                     state="off",action=dict(action="light.turn_on",target=dict(entity_id=eid),data={}))
 
+    def _speaker(self, *speakers, state="playing", features=16437, platform="sonos", target=0,
+                 command="media_pause", group=True):
+        ids = ["media_player."+s for s in speakers]
+        members = ["registry:"+format(256+i,"032x") for i in range(len(ids))]
+        home = self.client.home
+        for eid,member in zip(ids,members):
+            home["entities"].append(dict(entity_id=eid, id=member[9:], platform=platform, labels=["Flur"],
+                                         disabled_by=None, hidden_by=None))
+            home["states"].append(dict(entity_id=eid, state=state,last_updated="2026-01-01T09:00:00Z",
+                                       attributes=dict(friendly_name="Radio", supported_features=features,
+                                                       group_members=ids[:], volume_level=.4)))
+        self.client.services["media_player"] = {key:{} for key in
+            ("media_play","media_pause","media_next_track","media_previous_track","volume_set")}
+        snapshot = self.request("/snapshot")
+        zone,tag = next(iter(self.app.layouts[USER].allowed))
+        eid = ids[target]
+        data = dict(direct=dict(ref=snapshot["layout_ref"],zone_id=zone,label_id=tag,entity_id=eid,member_id=members[target]),
+                    action=dict(action="media_player."+command,target={"entity_id":eid},data={}),state=state)
+        if group:
+            report = next(r for r in snapshot["rows"]["states"] if r["entity_id"] == eid)
+            data["group"] = report["media_info"]["members"]
+            self.assertEqual(data["group"], members)
+        return data
+
+    def test_sonos_single_previous_requires_exact_feature_and_no_repeat(self):
+        click = self._speaker("one", command="media_previous_track", features=16, state="paused")
+        result = self.request("/execute",click)
+        self.assertEqual(result["status"], "completed")
+        self.assertEqual(result["observed"]["state"], "paused")
+        self.assertEqual(self.request("/execute",click)["status"], "target_changed")
+        send, = self.client.writes
+        self.assertEqual((send["service"],send["target"],send["service_data"]),
+                         ("media_previous_track",{"entity_id":"media_player.one"},{}))
+        self.assertFalse({"direct","group","state"}.intersection(send))
+
+    def test_sonos_transport_requires_reciprocal_members_and_selected_coordinator(self):
+        click = self._speaker("one","two","three", command="media_next_track", features=32)
+        members = click["group"]
+        client = self.client
+        second = client.home["states"][-2]["attributes"]
+        other = dict(click["direct"],entity_id="media_player.two",member_id=members[1])
+        self.assertNotEqual(self.request("/execute",dict(click,direct=other,
+            action=dict(click["action"],target={"entity_id":other["entity_id"]})))["status"],"completed")
+        for group in (None, [], members[:1], members+[members[0]], members[::-1], [members[0],{}],
+                      members[:1]+["registry:"+format(i,"032x") for i in range(32)]):
+            self.assertNotEqual(self.request("/execute",dict(click,group=group))["status"],"completed")
+        for current in (None, [], ["media_player.two"], ["media_player.two","media_player.one","media_player.three"],
+                        ["media_player.one","media_player.two","media_player.foreign"]):
+            second["group_members"] = current
+            self.assertEqual(self.request("/execute",click)["status"],"target_changed")
+        self.assertFalse(client.writes)
+        second["group_members"] = ["media_player.one","media_player.three","media_player.two"]
+        self.assertEqual(self.request("/execute",click)["status"], "completed")
+        send, = client.writes
+        self.assertEqual(send["target"], {"entity_id":"media_player.one"})
+        self.assertEqual(send["service"], "media_next_track")
+
+    def test_sonos_pause_missing_group_foreign_assignment_or_peer_change_before_dispatch(self):
+        click = self._speaker("one","two",features=1)
+        ungrouped = dict(click)
+        del ungrouped["group"]
+        self.assertNotEqual(self.request("/execute",ungrouped)["status"], "completed")
+        peer = self.client.home["entities"][-1]
+        for key,value in (("labels",["unrelated"]),("id","d"*32),("platform","other"),("device_id","unseen")):
+            with patch.dict(peer,{key:value}):
+                self.assertEqual(self.request("/execute",click)["status"],"target_changed")
+        peer_state = self.client.home["states"][-1]
+        with patch.dict(peer_state["attributes"],{"restored":True}):
+            self.assertEqual(self.request("/execute",click)["status"],"target_changed")
+        original = self.client.send
+        def change(raw):
+            if json.loads(raw)["type"] == "get_services":
+                peer_state["attributes"]["group_members"] = ["media_player.two"]
+            original(raw)
+        with patch.object(self.client, "send", change):
+            self.assertEqual(self.request("/execute",click)["status"],"target_changed")
+        self.assertFalse(self.client.writes)
+        peer_state["attributes"]["group_members"] = ["media_player.one","media_player.two"]
+        self.assertEqual(self.request("/execute",click)["status"],"completed")
+        self.assertEqual(len(self.client.writes),1)
+
+    def test_sonos_play_refuses_conflicting_third_speaker(self):
+        click = self._speaker("one","two","three",command="media_play",state="paused",features=16384)
+        click["group"] = click["group"][:2]
+        for row in self.client.home["states"][-3:-1]:
+            row["attributes"]["group_members"] = ["media_player.one","media_player.two"]
+        self.assertEqual(self.request("/execute",click)["status"],"target_changed")
+        self.assertFalse(self.client.writes)
+        self.client.home["states"][-1]["attributes"]["group_members"] = ["media_player.three"]
+        self.assertEqual(self.request("/execute",click)["status"],"completed")
+        self.assertEqual(len(self.client.writes),1)
+
+    def test_sonos_skip_rejects_foreign_parameters_state_or_capability(self):
+        click = self._speaker("one", command="media_next_track", features=16)
+        action = click["action"]
+        state = self.client.home["states"][-1]
+        for flags in (16,0,None,"32",True,-1):
+            state["attributes"]["supported_features"] = flags
+            self.assertNotEqual(self.request("/execute",click)["status"],"completed")
+        state["attributes"]["supported_features"] = 32
+        for payload in (dict(click,state="paused"),dict(click,action=dict(action,data={"source":"test"})),
+                        dict(click,action=dict(action,target={"entity_id":"media_player.other"}))):
+            self.assertNotEqual(self.request("/execute",payload)["status"],"completed")
+        state["state"]="buffering"
+        self.assertNotEqual(self.request("/execute",dict(click,state="buffering"))["status"],"completed")
+        self.assertFalse(self.client.writes)
+
+    def test_sonos_follower_volume_is_still_one_local_command(self):
+        click = self._speaker("one","two",command="volume_set",features=4,group=False,target=1)
+        click["action"]["data"] = {"volume_level":.35}
+        self.assertEqual(self.request("/execute",click)["status"],"completed")
+        send, = self.client.writes
+        self.assertEqual((send["target"],send["service_data"]),({"entity_id":"media_player.two"},{"volume_level":.35}))
+
+    def test_sonos_extra_commands_do_not_change_other_players(self):
+        click = self._speaker("one",platform="other",group=False)
+        self.assertEqual(self.request("/execute",dict(click,group=[click["direct"]["member_id"]]))["status"],
+                         "invalid_request")
+        for name in ("media_previous_track","media_next_track"):
+            self.assertEqual(self.request("/execute",dict(click,action=dict(click["action"],
+                             action="media_player."+name)))["status"],"invalid_request")
+        self.assertFalse(self.client.writes)
+        self.assertEqual(self.request("/execute",click)["status"],"completed")
+        self.assertEqual(len(self.client.writes),1)
+
+    def test_sonos_transport_updates_device_labels_before_dispatch(self):
+        click = self._speaker("one","two",features=1)
+        # Reopen after moving the second player's only label to its device.
+        device = dict(id="device_two",labels=["Flur"])
+        self.client.home["devices"].append(device)
+        self.client.home["entities"][-1].update(device_id=device["id"],labels=[])
+        view = self.request("/snapshot")
+        click["direct"]["ref"] = view["layout_ref"]
+        original = self.client.send
+        def change(raw):
+            if json.loads(raw)["type"] == "get_services":
+                device["labels"] = []
+            original(raw)
+        with patch.object(self.client,"send",change):
+            self.assertEqual(self.request("/execute",click)["status"],"target_changed")
+        self.assertFalse(self.client.writes)
+
+    def test_sonos_max_group_and_ambiguous_outcome_never_repeat(self):
+        click = self._speaker(*("speaker_"+str(i) for i in range(32)),command="media_next_track",features=32)
+        self.client.commands.clear()
+        self.client.failed = True
+        self.assertEqual(self.request("/execute",click),{"status":"uncertain"})
+        self.assertEqual(sum(m["type"] == "get_states" for m in self.client.commands),2)
+        self.client.failed = False
+        self.assertEqual(self.request("/execute",click)["status"],"target_changed")
+        send, = self.client.writes
+        self.assertEqual(send["target"],{"entity_id":"media_player.speaker_0"})
+
     def test_device_direct_once_in_same_zone_and_observation_independent(self):
         click = self._single_light()
         self.assertFalse(self.client.writes)
@@ -701,3 +854,64 @@ class RuleTests(unittest.TestCase):
         self.assertEqual(self.call('/rule-create',dict(ticket=draft['ticket'],recreate=True))['status'],'expired')
         self.assertEqual((self.posts,self.labels),([],[]))
         self.assertFalse(receipt.exists())
+
+
+class StaticAssets(unittest.TestCase):
+    """Exercise only the packaged response path, with fictional bytes."""
+
+    def request(self, path, method="GET", condition=None, data=b"package"):
+        from email.parser import BytesHeaderParser
+
+        asset = runtime.StaticResponse(runtime.HTTPStatus.OK, "application/octet-stream", data)
+        handler = runtime.create_handler({path: asset})
+        h = handler.__new__(handler)
+        h.headers, h.wfile = Message(), BytesIO()
+        if condition is not None:
+            h.headers["If-None-Match"] = condition
+        h.command, h.path, h.request_version = method, path, "HTTP/1.1"
+        h.requestline = f"{method} {path} HTTP/1.1"
+        getattr(h, "do_" + method)()
+        raw, body = h.wfile.getvalue().split(b"\r\n\r\n", 1)
+        first, head = raw.split(b"\r\n", 1)
+        return int(first.split()[1]), BytesHeaderParser().parsebytes(head), body
+
+    def test_static_assets_revalidate_per_release_and_content(self):
+        for path in ("/start.js", "/bootstrap.mjs", "/pilotsuite.css",
+                     "/brain-anatomy-indices-v1.bin", "/brain-anatomy-segments-v1.json"):
+            with self.subTest(path=path):
+                status, headers, body = self.request(path)
+                self.assertEqual((status, body), (200, b"package"))
+                self.assertEqual(headers["Cache-Control"], "private, no-cache")
+                tag = headers["ETag"]
+                self.assertIsNotNone(tag)
+                for method, condition in (("GET", tag), ("HEAD", '"old", W/' + tag)):
+                    code, fresh, content = self.request(path, method, condition)
+                    self.assertEqual((code, content), (304, b""))
+                    for key in ("Cache-Control", "ETag", "Content-Security-Policy",
+                                "X-Content-Type-Options", "Referrer-Policy"):
+                        self.assertEqual(fresh[key], headers[key])
+                    self.assertNotIn("Content-Length", fresh)
+                self.assertEqual(self.request(path, "HEAD")[2], b"")
+                with patch.object(runtime, "VERSION", runtime.VERSION + ".next"):
+                    updated = self.request(path, condition=tag)
+                changed = self.request(path, condition=tag, data=b"different")
+                for reply, expected in ((updated, b"package"), (changed, b"different")):
+                    self.assertEqual((reply[0], reply[2]), (200, expected))
+                    self.assertNotEqual(reply[1]["ETag"], tag)
+
+    def test_non_static_or_unlisted_response_does_not_revalidate(self):
+        tag = self.request("/start.js")[1]["ETag"]
+        for path in ("/", "/index.html", "/connected.html", "/selection-expired.html",
+                     "/connection-failed.html", "/ingress-openapi.json", "/healthz",
+                     "/readyz", "/not-listed.js", "/start.js?anything"):
+            status, headers, data = self.request(path, condition=tag)
+            self.assertEqual(status, 200)
+            self.assertTrue(data)
+            self.assertEqual(headers["Cache-Control"], "no-store")
+            self.assertNotIn("ETag", headers)
+        for path, status in (("/snapshot", 409), ("/start.js", 404)):
+            code, headers, body = self.request(path, "POST", condition=tag)
+            self.assertEqual(code, status)
+            self.assertTrue(body)
+            self.assertEqual(headers["Cache-Control"], "no-store")
+            self.assertNotIn("ETag", headers)

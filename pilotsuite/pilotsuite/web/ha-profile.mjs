@@ -241,13 +241,21 @@ export function discovery(panel,entries,readIndex,pick,current){
   panel.ontoggle=filter.onchange=field.oninput=draw;
 }
 
-function media(box,options,open){
+function media(box,source,open,isSpeaker){
+  // Only the shared player controls know the exact current group and can
+  // bind a press to that group. Do not offer a second transport here.
+  function read(){
+    if(!isSpeaker())return source;
+    const options={...source};
+    delete options.transport;
+    return options;
+  }
   if(!open)return;
   let panel,summary,controls,signature;
   // The admitted option object is refreshed in place. Never let a visible
   // Pause button change meaning mid-click, or retain stale mode choices.
   function update(){
-    const next=JSON.stringify(options);
+    const options=read(),next=JSON.stringify(options);
     if(signature===next)return;
     signature=next;
     if(!panel){
@@ -263,7 +271,7 @@ function media(box,options,open){
       return;
     }
     mediaControls(controls,{...options},(button,name,data)=>{
-      if(signature===JSON.stringify(options))open(button,name,data);
+      if(signature===JSON.stringify(read()))open(button,name,data);
     });
   }
   update();
@@ -376,7 +384,7 @@ export function profileFor(view,previousPins=null){
         players.push(m);
         const update=media(box,z.sounds?.get(m.member_id)??{},actions&&((b,name,data)=>{
           if(current())actions.openEntity(m,current,b,name,data);
-        }));
+        }),()=>z.liveReports?.get(m.member_id)?.speaker===true);
         if(update)mediaUpdates.set(m.member_id,update);
       }
       controls.set(m.member_id,m);

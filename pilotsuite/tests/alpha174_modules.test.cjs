@@ -14,7 +14,7 @@ const rule=(rev,...steps)=>({revision:rev.repeat(64),managed:false,partial:false
 const anchor='binary_sensor.anchor',lamp='light.desk',lux='sensor.sun',scene='scene.late';
 const presence=step('trigger','state',anchor,{from:'on',to:'off',declared:{role:'duration',value:5}});
 const light=step('action','light.turn_off',lamp);
-async function mount({programs={},enabled=[],extra=[],incomplete=false,hints=false,helperHints=[],automationHints,view='rules',sensor='0',lampState='on',added=[],scope='a',draft,withBrain=false}={}){
+async function mount({programs={},enabled=[],extra=[],sensorGroups=[],incomplete=false,hints=false,helperHints=[],automationHints,view='rules',sensor='0',lampState='on',added=[],scope='a',draft,withBrain=false}={}){
   const {prepareHaZones,acceptReadings}=await import(web+'ha-zone-data.mjs');
   const {showZoneControls,zoneFacts}=await import(web+'ha-zone-controls.mjs');
   const {bindRules}=await import(web+'ha-rules.mjs');
@@ -32,7 +32,11 @@ async function mount({programs={},enabled=[],extra=[],incomplete=false,hints=fal
   for(const args of added)add(...args);
   const helper_hints=helperHints.map(([role,entity_id,automation])=>({role,entity_id,automation,zone:'ha-zone-'+entities[0].id}));
   const {zones}=prepareHaZones({labels,entities,areas:[],devices:[],states,programs,incomplete,hints_incomplete:hints,
-    helper_hints,automation_hints:automationHints?.(entities)},'snapshot');
+    sensor_groups:sensorGroups.map(([entity,reported=2,label_id='room'])=>{
+      const row=entities.find(e=>e.entity_id===entity);
+      row.value_origin='group';
+      return {zone_id:'ha-zone-'+entities[0].id,label_id,member_id:'registry:'+row.id,kind:'presence',total:2,reported};
+    }),helper_hints,automation_hints:automationHints?.(entities)},'snapshot');
   const zone=zones.find(z=>z.scope.anchor===anchor),facts=new Map(zones.map(z=>[z,zoneFacts(z)]));
   const doc={getElementById:id=>id==='ps-rules'?editor:null,createElement:tag=>({
     tag,dataset:{},children:[],ownerDocument:doc,attributes:{},setAttribute(k,v){this.attributes[k]=v;},
@@ -83,8 +87,8 @@ async function mount({programs={},enabled=[],extra=[],incomplete=false,hints=fal
     preferences:{section:'detail',module:view,defaults:new Map()}});
   const panel=find(host,n=>n.className==='ps-z-panel');
   const row=id=>zone.input.deviceContent.entity_metadata.find(r=>r.entity_id===id);
-  const change=(id,state,second=1)=>live.readings(acceptReadings(zones,[{member_id:row(id).member_id,entity_id:id,
-    device_id:null,state,attributes:{},last_updated:'2027-01-01T10:00:0'+second+'Z'}]));
+  const change=(id,state,second=1,attributes={})=>live.readings(acceptReadings(zones,[{member_id:row(id).member_id,entity_id:id,
+    device_id:null,state,attributes,last_updated:'2027-01-01T10:00:0'+second+'Z'}]));
   return {zone,panel,editor,doc,calls,live,change,edit,brain,host,rules:facts.get(zone).rules,expire:()=>{active=false;},row,open:id=>attr(host,'module',id).onclick()};
 }
 
@@ -342,6 +346,138 @@ test('Der direkte Ankerhinweis ist kein Blueprint, kein Regelpfad und niemals ei
     assert.ok(!attr(panel,'presenceEdit',id));
     assert.ok(!button(panel,'Präsenzlicht mit Luxgrenze planen'));
   }
+});
+
+test('Warum? · Bei einem Licht führen die aktuelle Meldung und der Lauf zum selben vorhandenen Eintrag',async()=>{
+  const id='automation.desk',revision='a'.repeat(64);
+  const threshold=step('condition','numeric_state',lux,{declared:{role:'threshold',value:40}});
+  const {panel,calls,live,editor,doc,change,open}=await mount({lampState:'off',
+    programs:{[id]:rule('a',presence,threshold,light)}});
+  const why=attr(panel,'lightWhy',lamp);
+  assert.ok(why&&!why.parentElement.parentElement.open);
+  assert.ok(!find(panel,n=>n.dataset.lightTarget!==undefined||n.dataset.lightCompare!==undefined));
+  assert.match(words(why),/Zielmeldung · Aus.*automation.desk.*Auslöser · Zonenpräsenz.*Messung · Test · 0 lx.*Luxgrenze · 40 lx fest/);
+  assert.match(words(why),/Kein aktueller Laufbeleg.*Ursache.*offen/);
+  const go=attr(panel,'lightRule',id),target=attr(panel,'moduleRule',id);
+  go.onclick();assert.ok(target.open);assert.equal(doc.focus,target.querySelector('summary'));
+  button(target,'Zurück zum Lichtziel').onclick();assert.equal(doc.focus,go);
+  live(new Map([[id,{revision:'c'.repeat(64),started:1000}]]));
+  assert.doesNotMatch(words(why),/HA-Start/);
+  live(new Map([[id,{revision,started:1000}]]),new Map([[id,{revision,text:'Laufend laut HA'}]]));
+  assert.match(words(why),/HA-Start um .*Laufend laut HA · Wirkung offen/);
+  live(new Map());change(lamp,'on');
+  assert.match(words(why),/Zielmeldung · Ein.*Kein aktueller Laufbeleg/);
+  change(lamp,'unavailable',2);assert.match(words(why),/Zielmeldung · Nicht verfügbar/);
+  open('light');assert.ok(!why.isConnected);
+  change(lamp,'off',3);assert.match(words(why),/Zielmeldung · Nicht verfügbar/);
+  assert.ok(!editor.open);assert.deepEqual(calls,[]);
+});
+
+test('Warum? · Gleichnamige Lichtziele trennen Messstelle, Grenzwerthelfer und Sperren je Pfad',async()=>{
+  const second='light.shelf',other='sensor.second',threshold='input_number.limit',id='automation.both';
+  const gate='input_boolean.allow',block='input_boolean.block',unknown='input_boolean.sperre';
+  const conditions={device_class:'illuminance',unit_of_measurement:'lx'};
+  const limits={min:0,max:500,step:1,unit_of_measurement:'lx'};
+  const input=step('condition','numeric_state',lux,{declared:{role:'threshold',helper:threshold},references:[lux,threshold]});
+  const program=rule('b',presence,input,step('condition','state',gate),light,
+    step('condition','numeric_state',other,{declared:{role:'threshold',value:55}}),
+    step('condition','state',block),step('condition','state',unknown),step('action','light.turn_on',second));
+  program.edges=[[0,1],[1,2],[2,3],[0,4],[4,5],[5,6],[6,7]];
+  program.blueprint_inputs=[gate,block];
+  program.blueprint_roles=[{role:'erlauben',entity_id:gate},{role:'sperre',entity_id:block}];
+  const {panel,calls,editor,change}=await mount({extra:[[second,'off'],[other,'37',conditions],[threshold,'0',limits],
+    [gate,'on'],[block,'off'],[unknown,'on',{friendly_name:'Sperre'}]],programs:{[id]:program}});
+  const pick=find(panel,n=>n.dataset.lightTarget!==undefined);
+  const select=key=>{pick.value=key;pick.onchange();return attr(panel,'lightWhy',key);};
+  const a=select(lamp);
+  assert.match(words(a),/Messung · Test · 0 lx.*Luxgrenze · Test · 0 lx.*Freigabe · Test · Ein/);
+  assert.doesNotMatch(words(a),/Sperre|37 lx|55 lx/);
+  change(lux,'27',1,conditions);change(threshold,'18',1,limits);change(gate,'unavailable',1);
+  assert.match(words(a),/Messung · Test · 27 lx.*Luxgrenze · Test · 18 lx.*Freigabe · Test · Nicht verfügbar/);
+  change(lux,'unknown',2,conditions);change(threshold,'unavailable',2);
+  assert.match(words(a),/Messung · Test · Unbekannt.*Luxgrenze · Test · Nicht verfügbar/);
+  const b=select(second);
+  assert.match(words(b),/Zielmeldung · Aus.*Messung · Test · 37 lx.*Luxgrenze · 55 lx fest.*Sperre · Test · Aus/);
+  assert.doesNotMatch(words(b),/Freigabe|Sperre · Sperre|Luxgrenze · Test/);
+  change(lux,'42',3,conditions);assert.doesNotMatch(words(b),/42 lx/);
+  assert.match(words(select(lamp)),/Messung · Test · 42 lx/);
+  select('light.far');assert.ok(!find(panel,n=>n.dataset.lightWhy));
+  assert.ok(!editor.open);assert.deepEqual(calls,[]);
+});
+
+test('Warum? · Szenenmitgliedschaft und reine Blueprint-Eingänge liefern keinen direkten Lichtpfad',async()=>{
+  const gate='input_boolean.block',programs={
+    'automation.scene':rule('a',presence,step('action','scene.turn_on',scene)),
+    'automation.input':{revision:'b'.repeat(64),partial:true,managed:false,blueprint_inputs:[lamp,gate],
+      blueprint_roles:[{role:'sperre',entity_id:gate}]},
+    [scene]:{members:[lamp],partial:false}};
+  const {panel,calls,editor}=await mount({programs,extra:[[gate,'on']]});
+  const why=attr(panel,'lightWhy',lamp);
+  assert.match(words(why),/Zielmeldung · Ein/);
+  assert.doesNotMatch(words(why),/Sperre|Auslöser|Luxgrenze|Laufbeleg/);
+  assert.match(words(panel),/Szenenbezug/);
+  assert.ok(!editor.open);assert.deepEqual(calls,[]);
+});
+test('Warum? · Zwei Regeln, derselbe Name, eindeutige Pfade und kein übertragener HA-Start',async()=>{
+  const first='automation.one',second='automation.two';
+  const {panel,live,calls}=await mount({programs:{
+    [first]:rule('a',presence,light),[second]:rule('b',presence,step('action','light.turn_on',lamp))}});
+  const why=attr(panel,'lightWhy',lamp);
+  const sections=why.children.filter(n=>n.tag==='details');
+  assert.equal(sections.length,2);
+  const one=sections.find(n=>words(n).includes(first)),two=sections.find(n=>words(n).includes(second));
+  assert.match(words(one),/→ Licht ausschalten/);assert.match(words(two),/→ Licht einschalten/);
+  live(new Map([[first,{revision:'a'.repeat(64),started:1000}]]));
+  assert.match(words(one),/HA-Start/);
+  assert.doesNotMatch(words(two),/HA-Start/);
+  assert.deepEqual(calls,[]);
+});
+
+test('Gegenbefehle erfordern denselben Übergang und überlappende HA-Ortszeiten am gleichen Licht',async()=>{
+  const a='automation.on',b='automation.off',start={...presence,from:'off',to:'on'};
+  const on=step('action','light.turn_on',lamp);
+  const at=(after,before)=>step('condition','time',null,{after,before});
+  const day=at('18:00','23:00'),eve=at('19:00','22:00');
+  for(const [title,t1,t2,positive,trigger=start] of [
+    ['parallel',day,eve,true],['gleich',day,day,true],['voll',null,null,true],
+    ['Nacht',at('22:00','01:00'),at('00:59:59','05:00'),true],
+    ['Berührung',day,at('23:00','00:00'),false],['getrennt',day,at('06:00','09:00'),false],
+    ['nur ein Fenster',null,day,true],['unbestimmt',day,at('19:00','19:00'),false],
+    ['deaktiviert',day,eve,false],['reguläres Ende',day,eve,false,presence],
+    ['andere Dauer',day,eve,false,{...start,declared:{role:'duration',value:7}}],
+    ['Ausschnitt',day,eve,false],['gleiche Richtung',day,eve,false],
+    ['weitere Bedingung',day,step('condition','numeric_state',lux,{declared:{role:'threshold',value:70}}),false]
+  ]){
+    const programs={[a]:rule('a',start,...(t1?[t1]:[]),on),
+      [b]:rule('b',trigger,...(t2?[t2]:[]),title==='gleiche Richtung'?on:light)};
+    if(title==='Ausschnitt')programs[b].partial=true;
+    const {panel,editor,calls}=await mount({enabled:title==='deaktiviert'?[a]:[a,b],programs});
+    const why=attr(panel,'lightWhy',lamp);
+    assert.equal(words(why).includes('Möglicher Gegenbefehl'),positive,title);
+    if(positive)assert.match(words(why),/automation.on.*automation.off|automation.off.*automation.on/);
+    assert.ok(!editor.open);assert.deepEqual(calls,[]);
+  }
+});
+test('Gegenbefehle vergleichen die Helferbindung, nicht zufällig gleich lange Wartezeiten',async()=>{
+  const a='automation.one',b='automation.two',h='input_number.one',j='input_number.two';
+  const bound=helper=>({...presence,declared:{role:'duration',helper},references:[anchor,helper]});
+  for(const helper of [h,j]){
+    const {panel,calls}=await mount({enabled:[a,b],extra:[h,j].map(k=>[k,'5',{unit_of_measurement:'min'}]),
+      programs:{[a]:rule('a',bound(h),light),[b]:rule('b',bound(helper),step('action','light.turn_on',lamp))}});
+    assert.equal(words(attr(panel,'lightWhy',lamp)).includes('Möglicher Gegenbefehl'),helper===h);
+    assert.deepEqual(calls,[]);
+  }
+});
+
+test('EIN allein lässt den Abschaltweg offen. Skripte und Sonderabschlüsse bleiben zu prüfen',async()=>{
+  const a='automation.entry',start={...presence,from:'off',to:'on'};
+  const programs={[a]:rule('a',start,step('action','light.turn_on',lamp))};
+  const one=await mount({programs,enabled:[a]});
+  assert.match(words(attr(one.panel,'lightWhy',lamp)),/Kein direkter Ausschaltweg.*Skripte.*Zonenabschluss/);
+  assert.doesNotMatch(words(one.panel),/Ausschaltregel fehlt/);
+  const pair=await mount({programs:{...programs,'automation.close':rule('b',presence,light)},enabled:[a,'automation.close']});
+  assert.doesNotMatch(words(attr(pair.panel,'lightWhy',lamp)),/Kein direkter Ausschaltweg|Möglicher Gegenbefehl/);
+  assert.deepEqual(one.calls.concat(pair.calls),[]);
 });
 
 test('Lichtabgleich ist zielbezogen und unterscheidet vorhandene, unklare und freie lokale Pfade',async()=>{
@@ -753,4 +889,105 @@ test('Fester Regelwert · Anlage kehrt zu genau einem unveränderten Regelpfad u
   }
   origin.expire();
   assert.equal(take(created),undefined);
+});
+
+test('Lichtziel trennt Dimmvorgabe, Lampenmeldung und Lux auch bei gleichnamigen Zielen und Helfern',async()=>{
+  const shelf='light.shelf',helper='input_number.scene',other='input_number.room';
+  const range={unit_of_measurement:'%',min:0,max:100,step:1};
+  const start=step('trigger','state',anchor,{from:'off',to:'on',minutes:0});
+  const threshold=step('condition','numeric_state',lux,{declared:{role:'threshold',value:40}});
+  const fixed=step('action','light.turn_on',lamp,{declared:{role:'brightness',value:60}});
+  const bound=step('action','light.turn_on',shelf,{helper,references:[shelf,helper]});
+  const {panel,editor,calls,change}=await mount({
+    extra:[[shelf,'off'],[helper,'35',range],[other,'80',range]],
+    programs:{'automation.first':rule('a',start,threshold,fixed),
+      'automation.second':{...rule('b',start,bound),managed:true}}});
+  const pick=find(panel,n=>n.dataset.lightTarget!==undefined);
+  const select=id=>{pick.value=id;pick.onchange();return attr(panel,'lightWhy',id);};
+  const a=select(lamp);
+  assert.match(words(a),/Dimmvorgabe · 60 % fest/);
+  assert.match(words(a),/Messung · Test · 0 lx/);
+  assert.doesNotMatch(words(a),/Dimmwert|35 %|80 %/);
+  change(lamp,'on',1,{brightness:42});
+  assert.match(words(a),/Zielmeldung · Ein · Dimmwert 16 %.*Dimmvorgabe · 60 % fest/);
+  const b=select(shelf);
+  assert.match(words(b),/Zielmeldung · Aus.*Dimmvorgabe · Test · input_number\.scene · 35 %/);
+  assert.doesNotMatch(words(b),/Dimmwert|16 %|60 %|80 %|0 lx/);
+  change(shelf,'on',1,{brightness:0});change(helper,'55',2,range);
+  change(helper,'71',1,range);change(other,'88',3,range);
+  assert.match(words(b),/Dimmwert 0 %.*input_number\.scene · 55 %/);
+  assert.doesNotMatch(words(b),/71 %|88 %/);
+  change(helper,'unavailable',3);change(shelf,'on',2,{brightness:255});
+  assert.match(words(b),/Dimmwert 100 %.*input_number\.scene · Nicht verfügbar/);
+  assert.doesNotMatch(words(b),/35 %|55 %/);
+  change(shelf,'off',3);assert.doesNotMatch(words(b),/Dimmwert/);
+  assert.match(words(select(lamp)),/Dimmwert 16 %.*Dimmvorgabe · 60 % fest/);
+  assert.deepEqual(calls,[]);assert.ok(!editor.open);
+});
+
+test('Dimmvorgabe bleibt am genauen Aktionsschritt. Keine Prozentzuordnung aus Namen, falscher Einheit oder veralteter Revision',async()=>{
+  const helper='input_number.brightness',id='automation.test';
+  const on=step('action','light.turn_on',lamp,{helper,references:[lamp,helper]});
+  const start=step('trigger','state',anchor,{from:'off',to:'on',minutes:0});
+  const extra=[[helper,'50',{unit_of_measurement:'lx',min:0,max:100,step:1}]];
+  const {panel,calls,rules,open}=await mount({extra,programs:{[id]:{...rule('a',start,on),managed:true}}});
+  const why=()=>words(attr(panel,'lightWhy',lamp));
+  assert.match(why(),/Dimmvorgabe · Test · input_number\.brightness · Unbekannt/);
+  assert.doesNotMatch(why(),/50 %|50 lx/);
+  open('light');rules[0].revision='b'.repeat(64);open('rules');
+  assert.doesNotMatch(why(),/Dimmvorgabe/);
+  const bare=await mount({extra:[[helper,'70',{unit_of_measurement:'%'}]],
+    programs:{[id]:rule('b',start,step('action','light.turn_on',lamp))}});
+  assert.doesNotMatch(words(attr(bare.panel,'lightWhy',lamp)),/Dimmvorgabe|70 %/);
+  assert.deepEqual([...calls,...bare.calls],[]);
+});
+
+test('Zwei Zweige derselben Regel zeigen nur die Dimmvorgabe des gewählten Ziels',async()=>{
+  const peer='light.shelf';
+  const action=(id,value)=>step('action','light.turn_on',id,{declared:{role:'brightness',value}});
+  const program=rule('c',presence,action(lamp,50),action(peer,75));
+  program.edges=[[0,1],[0,2]];
+  const {panel,calls}=await mount({extra:[[peer,'off']],programs:{'automation.duo':program}});
+  const pick=find(panel,n=>n.dataset.lightTarget!==undefined);
+  for(const [id,want] of [[lamp,50],[peer,75],[lamp,50]]){
+    pick.value=id;pick.onchange();
+    const lines=all(attr(panel,'lightWhy',id)).filter(n=>n.textContent.startsWith('Dimmvorgabe'));
+    assert.deepEqual(lines.map(n=>n.textContent),['Dimmvorgabe · '+want+' % fest']);
+  }
+  assert.deepEqual(calls,[]);
+});
+
+test('Sammelpräsenz bleibt ein eigener Auslöser in der Lichtprüfung',async()=>{
+  const g='binary_sensor.group_one',h='binary_sensor.group_two',a='automation.entry',b='automation.block';
+  const extra=[g,h].map(id=>[id,'off',{device_class:'occupancy',friendly_name:'Melder'}]);
+  const build=(rev,source,op)=>({...rule(rev,
+    step('trigger','state',source,{from:'off',to:'on',minutes:2}),
+    step('action',op,lamp)),managed:true});
+  for(const [source,conflict] of [[g,true],[h,false],[anchor,false]]){
+    const {panel,calls}=await mount({extra,sensorGroups:[[g],[h]],enabled:[a,b],
+      programs:{[a]:build('a',g,'light.turn_on'),[b]:build('b',source,'light.turn_off')}});
+    const why=attr(panel,'lightWhy',lamp);
+    assert.match(words(panel),/Präsenzbeginn → Licht ein · Sammelpräsenz · Melder.*group_one/);
+    assert.match(words(panel),/Präsenzbeginn → Licht aus/);
+    assert.equal(words(why).includes('Möglicher Gegenbefehl'),conflict,source);
+    assert.deepEqual(calls,[]);
+  }
+  for(const sensorGroups of [[],[[g,2,'far']],[[g],[g]]]){
+    const {panel,calls}=await mount({extra,sensorGroups,enabled:[a],programs:{[a]:build('a',g,'light.turn_on')}});
+    assert.doesNotMatch(words(panel),/Präsenzbeginn → Licht ein/);
+    assert.match(words(panel),/Lichtbezug · Funktion offen/);
+    assert.deepEqual(calls,[]);
+  }
+});
+
+test('Zwei lokale Ziele desselben AUS-Schritts sind kein Zonenabschluss',async()=>{
+  const b='light.small',extra=[[b,'on',{friendly_name:'Leselicht'}]];
+  const a='automation.both',both=step('action','light.turn_off',null,{references:[lamp,b]});
+  const {panel,calls}=await mount({extra,enabled:[a],programs:{[a]:rule('a',presence,both)}});
+  const pick=find(panel,n=>n.dataset.lightTarget!==undefined);
+  pick.value=lamp;pick.onchange();
+  const why=attr(panel,'lightWhy',lamp);
+  assert.match(words(why),/Gemeinsames Aus · 2 Leuchten.*Leselicht/);
+  assert.doesNotMatch(words(why),/Gesamtabschluss|Zone beenden|kein direkter Ausschaltweg/i);
+  assert.deepEqual(calls,[]);
 });

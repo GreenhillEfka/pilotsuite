@@ -1187,14 +1187,19 @@ export function renderBrainScene3D(document,scene,options={}){
   }
   const memberName=id=>names.get(id)??id;
   const canvas=node(document,'canvas','ps-brain-3d__canvas');
+  if(anatomy)canvas.setAttribute('data-card-origin','brain-point');
   canvas.setAttribute('aria-hidden','true');
   canvas.setAttribute('style','display:block;width:100%;height:clamp(240px,55vw,540px);max-width:100%;');
   canvas.width=640;canvas.height=420;
-  try{
-    gl=canvas.getContext?.('webgl',{alpha:true,antialias:true,depth:true});
-    if(!gl||gl.getContextAttributes?.()?.depth!==true)fail('Kein WebGL Tiefenpuffer.');
-    gpu=buildGPU(gl);
-  }catch{hold('Brain: tatsächliche 3D-Darstellung nicht verfügbar.');return result;}
+  function openGL(){
+    try{
+      gl=canvas.getContext?.('webgl',{alpha:true,antialias:true,depth:true});
+      if(!gl||gl.getContextAttributes?.()?.depth!==true)fail('Kein WebGL Tiefenpuffer.');
+      gpu=buildGPU(gl);
+      return true;
+    }catch{hold('Brain: tatsächliche 3D-Darstellung nicht verfügbar.');return false;}
+  }
+  if(!anatomy&&!openGL())return result;
   let surface=element,regionTitle,regionPresence,hover,readout,openCard,regionButton,primary,chosenAction,levelInput,levelMember,
     volumeControl,volumeMember;
   let marks;
@@ -1663,6 +1668,7 @@ export function renderBrainScene3D(document,scene,options={}){
     bufferContext=buffer.getContext?.('2d');
     if(!bufferContext)return;
     const mirror=node(document,'canvas','ps-segment-view');
+    mirror.setAttribute('data-card-origin','segment-point');
     mirror.width=buffer.width;mirror.height=buffer.height;
     const ctx=mirror.getContext?.('2d');
     if(!ctx)return;
@@ -1818,6 +1824,7 @@ export function renderBrainScene3D(document,scene,options={}){
         quick.dataset.directPart='segment';
       }
       if(quick){
+        action?.bindPress?.(quick);
         quick.hidden=!action;
         quick.textContent=action?.title??'';
       }
@@ -1886,7 +1893,14 @@ export function renderBrainScene3D(document,scene,options={}){
       if(!active()||camera.consume()||camera.dragging)return;
       const hit=pickAt(event,true);
       if(hit?.group)enter(hit.group);
-      else if(hit)open(hit.member_id);
+      else if(hit){
+        const id=hit.member_id;
+        // A collapsed device may preselect a single control. It is still a
+        // device hit. Only an explicit entity hit opens its local card.
+        const entity=!!device||expanded||!deviceByMember.has(id);
+        open(id);
+        if(entity&&active()&&selected()===id)tools.visit?.(id,mirror);
+      }
     });
     const describe=event=>{
       if(!active()||camera.dragging)return;
@@ -2236,6 +2250,7 @@ export function renderBrainScene3D(document,scene,options={}){
   function showPrimary(change){
     if(!primary)return;
     const action=change?change.action:focusedMember&&focused===selection&&chosenAction?.(focusedMember.member_id);
+    action?.bindPress?.(primary);
     primary.hidden=!action;
     const id=action?.dim?focusedMember.member_id:null;
     if(levelMember!==id){
@@ -2278,7 +2293,8 @@ export function renderBrainScene3D(document,scene,options={}){
     for(const {member_id:id} of selection.positions){
       const value=changes.get(id),row=detailsById.get(id);
       if(!displayText(value?.text)||row?.member_id!==id||row.snapshot_id!==snapshot||
-         (!binarySignals.has(row.domain)&&row.domain!=='script'&&row.domain!=='input_number'&&row.domain!=='media_player'))continue;
+         (!binarySignals.has(row.domain)&&row.domain!=='script'&&row.domain!=='input_number'&&
+          row.domain!=='media_player'&&!(row.domain==='sensor'&&value.metric===true)))continue;
       const action=chosenAction?.(id);
       detailsById.set(id,{...row,state:value.state,status:value.text,quickTitle:action?.title??null,
         volume:zoneTools?.volumeAvailable?.(id)===true});
@@ -2915,9 +2931,14 @@ export function renderBrainScene3D(document,scene,options={}){
       focusDevice=point.group;focusedMember=null;stepOrigin=null;hover.hidden=true;
       syncDevices();caption();animate(devicePose(point.group));revealZoom();return;
     }
-    if(device)inspectDevice(device);else inspectMember(point);
+    if(device)inspectDevice(device);
+    else if(anatomy&&focused===selection&&typeof zoneTools?.visit==='function'){
+      // A wheel, pinch, list focus or restored pose never enters this path.
+      if(inspectMember(point,null,false,true)&&focusedMember?.member_id===point.member_id)
+        zoneTools.visit(point.member_id,canvas);
+    }else inspectMember(point);
   }
-  function inspectMember(p,origin=null,fromDevice=false){
+  function inspectMember(p,origin=null,fromDevice=false,openingCard=false){
     if(!usable()||!focused)return;
     if(anatomy){
       if(!atlas)return;
@@ -2937,7 +2958,8 @@ export function renderBrainScene3D(document,scene,options={}){
     stepOrigin=origin;focusedMember=memberFrame(p,focusDevice,fromDevice);syncDevices();caption();
     animate(memberPose(focusedMember));
     if(!anatomy)signal('member',focused,p);
-    else revealZoom();
+    else if(!openingCard)revealZoom();
+    return true;
   }
   for(const s of bound){
     const b=button(document,formatZone(s.binding.scope.zone_id));allButtons.add(b);zoneButtons.set(s.shape_id,b);
@@ -3092,38 +3114,48 @@ export function renderBrainScene3D(document,scene,options={}){
       b.disabled=true;
     }
     regionButton.disabled=true;
-    forView(bound.map(s=>s.shape_id)).then(rows=>{
-      if(!usable())return;
-      element.dataset.zoneRegions=String(rows.filter(r=>r.shape).length);
-      for(const row of rows){
-        row.buffer=gpu.upload(row.data);
-        const b=zoneButtons.get(row.shape);
-        if(b){b.style.setProperty('--region',row.color);b.disabled=false;}
-      }
-      regions=new Map(rows.map(row=>[row.shape,row]));
-      shade=gpu.upload(plainData([[-1,-1,0],[3,-1,0],[-1,3,0]]));
-      atlas=rows;
-      regionButton.disabled=false;caption();
-      if(loadingSample!==null&&(recent.size||running.size)){
-        // A slow load can consume the remaining witness before its expiry timer runs.
-        const elapsed=performance.now()-loadingSample;
-        for(const rows of [recent,running])for(const [id,row] of rows)if(row.remaining<=elapsed)rows.delete(id);
-        if(pulses.size)flash(false);
-        showStarts();
-      }else draw();
-      if(usable()){
-        element.dataset.geometry='anatomy-v1';
-        element.dispatchEvent(new win.Event('ps-atlas-ready'));
-      }
-    }).catch(()=>{
-      if(usable())hold('Das Gehirnmodell konnte nicht vollständig geladen werden.');
+    // The host selects its first surface synchronously. A session that stays
+    // on the house overview never needs a GPU context or the anatomical mesh.
+    let requested=false;
+    function ensureAtlas(){
+      if(requested||!usable()||element.dataset.surface==='none')return;
+      requested=true;
+      if(!openGL())return;
+      forView(bound.map(s=>s.shape_id)).then(rows=>{
+        if(!usable())return;
+        element.dataset.zoneRegions=String(rows.filter(r=>r.shape).length);
+        for(const row of rows){
+          row.buffer=gpu.upload(row.data);
+          const b=zoneButtons.get(row.shape);
+          if(b){b.style.setProperty('--region',row.color);b.disabled=false;}
+        }
+        regions=new Map(rows.map(row=>[row.shape,row]));
+        shade=gpu.upload(plainData([[-1,-1,0],[3,-1,0],[-1,3,0]]));
+        atlas=rows;
+        regionButton.disabled=false;caption();
+        if(loadingSample!==null&&(recent.size||running.size)){
+          // A slow load can consume the remaining witness before its expiry timer runs.
+          const elapsed=performance.now()-loadingSample;
+          for(const rows of [recent,running])for(const [id,row] of rows)if(row.remaining<=elapsed)rows.delete(id);
+          if(pulses.size)flash(false);
+          showStarts();
+        }else draw();
+        if(usable()){
+          element.dataset.geometry='anatomy-v1';
+          element.dispatchEvent(new win.Event('ps-atlas-ready'));
+        }
+      }).catch(()=>{
+        if(usable())hold('Das Gehirnmodell konnte nicht vollständig geladen werden.');
+      });
+    }
+    listen(element,'ps-brain-surface',()=>{
+      if(segment&&element.dataset.surface!=='segment')segment.host.hidden=true;
+      if(element.dataset.surface==='none')cancelPulse();
+      else ensureAtlas();
+      draw();
     });
+    Promise.resolve().then(ensureAtlas);
   }
-  if(anatomy)listen(element,'ps-brain-surface',()=>{
-    if(segment&&element.dataset.surface!=='segment')segment.host.hidden=true;
-    if(element.dataset.surface==='none')cancelPulse();
-    draw();
-  });
   refreshDetails();draw();
   if(usable()&&typeof win?.ResizeObserver==='function'){
     observer=new win.ResizeObserver(()=>{

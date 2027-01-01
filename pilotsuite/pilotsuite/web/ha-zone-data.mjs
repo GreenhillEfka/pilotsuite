@@ -100,6 +100,108 @@ function cardReading(kind,state,a){
   }
 }
 
+// Sensor metadata belongs to the native binding even when there is no value.
+// Do not attach that unit to an unknown observation or convert between units.
+function validMetric(kind,unit,sample){
+  const n=sample.numeric,missing=['unknown','unavailable'].includes(sample.state);
+  if(!missing&&(!Number.isFinite(n)||sample.unit!==unit))return false;
+  if(kind==='temperature')return unit==='°C'?missing||n>=-273.15:unit==='°F'&&(missing||n>=-459.67);
+  if(kind==='humidity')return unit==='%'&&(missing||n>=0&&n<=100);
+  return kind==='illuminance'&&unit==='lx'&&(missing||n>=0);
+}
+function metricStamp(value){
+  const stamp=readingStamp(value);
+  // Date.parse silently rolls 30 February or 24:00 into a different day.
+  if(stamp===null||value.startsWith('0000-')||value.slice(11,13)==='24')return null;
+  if(value.slice(8,10)<='28')return stamp;
+  const day=value.slice(0,10);
+  return new Date(day+'T00:00:00Z').toISOString().startsWith(day)?stamp:null;
+}
+function metricBinding(e,s,device,value,preparation){
+  const {device_class:kind,unit_of_measurement:unit}=s.attributes;
+  const name=s.attributes.friendly_name;
+  if((e.device_id!=null&&(!device||e.device_id.length>192))||Object.hasOwn(s.attributes,'entity_id')||
+     (name!=null&&(typeof name!=='string'||name.length>256))||
+     [e.platform,e.value_origin].some(p=>p==='group'||p==='min_max')||
+     [e.device_class,e.original_device_class].some(c=>c!=null&&c!==kind)||
+     !validMetric(kind,unit,value))return null;
+  const updated=metricStamp(s.last_updated),reported=Object.hasOwn(s,'last_reported')?metricStamp(s.last_reported):updated;
+  if(updated===null||reported===null)return null;
+  return {metric:kind,unit,stamp:Math.max(updated,reported),preparation};
+}
+
+// Keep these facts out of transport controls, history and the strict member
+// shape. A player reports only its own track, never that of its coordinator.
+function playerReport(s){
+  const raw=s.media_info;
+  if(!Object.hasOwn(playback,s.state)||!raw||typeof raw!=='object'||Array.isArray(raw))return null;
+  const info={};
+  for(const key of ['title','artist']){
+    const v=raw[key];
+    if(text(v)&&v.length<=160&&!/[\x00-\x1f\x7f-\x9f]|:\/\/|^(?:x-rincon|spotify|data|file):/i.test(v))info[key]=v;
+  }
+  if(typeof raw.previous==='boolean'&&typeof raw.next==='boolean'){
+    info.previous=raw.previous;info.next=raw.next;
+  }
+  if(Object.hasOwn(raw,'members')){
+    const ids=raw.members;
+    const v=raw.volume_level;
+    if(Number.isFinite(v)&&v>=0&&v<=1)info.volume_level=v;
+    info.members=Array.isArray(ids)&&ids.length>0&&ids.length<=32&&new Set(ids).size===ids.length&&
+      ids.every(m=>typeof m==='string'&&/^registry:[a-f0-9]{32}$/.test(m))?ids.slice():null;
+  }
+  return Object.keys(info).length?info:null;
+}
+
+function refreshPlayerCards(zones){
+  const players=new Map(),claims=new Map(),reports=[];
+  for(const zone of zones){
+    for(const [id,binding] of zone.liveReports??[]){
+      const {row,player}=binding;
+      if(row.domain!=='media_player')continue;
+      zone.mediaInfo.delete(id);
+      if(!player||row.snapshot_id!==zone.scope.snapshot_id||row.member_id!==id||
+         zone.deviceLinks.get(binding.link)?.row!==row)continue;
+      const {members,...info}=player;
+      // The server issues a members field only for Sonos. Keep that restriction
+      // across a missing group report, never the last group or track.
+      if(members!==undefined)binding.speaker=true;
+      const prior=players.get(id);
+      if(!players.has(id))players.set(id,{members,row});
+      else if(prior&&(prior.row.entity_id!==row.entity_id||prior.row.device_id!==row.device_id||
+              JSON.stringify(prior.members)!==JSON.stringify(members)))players.set(id,null);
+      reports.push({zone,binding,id,members,info});
+      for(const target of members??[]){
+        if(!claims.has(target))claims.set(target,new Set());
+        claims.get(target).add(id);
+      }
+    }
+  }
+  for(const {zone,binding,id,members,info} of reports){
+    const ids=new Set(members);
+    // All listed, admitted speakers must agree. A third player claiming a
+    // conflicting group invalidates that relationship, even on another tab.
+    const agreed=ids.has(id)&&members.every(m=>{
+      const other=players.get(m)?.members;
+      return other?.length===members.length&&other[0]===members[0]&&other.every(x=>ids.has(x))&&
+        claims.get(m)?.size===members.length;
+    });
+    info.group=agreed?{members:members.slice(),coordinator:members[0]}:null;
+    zone.mediaInfo.set(id,info);
+    const parts=[binding.summary];
+    if(info.artist)parts.push('Künstler '+info.artist);
+    if(info.previous||info.next)parts.push('Unterstützt '+[info.previous&&'Zurück',info.next&&'Weiter'].filter(Boolean).join(' und '));
+    if(agreed){
+      const coordinator=players.get(members[0]).row;
+      const groupRows=members.map(m=>players.get(m).row);
+      const describe=r=>groupRows.some(o=>o!==r&&r.label===o.label)?r.label+' ('+r.entity_id+')':r.label;
+      parts.push(members.length===1?'Einzeln gemeldet':'Gruppe '+members.length+' · Koordinator '+describe(coordinator)+
+        ' · Mit '+groupRows.slice(1).map(describe).join(', '));
+    }else if(members!==undefined)parts.push('Gruppe offen');
+    zone.cardReadings.set(binding.row,parts.join(' · '));
+  }
+}
+
 function observation(snapshot_id,row,s,values){
   const {state,unit,numeric,brightnessPct}=values;
   if(state===undefined)return null;
@@ -505,10 +607,12 @@ function nativePrograms(scope,input,programs,aggregates,unreportedLux,liveReport
           const primary=step.entity==null?null:members.find(m=>m.entity_id===step.entity)?.member_id??false;
           const tests=step.label==='if'&&Array.isArray(step.if_tests)&&step.if_tests.length<detail.steps.length-i&&
             step.if_tests.every((n,j)=>n===i+j+1&&detail.steps[n]?.kind==='condition')?step.if_tests.slice():[];
-          const change=step.kind==='trigger'&&step.label==='state'&&step.entity===scope.anchor?
+          const presenceSource=step.entity===scope.anchor||aggregates.get(local.get(step.entity))?.kind==='presence';
+          const change=step.kind==='trigger'&&step.label==='state'&&presenceSource?
             step.from==='off'&&step.to==='on'?'entered':step.from==='on'&&step.to==='off'?'left':null:null;
           moduleSteps.push({operation:step.label,kind:step.kind,soundcloud,ids:ids.slice(),
             ...(change?{change}:{}),
+            ...(caption&&step.label==='time'?{window:[step.after,step.before]}:{}),
             primary,clock:!!caption,arm:Array.isArray(step.branch)?step.branch.at(-1):null,
             ...(intent?{mediaIntent:intent,controllerIds:members.map(m=>m.member_id)}:{}),
             ...(step.label==='if'?{tests}:{}),...(selector?{selected}:{})});
@@ -857,12 +961,16 @@ export function prepareHaZones({labels,entities,areas,devices,states,programs,au
           if(minutes>0)idleMinutes.set(row,minutes);
         }
       }
-      if((row.domain==='light'||row.domain==='input_number'||row.domain==='media_player'||liveBinary.has(row.domain))&&record){
+      if(row.domain==='sensor'&&record){
+        const binding=metricBinding(e,s,device,stock_member,preparation);
+        if(binding)liveReports.set(member_id,{link,row,report:records.at(-1),recordAt:records.length-1,...binding});
+      }else if((row.domain==='light'||row.domain==='input_number'||row.domain==='media_player'||liveBinary.has(row.domain))&&record){
         liveReports.set(member_id,{link,row,report:records.at(-1),unit:stock_member.unit,
           ...(row.domain==='media_player'?{features:s.attributes.supported_features}:{}),
           stamp:readingStamp(s.last_updated)});
       }
-      const card=cardReading(domain(entity_id),stock_member.state,s.attributes);
+      const player=row.domain==='media_player'&&record?playerReport(s):null;
+      const card=cardReading(domain(entity_id),stock_member.state,player?{...s.attributes,media_title:player.title}:s.attributes);
       if(domain(entity_id)==='sensor'||['binary_sensor','light'].includes(domain(entity_id))&&e.value_origin==='group')platforms.set(member_id,e.value_origin);
       if(domain(entity_id)==='media_player')sounds.set(member_id,mediaOptions(stock_member.state,s.attributes));
       // Only a native single target can open the corresponding HA service.
@@ -875,6 +983,11 @@ export function prepareHaZones({labels,entities,areas,devices,states,programs,au
          s.attributes.target_temp_low==null&&s.attributes.target_temp_high==null)
         climateTargets.set(member_id,{target:s.attributes.temperature,unit:s.attributes.temperature_unit});
       if(card)cardReadings.set(row,card);
+      if(card&&row.domain==='media_player'&&liveReports.has(member_id)){
+        const binding=liveReports.get(member_id);
+        binding.player=player;
+        binding.summary=card;
+      }
       if(area&&areaOf(e)===area.area_id&&domain(entity_id)==='sensor')
         reporter_metadata.push({snapshot_id,member_id,entity_id,registry_id:e.id,
           area_id:area.area_id,domain:'sensor',device_class});
@@ -923,9 +1036,10 @@ export function prepareHaZones({labels,entities,areas,devices,states,programs,au
     const endScript=end?.zone_id===zone_id&&end.label_id===tag?
       entity_metadata.find(row=>row.domain==='script'&&row.entity_id===end.entity_id&&row.member_id===end.member_id&&
         registry.get(row.entity_id)?.labels.length===1)??null:null;
-    zones.push({name,scope,input,liveReports,anchorReport,endScript,incomplete,deviceLinks,parts,limits,idleMinutes,aggregates,cardReadings,platforms,sounds,climateTargets,unreportedLux,discovery_areas,
+    zones.push({name,scope,input,liveReports,anchorReport,endScript,incomplete,deviceLinks,parts,limits,idleMinutes,aggregates,cardReadings,mediaInfo:new Map(),platforms,sounds,climateTargets,unreportedLux,discovery_areas,
       hints,helperHints,hintsIncomplete:hints_incomplete===true,hintLimits,hintDiagnostics,anchorReview,programs:native});
   }
+  refreshPlayerCards(zones);
   for(const z of zones)z.title=zones.some(other=>other!==z&&other.name===z.name)?z.name+' · '+z.scope.tag:z.name;
   return {zones,reason:zones.length?null:'no_matching_zones',incomplete,excluded:anchors.length-zones.length};
 }
@@ -944,6 +1058,27 @@ function readingStamp(s){
 // percentage or an entity name. Retired views leave no persistent history.
 const acceptedLive=new WeakMap();
 
+function boundMetric(zone,id,binding){
+  const {metric,unit,preparation,link,row,report,recordAt}=binding;
+  const input=zone.input?.scopeAliasInput,observation=report.record;
+  return !!metric&&row.domain==='sensor'&&row.device_class===metric&&
+    input?.preparation===preparation&&sameScope(zone.scope,preparation.scope)&&
+    input.native_observations?.records?.[recordAt]===report&&report.member_id===id&&
+    link.member_id===id&&id==='registry:'+link.registry_row.id&&row.member_id===id&&
+    row.snapshot_id===zone.scope.snapshot_id&&zone.deviceLinks.get(link)?.row===row&&
+    row.device_id===zone.deviceLinks.get(link).device_id&&row.entity_id===link.entity_id&&
+    link.stock_member.id===row.entity_id&&validMetric(metric,unit,link.stock_member)&&
+    observation?.snapshot_id===zone.scope.snapshot_id&&observation.entity?.entity_id===row.entity_id&&
+    observation.entity.state===link.stock_member.state&&observation.numeric===link.stock_member.numeric;
+}
+
+// A freshly opened panel must keep its snapshot projection until an accepted
+// measurement, including an explicit unknown, supersedes that exact record.
+export function liveMetric(zone,memberId){
+  const binding=zone?.liveReports?.get(memberId);
+  return binding?.metric&&acceptedLive.has(binding.report.record)&&boundMetric(zone,memberId,binding)?binding:null;
+}
+
 // The existing scoped snapshot owns membership and controls. Only update
 // observations on those same objects. No new member or range from an event.
 export function acceptReadings(zones,samples,repeats=null){
@@ -954,6 +1089,7 @@ export function acceptReadings(zones,samples,repeats=null){
     const key=sample?.member_id;
     if(typeof key==='string')unique.set(key,unique.has(key)?null:sample);
   }
+  let mediaChanged=false;
   for(const [id,s] of unique){
     const stamp=readingStamp(s?.last_updated);
     if(stamp===null||typeof s.entity_id!=='string'||!s.attributes||typeof s.attributes!=='object'||Array.isArray(s.attributes))continue;
@@ -985,11 +1121,22 @@ export function acceptReadings(zones,samples,repeats=null){
       if(row.member_id!==id||row.entity_id!==s.entity_id||row.device_id!==s.device_id||
          row.snapshot_id!==zone.scope.snapshot_id||zone.deviceLinks.get(link)?.row!==row||
          link.stock_member.id!==s.entity_id||report.member_id!==id)continue;
+      if(row.domain==='sensor'){
+        const {metric}=binding;
+        if(!boundMetric(zone,id,binding)||s.attributes.device_class!==metric||
+           s.attributes.unit_of_measurement!==unit||Object.keys(s.attributes).length!==2||
+           Object.keys(s).length!==6||metricStamp(s.last_updated)===null||!validMetric(metric,unit,next))continue;
+      }
       if(stamp===binding.stamp){
         if(repeats&&acceptedLive.get(report.record)===JSON.stringify(s))repeats.add(id);
         continue;
       }
-      if(row.domain==='light'){
+      if(row.domain==='sensor'){
+        if(binding.metric==='illuminance'){
+          if(known)zone.unreportedLux.delete(s.entity_id);
+          else zone.unreportedLux.add(s.entity_id);
+        }
+      }else if(row.domain==='light'){
         if(known&&!['on','off'].includes(next.state))continue;
         if(next.state==='on'&&s.attributes.brightness!=null&&next.brightnessPct==null)continue;
       }else if(row.domain==='input_number'){
@@ -1005,12 +1152,14 @@ export function acceptReadings(zones,samples,repeats=null){
         if(Object.keys(s.attributes).length)continue;
         if(row.domain==='media_player'){
           if(known&&!liveMedia.has(next.state))continue;
-          const title=cardReading(row.domain,next.state,{});
+          binding.player=playerReport(s);
+          mediaChanged=true;
+          const title=binding.summary=cardReading(row.domain,next.state,{media_title:binding.player?.title,volume_level:binding.player?.volume_level});
           if(title)zone.cardReadings.set(row,title);
           else zone.cardReadings.delete(row);
           const options=zone.sounds.get(id);
           for(const k of Object.keys(options))delete options[k];
-          Object.assign(options,mediaOptions(next.state,{supported_features:binding.features}));
+          Object.assign(options,mediaOptions(next.state,{supported_features:binding.features,volume_level:binding.player?.volume_level}));
         }else if(known&&!['on','off'].includes(next.state))continue;
       }else continue;
       const value=link.stock_member;
@@ -1024,6 +1173,7 @@ export function acceptReadings(zones,samples,repeats=null){
       changed.set(id,next);
     }
   }
+  if(mediaChanged)refreshPlayerCards(zones);
   return changed;
 }
 

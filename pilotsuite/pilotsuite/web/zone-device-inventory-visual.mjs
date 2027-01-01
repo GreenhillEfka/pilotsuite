@@ -323,6 +323,15 @@ function svgNode(document,tag,klass,attrs){
 }
 const coord=v=>String(Math.round(v*1000)/1000);
 
+// Bind a single figure to the normalized report of the already mounted row.
+// Keep exactly the chart and membership checks used by the full inventory.
+export function renderSelectedHistory(document,scope,report,binding){
+  if(!scopeOK(scope)||!id(report?.id)||report.snapshot_id!==scope.snapshot_id)return null;
+  const rows=new Map([[report.id,{report}]]);
+  const entry=localHistories([binding],rows,scope).get(report.id);
+  return entry?historyFigure(document,entry):null;
+}
+
 function historyFigure(document,entry){
   const r=entry.result,prefix='ps-device-inventory__history';
   const figure=create(document,'figure',prefix,undefined,'margin:.55rem 0 0;display:grid;gap:.2rem;min-width:0;max-width:100%;overflow-wrap:anywhere');
@@ -476,6 +485,26 @@ function sharedZoneMemberships(house,rows,scope){
     if(actual.size>1)shared.set(mid,actual.size);
   }
   return shared;
+}
+
+// The caller admits the live reading against the current zone and member.
+// Update both pieces of the report in place, including an initially
+// unavailable member for which rowCard did not create a value element.
+export function refreshInventoryReport(card,id,state,text){
+  if(!card?.isConnected||card.getAttribute('data-member-id')!==id)return;
+  const status=card.querySelector('.ps-device-inventory__report-status');
+  if(!status)return;
+  const kind=state==null||state===''||state==='unknown'?'unknown':
+    state==='unavailable'?'unavailable':'supplied';
+  let value=card.querySelector('.ps-device-inventory__report-value');
+  if(kind==='supplied'){
+    if(!value){
+      value=create(card.ownerDocument,'p','ps-device-inventory__report-value',text,STYLE.value);
+      status.before(value);
+    }else value.textContent=text;
+  }else value?.remove();
+  card.setAttribute('data-report-status',kind);
+  status.textContent=REPORT[kind];
 }
 
 function rowCard(document,row,formatter,history,sharedCount){

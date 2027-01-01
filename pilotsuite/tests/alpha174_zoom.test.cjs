@@ -24,7 +24,8 @@ function inventory(items){
 
 // Use the existing renderer entry, delivered anatomy and both of its camera
 // surfaces. Only the DOM, GL driver and HA action owner are test doubles.
-async function mount(t,items=entities,change=()=>{},tools={}){
+async function mount(t,items=entities,change=()=>{},tools={},startAtHome=false){
+  let contexts=0;
   const {renderBrainScene3D,connectBrainRules}=await renderer();
   const {BRAIN_DESIGN_MESH}=await import('../pilotsuite/web/brain-semantic-mesh.mjs');
   const {makeBrainGLProtocolFixture}=await import('./new_domain/brain-scene-renderer.test.mjs');
@@ -53,7 +54,7 @@ async function mount(t,items=entities,change=()=>{},tools={}){
     setAttribute(k,v){this.attrs[k]=v;}
     getBoundingClientRect(){return {width:600,height:500,left:0,top:0};}
     getContext(type){
-      if(type==='webgl')return gl;
+      if(type==='webgl'){contexts++;return gl;}
       return {clearRect(){},drawImage(){},beginPath(){},arc(){},fillRect(){},
         moveTo(){},lineTo(){},fill(){},stroke(){}};
     }
@@ -72,13 +73,30 @@ async function mount(t,items=entities,change=()=>{},tools={}){
   connectBrainRules(main,null,new Map(),rows,null,new Map([['z',[{id:'automation.x',refs:[rows.get('report')]}]]]),
     activate,{...tools,host,devices,visit:id=>calls.push('card:'+id),original:id=>calls.push('original:'+id),
       more:id=>()=>calls.push('actions:'+id)});
-  await new Promise(resolve=>main.addEventListener('ps-atlas-ready',resolve,{once:true}));
+  const ready=new Promise(resolve=>main.addEventListener('ps-atlas-ready',resolve,{once:true}));
+  if(startAtHome){
+    const show=surface=>{main.dataset.surface=surface;main.emit('ps-brain-surface');};
+    show('none');
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(contexts,0);
+    assert.equal(fetch.mock.callCount(),0);
+    show('segment');show('full');
+    await ready;
+    show('none');show('full');
+    assert.equal(contexts,1);
+  }else await ready;
   const initial=gl.matrices.at(-1);
   walk(main).find(e=>e.attrs['data-shape-id']).emit('click');
   return {initial,matrices:gl.matrices,walk,find,host,main,calls,rows,segment:find(host,'ps-segment-view'),
     canvas:find(main,'ps-brain-3d__canvas'),select:find(host,'ps-segment-select')};
 }
 
+
+test('Alle Zonen startet ohne WebGL und Modellabruf, das erste Segment teilt den Kontext mit Brain',async t=>{
+  const {main,calls}=await mount(t,entities,()=>{},{},true);
+  assert.equal(main.dataset.geometry,'anatomy-v1');
+  assert.deepEqual(calls,[]);
+});
 
 test('Favoriten folgen der Zone ohne ihre Entität zu verschieben',async t=>{
   let notify;
@@ -159,6 +177,18 @@ test('A group with a single quick control selects the actual actuator, not its f
   assert.deepEqual(calls,['lamp']);
   walk(host).find(x=>x.dataset.directPart==='segment').onclick();
   assert.deepEqual(calls,['lamp','lamp']);
+});
+
+test('an explicit final point opens its own card, while the separate quick action only sends its command',async t=>{
+  const {main,walk,canvas,calls}=await mount(t);
+  canvas.emit('keydown',{key:'+'});
+  assert.deepEqual(calls,[]);
+  const lamp=walk(main).find(x=>x.className==='ps-brain-symbol'&&x.dataset.operable==='true');
+  canvas.emit('click',{clientX:parseFloat(lamp.style.left)*6,clientY:parseFloat(lamp.style.top)*5});
+  assert.deepEqual(calls,['card:lamp']);
+  assert.equal(canvas.attrs['data-card-origin'],'brain-point');
+  walk(main).find(x=>x.dataset.brainQuick==='').emit('click');
+  assert.deepEqual(calls,['card:lamp','lamp']);
 });
 
 test('Ambiguous device requires a choice; expanded selection preserves the exact entity and action scope',async t=>{

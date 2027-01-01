@@ -4,6 +4,14 @@
 
 Weitere Änderungen nach dieser Fassung folgen hier.
 
+## [0.1.0-alpha.190] - 2027-01-01
+
+- Im Gerätezoom öffnet ein Klick auf den Punkt die passende Karte. Ein getrennter Knopf übernimmt die Steuerung. Kamerabilder und Video starten erst auf Wunsch.
+- Verläufe bleiben in der geöffneten Karte. Temperatur, Luftfeuchte und Helligkeit aktualisieren sich bei eindeutigen Meldungen direkt. Unveränderte Programmdateien und das Brain-Modell können nach Rückfrage wiederverwendet werden.
+- Bei Sonos steuerst du die Wiedergabe am bestätigten Gruppenkoordinator und die Lautstärke pro Lautsprecher. Die Karte, die Zone und das Brain zeigen dieselben Tasten.
+- Im Modulplan unterscheidet die Lichtprüfung Zonenpräsenz und Sammelpräsenz. Sie nennt gemeinsam ausgeschaltete Lichter und mögliche Gegenbefehle bei übereinstimmenden Auslösern. Unter „Warum?“ bleiben aktuelle Werte und belegte Läufe getrennt.
+- Der Nachlaufvergleich zeigt für dieselben Präsenzabstände die Änderung der abgedeckten Rückkehrfälle und der rechnerischen Nachlaufzeit. Grenzfälle sind separat ausgewiesen. Die Styx-Vorschau nutzt denselben Vergleich.
+
 ## [0.1.0-alpha.189] - 2027-01-01
 
 - Die Hausübersicht startet mit „Alle Zonen“. Die Auswahl öffnet direkt die jeweilige Zone. Unter den Kernwerten folgen ihr Brain-Segment und die Zonensteuerung. Beim Zurückgehen bleiben die lokalen Details in der Zone.

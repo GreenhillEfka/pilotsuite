@@ -32,7 +32,7 @@ function inspectStill(box,picture,note,opener,label,usable,finish){
     box.insertBefore(picture,note);
     modal.remove();
     finish();
-    if(restore&&usable())opener.focus();
+    if(restore&&usable()&&opener.isConnected)opener.focus({preventScroll:true});
   };
   const back=btn(tools,'Zurück zum Standbild',()=>close(true));
   const smaller=btn(tools,'Verkleinern',()=>zoom(-1));
@@ -150,7 +150,7 @@ export function cameraView(root,zone,view,current,read=exchange){
         active=false;detach();
         if(modal.open)modal.close();
         modal.remove();
-        if(back&&usable())opener.focus();
+        if(back&&usable()&&opener.isConnected)opener.focus({preventScroll:true});
       };
       release=end;
       const back=btn(modal,'Zurück zur Kamera',()=>end(true));
