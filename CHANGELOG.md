@@ -4,6 +4,11 @@
 
 Weitere Änderungen nach dieser Fassung folgen hier.
 
+## [0.1.0-alpha.197] - 2027-01-02
+
+- Unter **Warum?** siehst du auch bei einer noch nicht mit der Zone markierten Lichtregel die bereits erkannten Helfer. **Zur Zuordnung** öffnet den bestehenden Vorschlag. **Zurück zum Lichtziel** bringt dich zur ausgewählten Leuchte. Die Zuordnung bleibt offen, bis sie in Home Assistant bestätigt ist.
+- Bei Lichtgruppen kannst du prüfen, welche Gruppen beim Einlesen dieselben Lichtziele hatten. Verschachtelte Ziele zählen einmal. Wähle eine andere Gruppe, um ihre eigenen Regeln anzusehen. Teilweise oder widersprüchliche Angaben lassen die Zielmenge offen.
+
 ## [0.1.0-alpha.196] - 2027-01-01
 
 - Unter **Warum?** findest du denselben geprüften Helferhinweis wie bei der Lichtregel. Ein am Blueprint gebundener Luxwert ohne eindeutigen Zweig bleibt als Eingang gekennzeichnet. Doppelte Rollen entfallen.

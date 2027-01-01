@@ -991,7 +991,31 @@ function localLabelTargets(scope,programs,entries){
   return result;
 }
 
-export function prepareHaZones({labels,entities,areas,devices,states,programs,brain_label_targets,brain_label_targets_limited,automation_hints,helper_hints,hints_incomplete,hint_limits,hint_diagnostics,anchor_review_available,sensor_groups,zone_ends,discovery_areas:relations,incomplete=false},snapshot_id,marker='habitus_zone'){
+// Equivalence is computed at read time, per zone, by HA inventory ID.
+// Never derive group membership from a matching count, name or current state.
+function lightSets(scope,rows,platforms,sets){
+  const groups=new Map(rows.filter(r=>r.domain==='light'&&r.snapshot_id===scope.snapshot_id&&
+    platforms.get(r.member_id)==='group').map(r=>[r.member_id,r]));
+  const comparison=new Map();
+  if(!Array.isArray(sets)||!groups.size)return comparison;
+  const seen=new Set();
+  for(const item of sets){
+    if(item?.zone_id!==scope.zone_id||item.label_id!==scope.tag)continue;
+    if(!Number.isSafeInteger(item.total)||item.total<1||item.total>255||
+       !Array.isArray(item.groups)||!item.groups.length||item.groups.length>groups.size)return new Map();
+    const entries=[];
+    for(const id of item.groups){
+      if(seen.has(id)||!groups.has(id))return new Map();
+      seen.add(id);
+      entries.push(groups.get(id));
+    }
+    const record={total:item.total,entries};
+    for(const row of entries)comparison.set(row,record);
+  }
+  return comparison;
+}
+
+export function prepareHaZones({labels,entities,areas,devices,states,programs,brain_label_targets,brain_label_targets_limited,automation_hints,helper_hints,hints_incomplete,hint_limits,hint_diagnostics,anchor_review_available,sensor_groups,light_sets,zone_ends,discovery_areas:relations,incomplete=false},snapshot_id,marker='habitus_zone'){
   if(!text(snapshot_id)||!text(marker))throw new Error('HA_CONTEXT_MISSING');
   const hintLimits=typeof hints_incomplete==='boolean'?checkedHintLimits(hint_limits,hints_incomplete,anchor_review_available===true):null;
   const anchorReview=anchor_review_available===true&&!!hintLimits&&!hintLimits.extended&&!hintLimits.count&&
@@ -1167,6 +1191,7 @@ export function prepareHaZones({labels,entities,areas,devices,states,programs,br
       entity_metadata.find(row=>row.domain==='script'&&row.entity_id===end.entity_id&&row.member_id===end.member_id&&
         registry.get(row.entity_id)?.labels.length===1)??null:null;
     zones.push({name,scope,input,liveReports,brainMembers,anchorReport,endScript,incomplete,deviceLinks,parts,limits,idleMinutes,aggregates,cardReadings,mediaInfo:new Map(),platforms,sounds,climateTargets,unreportedLux,discovery_areas,
+      lightSets:lightSets(scope,entity_metadata,platforms,light_sets),
       hints,helperHints,brainLabelTargets,brainLabelTargetsLimited:brain_label_targets_limited===true,
       hintsIncomplete:hints_incomplete===true,hintLimits,hintDiagnostics,anchorReview,programs:native});
   }

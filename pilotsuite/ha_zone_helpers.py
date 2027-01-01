@@ -37,6 +37,64 @@ def _require(ok, reason="helper_unavailable"):
         raise Problem(reason)
 
 
+def light_sets(raw, members):
+    """Compare complete local HA light groups without publishing their child lists.
+
+    Only a read-time equivalence of endpoint IDs. Never expand a command, add
+    members, infer capabilities or treat one group's rules as another's.
+    """
+    states = {s["entity_id"]: s for s in raw["states"]}
+    zones = {}
+    for (zone, tag, member, eid), (_, platform, _) in members.items():
+        if eid.startswith("light.") and platform:
+            zones.setdefault((zone, tag), {})[eid] = (member, platform)
+    result = []
+    for (zone, tag), local in zones.items():
+        def endpoints(root):
+            # A repeated leaf through different nested groups counts once.
+            # Reject a cycle, an opaque subgroup or even one foreign leaf.
+            leaves, seen, active = set(), set(), set()
+
+            def visit(eid):
+                if eid in active or eid not in local:
+                    return False
+                if eid in seen:
+                    return True
+                if len(active) >= 12 or len(seen) >= 256:
+                    return False
+                seen.add(eid)
+                state = states.get(eid, {})
+                attrs = state.get("attributes")
+                if (not isinstance(attrs, dict) or state.get("state") not in ("on", "off")
+                        or any(attrs.get(key, False) is not False for key in ("restored", "assumed_state"))):
+                    return False
+                if local[eid][1] != "group":
+                    if "entity_id" in attrs:
+                        return False
+                    leaves.add(eid)
+                    return True
+                children = attrs.get("entity_id")
+                if (not isinstance(children, list) or not 1 <= len(children) <= 128
+                        or not all(isinstance(k, str) for k in children) or len(set(children)) != len(children)):
+                    return False
+                active.add(eid)
+                complete = all(visit(k) for k in children)
+                active.remove(eid)
+                return complete
+
+            return frozenset(leaves) if visit(root) else None
+
+        equivalent = {}
+        for eid, (member, platform) in local.items():
+            if platform == "group":
+                keys = endpoints(eid)
+                if keys:
+                    equivalent.setdefault(keys, []).append(member)
+        for keys, groups in equivalent.items():
+            result.append(dict(zone_id=zone, label_id=tag, total=len(keys), groups=sorted(groups)))
+    return result
+
+
 def group_summaries(raw, view, marker):
     """Report source coverage for an admitted HA group, never its inputs or a new value."""
     members = candidates(view, marker)

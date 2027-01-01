@@ -21,7 +21,7 @@ import member_view
 import ha_insights
 import ha_camera
 from ha_rules import BLUEPRINT_REVIEW_TIMEOUT, Rules, blueprint_source
-from ha_zone_helpers import ZoneHelpers, group_summaries
+from ha_zone_helpers import ZoneHelpers, group_summaries, light_sets
 from http.client import HTTPException
 from ha_user_data import Problem
 
@@ -2447,6 +2447,9 @@ def zone_programs(link, marker, managed=lambda _: False, *, source=None, observe
             matched = sorted(local.intersection(members))
             programs[eid] = dict(members=matched,partial=len(matched)!=len(members))
     zone_members = member_view.candidates(view, marker)
+    sets = light_sets(raw, zone_members)
+    if sets:
+        view["light_sets"] = sets
     _player_snapshot(raw, view, zone_members)
     _attach_search_names(link, raw["entities"], view, marker)
     # Keep the measurement-area contract unchanged. Only the installed

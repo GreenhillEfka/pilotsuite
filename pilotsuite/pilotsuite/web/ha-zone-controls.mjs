@@ -152,11 +152,14 @@ export function lightTargetReview(zone,view,row,zones=[zone]){
   }
   const incomplete=zone.incomplete||zone.hintsIncomplete||zone.anchorReview||view.rules.some(r=>r.partial||!r.program.graph)||
     zone.programs.some(p=>p.row.domain==='scene'&&p.partial);
-  const checkOff=!shared&&!incomplete&&!tags.length&&!scenes.length&&direct.length===related.length&&
+  // Unknown or equivalent group targets need a review before suggesting a
+  // missing action. Do not transfer configured routes between group IDs.
+  const inspectGroup=zone.platforms?.get(row.member_id)==='group'&&zone.lightSets?.get(row)?.entries.length!==1;
+  const checkOff=!inspectGroup&&!shared&&!incomplete&&!tags.length&&!scenes.length&&direct.length===related.length&&
     direct.some(item=>item.operation==='light.turn_on'&&item.rule.state==='on')&&
     !direct.some(item=>item.operation==='light.turn_off');
   return {related,shared,tags,scenes,competing,incomplete,checkOff,opposing:opposingLights(direct),
-    compare:!incomplete&&!related.length&&!tags.length&&!scenes.length&&!shared};
+    compare:!inspectGroup&&!incomplete&&!related.length&&!tags.length&&!scenes.length&&!shared};
 }
 
 function anchorState(zone){
@@ -1719,7 +1722,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
   }
   // Only the projected route knows which gates precede this action.
   // Current reports describe the inputs, never a historical branch decision.
-  function lightWhy(box,paths,review,entry){
+  function lightWhy(box,paths,review,entry,compareGroup){
     const {row:target,value}=entry;
     const updates=[];
     const report=(parent,read)=>{
@@ -1736,6 +1739,23 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
     const validLevel=n=>Number.isSafeInteger(n)&&n>=1&&n<=100;
     report(box,()=>'Zielmeldung · '+state(value)+(value?.state==='on'&&value.brightnessPct!=null?
       ' · Dimmwert '+value.brightnessPct+' %':''));
+    if(zone.platforms?.get(target.member_id)==='group'){
+      const set=zone.lightSets?.get(target);
+      if(!set)append(box,'small','ps-z-meta','Lichtgruppe · Zielmenge offen. Nicht alle Bezüge sind für diese Zone bestätigt.');
+      else{
+        const count=set.total+(set.total===1?' Lichtziel':' Lichtziele')+' beim Einlesen';
+        append(box,'div','ps-z-meta','Lichtgruppe · '+count);
+        if(set.entries.length>1){
+          const peers=append(box,'details','ps-entity-information');
+          append(peers,'summary','','Gleiche Zielmenge · '+(set.entries.length-1)+' weitere');
+          for(const row of set.entries)if(row!==target){
+            const jump=make(peers,'Prüfen · '+captionFor(row),()=>compareGroup(row));
+            jump.dataset.compareGroup=row.entity_id;
+          }
+          append(peers,'small','ps-z-meta','Die Regeln können abweichen. Einschalten und Sammel-Aus getrennt prüfen.');
+        }
+      }
+    }
     if(review.opposing){
       const [a,b]=review.opposing;
       append(box,'div','ps-z-meta','Möglicher Gegenbefehl · '+captionFor(a.row)+' / '+captionFor(b.row)+
@@ -1876,11 +1896,16 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
     const result=append(fold,'div');
     result.setAttribute('aria-live','polite');
     const selected=()=>single??plan.lights.find(e=>e.row.entity_id===pick.value);
-    const display=()=>{
+    const hintReturns=new Map();
+    const display=(fromGroup=false)=>{
       if(!current()||!fold.isConnected)return;
       updateWhy=null;
       for(const item of paths.entries.values())if(item.lightBack){
         item.lightBack.hidden=true;item.lightOrigin=null;
+      }
+      for(const link of hintReturns.values()){
+        link.back.hidden=true;
+        link.origin=null;
       }
       result.replaceChildren();
       const active=selected();
@@ -1890,12 +1915,50 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
       if(!review)return;
       const why=append(result,single?'div':'details','ps-helper-set');
       why.dataset.lightWhy=target.entity_id;
-      if(!single)append(why,'summary','','Warum? · '+name(target));
-      lightWhy(why,paths,review,active);
+      const heading=single?null:append(why,'summary','','Warum? · '+name(target));
+      lightWhy(why,paths,review,active,row=>{
+        if(!pick||!current()||selected()!==active||!plan.lights.some(e=>e.row===row))return;
+        pick.value=row.entity_id;
+        display(true);
+      });
+      if(fromGroup===true&&heading){
+        why.open=true;
+        visit(heading);
+      }
+      // An unlabelled automation has a qualified suggestion, not a zone
+      // program. Its sources describe that definition, never a live branch.
+      for(const hint of review.tags){
+        const id=hint.entity_id,card=hintTargets.get('rule')?.get(id);
+        if(!card||!zone.hints.includes(hint)||hint.zone_id!==zone.scope.zone_id||hint.label_id!==zone.scope.tag||
+           zone.hints.some(h=>h!==hint&&(h.entity_id===id||h.member_id===hint.member_id)))continue;
+        const tags=sourceHints(id);
+        const group=append(why,'details','ps-entity-information');
+        append(group,'summary','','Zonenlabel prüfen · '+id+(tags.length?' · '+tags.length+(tags.length===1?' Quelle':' Quellen'):''));
+        append(group,'small','ps-z-meta',(hint.state==='on'?'Aktiviert':'Deaktiviert')+
+          ' · Bezug zum Licht angegeben. Die Zonenzuordnung ist offen.');
+        if(tags.length)renderRuleTags(group,tags);
+        const jump=make(group,'Zur Zuordnung',origin=>{
+          if(selected()!==active||!card.isConnected||!zone.hints.includes(hint)||!visit(card))return;
+          let link=hintReturns.get(card);
+          if(!link){
+            link={};
+            link.back=make(card,'Zurück zum Lichtziel',back=>{
+              if(back.hidden||!link.origin?.isConnected)return;
+              box.open=fold.open=true;
+              if(visit(link.origin))back.hidden=true;
+            },'ps-hint-back');
+            link.back.dataset.lightHintReturn=id;
+            hintReturns.set(card,link);
+          }
+          link.origin=origin;link.back.hidden=false;
+        });
+        jump.dataset.lightHint=id;
+        jump.setAttribute('aria-label','Zur Zuordnung · '+id);
+      }
       const info=text=>append(result,'p','ps-z-meta',text);
       if(review.shared)info('Mehrere Zonen · Hier zählen nur die Regelpfade dieser Zone.');
       if(review.competing)info('Mehrere Regeln für dieselbe Funktion. Aktivierung und Zeitfenster einzeln prüfen.');
-      if(review.tags.length)info('Zonenlabel prüfen · '+review.tags.map(h=>h.entity_id).join(', '));
+      if(review.tags.length&&!single)info('Zonenlabel offen · Details unter „Warum?“');
       if(review.scenes.length)info('Szenenbezug · '+review.scenes.map(s=>name(s.row)).join(', '));
       for(const {rule,purpose,via,aggregate} of review.related){
         const item=paths.entries.get(rule.program);
@@ -2527,8 +2590,11 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
   }
   function ruleTagHints(rule){
     if(!rule.revision||rule.program.startRevision!==rule.revision||!zone.programs.includes(rule.program))return [];
+    return sourceHints(rule.id);
+  }
+  function sourceHints(id){
     // A qualified rule-level hint never supplies a value or proves a branch.
-    return (zone.helperHints??[]).filter(h=>h.zone===zone.scope.zone_id&&h.automation===rule.id&&
+    return (zone.helperHints??[]).filter(h=>h.zone===zone.scope.zone_id&&h.automation===id&&
       Object.hasOwn(helperLabels,h.role));
   }
   function ruleSuggestions(line,rule){

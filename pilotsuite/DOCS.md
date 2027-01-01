@@ -1,8 +1,8 @@
 # PilotSuite für Home Assistant
 
-> Dokumentation für PilotSuite 0.1.0-alpha.196.
+> Dokumentation für PilotSuite 0.1.0-alpha.197.
 
-- Release: `0.1.0-alpha.196`
+- Release: `0.1.0-alpha.197`
 
 ### Beim erneuten Öffnen
 
@@ -86,6 +86,10 @@ Beim kurzen Wechsel aus der App kann der Browser bis zu 90 Sekunden einen Positi
 ### Ein bestimmtes Licht prüfen
 
 **Warum?** zeigt zur gewählten Leuchte den aktuellen Zustand, bei Bedarf die gemeldete Dimmung und je Regel die verfügbaren Bindungen. Ein Dimmwert in Prozent, eine Luxgrenze und die aktuell gemessene Helligkeit beschreiben unterschiedliche Dinge. Aktuelle Werte erklären keinen früheren Abbruch. Ein gemeldeter Start allein sagt dir weder, welcher Zweig lief, noch wer das Licht geschaltet hat.
+
+Fehlt einer bestehenden Regel das Zonenlabel, öffne unter **Warum?** den Hinweis **Zonenlabel prüfen**. Die Quellen gehören zum Regelvorschlag. Sie liefern weder bestätigte Istwerte noch den Nachweis, dass ein bestimmter Zweig gelaufen ist. **Zur Zuordnung** und **Zurück zum Lichtziel** wechseln zwischen Hinweis und Lampe. Dabei wird nichts in HA geändert.
+
+Bei einer Lichtgruppe zeigt **Gleiche Zielmenge** weitere Gruppen dieser Zone mit denselben beim Einlesen erkannten Lichtzielen. **Prüfen** wechselt nur die Auswahl. Ob die Gruppe zum Einschalten, zum Sammel-Aus oder für einen Sonderabschluss gedacht ist, ergibt sich aus der jeweiligen Regel. Die Anzeige zählt eindeutige Ziel-IDs und kann von der Anzahl physischer Leuchten abweichen. Sind die Mitglieder nicht vollständig in der Zone prüfbar, bleibt die Zielmenge offen.
 
 Mit **Letzten Lauf prüfen** siehst du unter **Warum?**, ob der geladene Ausschnitt einen Lichtbefehl für die gewählte Leuchte enthält. An der Regel selbst siehst du auch andere Ziele. Die Anzeige umfasst höchstens sechs eindeutig zugeordnete Befehle. Fehlt ein Befehl im Ausschnitt, bleibt offen, ob er ausgeführt wurde. Ob das Licht reagiert hat, prüfst du am Gerät.
 
