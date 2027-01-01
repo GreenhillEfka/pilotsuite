@@ -966,7 +966,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
     const live=!!((view.hasRules||view.hasReadings)&&view.layout_ref&&validCursor(events.signal));
     // Keep the original snapshot revision for revalidation on tab return.
     // A timeout at an already applied revision must not rebuild this view.
-    let after=events.signal,applied=events.revision,timer;
+    let after=events.signal,applied=events.revision,pendingAt=null,timer;
     notify((live&&view.hasRules?'Automationsstarts werden live gemeldet.':'Zustandsabgleich aktiv.')+
       (events.gap?' Frühere Unterbrechung.':''));
     local.signal.addEventListener('abort',()=>win.clearTimeout(timer),{once:true});
@@ -1003,8 +1003,12 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
           const streamed=tracked&&events.snapshot_revision===reply.events.snapshot_revision;
           const counts=signaled&&reply.readings===undefined&&Array.isArray(reply.running);
           if(tracked?streamed&&(updated||counts):updated)applied=reply.events.revision;
-          if(reply.events.revision!==applied&&!signaled&&!updated&&quiet()){
-            const at=performance.now();
+          // A busy player may prevent an idle poll indefinitely. Measure
+          // from the first pending snapshot change, never the latest wake.
+          const at=performance.now();
+          if(tracked&&!streamed)pendingAt??=at;
+          const due=pendingAt!==null&&at-pendingAt>=60000;
+          if(reply.events.revision!==applied&&((!signaled&&!updated)||due)&&quiet()){
             if(at-automaticAt>=60000){
               automaticAt=at;
               return read(true);

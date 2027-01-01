@@ -1458,8 +1458,8 @@ const pins = [
   ],
   [
     "../../pilotsuite/web/ha-presentation.mjs",
-    90855,
-    "418521ff246077713efa1c846cda42cb103dbe8718108d8154be6e637448b088"
+    91134,
+    "d4de3fadfab68e566f3d7335a24843e704f7d6ec91ca19dfc4e9c3ef3d7f215d"
   ],
   [
     "../../pilotsuite/web/connected.html",
@@ -1883,8 +1883,8 @@ const pins = [
   ],
   [
     "../alpha149_live.test.cjs",
-    25732,
-    "1599f16f4cc2e548d240ebe3adf60b9c20269878b2171c73550d332307e6a049"
+    26324,
+    "0eea4057153f662e1a5d3f3382111fd1c5146606abfdf62f8ebf6bfa25e5d695"
   ],
   [
     "../alpha149_rules.test.cjs",

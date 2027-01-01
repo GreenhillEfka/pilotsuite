@@ -512,3 +512,24 @@ test('Frequent non-streamed changes coalesce while the live watch and manual ref
   assert.equal(f.reads,4);
   assert.equal(f.commands,undefined);
 });
+
+test('Continuous player signals cannot starve a pending non-streamed change',async t=>{
+  let at=100;
+  t.mock.method(performance,'now',()=>at);
+  const f=await fixture(t,true,false,true);
+  await new Promise(resolve=>setImmediate(resolve));
+  const page=f.root.children[0];
+  f.content='8'.repeat(64);
+  for(let n=0;n<7;n++){
+    f.version=String(n+1).repeat(64);
+    f.token=f.version;
+    await f.tick();
+    if(n<6){
+      assert.equal(f.reads,1);
+      assert.equal(f.root.children[0],page);
+    }
+    at+=10000;
+  }
+  assert.equal(f.reads,2);
+  assert.equal(f.commands,undefined);
+});
