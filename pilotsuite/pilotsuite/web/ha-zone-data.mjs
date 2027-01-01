@@ -871,7 +871,96 @@ function checkedDiagnostics(data,limits){
     sourceTimeouts:timeouts<=limits.source_reads?timeouts:0};
 }
 
-export function prepareHaZones({labels,entities,areas,devices,states,programs,automation_hints,helper_hints,hints_incomplete,hint_limits,hint_diagnostics,anchor_review_available,sensor_groups,zone_ends,discovery_areas:relations,incomplete=false},snapshot_id,marker='habitus_zone'){
+// The effective registry labels may include inherited tags. Only the explicit
+// lists supplied for this display can establish a direct tag (or its absence).
+function directLabels(source){
+  const list=source?.brain_labels;
+  if(!Array.isArray(list)||list.length>64||source.disabled_by!=null||source.hidden_by!=null)return null;
+  const labels=[],seen=new Set();
+  for(const item of list){
+    const {label_id:id,name}=item??{};
+    if(!text(id)||!/^[A-Za-z0-9_-]{1,128}$/.test(id)||seen.has(id)||Object.keys(item).length!==2||
+       !text(name)||[...name].length>160||/[\p{C}\p{Z}]/u.test(name.replaceAll(' ','')))return null;
+    seen.add(id);
+    labels.push({id,name});
+  }
+  return labels;
+}
+
+// A shared child can be admitted to more zones than its hub. Resolve names
+// against this zone's devices only; never use a name to establish a link.
+function viaNames(rows,devices){
+  const ids=new Set(rows.map(row=>row.device_id).filter(id=>devices.has(id)));
+  const names=new Map(),counts=new Map(),result=new Map();
+  if(![...ids].some(id=>devices.get(id).via_device_id!=null))return result;
+  const fold=s=>s.normalize('NFKC').toLowerCase().replace(/\s+/g,' ').trim();
+  for(const id of ids){
+    const device=devices.get(id),name=device.name_by_user??device.name;
+    if(!text(name)||name===id||[...name].length>160||/[\p{C}\p{Z}]/u.test(name.replaceAll(' ','')))continue;
+    names.set(id,name);
+    const key=fold(name);
+    counts.set(key,(counts.get(key)??0)+1);
+  }
+  const resolved=new Map();
+  for(const id of ids){
+    const parent=devices.get(id).via_device_id,name=names.get(parent);
+    if(!name||counts.get(fold(name))!==1)continue;
+    const path=[];
+    let cursor=id;
+    while(ids.has(cursor)&&!resolved.has(cursor)){
+      const device=devices.get(cursor);
+      resolved.set(cursor,false);
+      if(device.hidden_by!=null||device.disabled_by!=null||!/^[A-Za-z0-9_-]{1,128}$/.test(cursor))break;
+      path.push(cursor);
+      cursor=device.via_device_id;
+    }
+    if(cursor==null||resolved.get(cursor)){
+      for(const key of path)resolved.set(key,true);
+      result.set(id,name);
+    }
+  }
+  return result;
+}
+
+// Join by the actual local metadata row. The existing observation wrapper
+// tracks accepted updates, including a later report of exactly the same value.
+export function brainMemberInfo(zone,row){
+  const entry=zone?.brainMembers?.get(row),binding=entry&&zone.deviceLinks.get(entry.link);
+  if(!entry||binding?.row!==row||binding.device_id!==row.device_id||
+     entry.link.member_id!==row.member_id||entry.link.entity_id!==row.entity_id||
+     row.snapshot_id!==zone.scope.snapshot_id||!sameScope(zone.scope,zone.input.scopeAliasInput.preparation.scope))
+    return {brainLabels:{entity:null,device:null,directZone:null},brainTime:null};
+  const {brainLabels,report}=entry,record=report?.record;
+  const time=report?.member_id===row.member_id&&record?.snapshot_id===row.snapshot_id&&
+    record.entity?.entity_id===row.entity_id?record.reported_at:null;
+  return {brainLabels,brainTime:metricStamp(time)===null?null:time};
+}
+
+// A literal HA action on this zone label is a configuration fact only.
+// A program can have a known revision even without a drawable graph.
+function localLabelTargets(scope,programs,entries){
+  if(!Array.isArray(entries)||!entries.length||entries.length>256)return [];
+  const revisions=new Map();
+  for(const {row,startRevision,revision} of programs){
+    if(row.domain!=='automation'||row.snapshot_id!==scope.snapshot_id)continue;
+    revisions.set(row.entity_id,revision!==null&&revision!==startRevision?null:startRevision);
+  }
+  const result=[],seen=new Set();
+  for(const item of entries){
+    const {automation,revision,label_id,service}=item??{};
+    if(label_id!==scope.tag||!/^[A-Za-z0-9_-]{1,128}$/.test(label_id)||
+       !text(automation)||!/^automation\.[a-z0-9_]{1,192}$/.test(automation)||
+       !text(revision)||!/^[a-f0-9]{64}$/.test(revision)||revisions.get(automation)!==revision||
+       !text(service)||!/^[a-z0-9_]{1,48}\.[a-z0-9_]{1,192}$/.test(service)||Object.keys(item).length!==4)continue;
+    const key=automation+'|'+service;
+    if(seen.has(key))continue;
+    seen.add(key);
+    result.push({automation,revision,label_id,service});
+  }
+  return result;
+}
+
+export function prepareHaZones({labels,entities,areas,devices,states,programs,brain_label_targets,automation_hints,helper_hints,hints_incomplete,hint_limits,hint_diagnostics,anchor_review_available,sensor_groups,zone_ends,discovery_areas:relations,incomplete=false},snapshot_id,marker='habitus_zone'){
   if(!text(snapshot_id)||!text(marker))throw new Error('HA_CONTEXT_MISSING');
   const hintLimits=typeof hints_incomplete==='boolean'?checkedHintLimits(hint_limits,hints_incomplete,anchor_review_available===true):null;
   const anchorReview=anchor_review_available===true&&!!hintLimits&&!hintLimits.extended&&!hintLimits.count&&
@@ -895,6 +984,11 @@ export function prepareHaZones({labels,entities,areas,devices,states,programs,au
        !labelIndex.has(tags[0])||anchors.filter(b=>b.labels.includes(tags[0])).length!==1)continue;
     candidates.push([a,tags[0]]);
   }
+  const labelLists=new Map();
+  const labelsFor=source=>{
+    if(!labelLists.has(source))labelLists.set(source,directLabels(source));
+    return labelLists.get(source);
+  };
   for(const [a,tag] of candidates){
     const label=labelIndex.get(tag),anchor=a.entity_id,name=text(label.name)?label.name:tag;
     const zone_id='ha-zone-'+a.id,revision=snapshot_id;
@@ -927,7 +1021,7 @@ export function prepareHaZones({labels,entities,areas,devices,states,programs,au
     const anchorReport=report&&(a.device_id==null||deviceIndex.has(a.device_id))?
       {member_id:presenceAnchor.alias.member_id,device_id:a.device_id??null,source:presenceAnchor,
        alias:presenceAnchor.alias,report,stamp:readingStamp(state.last_updated)}:null;
-    const liveReports=new Map();
+    const liveReports=new Map(),brainMembers=new Map(),via=viaNames(rows,deviceIndex);
     const records=[],entity_metadata=[],reporter_metadata=[],cardReadings=new Map(),platforms=new Map(),sounds=new Map(),climateTargets=new Map();
     const area=areaIndex.get(areaOf(a));
     // Keep confirmed configuration metadata separate from measured values.
@@ -949,6 +1043,10 @@ export function prepareHaZones({labels,entities,areas,devices,states,programs,au
       entity_metadata.push({snapshot_id,member_id,entity_id,domain:domain(entity_id),device_class,
         device_id:device?.id??null,device_label:deviceLabel,label,aliases,original_target:null});
       const row=entity_metadata.at(-1);
+      const entity=labelsFor(e);
+      brainMembers.set(row,{link,brainLabels:{entity,device:labelsFor(device),
+        directZone:entity?.some(item=>item.id===tag)??null,
+        ...(via.has(row.device_id)?{viaName:via.get(row.device_id)}:{})},report:record?records.at(-1):null});
       deviceLinks.set(link,{row,device_id:row.device_id,label:row.device_label});
       if(row.domain==='input_number'&&Number.isFinite(stock_member.numeric)){
         const {min,max,step}=s.attributes??{};
@@ -1033,13 +1131,14 @@ export function prepareHaZones({labels,entities,areas,devices,states,programs,au
     const hints=tagHints(scope,entity_metadata,automation_hints,presenceAnchor.alias);
     const native=nativePrograms(scope,input,programs,aggregates,unreportedLux,liveReports);
     const helperHints=helperTagHints(scope,entity_metadata,hints,native,helper_hints);
+    const brainLabelTargets=localLabelTargets(scope,native,brain_label_targets);
     const ends=Array.isArray(zone_ends)?zone_ends.filter(r=>r?.zone_id===zone_id||r?.label_id===tag):[];
     const end=ends.length===1?ends[0]:null;
     const endScript=end?.zone_id===zone_id&&end.label_id===tag?
       entity_metadata.find(row=>row.domain==='script'&&row.entity_id===end.entity_id&&row.member_id===end.member_id&&
         registry.get(row.entity_id)?.labels.length===1)??null:null;
-    zones.push({name,scope,input,liveReports,anchorReport,endScript,incomplete,deviceLinks,parts,limits,idleMinutes,aggregates,cardReadings,mediaInfo:new Map(),platforms,sounds,climateTargets,unreportedLux,discovery_areas,
-      hints,helperHints,hintsIncomplete:hints_incomplete===true,hintLimits,hintDiagnostics,anchorReview,programs:native});
+    zones.push({name,scope,input,liveReports,brainMembers,anchorReport,endScript,incomplete,deviceLinks,parts,limits,idleMinutes,aggregates,cardReadings,mediaInfo:new Map(),platforms,sounds,climateTargets,unreportedLux,discovery_areas,
+      hints,helperHints,brainLabelTargets,hintsIncomplete:hints_incomplete===true,hintLimits,hintDiagnostics,anchorReview,programs:native});
   }
   refreshPlayerCards(zones);
   for(const z of zones)z.title=zones.some(other=>other!==z&&other.name===z.name)?z.name+' · '+z.scope.tag:z.name;

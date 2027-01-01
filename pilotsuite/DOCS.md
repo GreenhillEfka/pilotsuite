@@ -1,8 +1,8 @@
 # PilotSuite für Home Assistant
 
-> Dokumentation für PilotSuite 0.1.0-alpha.193.
+> Dokumentation für PilotSuite 0.1.0-alpha.194.
 
-- Release: `0.1.0-alpha.193`
+- Release: `0.1.0-alpha.194`
 
 ### Beim erneuten Öffnen
 
@@ -27,6 +27,20 @@ Klicke auf den Namen für die Gerätekarte oder auf **Original in HA**. Das Ster
 Klicke auf den Gerätenamen oder wähle eine Karte aus der Suche. Die Gerätekarte öffnet sich über der Ansicht, wenn dein Browser das unterstützt. **Zurück zur Auswahl** führt zum Auslöser. In älteren Browsern öffnet sich die Karte im Zoneninventar. Erst der zugehörige Bedienknopf löst eine Geräteaktion aus.
 
 Im **Brain** kannst du bei einer Regel über **Zum Helfer** direkt einen eindeutig verknüpften Helfer öffnen. Das ist derselbe Editor wie unter **Verbindungen**. Der Stern und ein lokaler Entwurf ändern keine HA-Regel. Bei einer neuen Meldung zum bearbeiteten Wert prüfst du den Entwurf erneut oder verwirfst ihn. **Zurück zum Brain** führt zum Regelpfad.
+
+### Ein Gerät vollständig sehen
+
+Mit **Ganzes Gerät** holst du die Mitte und die zugehörigen Entitäten wieder ins Bild. Auswahl und Blickrichtung bleiben erhalten. Der erste Zoomschritt zeigt den Stern noch vollständig. Zoomst du weiter, rückt die Auswahl näher. Liegt ein anderer Punkt außerhalb des Bilds, erreichst du ihn auch über die Liste.
+
+### Punkte filtern und beschriften
+
+Mit **Licht**, **Medien** oder **Automationen** grenzt du die Punkte ein. Unter **Mehr** kannst du den Typ mit einem HA-Label und einem Namen kombinieren. **Regelbezüge** zeigt verknüpfte Punkte, **Automationen** die Automationsentitäten. **Alle** löscht die Filter. Die Trefferzahlen beziehen sich auf die verfügbaren Punkte der Zone.
+
+Unter **Einblenden** wählst du Namen, Messwerte, HA-Labels, Regelpfade und Schnellsteuerung einzeln. Bei wenig Platz bleiben die Angaben zum ausgewählten Punkt als Text lesbar. Die Schnellsteuerung steht dann direkt unter dem Bild. Du kannst sie ganz ausblenden. Ein Tipp auf den Entitätspunkt öffnet weiterhin die HA-Karte.
+
+**Ohne direktes Zonenlabel** zeigt nur Entitäten, deren eigene Labels bekannt sind. Eine Zuordnung über das Gerät kann beabsichtigt sein. Bei der Auswahl siehst du getrennt, welche Labels an Entität und Gerät stehen. **Verbunden über** nennt ein eindeutig zugeordnetes Gerät in der Zone. Daraus folgt keine gemeinsame Raumzuordnung. Bei Vorschlägen zur Labelprüfung gilt **Bewusst so lassen** jeweils für die aktuelle Ansicht. Mit **Erneut prüfen** holst du den Vorschlag zurück. Beides lässt den HA-Bestand unverändert.
+
+Prüfe vor einer Labeländerung den Abschnitt **Zonenlabel als Aktionsziel**. Er zeigt einen Ausschnitt der eingelesenen Zonenregeln, die dieses Label in einer Aktion ausdrücklich als Ziel verwenden. Du kannst die jeweilige Regel direkt öffnen. Welche Geräte ein Lauf tatsächlich angesprochen hat, bleibt dabei offen. Dynamische Ziele und Skriptinhalte können weitere Bezüge enthalten. Auch ohne angezeigten Treffer kann eine Labeländerung Auswirkungen haben.
 
 ### Im Brain orientieren
 

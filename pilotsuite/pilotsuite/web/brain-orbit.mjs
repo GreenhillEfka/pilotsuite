@@ -8,7 +8,7 @@ export function interpolateSide(a,b,t){
   const d=(b-a)*sideAngle;
   return a+Math.atan2(Math.sin(d),Math.cos(d))*t/sideAngle;
 }
-export function orbitTools({document,canvas,host,listen,render,usable,level,wheelTarget,endPinch}){
+export function orbitTools({document,canvas,host,listen,render,usable,level,wheelTarget,endPinch,fitButton}){
   const slop=5;
   let yaw=home,pitch=.12,zoom=1,origin=null,pinch=null,suppress=false;
   const pointers=new Map();
@@ -43,6 +43,7 @@ export function orbitTools({document,canvas,host,listen,render,usable,level,whee
   out.textContent='100 %';bar.append(out);
   action('+','Hineinzoomen',()=>turn(0,0,1.26));
   action('Zentrieren','Kamera zurücksetzen',reset);
+  if(fitButton)bar.append(fitButton);
   canvas.removeAttribute('aria-hidden');
   canvas.setAttribute('role','img');
   canvas.setAttribute('aria-label','Dreidimensionales Gehirn. Zwei Finger oder Mausrad zum Zoomen. Pfeiltasten drehen, Plus und Minus zoomen, Pos1 zentriert. Die Regionen sind auch als Schaltflächen erreichbar.');

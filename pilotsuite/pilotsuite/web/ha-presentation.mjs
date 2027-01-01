@@ -8,7 +8,7 @@ import {bindRules,windowStarts,windowRuns} from './ha-rules.mjs';
 import {deviceSymbol,brainShapeKeys,brainVolumeSlot,connectBrainRules,refreshBrainReadings,releasedBrainZoom,captureBrainView,restoreBrainView} from './brain-scene-renderer.mjs';
 import {exchange} from './ha-actions.mjs';
 import {cardLabels,memberTools,readMeasurement,selectedMeasurement} from './ha-member.mjs';
-import {collectHaZones,zoneDeviceGroups,acceptReadings,anchorReading,liveMetric} from './ha-zone-data.mjs';
+import {collectHaZones,zoneDeviceGroups,acceptReadings,anchorReading,liveMetric,brainMemberInfo} from './ha-zone-data.mjs';
 import {composeSelectedStockZonePane,composeSelectedStockHistory} from './stock-selected-zone-pane.mjs';
 import {mountPilotSuitePresentation} from './passive-presentation-entry.mjs';
 import {BRAIN_DESIGN_MESH} from './brain-semantic-mesh.mjs';
@@ -379,10 +379,13 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
     const byZone=new Map(zones.map(z=>[z.scope.zone_id,z]));
     // The overview and the selected segment must use the same local
     // membership, even for a physical device shared across several zones.
+    // Shared across both surfaces and zone changes within this mounted view.
+    const brainDisplay={};
     const regionInventory=scope=>{
       const owner=byZone.get(scope?.zone_id);
       return owner&&owner.scope.revision===scope.revision&&owner.scope.snapshot_id===scope.snapshot_id?
-        {scope:owner.scope,rows:owner.input.deviceContent.entity_metadata,devices:grouped.get(owner)}:null;
+        {scope:owner.scope,rows:owner.input.deviceContent.entity_metadata.map(row=>({...row,...brainMemberInfo(owner,row)})),
+         devices:grouped.get(owner)}:null;
     };
     const zonePresence=scope=>{
       const owner=byZone.get(scope?.zone_id);
@@ -724,7 +727,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
               }
               if(/^segment(?:-brightness|-volume(?:-previous|-next)?)?$/.test(part)&&restored&&saved.segmentMember===row.member_id){
                 const dock=zoneHost?.querySelector('.ps-zone-segment');
-                const pick=dock?.querySelector('select');
+                const pick=dock?.querySelector('.ps-segment-select');
                 if(pick?.value===row.member_id)return land(dock.querySelector('[data-direct-part="'+part+'"]')??pick);
               }
               if(brain&&!part&&restored&&saved.member_id===row.member_id){
@@ -783,7 +786,8 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
             const tools=controls(target);
             const path=target.querySelector('details.ps-rule-flow__path');
             if(path)target.insertBefore(tools,path);
-            const caption=origin?.closest?.('[data-fixed-return]')?'Zurück zu Verwalten':
+            const caption=origin?.closest?.('[data-zone-label-targets]')?'Zurück zu den Labelzielen':
+              origin?.closest?.('[data-fixed-return]')?'Zurück zu Verwalten':
               origin?.closest?.('.ps-z-rule')?'Zurück zur Regel':'Zurück zum Brain';
             const returnTo=button(tools,caption,()=>{if(current()&&visit(origin))tools.remove();});
             tools.classList.add('ps-rule-return');
@@ -892,7 +896,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
           new Map(rows.map(row=>{
             const entry=entries.get(row.member_id);
             const status=zone.cardReadings?.get(row)??(entry?reportText(entry.value):local.rules.find(x=>x.member===row.member_id)?.state);
-            return [row.member_id,{...row,status,state:entry?.value.state,
+            return [row.member_id,{...row,...brainMemberInfo(zone,row),status,state:entry?.value.state,
               quickTitle:entry&&cards.get(row.member_id)?.isConnected?
                 (actions?.openQuick&&quickIntent(entry)?.title)||(actions?.openEntity&&climateIntent(entry)?.title)||cameraFor(row)?.title||null:null,
               volume:volumePoint(row.member_id)}];
@@ -933,7 +937,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
             }};
           },{host:doc.getElementById('ps-zones')?.querySelector('.ps-zone-segment'),devices,original,originalPoint,
              openRulePath,closeRulePath:()=>{if(current())activity?.closeRulePath?.();},
-             regionInventory,zonePresence,pin,watchPins:localProfile?.watchPins,helpers:activity?.helpers,openHelper:activity?.openHelper,volumeAvailable:volumePoint,
+             brainDisplay,regionInventory,zonePresence,pin,watchPins:localProfile?.watchPins,helpers:activity?.helpers,openHelper:activity?.openHelper,volumeAvailable:volumePoint,
              volume:(member,host,part,selected)=>volumePoint(member)?
                attachPlayerControls(host,entries.get(member),actions,
                  ()=>current()&&cards.get(member)?.isConnected&&selected()===member,
@@ -1042,7 +1046,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
             const metric=entry.row.domain==='sensor';
             if(metric&&!liveMetric(zone,id))continue;
             const text=playerLabels.get(id)??reportText(entry.value),card=cards.get(id);
-            localChanges.set(id,{...value,text,metric});
+            localChanges.set(id,{...value,text,metric,brainTime:brainMemberInfo(zone,entry.row).brainTime});
             refreshInventoryReport(card,id,entry.value.state,text);
             if(entry.row.domain==='script'){
               const state=nativeRows.get(entry.row.entity_id)?.querySelector('.ps-house-overview__native-state');

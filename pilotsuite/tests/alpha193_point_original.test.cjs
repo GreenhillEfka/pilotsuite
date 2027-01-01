@@ -156,3 +156,60 @@ test('Die Gerätekarte öffnet denselben eindeutigen Klimasollwert wie der Brain
   assert.equal(climateShortcut(card,{...entry,value:{state:'unavailable'}},actions,current),null);
   assert.equal(climateShortcut(card,{...entry,row:{...row,member_id:'foreign'}},actions,current),null);
 });
+
+test('HA-Rückweg hält den sichtbaren Öffner und Livehinweis fest, neue Gesten haben Vorrang',async t=>{
+  const {doc,view,rows,tap,requests,back,state}=await setup(t);
+  const live={textContent:'Live · Werte aktuell',hidden:false};
+  doc.getElementById=id=>id==='ps-live'?live:null;
+  const canvas=doc.createElement('canvas');
+  canvas.dataset.cardOrigin='segment-point';
+  const shifts=[];
+  Object.assign(view,{innerWidth:1044,innerHeight:900,scrollBy({top,behavior}){
+    assert.equal(behavior,'instant');shifts.push(top);view.scrollY+=top;
+  }});
+  canvas.getBoundingClientRect=()=>({top:1042-view.scrollY,bottom:1460-view.scrollY});
+  for(const scenario of ['normal','host','wheel','touchstart','resize','stale','inflight']){
+    view.scrollY=731;
+    view.innerWidth=1044;
+    state.serial++;
+    shifts.length=0;
+    tap(canvas);
+    assert.equal(live.textContent,'Live · Werte aktuell');
+    if(scenario==='inflight')view.scrollY-=100;
+    requests.at(-1).reply(rows[1].entity_id);await tick();
+    view.scrollY-=85;
+    if(scenario==='host')doc.activeElement=canvas;
+    if(['wheel','touchstart'].includes(scenario))doc.dispatchEvent(new Event(scenario));
+    if(scenario==='resize')view.innerWidth=820;
+    if(scenario==='stale')state.serial++;
+    back();
+    assert.equal(live.textContent,'Live · Werte aktuell');
+    assert.deepEqual(shifts,['normal','host','inflight'].includes(scenario)?[85]:[],scenario);
+    doc.dispatchEvent(new Event('pointerdown'));
+  }
+});
+
+test('Später Bildaufbau nach HA-Rückkehr verliert den Fokus nicht und übergeht keine Entscheidung',async t=>{
+  const {doc,view,rows,tap,requests,state}=await setup(t);
+  const canvas=doc.createElement('canvas');
+  canvas.dataset.cardOrigin='brain-point';
+  let final,paint;
+  view.requestAnimationFrame=fn=>{paint=fn;};
+  view.setTimeout=(fn,ms)=>{if(ms===600)final=fn;return ms;};
+  view.clearTimeout=()=>{};
+  for(const scenario of ['late','gesture','retired','other','outside']){
+    state.current=true;
+    doc.hasFocus=()=>true;
+    tap(canvas);
+    requests.at(-1).reply(rows[1].entity_id);await tick();
+    view.dispatchEvent(new Event('focus'));
+    if(scenario==='gesture')doc.dispatchEvent(new Event('touchstart'));
+    if(scenario==='retired')state.current=false;
+    if(scenario==='other')doc.activeElement=doc.createElement('button');
+    if(scenario==='outside')doc.hasFocus=()=>false;
+    const expected=scenario==='late'?canvas:doc.activeElement;
+    final();assert.equal(doc.activeElement,expected,scenario);
+    doc.activeElement=doc.body;doc.hasFocus=()=>true;state.current=true;
+    paint();assert.equal(doc.activeElement,doc.body);
+  }
+});

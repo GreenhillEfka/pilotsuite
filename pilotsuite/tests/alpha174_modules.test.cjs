@@ -14,10 +14,11 @@ const rule=(rev,...steps)=>({revision:rev.repeat(64),managed:false,partial:false
 const anchor='binary_sensor.anchor',lamp='light.desk',lux='sensor.sun',scene='scene.late';
 const presence=step('trigger','state',anchor,{from:'on',to:'off',declared:{role:'duration',value:5}});
 const light=step('action','light.turn_off',lamp);
-async function mount({programs={},enabled=[],extra=[],sensorGroups=[],incomplete=false,hints=false,helperHints=[],automationHints,view='rules',sensor='0',lampState='on',added=[],scope='a',draft,withBrain=false}={}){
+async function mount({programs={},enabled=[],extra=[],devices=[],sensorGroups=[],incomplete=false,hints=false,helperHints=[],automationHints,labelTargets=[],view='rules',sensor='0',lampState='on',added=[],scope='a',draft,withBrain=false}={}){
   const {prepareHaZones,acceptReadings}=await import(web+'ha-zone-data.mjs');
   const {showZoneControls,zoneFacts}=await import(web+'ha-zone-controls.mjs');
   const {bindRules}=await import(web+'ha-rules.mjs');
+  const {memberIndex}=await import(web+'ha-profile.mjs');
   const entities=[],states=[],labels=['habitus_zone','room','far'].map(label_id=>({label_id,name:label_id}));
   const add=(entity_id,state='off',attributes={},tags=['room'])=>{
     const id=String(entities.length+1).padStart(32,'0');
@@ -31,7 +32,7 @@ async function mount({programs={},enabled=[],extra=[],sensorGroups=[],incomplete
   for(const id of Object.keys(programs))add(id,enabled.includes(id)?'on':'off');
   for(const args of added)add(...args);
   const helper_hints=helperHints.map(([role,entity_id,automation])=>({role,entity_id,automation,zone:'ha-zone-'+entities[0].id}));
-  const {zones}=prepareHaZones({labels,entities,areas:[],devices:[],states,programs,incomplete,hints_incomplete:hints,
+  const {zones}=prepareHaZones({labels,entities,areas:[],devices,states,programs,incomplete,hints_incomplete:hints,brain_label_targets:labelTargets,
     sensor_groups:sensorGroups.map(([entity,reported=2,label_id='room'])=>{
       const row=entities.find(e=>e.entity_id===entity);
       row.value_origin='group';
@@ -80,7 +81,7 @@ async function mount({programs={},enabled=[],extra=[],sensorGroups=[],incomplete
   let active=true;
   const current=()=>active,visit=el=>{doc.focus=el;return true;},refresh=()=>assert.fail();
   const edit=bindRules(doc,zone,{layout_ref:'scope',draft_scope:scope.repeat(64)},current,null,visit,refresh,()=>assert.fail());
-  const live=showZoneControls({host,zones,zone,facts,labels:new Map(),current,edit,visit,ref:'scope',refresh,draft,
+  const live=showZoneControls({host,zones,zone,facts,index:memberIndex(zones),labels:new Map(),current,edit,visit,ref:'scope',refresh,draft,
     selected:withBrain,brain,goBrain:()=>true,
     showMember:id=>calls.push(['member',id]),goRule:id=>calls.push(['rule',id]),
     format:v=>v.state,actions:{openQuick:(row,_,b,action)=>calls.push(action),openEntity:()=>assert.fail()},
@@ -319,6 +320,169 @@ test('Präsenzlicht erkennt die belegte Regel-ID auch bei anderer Aktion und lä
     assert.equal(!!button(panel,'Lokales Licht mit Luxgrenze vergleichen'),!entered);
     assert.ok(!editor.open);assert.deepEqual(calls,[]);
   }
+});
+
+test('Zuordnung am vorhandenen Regelhinweis trennt direkte Labels, Geräte und bestätigte Mehrfachbezüge',async()=>{
+  const motion='binary_sensor.motion',shared='light.shared',ruleId='automation.entry',timer='timer.delay';
+  const label=label_id=>({label_id,name:label_id});
+  for(const view of ['rules','manage']){
+    const {panel,zone,calls,editor}=await mount({view,
+      extra:[[motion,'on',{device_class:'motion'}],['binary_sensor.other','off',{device_class:'occupancy'},['far','habitus_zone']],
+        [shared,'off',{},['room','far']]],
+      helperHints:[['nachlauf',timer,ruleId]],
+      devices:[{id:'combined',brain_labels:[label('room')]},{id:'other',brain_labels:[label('far')]}],
+      automationHints:entities=>{
+        const row=entity_id=>entities.find(r=>r.entity_id===entity_id);
+        Object.assign(row(motion),{device_id:'combined',brain_labels:[label('room')]});
+        Object.assign(row(shared),{device_id:'other',brain_labels:[label('room')]});
+        const ref=entity_id=>({entity_id,member_id:'registry:'+row(entity_id).id});
+        return [{entity_id:ruleId,member_id:'registry:'+'f'.repeat(32),revision:'a'.repeat(64),state:'off',
+          zone_id:'ha-zone-'+entities[0].id,label_id:'room',motion:[ref(motion)],lights:[ref(shared),ref(lamp)]}];
+      }});
+    const detail=attr(panel,'tagEvidence',ruleId);
+    assert.ok(detail&&!detail.open);
+    assert.equal(detail.children.length,1);
+    detail.open=true;detail.ontoggle();
+    assert.match(words(detail),/Melder · Test · binary_sensor.motion · Zonenlabel an Entität und Gerät/);
+    assert.match(words(detail),/Lichtziel · Test · light.shared · Zonenlabel an der Entität · Mehrere Zonen · room · far/);
+    assert.match(words(detail),/Lichtziel · Test · light.desk · Labelherkunft offen/);
+    assert.doesNotMatch(words(detail),/light.far|timer.delay|neue Regel/);
+    assert.match(words(detail),/unverändert lassen/);
+    assert.match(words(detail),/nicht geprüft/);
+    assert.deepEqual(all(panel).filter(n=>n.tag==='a'&&n.attributes.href.includes('more-info-entity-id=')).map(n=>
+      n.attributes.href.split('=')[1].split('&')[0]),[ruleId,timer]);
+    assert.equal(zone.hints.length,1);assert.equal(zone.programs.length,0);
+    assert.deepEqual(calls,[]);assert.ok(!editor.open);
+  }
+});
+
+test('Ein Gerätebezug allein erzeugt keine Regel und bei fehlenden Daten bleibt die Herkunft offen',async()=>{
+  const id='automation.orphan',tag={label_id:'room',name:'room'};
+  for(const mode of ['inherited','missing','unknown','withoutHint','retired']){
+    const {panel,calls,zone,open}=await mount({devices:[{id:'d1',brain_labels:mode==='missing'?null:[tag]}],
+      automationHints:entities=>{
+        const row=entities.find(e=>e.entity_id===lamp);
+        Object.assign(row,{device_id:'d1',brain_labels:mode==='unknown'?null:[]});
+        const ref=r=>({entity_id:r.entity_id,member_id:'registry:'+r.id});
+        return mode==='withoutHint'?[]:[{kind:'anchor_light',when:'entered',operation:'light.turn_on',entity_id:id,
+          zone_id:'ha-zone-'+entities[0].id,label_id:'room',member_id:'registry:'+'f'.repeat(32),
+          revision:'a'.repeat(64),state:'on',motion:[ref(entities[0])],lights:[ref(row)]}];
+      }});
+    const detail=attr(panel,'tagEvidence',id);
+    assert.equal(zone.programs.length,0);
+    assert.deepEqual(calls,[]);
+    if(mode==='withoutHint'){
+      assert.ok(!detail);assert.equal(zone.hints.length,0);continue;
+    }
+    if(mode==='retired'){
+      open('light');detail.open=true;detail.ontoggle();
+      assert.equal(detail.children.length,1);assert.deepEqual(calls,[]);continue;
+    }
+    detail.open=true;detail.ontoggle();
+    assert.match(words(detail),/Zonenanker · binary_sensor.anchor/);
+    if(mode==='inherited')assert.match(words(detail),/Zonenlabel am Gerät/);
+    if(mode==='missing')assert.match(words(detail),/Labelherkunft offen/);
+    if(mode==='unknown')assert.match(words(detail),/Zonenlabel am Gerät · Entitätslabel offen/);
+    assert.doesNotMatch(words(detail),/Fehler|entfernen|falsch|fehlt/);
+    assert.equal(zone.hints.length,1);
+  }
+});
+
+test('Die Gerätefamilie vergleicht nur bestätigte lokale Geschwister mit demselben Gerät',async()=>{
+  const id='automation.at_desk',source='binary_sensor.near',sibling='sensor.battery';
+  const tag={label_id:'room',name:'room'},far={label_id:'far',name:'far'};
+  const {panel,calls,zone}=await mount({
+    devices:[{id:'desk',name:'Leuchte',brain_labels:[tag]},{id:'desk2',name:'Leuchte',brain_labels:[tag]}],
+    extra:[[source,'on',{device_class:'motion'}],[sibling,'on',{},['room','far']],
+      ['binary_sensor.other','off',{device_class:'occupancy'},['far','habitus_zone']],
+      ['sensor.agrees','on'],['sensor.uncertain','unknown'],['sensor.other','on']],
+    automationHints:entities=>{
+      const row=id=>entities.find(r=>r.entity_id===id);
+      for(const target of [source,lamp,'sensor.agrees'])Object.assign(row(target),{device_id:'desk',brain_labels:[tag]});
+      Object.assign(row(sibling),{device_id:'desk',brain_labels:[far]});
+      Object.assign(row('sensor.uncertain'),{device_id:'desk'});
+      Object.assign(row('light.far'),{device_id:'desk',brain_labels:[far]});
+      Object.assign(row('sensor.other'),{device_id:'desk2',brain_labels:[]});
+      const ref=entity_id=>({entity_id,member_id:'registry:'+row(entity_id).id});
+      return [{entity_id:id,member_id:'registry:'+'f'.repeat(32),revision:'a'.repeat(64),state:'on',
+        zone_id:'ha-zone-'+entities[0].id,label_id:'room',motion:[ref(source)],lights:[ref(lamp)]}];
+    }});
+  const detail=attr(panel,'tagEvidence',id);
+  assert.match(words(detail.parentElement),/Mögliche Ergänzung.*Zonenlabel „room“.*an der Regel/);
+  detail.open=true;detail.ontoggle();
+  assert.equal(all(detail).filter(n=>n.dataset.tagFamily!==undefined).length,1);
+  assert.match(words(detail),/Gerät · Leuchte/);
+  assert.match(words(detail),/Anders zugeordnet.*sensor\.battery · Zonenlabel am Gerät · Mehrere Zonen · room · far/);
+  assert.match(words(detail),/Herkunft offen · 1/);
+  assert.doesNotMatch(words(detail),/sensor\.agrees|sensor\.other|light\.far|Fehler|fehlt|entfernen/);
+  assert.equal(zone.hints.length,1);assert.equal(zone.programs.length,0);assert.deepEqual(calls,[]);
+});
+
+test('Bewusst so lassen bleibt pro Regel oder Helfer reversibel und nur in dieser Ansicht',async()=>{
+  const id='automation.at_desk',timer='timer.delay',limit='input_number.lux';
+  const options={helperHints:[['nachlauf',timer,id],['lux_grenze_entitaet',limit,id]],
+    automationHints:entities=>{
+      const ref=r=>({entity_id:r.entity_id,member_id:'registry:'+r.id});
+      return [{kind:'anchor_light',when:'entered',operation:'light.turn_on',entity_id:id,
+        zone_id:'ha-zone-'+entities[0].id,label_id:'room',member_id:'registry:'+'f'.repeat(32),
+        revision:'a'.repeat(64),state:'off',motion:[ref(entities[0])],lights:[ref(entities[1])]}];
+    }};
+  const {panel,calls,editor,zone,open,host}=await mount(options);
+  const tally=()=>find(host,n=>n.className==='ps-tag-open').textContent;
+  const toggle=target=>attr(panel,'keepHint',target);
+  const before=structuredClone([zone.hints,zone.helperHints]);
+  assert.doesNotMatch(words(attr(panel,'tagEvidence',id).parentElement),/Mögliche Ergänzung/);
+  const old=toggle(id);
+  assert.equal(old.textContent,'Bewusst so lassen');
+  old.onclick();
+  assert.ok(attr(panel,'hintReview',id).hidden);
+  assert.equal(old.textContent,'Erneut prüfen');
+  assert.equal(toggle(timer).textContent,'Bewusst so lassen');
+  toggle(limit).onclick();
+  assert.match(tally(),/1 offen · 2 belassen/);
+  open('manage');old.onclick();
+  assert.ok(attr(panel,'hintReview',id).hidden);
+  assert.ok(attr(panel,'hintReview',limit).hidden);
+  assert.ok(!attr(panel,'hintReview',timer).hidden);
+  assert.match(words(toggle(limit).parentElement),/Nur in dieser Ansicht/);
+  toggle(timer).onclick();
+  assert.match(tally(),/0 offen · 3 belassen/);
+  toggle(id).onclick();
+  open('rules');
+  assert.match(words(panel),/1 offen · 2 belassen/);
+  assert.ok(!attr(panel,'hintReview',id).hidden);
+  assert.ok(attr(panel,'hintReview',limit).hidden);
+  assert.deepEqual([zone.hints,zone.helperHints],before);
+  assert.equal(zone.programs.length,0);assert.ok(!editor.open);assert.deepEqual(calls,[]);
+  const next=await mount(options);
+  assert.ok(!attr(next.panel,'hintReview',limit).hidden);
+  assert.deepEqual(next.calls,[]);
+});
+
+test('Zonenlabel als Aktionsziel nennt nur örtliche Regelbelege ohne neue Mitglieder oder Vorschläge',async()=>{
+  const automation='automation.local',revision='b'.repeat(64);
+  const target={automation,revision,label_id:'room',service:'light.turn_on'};
+  const programs={[automation]:{...rule('b',presence,step('action','light.turn_on',null)),partial:true}};
+  const {panel,zone,calls}=await mount({programs,labelTargets:[target,target,
+    {...target,label_id:'far',service:'light.turn_off'}, {...target,revision:'a'.repeat(64),service:'light.toggle'}],
+    automationHints:entities=>{
+      entities.find(row=>row.entity_id===lamp).brain_labels=[{label_id:'room',name:'room'}];
+      return [];
+    }});
+  const section=attr(panel,'zoneLabelTargets','room');
+  assert.ok(section);
+  assert.equal(section.children.length,1);
+  section.open=true;section.ontoggle();
+  assert.match(words(section),/1 Regel · Ausschnitt/);
+  assert.match(words(section),/automation\.local · light\.turn_on/);
+  assert.doesNotMatch(words(section),/light\.turn_off|light\.toggle/);
+  assert.equal(zone.hints.length,0);
+  assert.equal(zone.programs.length,1);
+  assert.deepEqual(calls,[]);
+  const open=find(section,n=>n.tag==='button');
+  assert.equal((open.attributes['aria-label']??open.textContent).split(automation).length,2);
+  open.onclick();
+  assert.deepEqual(calls,[['rule',automation]]);
 });
 
 test('Der direkte Ankerhinweis ist kein Blueprint, kein Regelpfad und niemals eine neue Zuordnung',async()=>{
@@ -990,4 +1154,60 @@ test('Zwei lokale Ziele desselben AUS-Schritts sind kein Zonenabschluss',async()
   assert.match(words(why),/Gemeinsames Aus · 2 Leuchten.*Leselicht/);
   assert.doesNotMatch(words(why),/Gesamtabschluss|Zone beenden|kein direkter Ausschaltweg/i);
   assert.deepEqual(calls,[]);
+});
+
+test('Modulsprünge zählen bewusst belassene Zuordnungen und wählen die erste offene derselben Rolle',async()=>{
+  const ids=['automation.first','automation.second'],timers=['timer.first','timer.second'];
+  const {panel,open,doc,calls,editor,host}=await mount({
+    helperHints:ids.map((id,i)=>['nachlauf',timers[i],id]),
+    automationHints:entities=>ids.map((id,i)=>{
+      const ref=r=>({entity_id:r.entity_id,member_id:'registry:'+r.id});
+      return {kind:'anchor_light',when:'entered',operation:'light.turn_on',entity_id:id,
+        zone_id:'ha-zone-'+entities[0].id,label_id:'room',member_id:'registry:'+(i?'e':'f').repeat(32),
+        revision:'a'.repeat(64),state:'off',motion:[ref(entities[0])],lights:[ref(entities[1])]};
+    })});
+  const toggle=id=>attr(panel,'keepHint',id);
+  const info=()=>find(panel,n=>n.className==='ps-module-hints');
+  const jump=title=>find(info(),n=>n.tag==='button'&&n.textContent.startsWith(title));
+  const total=()=>find(host,n=>n.className==='ps-tag-open').textContent;
+  const plan=()=>find(panel,n=>n.className==='ps-z-item ps-module-plan');
+  for(const [targets,moduleName,role,title,back] of [
+    [ids,'light','rule','Präsenz und Licht','Licht & Schalter'],
+    [timers,'presence','nachlauf','Nachlauftimer','Anwesenheit']
+  ]){
+    const [a,b]=targets;
+    toggle(a).onclick();
+    open(moduleName);
+    assert.equal(jump(title).textContent,title+' · 1 offen · 1 belassen');
+    jump(title).onclick();
+    assert.ok(words(doc.focus).includes(b));
+    toggle(b).onclick();
+    button(doc.focus,'Zurück zu '+back).onclick();
+    assert.equal(doc.focus,jump(title));
+    assert.equal(jump(title).textContent,title+' · 0 offen · 2 belassen');
+    assert.doesNotMatch(jump(title).attributes['aria-label'],/Zonenlabel prüfen/);
+    if(role==='rule'){
+      assert.doesNotMatch(words(info()),/Zonenlabel prüfen/);
+      assert.match(total(),/2 offen · 2 belassen/);
+    }
+    jump(title).onclick();
+    assert.ok(words(doc.focus).includes(a));
+    assert.equal(toggle(a).textContent,'Erneut prüfen');
+    plan().open=true;
+    const link=attr(plan(),'reviewTag',role);
+    assert.equal(link.textContent,title+' · 0 offen · 2 belassen');
+    toggle(b).onclick();
+    assert.equal(link.textContent,title+' · 1 offen · 1 belassen');
+    link.onclick();
+    assert.ok(words(doc.focus).includes(b));
+    toggle(b).onclick();
+    button(doc.focus,'Zurück zum Modulplan').onclick();
+    assert.equal(doc.focus,link);
+    link.onclick();
+    assert.ok(words(doc.focus).includes(a));
+    button(doc.focus,'Zurück zum Modulplan').onclick();
+    assert.equal(doc.focus,link);
+  }
+  assert.match(total(),/0 offen · 4 belassen/);
+  assert.deepEqual(calls,[]);assert.ok(!editor.open);
 });

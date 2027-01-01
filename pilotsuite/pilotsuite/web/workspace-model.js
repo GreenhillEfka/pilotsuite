@@ -1,7 +1,7 @@
 /* Presentation-only helpers: no configuration storage, inference or execution authority. */
 (function(root) {
   'use strict';
-  const PS_NATIVE_BUILD=Object.freeze({"version":"0.1.64","protocol":3,"backend":"16c7891d7309451cb7615ac3ccdb1df8b662aa75faf4b69eac0bb593a92b447f","frontend":"c89e75dcb61544488435726c73ef046a07779666d7edb7424f8f3a9a0d709a86"});
+  const PS_NATIVE_BUILD=Object.freeze({"version":"0.1.65","protocol":3,"backend":"e048d9a3ab05e9331d40a65fa77d1e85016877699ec51f1d41912d574a16aa40","frontend":"d2fedf8ed62dc5787a4cc3151d2aa2411fe451715d0d358201c8c52fb1d61736"});
   const nativeBuildDiagnosis=status=>{
     if(!status||typeof status.backendBuild!=='string'||!/^[a-f0-9]{64}$/.test(status.backendBuild))return 'unknown';
     return status.version===PS_NATIVE_BUILD.version&&status.protocol===PS_NATIVE_BUILD.protocol&&status.backendBuild===PS_NATIVE_BUILD.backend?'expected':'different';
