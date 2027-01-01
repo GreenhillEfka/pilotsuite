@@ -2,7 +2,7 @@
 const test=require('node:test');
 const assert=require('node:assert/strict');
 
-async function camera(endPinch){
+async function camera(endPinch,wheelTarget){
   const {orbitTools}=await import('../pilotsuite/web/brain-orbit.mjs');
   const element=()=>({children:[],append(child){this.children.push(child);},setAttribute(){},removeAttribute(){}});
   const host=element(),canvas=element(),document={createElement:element,activeElement:canvas};
@@ -10,7 +10,7 @@ async function camera(endPinch){
   canvas.setPointerCapture=id=>captured.push(id);
   canvas.clientHeight=180;
   let active=true,frames=0;
-  const orbit=orbitTools({document,canvas,host,endPinch,render(){frames++;},usable:()=>active,
+  const orbit=orbitTools({document,canvas,host,endPinch,wheelTarget,render(){frames++;},usable:()=>active,
     listen(node,name,fn){node[name]=fn;}});
   const pointer=(type,id,x,y=0,extra={})=>canvas[type]({pointerId:id,clientX:x,clientY:y,
     button:0,isPrimary:id===1,pointerType:'touch',...extra});
@@ -180,6 +180,20 @@ test('primary drag, tap tolerance, camera buttons and keyboard remain independen
   canvas.keydown({key:'Home',preventDefault(){}});
   assert.equal(orbit.zoom,1);
   assert.deepEqual(orbit.direction(),start);
+});
+
+test('a wheel burst crosses the gap and limit but releases on leave or pause',async()=>{
+  const {canvas,document,wheel,orbit}=await camera(null,e=>e.clientX===40);
+  document.activeElement=null;
+  const fire=(x,t,dy=-500)=>wheel(dy,{clientX:x,clientY:80,timeStamp:t});
+  assert.equal(fire(60,20),false);
+  assert.equal(fire(40,30),true);
+  for(const t of [60,110,175,240,315])assert.equal(fire(60,t),true);
+  assert.equal(orbit.zoom,3.75);
+  assert.equal(fire(60,570,24),false);
+  assert.equal(fire(40,600),true);
+  canvas.pointerleave({pointerId:1});
+  assert.equal(fire(60,640,24),false);
 });
 
 test('wheel preserves fractional trackpad steps, line/page units, page scroll and browser zoom',async()=>{

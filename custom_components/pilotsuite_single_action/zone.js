@@ -525,7 +525,7 @@ function psNativeMediaWitnessRead(panel,anchor){
 }
 
 // Generated package expectation. The frontend field identifies this loaded zone entry module.
-const PS_NATIVE_BUILD=Object.freeze({"version":"0.1.63","protocol":3,"backend":"b3bcaf0c0859b3cdda565b2e5e7b03f985b26f60c1ac348fcfda13e56ba5e2fd","frontend":"7dfb35b2f88c7ba80799b3f5f10a8e69ea09eef4618894241c53fcf2005309ac"});
+const PS_NATIVE_BUILD=Object.freeze({"version":"0.1.64","protocol":3,"backend":"16c7891d7309451cb7615ac3ccdb1df8b662aa75faf4b69eac0bb593a92b447f","frontend":"c89e75dcb61544488435726c73ef046a07779666d7edb7424f8f3a9a0d709a86"});
 // Generated from the workspace.css token blocks; parity tested. Scoped to PilotSuite, not HA dialogs.
 const PILOT_WORKSPACE_THEME=`:host([data-ps-native-theme]){--ps-bg:#F3F6FB;--ps-panel:#FFF;--ps-soft:#E9EFF9;--ps-line:#BAC8DF;--ps-text:#162238;--ps-muted:#4C5F7B;--ps-accent:#17617E;--ps-tint:#E2F3F8;--ps-brand-violet:#6747AE;--ps-warn:#82430b;--ps-warning-bg:#fff1dd;--ps-shadow:0 6px 28px #16223808;--ps-gap:20px;--ps-pad:24px;}:host([data-ps-native-theme="dark"]){--ps-bg:#0A152C;--ps-panel:#111D37;--ps-soft:#1A2946;--ps-line:#425574;--ps-text:#F6F8FF;--ps-muted:#B9C9E2;--ps-accent:#43E7FF;--ps-tint:#173B52;--ps-brand-violet:#D89AFF;--ps-warn:#ffcf8d;--ps-warning-bg:#443321;--ps-shadow:0 6px 28px #0002;}:host([data-ps-native-theme]){--ps-title:clamp(1.55rem,2.5vw,2.1rem);--ps-section-title:1.15rem;--ps-card-title:1rem;
  --ps-weight-heading:750;--ps-weight-action:650;--ps-line-height:1.55;

@@ -118,24 +118,33 @@ class Link:
             raise Problem("action_error" if kind == "call_service" else "read_unavailable")
         return msg.get("result")
 
-    def automation_configs(self, entities, deadline):
-        """Read one small group on the snapshot socket, keyed by HA request ID."""
+    def _read_batch(self, requests, *, deadline=None, partial=False):
+        """Match a bounded group of fixed snapshot requests by HA request ID."""
         pending, replies = {}, {}
-        for eid in entities:
-            if now() >= deadline:
+        for key, command in requests:
+            if deadline is not None and now() >= deadline:
                 break
             self.seq += 1
-            pending[self.seq] = eid
-            self.socket.send(json.dumps(dict(id=self.seq, type="automation/config", entity_id=eid)))
+            pending[self.seq] = key
+            self.socket.send(json.dumps(dict(id=self.seq, **command)))
         # Drain even if the deadline passed in flight. The next inventory uses
-        # this same socket. A failed result only affects its own automation.
+        # this same socket. Only individual automation configs may be absent.
         while pending:
             msg = self.recv()
             seq = msg.get("id")
             if type(seq) is not int or seq not in pending or msg.get("type") != "result":
                 raise Problem("ha_unavailable")
+            if msg.get("success") is not True and not partial:
+                raise Problem("read_unavailable")
             replies[pending.pop(seq)] = msg.get("result") if msg.get("success") is True else None
         return replies
+
+    def registry_lists(self):
+        return self._read_batch((kind, dict(type=kind)) for key, kind in ha.READS if key != "states")
+
+    def automation_configs(self, entities, deadline):
+        requests = ((eid, dict(type="automation/config", entity_id=eid)) for eid in entities)
+        return self._read_batch(requests, deadline=deadline, partial=True)
 
     def human(self, user, *, owner=False):
         records = self.ask("config/auth/list")
@@ -1949,7 +1958,14 @@ def _stored_reads(source, requests, deadline, *, review=False, preferred=None):
 def zone_programs(link, marker, managed=lambda _: False, *, source=None, observe=None, review=False):
     """Bound the read to admitted registry entries. Recheck identity after reading configs."""
     def fetch(rules=None):
+        # Only the four independent registry lists overlap. Take the native
+        # state sample after they have all arrived, including on the recheck.
+        batch = getattr(link, "registry_lists", None)
+        lists = batch() if callable(batch) else None
+
         def read(_, kind, **kw):
+            if kind != "get_states" and lists is not None:
+                return lists[kind]
             if rules and observe and kind == "get_states":
                 observe(rules)
             return link.ask(kind, **kw)
@@ -2050,12 +2066,21 @@ def zone_programs(link, marker, managed=lambda _: False, *, source=None, observe
     skipped_time = len(admitted) - config_reads
     capped = skipped_budget > 0 and reads == 256
 
+    # Schedule only. A shared tag on literal endpoints can prioritize a
+    # lookup, never certify a blueprint or grant membership in that zone.
+    assigned_tags = {tag for _, _, labels in ids.values() for tag in labels}
+    local_tags = {}
+    for eid, (_, refs) in candidates.items():
+        sensors = {tag for ref in refs & motion for tag in tags_by_member[ref]}
+        local_tags[eid] = {tag for ref in refs & lights for tag in tags_by_member[ref] if tag in sensors}
+
     def priority(eid):
-        # Sort only already admitted lookups. A motion reference alone can
-        # support a label check, but a helper hint also needs a local light.
-        # Keep unassigned rules first and retain input order for ties.
+        # A local pair with helper evidence gets the first slot. Among ties,
+        # reach an unlabelled rule in a zone with no direct program first.
         refs = candidates[eid][1]
-        return eid in ids, lights.isdisjoint(refs), refs.isdisjoint(helpers)
+        local = local_tags[eid]
+        return (eid in ids, not local, lights.isdisjoint(refs), refs.isdisjoint(helpers),
+                bool(possible[eid][2]), not (local - assigned_tags))
 
     # Core's automation/config returns the expanded steps. Only ask for a
     # matching stored definition, within the original time and read budgets.
@@ -2070,10 +2095,7 @@ def zone_programs(link, marker, managed=lambda _: False, *, source=None, observe
     if review is not True and len(requests) > 1:
         for eid, _ in requests:
             refs = candidates[eid][1]
-            if eid in ids or not refs.intersection(helpers):
-                continue
-            local = {tag for ref in refs & motion for tag in tags_by_member[ref]}
-            if any(local.intersection(tags_by_member[ref]) for ref in refs & lights):
+            if eid not in ids and local_tags[eid] and not refs.isdisjoint(helpers):
                 preferred = eid
                 break
     replies = _stored_reads(source, requests, deadline, review=review, preferred=preferred)

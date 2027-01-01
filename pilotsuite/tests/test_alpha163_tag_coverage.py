@@ -19,6 +19,7 @@ class Wire:
         self.requests = []
         self.pending = []
         self.wave = False
+        self.registry_waves = 0
         self.peak = 0
         self.uid = {}
         for i in range(extra):
@@ -49,7 +50,13 @@ class Wire:
             cfg = self.fixture.cfg if eid == RULE else {"id": self.uid[eid], "triggers": []}
             result = {"config": cfg}
         else:
-            assert not self.pending
+            if msg["type"] == "get_states":
+                assert not self.pending
+            else:
+                assert all(row["type"].endswith("_registry/list") for row in self.pending)
+                if self.wave:
+                    self.registry_waves += 1
+                    self.wave = False
             result = self.fixture.ask(msg["type"])
         return json.dumps(dict(type="result", id=seq, success=True, result=result))
 
@@ -62,6 +69,57 @@ class Wire:
 
 
 class TagCoverage(unittest.TestCase):
+    def test_both_inventories_batch_only_registries_before_fresh_states(self):
+        w = Wire()
+        checks = []
+        def observe(rules):
+            self.assertFalse(w.pending)
+            self.assertEqual(w.requests[-1]["type"], "config/device_registry/list")
+            checks.append(len(rules))
+        v = gateway.zone_programs(gateway.Link(w), MARKER, source=w.fixture.source, observe=observe)
+        self.assertEqual(w.registry_waves, 2)
+        self.assertEqual(checks, [145])
+        self.assertEqual([r["type"] for r in w.requests if r["type"] != "automation/config"],
+                         [kind for _, kind in gateway.ha.READS] * 2)
+        self.assertEqual([r["entity_id"] for r in v["automation_hints"]], [RULE])
+        self.assertEqual(v["helper_hints"], expected(LUX))
+
+    def test_bad_registry_reply_aborts_before_state_or_rule_read(self):
+        for change, reason in ((dict(id=999), "ha_unavailable"), (dict(id=True), "ha_unavailable"),
+                               (dict(success=False), "read_unavailable")):
+            with self.subTest(change=change):
+                w = Wire(extra=0)
+                original = w.recv
+                def broken(timeout):
+                    return json.dumps(json.loads(original(timeout)) | change)
+                w.recv = broken
+                with self.assertRaisesRegex(gateway.Problem, reason):
+                    w.read()
+                self.assertNotIn("get_states", [r["type"] for r in w.requests])
+                self.assertFalse(w.configs() or w.fixture.calls)
+
+    def test_second_registry_batch_must_succeed_before_releasing_a_hint(self):
+        for duplicate in (False, True):
+            with self.subTest(duplicate=duplicate):
+                w = Wire(extra=0)
+                original = w.recv
+                def broken(timeout):
+                    msg = w.pending[-1]
+                    reply = json.loads(original(timeout))
+                    if w.fixture.calls and msg["type"] == "config/area_registry/list":
+                        if duplicate:
+                            # Responses arrive in reverse order. The device ID was consumed.
+                            reply["id"] += 1
+                        else:
+                            reply["success"] = False
+                    return json.dumps(reply)
+                w.recv = broken
+                reason = "ha_unavailable" if duplicate else "read_unavailable"
+                with self.assertRaisesRegex(gateway.Problem, reason):
+                    w.read()
+                self.assertEqual([uid for uid, _ in w.fixture.calls], ["rule-1"])
+                self.assertEqual(sum(m["type"] == "get_states" for m in w.requests), 1)
+
     def test_late_workshop_hint_and_helpers_survive_latency(self):
         w = Wire()
         v = w.read()

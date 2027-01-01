@@ -504,6 +504,8 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
       const ticket=generation;
       const current=()=>generationId===active&&ticket===generation&&!stopped&&!doc.hidden&&
         root.isConnected&&selected===id&&picker.value===(homePick?'':id);
+      const cards=mountedCards(root);
+      const {original,originalPoint,pointCheck}=originalControls(doc,zone,cards,current,()=>intent);
       memberTools(root,zone,result,current,async (fields,opener,active)=>{
         let reply;
         try{
@@ -517,7 +519,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
         if(!active()||!cards.get(fields.member_id)?.contains(opener))return null;
         const input=selectedMeasurement(zone,fields.member_id,reply);
         return composeSelectedStockHistory(doc,input,{plan,stockSnapshotText:reportText});
-      },context=>note?.history(context));
+      },context=>note?.history(context),pointCheck);
       const inspector=root.querySelector?.('.ps-anatomical .ps-brain-inspector');
       if(inspector&&markers&&brainLayout?.zones.length){
         const toggle=button(inspector,markers.checked?'Gerätepunkte ausblenden':'Gerätepunkte einblenden',()=>{
@@ -534,7 +536,6 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
         });
         toggle.setAttribute('aria-pressed',String(markers.checked));
       }
-      const cards=mountedCards(root);
       for(const card of cards.values())if(card)compactMemberMetadata(card);
       // Report pages are created lazily. Use the same mounted member and
       // verified original form as the zone and Brain, including shared IDs.
@@ -795,6 +796,11 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
         };
         const chosen=brainLayout?.zones.find(z=>z.scope.zone_id===id);
         const devices=grouped.get(zone);
+        const transfer=(brain,destination)=>{
+          if(!current()||!brain?.isConnected||!chosen)return;
+          const next=brainSurfaceView(captureBrainView(brain),zone,chosen,destination);
+          if(next)restoreBrainView(brain,next);
+        };
         const goBrain=(_origin,deviceId=null)=>{
           if(!current())return;
           if(!chosen){
@@ -810,10 +816,12 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
           }
           const target=byKey(root,'[data-shape-id]','data-shape-id',chosen.geometry.shape_id);
           const brain=target?.closest('.ps-brain-3d');
+          const fromSegment=!deviceId&&brain?.dataset.surface==='segment';
           if(!brain||!visit(brain))return;
           const zoom=()=>{
             if(!current()||!target.isConnected||doc.activeElement!==brain||target.disabled)return;
             target.click();
+            if(fromSegment)transfer(brain,'brain');
             if(deviceId&&current()&&brain.isConnected){
               const group=byKey(brain,'[data-brain-device]','data-brain-device',deviceId);
               if(group&&!group.hidden)group.click();
@@ -822,12 +830,6 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
           };
           if(target.disabled)brain.addEventListener('ps-atlas-ready',zoom,{once:true});else zoom();
           return true;
-        };
-        const original=(member,opener)=>{
-          const form=cards.get(member)?.querySelector('form');
-          if(!current()||!form?.isConnected||form.getAttribute('action')!=='./original')return;
-          if(opener?.isConnected)opener.focus({preventScroll:true});
-          if(current()&&form.isConnected)form.requestSubmit();
         };
         // A camera point only reveals the same card. The user chooses a
         // still or the existing live view there, never by picking a point.
@@ -915,11 +917,8 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
             }
             const entry=entries.get(member),card=cards.get(member);
             if(entry?.row.domain==='camera')return cameraFor(entry.row);
-            const climate=climateIntent(entry);
-            if(card?.isConnected&&climate&&actions?.openEntity)return {title:climate.title,invoke:origin=>{
-              if(current()&&card.isConnected&&origin?.isConnected&&climateIntent(entry)?.action===climate.action)
-                actions.openEntity(entry.row,current,origin,climate.action,climate.parameters);
-            }};
+            const climate=climateShortcut(card,entry,actions,current);
+            if(climate)return climate;
             const intent=entry&&quickIntent(entry);
             if(!card?.isConnected||!intent||!actions?.openQuick)return null;
             return {title:intent.title,bindPress:b=>bindPlayerPress(b,intent),
@@ -932,7 +931,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
               actions.openQuick(entry.row,current,origin,intent.action,{},
                 {name:labels.get(member),title:intent.title,state:entry.value.state,...(intent.group?{group:intent.group}:{})});
             }};
-          },{host:doc.getElementById('ps-zones')?.querySelector('.ps-zone-segment'),devices,original,
+          },{host:doc.getElementById('ps-zones')?.querySelector('.ps-zone-segment'),devices,original,originalPoint,
              openRulePath,closeRulePath:()=>{if(current())activity?.closeRulePath?.();},
              regionInventory,zonePresence,pin,watchPins:localProfile?.watchPins,helpers:activity?.helpers,openHelper:activity?.openHelper,volumeAvailable:volumePoint,
              volume:(member,host,part,selected)=>volumePoint(member)?
@@ -957,7 +956,12 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
              },
              visit:(member,origin)=>{if(current())revealMember(root,member,origin??doc.activeElement,chosen?.geometry.shape_id);},
              undock:()=>activity?.dock(false),
-             classic:()=>activity?.classic()});
+             classic:()=>{
+               if(!current())return;
+               activity?.classic();
+               const brain=root.querySelector('.ps-anatomical');
+               if(brain?.dataset.surface==='segment')transfer(brain,'segment');
+             }});
         for(const [id,item] of rules){
           const graph=ruleRows.get(id);
           const native=nativeRows.get(id);
@@ -1789,6 +1793,80 @@ function compactMemberMetadata(card){
   for(const field of fields)details.append(metadata.removeChild(field));
   metadata.append(details);
 }
+// Carry only the chosen member/device across the two views of this zone.
+// The destination keeps its own heading. A zoomed-out point can still belong
+// to a device, so resolve its family from the same native membership.
+export function brainSurfaceView(saved,zone,region,destination){
+  const {scope}=zone;
+  if(!saved?.segment||!saved.orbit||saved.zone_id!==scope.zone_id||saved.shape_id!==region?.geometry.shape_id||
+     !['zone_id','snapshot_id','revision'].every(k=>region?.scope[k]===scope[k])||
+     !['brain','segment'].includes(destination))return null;
+  const toBrain=destination==='brain';
+  const member=toBrain?saved.segmentMember:saved.member_id;
+  let device=toBrain?saved.segmentDevice:saved.device_id;
+  if(!member&&!device)return null;
+  const rows=zone.input.deviceContent.entity_metadata;
+  if(member){
+    const found=rows.filter(r=>r.member_id===member);
+    if(found.length!==1||found[0].snapshot_id!==scope.snapshot_id)return null;
+    const owner=found[0].device_id??null;
+    if(device!==null&&device!==owner)return null;
+    device=owner;
+  }else if(!rows.some(r=>r.device_id===device&&r.snapshot_id===scope.snapshot_id))return null;
+  // restoreBrainView validates both surfaces against the mounted renderer.
+  const shared={...saved,member_id:member,device_id:device,segmentMember:member,segmentDevice:device};
+  return toBrain?{...shared,orbit:{...saved.orbit,zoom:1},level:member?'member':'device',
+    zoneFrame:false,frameFamily:!!(member&&device)}:
+    {...shared,segment:{...saved.segment,zoom:1},segmentZoneFrame:false};
+}
+
+// Both shortcuts only prefill the existing HA editor for a confirmed
+// single target. The HA catalog remains responsible for the actual action.
+export function climateShortcut(card,entry,actions,current){
+  const plan=climateIntent(entry);
+  if(!plan||!actions?.openEntity||!card?.isConnected||card.getAttribute('data-member-id')!==entry.row.member_id)return null;
+  const {row}=entry,unit=entry.climateTarget.unit;
+  return {title:plan.title,invoke:origin=>{
+    if(!current()||!origin?.isConnected||!card.isConnected||entry.row!==row||
+       card.getAttribute('data-member-id')!==row.member_id)return;
+    const next=climateIntent(entry);
+    if(next?.action===plan.action&&entry.climateTarget.unit===unit&&
+       next.parameters.temperature===plan.parameters.temperature)
+      actions.openEntity(row,current,origin,next.action,next.parameters);
+  }};
+}
+
+// Both projections share the mounted zone form. A canvas stays mounted when
+// its selected point changes, so keep the exact click binding through HA's
+// asynchronous verification and focus return. No point is stored on the canvas.
+export function originalControls(doc,zone,cards,current,serial){
+  let pending=null;
+  const original=(member,opener)=>{
+    const form=cards.get(member)?.querySelector('form');
+    if(!current()||!form?.isConnected||form.getAttribute('action')!=='./original')return;
+    if(opener?.isConnected)opener.focus({preventScroll:true});
+    if(current()&&form.isConnected)form.requestSubmit();
+  };
+  const originalPoint=(member,canvas,stillSelected)=>{
+    if(!current()||typeof stillSelected!=='function'||canvas?.localName!=='canvas'||canvas.ownerDocument!==doc||
+       !['brain-point','segment-point'].includes(canvas.dataset.cardOrigin))return;
+    const rows=zone.input.deviceContent.entity_metadata,issued=serial();
+    const row=rows.find(r=>r.member_id===member);
+    if(!row||row.snapshot_id!==zone.scope.snapshot_id)return;
+    const entity=row.entity_id;
+    const valid=(origin,id,target)=>origin===canvas&&id===member&&target===entity&&
+      current()&&issued===serial()&&stillSelected()&&canvas.isConnected&&!canvas.closest?.('[hidden],[inert]')&&
+      row.snapshot_id===zone.scope.snapshot_id&&row.member_id===id&&row.entity_id===target&&
+      rows.includes(row)&&!rows.some(r=>r!==row&&(r.member_id===id||r.entity_id===target));
+    if(!valid(canvas,member,entity))return;
+    // requestSubmit dispatches synchronously. Ordinary original buttons
+    // and later requests never inherit this point's selection guard.
+    pending=valid;
+    try{original(member,canvas);}finally{pending=null;}
+  };
+  return {original,originalPoint,pointCheck:()=>pending};
+}
+
 // Match only the cards mounted by the current zone. Names never select a service target.
 function mountedCards(root){
   const cards=new Map();
@@ -1924,6 +2002,10 @@ function bindZoneNavigation(doc,root,zone,current,actions,cards,own,nativeRows,r
     if(!tools)continue;
     const link=(name,action)=>button(tools,name,b=>{if(current())actions.openEntity(row,current,b,action);});
     const entry=entries.get(row.member_id);
+    if(entry?.row===row&&row.domain==='climate'&&row.snapshot_id===zone.scope.snapshot_id){
+      const climate=climateShortcut(card,entry,actions,current);
+      if(climate)button(tools,climate.title,climate.invoke);
+    }
     if(entry?.row===row&&['light','switch','fan','input_boolean','media_player'].includes(row.domain)){
       const name=labels.get(row.member_id)??row.label;
       syncDetailSwitch(tools,entry,actions,current,name);

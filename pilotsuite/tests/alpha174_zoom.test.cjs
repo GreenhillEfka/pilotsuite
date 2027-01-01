@@ -58,7 +58,7 @@ async function mount(t,items=entities,change=()=>{},tools={},startAtHome=false){
       return {clearRect(){},drawImage(){},beginPath(){},arc(){},fillRect(){},
         moveTo(){},lineTo(){},fill(){},stroke(){}};
     }
-    emit(type,args){this.dispatchEvent(Object.assign(new Event(type),args));}
+    emit(type,args){this.dispatchEvent(Object.assign(new Event(type,{cancelable:true}),args));}
     focus(){doc.activeElement=this;this.emit('focus');}
   }
   const doc={documentElement:{dataset:{brainAtlas:'anatomy-v1'}},
@@ -71,7 +71,7 @@ async function mount(t,items=entities,change=()=>{},tools={},startAtHome=false){
   const activate=id=>rows.get(id)?.quickTitle?{title:rows.get(id).quickTitle,invoke:()=>calls.push(id)}:null;
   change(rows);
   connectBrainRules(main,null,new Map(),rows,null,new Map([['z',[{id:'automation.x',refs:[rows.get('report')]}]]]),
-    activate,{...tools,host,devices,visit:id=>calls.push('card:'+id),original:id=>calls.push('original:'+id),
+    activate,{originalPoint:(id,origin,check)=>{assert.equal(check(),true);calls.push('ha:'+id);},...tools,host,devices,visit:id=>calls.push('card:'+id),original:id=>calls.push('original:'+id),
       more:id=>()=>calls.push('actions:'+id)});
   const ready=new Promise(resolve=>main.addEventListener('ps-atlas-ready',resolve,{once:true}));
   if(startAtHome){
@@ -179,16 +179,46 @@ test('A group with a single quick control selects the actual actuator, not its f
   assert.deepEqual(calls,['lamp','lamp']);
 });
 
-test('an explicit final point opens its own card, while the separate quick action only sends its command',async t=>{
+test('an explicit final point opens the HA original without reframing, the quick action only sends its command',async t=>{
   const {main,walk,canvas,calls}=await mount(t);
   canvas.emit('keydown',{key:'+'});
   assert.deepEqual(calls,[]);
   const lamp=walk(main).find(x=>x.className==='ps-brain-symbol'&&x.dataset.operable==='true');
   canvas.emit('click',{clientX:parseFloat(lamp.style.left)*6,clientY:parseFloat(lamp.style.top)*5});
-  assert.deepEqual(calls,['card:lamp']);
+  assert.deepEqual(calls,['ha:lamp']);
+  const {captureBrainView}=await renderer();
+  assert.equal(captureBrainView(main).orbit.zoom,1.2);
   assert.equal(canvas.attrs['data-card-origin'],'brain-point');
   walk(main).find(x=>x.dataset.brainQuick==='').emit('click');
-  assert.deepEqual(calls,['card:lamp','lamp']);
+  assert.deepEqual(calls,['ha:lamp','lamp']);
+});
+
+test('wheel finds the family from a painted expanded child and keeps the actuator in view at the limit',async t=>{
+  const {captureBrainView,restoreBrainView}=await renderer();
+  const members=Array.from({length:24},(_,i)=>[i===1?'report':i?'s'+i:'lamp',i?'sensor':'light','fixture']);
+  const {main,canvas,walk,calls,matrices,segment,host}=await mount(t,members);
+  const aim=()=>{
+    const lamp=walk(main).find(x=>x.className==='ps-brain-symbol'&&x.dataset.operable==='true');
+    assert.ok(lamp,'selected light is painted inside the frame');
+    return {clientX:parseFloat(lamp.style.left)*6,clientY:parseFloat(lamp.style.top)*5};
+  };
+  canvas.emit('keydown',{key:'+'});
+  canvas.emit('wheel',{...aim(),deltaY:-60});
+  assert.equal(captureBrainView(main).device_id,'fixture');
+  walk(host).find(x=>x.dataset.segmentDevice==='fixture').onclick();
+  for(let i=0;i<10;i++)for(const c of [canvas,segment])c.emit('keydown',{key:'+'});
+  const before=captureBrainView(main),position=aim();
+  assert.equal(before.orbit.zoom,3.75);
+  assert.equal(before.segment.zoom,3.75);
+  assert.deepEqual(matrices.at(-1),matrices.at(-2));
+  assert.deepEqual(calls,[]);
+  canvas.emit('click',position);segment.emit('click',position);
+  assert.deepEqual(calls,['ha:lamp','ha:lamp']);
+  assert.deepEqual(aim(),position);
+  assert.equal(captureBrainView(main).segment.zoom,3.75);
+  assert.equal(restoreBrainView(main,JSON.parse(JSON.stringify(before))),true);
+  assert.deepEqual(aim(),position);
+  assert.deepEqual(calls,['ha:lamp','ha:lamp']);
 });
 
 test('Ambiguous device requires a choice; expanded selection preserves the exact entity and action scope',async t=>{

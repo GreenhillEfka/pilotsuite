@@ -615,6 +615,19 @@ function markerRandom(key){
   };
 }
 
+// Closed support pieces only. Enclosed volume from the sum over the
+// oriented triangular faces. Translation cancels over a closed surface.
+function solidVolume(data){
+  let sum=0;
+  for(let i=0;i<data.length;i+=18){
+    const x=data[i],y=data[i+1],z=data[i+2];
+    const u=data[i+6],v=data[i+7],w=data[i+8];
+    const a=data[i+12],b=data[i+13],c=data[i+14];
+    sum+=x*(v*c-w*b)+y*(w*a-u*c)+z*(u*b-v*a);
+  }
+  return Math.abs(sum)/6;
+}
+
 export function volumeMarkers(region,positions,deviceFor,zoneId,topicFor=null){
   if(!positions.length)return [];
   const {seed=region,solids=[]}=markerSource.get(region)??{};
@@ -652,10 +665,9 @@ export function volumeMarkers(region,positions,deviceFor,zoneId,topicFor=null){
   const themes=new Map(),scale2=.065*Math.max(...extent)**2;
   let extra,weight=0;
   function interior(random){
-    // Match the core's triangle sampling. Tiny islands should not crowd
-    // out the much wider cavities at the back.
+    // Sample closed bodies by size, independent of local tessellation.
     let pick=random()*weight;
-    return extra.find(body=>(pick-=body.count)<0);
+    return extra.find(body=>(pick-=body.size)<0)??extra.at(-1);
   }
   function anchor(random,topic){
     const near=topic&&themes.get(topic);
@@ -666,17 +678,31 @@ export function volumeMarkers(region,positions,deviceFor,zoneId,topicFor=null){
     // devices also compete for the intact lower/rear bodies. Sample each
     // body in isolation so no interval can jump an air gap or a seam.
     if(centres.length&&!extra){
-      extra=solids.map(data=>source({data,center:region.center,extent:region.extent}));
-      weight=extra.reduce((sum,body)=>sum+body.count,0);
+      extra=solids.map(data=>{
+        const size=solidVolume(data);
+        const origin=[0,1,2].map(k=>{
+          let lo=Infinity,hi=-Infinity;
+          for(let i=k;i<data.length;i+=6){lo=Math.min(lo,data[i]);hi=Math.max(hi,data[i]);}
+          return (lo+hi)/2;
+        });
+        // Scale clearance to the body. A small enclosed fold would otherwise
+        // be penalised by the inset of the entire lobe, even at its centre.
+        return {...source({data,center:region.center,extent:region.extent}),size,origin,
+          marginTarget:Math.min(inset,.037*Math.cbrt(size))};
+      }).filter(body=>body.size>0&&Number.isFinite(body.size));
+      weight=extra.reduce((sum,body)=>sum+body.size,0);
     }
     const bonus=extra?.length?6:0;
     for(let t=0;t<16+bonus;t++){
-      const {data,count,volume}=t<16?core:interior(random);
+      const {data,count,volume,origin,marginTarget=inset}=t<16?core:interior(random);
       if(!volume)continue;
       // Sample a real skin triangle to find even very thin or isolated pieces.
       const i=Math.floor(random()*count)*18,k=t%3;
       const m=Math.sqrt(random()),h=random()*m;
       const p=[0,1,2].map(d=>Math.fround((1-m)*data[i+d]+(m-h)*data[i+6+d]+h*data[i+12+d]));
+      // Move supplemental samples away from the silhouette before testing
+      // the actual crossing. A box centre is never evidence of an interior.
+      if(origin)for(let d=0;d<3;d++)p[d]=Math.fround(p[d]+(origin[d]-p[d])*.16);
       const z=volume.crossings(p,k);
       if(!z.length)continue;
       let j=0;
@@ -688,7 +714,7 @@ export function volumeMarkers(region,positions,deviceFor,zoneId,topicFor=null){
       if(best&&room<=best.score)continue;
       const margin=clearance(p,volume);
       if(margin<=1e-7||used.has(p.join()))continue;
-      const score=centres.length?room*Math.min(1,margin/inset):margin;
+      const score=centres.length?room*Math.min(1,margin/marginTarget):margin;
       if(!best||score>best.score)best={p,score,volume,children:[]};
     }
     if(best){

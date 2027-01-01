@@ -105,7 +105,10 @@ export function orbitTools({document,canvas,host,listen,render,usable,level,whee
   });
   for(const name of ['pointerup','pointercancel','lostpointercapture','pointerleave'])
     listen(canvas,name,e=>{
-      if(name==='pointerleave'&&canvas.hasPointerCapture?.(e.pointerId))return;
+      if(name==='pointerleave'){
+        wheelUntil=-1;
+        if(canvas.hasPointerCapture?.(e.pointerId))return;
+      }
       if(!pointers.delete(e.pointerId))return;
       if(name!=='pointerup'){suppress=true;cancelled=true;}
       rebase();
@@ -114,22 +117,27 @@ export function orbitTools({document,canvas,host,listen,render,usable,level,whee
         if(usable())endPinch?.(!cancelled);
       }
     });
-  listen(canvas,'wheel',e=>{
+  // Keep one physical wheel burst on the camera across empty pixels,
+  // camera flights and level transitions. A fresh page gesture is free.
+  let wheelUntil=-1;
+  const wheel=e=>{
     if(e.ctrlKey||e.metaKey||e.defaultPrevented||e.cancelable===false||
        !usable())return;
-    // Leave page and browser zoom alone outside an actual model hit.
-    if(document.activeElement!==canvas&&(!valid(e)||!wheelTarget?.(e)))return;
+    const now=Number.isFinite(e.timeStamp)?e.timeStamp:Date.now();
+    if(document.activeElement!==canvas&&(!valid(e)||now>wheelUntil&&!wheelTarget?.(e)))return;
     const unit=e.deltaMode===1?16:e.deltaMode===2?(canvas.clientHeight||200):1;
     const dy=e.deltaY*unit;
     if(!Number.isFinite(dy)||dy===0)return;
+    wheelUntil=now+230;
     e.preventDefault();turn(0,0,Math.exp(-Math.max(-200,Math.min(200,dy))*.002),valid(e)?e:null);
-  });
+  };
+  listen(canvas,'wheel',wheel);
   // A camera handoff is not a gesture. Validate both cameras before applying
   // either one, without crossing levels or scheduling a render here.
   const canRestore=view=>!pointers.size&&!!view&&
     ['yaw','pitch','zoom'].every(key=>Number.isFinite(Object.getOwnPropertyDescriptor(view,key)?.value))&&
     Math.abs(view.pitch)<=1.26&&view.zoom>=.7&&view.zoom<=3.75;
-  return {get zoom(){return zoom;},get dragging(){return pointers.size>0;},
+  return {wheel,get zoom(){return zoom;},get dragging(){return pointers.size>0;},
     capture:()=>({yaw,pitch,zoom}),canRestore,
     restore(view){
       if(!canRestore(view))return false;

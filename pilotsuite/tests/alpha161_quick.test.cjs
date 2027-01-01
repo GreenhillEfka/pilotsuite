@@ -1532,3 +1532,89 @@ test('Open rule references update only the observed lux, leaving the threshold h
   assert.equal(helper.textContent,threshold);
   assert.deepEqual(page.calls,[]);
 });
+
+test('Zone heading jumps to the existing light card without touching its control or late rule return',async()=>{
+  const id='automation.last_light',revision='b'.repeat(64);
+  const extra=Array.from({length:64},(_,i)=>['light.additional_'+i,['a'],'off',{friendly_name:'Leuchte'}]);
+  extra.push([id,['a'],'on']);
+  const {host,panel,calls,doc,list,toggle,retire}=await mount({extra,snapshot:()=>({programs:{
+    [id]:{revision,managed:false,partial:false,steps:[
+      {kind:'trigger',label:'state',entity:'binary_sensor.a',references:['binary_sensor.a']},
+      {kind:'action',label:'light.turn_on',entity:'light.additional_63',references:['light.additional_63']}
+    ],edges:[[0,1]]}
+  }})});
+  const jump=walk(host).find(n=>n.dataset.lightJump==='');
+  assert.equal(jump?.tag,'button');
+  assert.equal(jump.type,'button');
+  assert.equal(jump.parentElement,walk(host).find(n=>n.id==='ps-zone-title').parentElement);
+  assert.equal(jump.attrs['aria-controls'],panel.id);
+  assert.match(jump.textContent,/Licht & Schalter/);
+  const item=id=>cards(panel).find(c=>cls(c,'ps-z-name').title===id);
+  const first=item('light.one'),control=part(first,'switch'),dimmer=part(first,'brightness');
+  const group=walk(panel).find(n=>n.dataset.controlSet==='light');
+  const far=()=>pick173(item('light.additional_63'),'Verbindungen · 1');
+  const origin=far();
+  assert.ok(origin);
+  toggle.onclick();
+  assert.ok(cards(list).includes(first));
+  group.open=false;
+  jump.onclick();
+  assert.equal(group.open,true);
+  assert.equal(doc.focus,cls(first,'ps-z-name'));
+  assert.equal(part(first,'switch'),control);
+  assert.equal(part(first,'brightness'),dimmer);
+  assert.equal(far(),origin);
+  assert.equal(new Set(names(host)).size,names(host).length);
+  assert.equal(names(panel).filter(e=>e.startsWith('light.additional_')).length,64);
+  origin.onclick();
+  assert.equal(panel.dataset.active,'rules');
+  pick173(panel,'Zurück zu Licht & Schalter').onclick();
+  assert.equal(doc.focus,far());
+  assert.notEqual(doc.focus,origin);
+  walk(host).find(n=>n.dataset.module==='lux').onclick();
+  jump.onclick();
+  assert.equal(panel.dataset.active,'light');
+  assert.equal(doc.focus,cls(item('light.one'),'ps-z-name'));
+  walk(host).find(n=>n.dataset.module==='more').onclick();
+  retire();jump.onclick();
+  assert.equal(panel.dataset.active,'more');
+  assert.deepEqual(calls,[]);
+});
+
+test('Zone heading tracks the local controllable reports, including a closed switch group',async()=>{
+  const find=host=>walk(host).find(n=>n.dataset.lightJump==='');
+  assert.equal(find((await mount({ready:false})).host),undefined);
+  const none=await mount({base:false,snapshot:entities=>{
+    for(const row of entities)if(row.entity_id.startsWith('light.')||row.entity_id.startsWith('switch.'))row.labels=['b'];
+  }});
+  assert.equal(find(none.host),undefined);
+  const extra=Array.from({length:8},(_,i)=>['switch.spare_'+i,['a'],'unavailable']);
+  const page=await mount({base:false,extra});
+  const {host,panel,doc,calls}=page;
+  const jump=find(host);
+  const {acceptReadings}=await import(web+'ha-zone-data.mjs');
+  const report=(time,entity_id,state)=>{
+    const {member_id}=page.zone.input.deviceContent.entity_metadata.find(row=>row.entity_id===entity_id);
+    const changes=acceptReadings(page.zones,[{member_id,entity_id,device_id:null,state,attributes:{},
+      last_updated:'2026-12-20T10:00:0'+time+'Z'}]);
+    assert.equal(changes.size,1);
+    page.activity.readings(changes);
+  };
+  assert.equal(jump?.hidden,false);
+  const switches=walk(panel).find(n=>n.dataset.controlSet==='switch');
+  assert.equal(cards(switches).length,0);
+  report(1,'switch.aux','unknown');
+  assert.equal(jump.hidden,true);
+  const before=doc.focus;
+  jump.onclick();
+  assert.equal(doc.focus,before);
+  assert.equal(cards(switches).length,0);
+  report(2,'switch.spare_7','off');
+  assert.equal(jump.hidden,false);
+  jump.onclick();
+  assert.equal(switches.open,true);
+  assert.equal(doc.focus.title,'switch.spare_7');
+  report(3,'switch.spare_7','unavailable');
+  assert.equal(jump.hidden,true);
+  assert.deepEqual(calls,[]);
+});

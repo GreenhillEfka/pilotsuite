@@ -143,7 +143,7 @@ export function inlineOriginal(doc,selection,current,origin){
     }catch{return false;}
   })();
 }
-export function memberTools(root,zone,view,current,load,selected){
+export function memberTools(root,zone,view,current,load,selected,pointCheck){
   let opening=0,historyJob=0,activeFigure=null;
   if(!root.querySelectorAll)return;
   const doc=root.ownerDocument;
@@ -178,11 +178,13 @@ export function memberTools(root,zone,view,current,load,selected){
       // available for HA's normal focus return, including keyboard use.
       // requestSubmit() from a zone or the Brain has its own visible origin.
       if(e.submitter===submit&&appFrame(doc))submit.focus({preventScroll:true});
-      const ticket=++opening,origin=doc.activeElement;
+      const ticket=++opening,origin=doc.activeElement,point=pointCheck?.();
       // The Brain reuses one button as the selected entity changes.
       const attached=()=>ticket===opening&&current()&&card.isConnected&&form.isConnected&&
+        (!point||point(origin,member_id,entity_id))&&
         (origin?.dataset?.brainOriginal===undefined||origin.dataset.brainOriginal===member_id);
       const valid=()=>attached()&&doc.activeElement===origin;
+      if(point&&!valid()){e.preventDefault();return;}
       const request=inlineOriginal(doc,fields(),attached,origin);
       if(!request)return;
       e.preventDefault();

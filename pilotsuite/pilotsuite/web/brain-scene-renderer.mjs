@@ -597,8 +597,11 @@ function volumeIcons(anchors,width,height,starred){
       for(const b of rows){
         const dx=(b.x-a.x)*width,dy=(b.y-a.y)*height,d=dx*dx+dy*dy;
         if(d>cell*cell)continue;
-        const radius=Math.max(3,Math.floor(Math.sqrt(d)/2));
-        a.radius=Math.min(a.radius,radius);b.radius=Math.min(b.radius,radius);
+        // Share scarce space by priority without moving a physical anchor.
+        const priority=p=>p.starred?1.7:p.large?1.4:1;
+        const usable=Math.sqrt(d),share=priority(a)/(priority(a)+priority(b));
+        a.radius=Math.min(a.radius,Math.max(3,Math.floor(usable*share)));
+        b.radius=Math.min(b.radius,Math.max(3,Math.floor(usable*(1-share))));
       }
     }
     if(!grid.has(key))grid.set(key,[]);
@@ -1414,6 +1417,7 @@ export function renderBrainScene3D(document,scene,options={}){
       if(memberAction&&!primary){
         primary=button(document,'');
         primary.dataset.brainQuick='';primary.hidden=true;
+        listen(primary,'wheel',e=>{if(primary.dataset.pointCommand!==undefined)orbit?.wheel(e);});
         const container=openCard.parentElement;
         if(container.insertBefore)container.insertBefore(primary,openCard);else container.append(primary);
         allButtons.add(primary);
@@ -1552,7 +1556,7 @@ export function renderBrainScene3D(document,scene,options={}){
     }
     return found;
   }
-  let paintedIcons=[],paintedCentres=[];
+  let paintedIcons=[],paintedCentres=[],mainAnchor=null;
   function hitPoint(x,y,w,h,onMiss=null){
     const layer=currentLayer();
     return anatomy?pickProjectedPoint(paintedIcons,layer.markers,x,y,w,h,paintedCentres,onMiss):
@@ -1799,11 +1803,11 @@ export function renderBrainScene3D(document,scene,options={}){
         if(row.pick)deviceSymbol(row.pick,info.domain??'device');
       }
     }
-    const selected=()=>options.has(select.value)&&(device||!deviceByMember.has(select.value))?select.value:null;
+    const selected=()=>options.has(select.value)&&(device||expanded||!deviceByMember.has(select.value))?select.value:null;
     function enter(group,member=null){
       if(!group&&!device||group&&!group.members.some(m=>valid.has(m.member_id)))return false;
       if(member&&(!valid.has(member)||deviceByMember.get(member)!==group))return false;
-      device=group;
+      device=group;anchor=null;
       camera.center();fill();select.value=member??'';choose();
       return true;
     }
@@ -1822,6 +1826,7 @@ export function renderBrainScene3D(document,scene,options={}){
           if(current?.title===b.textContent)current.invoke(b);
         });
         quick.dataset.directPart='segment';
+        quick.onwheel=e=>{if(quick?.dataset.pointCommand!==undefined)camera.wheel(e);};
       }
       if(quick){
         action?.bindPress?.(quick);
@@ -1869,13 +1874,18 @@ export function renderBrainScene3D(document,scene,options={}){
       return pickProjectedPoint(icons,layer().markers,2*px-1,1-2*py,cssWidth,cssHeight,segment.projection.centres,
         scanLines?()=>linePicker?.pick(2*px-1,1-2*py,cssWidth,cssHeight,event.pointerType==='touch'):null);
     };
+    let anchor=null;
     const camera=orbitTools({document,canvas:mirror,host:inspector,listen,render:draw,usable:active,
       wheelTarget:e=>!!device||camera.zoom>1||!!pickAt(e),
       level:(before,after,point)=>{
-        if(device)return after<before&&after<=.85&&enter(null);
-        if(expanded||!point||after<=before||after<focusZoom)return false;
+        if(device){
+          if(before<=1&&after>1)anchor=selected()??pickAt(point)?.member_id??null;
+          return after<before&&after<=.85&&enter(null);
+        }
+        if(!point||after<=before||after<focusZoom)return false;
         const hit=pickAt(point);
-        return hit&&enter(deviceByMember.get(hit.member_id));
+        const group=hit?.group??deviceByMember.get(hit?.member_id);
+        return !!group&&enter(group,expanded&&hit.member_id?hit.member_id:uniqueControl(group,key=>valid.has(key)));
       }});
     mirror.setAttribute('aria-label',label.textContent+'. Ziehen oder Pfeiltasten zum Drehen, Mausrad oder zwei Finger zum Zoomen. Pos1 zentriert.');
     listen(mirror,'pointerdown',event=>{
@@ -1896,10 +1906,12 @@ export function renderBrainScene3D(document,scene,options={}){
       else if(hit){
         const id=hit.member_id;
         // A collapsed device may preselect a single control. It is still a
-        // device hit. Only an explicit entity hit opens its local card.
-        const entity=!!device||expanded||!deviceByMember.has(id);
-        open(id);
-        if(entity&&active()&&selected()===id)tools.visit?.(id,mirror);
+        // device hit. An actual entity tap never reframes the projection.
+        if(!device&&!expanded&&deviceByMember.has(id)){open(id);return;}
+        if(!options.has(id))return;
+        select.value=id;choose();
+        const stillSelected=()=>active()&&selected()===id;
+        if(stillSelected())tools.originalPoint?.(id,mirror,stillSelected);
       }
     });
     const describe=event=>{
@@ -1931,7 +1943,7 @@ export function renderBrainScene3D(document,scene,options={}){
     listen(mirror,'pointerleave',()=>describe(null));
     host.replaceChildren(mirror,inspector);
     observer?.observe(mirror);
-    segment={host,ctx,mirror,linePicker,signalKey,presenceLabel,selected,camera,projection:null,layer,refreshRules,updateRows,get device(){return device;},
+    segment={host,ctx,mirror,linePicker,signalKey,presenceLabel,selected,camera,projection:null,layer,refreshRules,updateRows,get quick(){return quick;},get device(){return device;},get anchor(){return anchor;},
       syncDepth(){
         if(deep()===expanded)return;
         const id=selected();
@@ -1939,11 +1951,53 @@ export function renderBrainScene3D(document,scene,options={}){
         if(id)select.value=id;
         choose(false);
       },
-      restore(group,id){
-        device=group;fill();select.value=id??'';choose(false);
+      restore(group,id,aim){
+        device=group;anchor=aim;fill();select.value=id??'';choose(false);
       }};
     fill();
     cleanups.push(()=>{host.replaceChildren();host.hidden=true;segment=null;});
+  }
+  // Reposition the actual, already bound button. There is no second
+  // dispatch path, synthetic click or cloned control. Use its normal
+  // toolbar location if the selected point is cropped or space is tight.
+  function pointAction(button,id,icons,view,rect,crop=null){
+    if(!button)return;
+    const mark=!button.hidden&&id&&icons.find(icon=>icon.id===id);
+    const reset=()=>{
+      if(button.dataset.pointCommand===undefined)return;
+      delete button.dataset.pointCommand;
+      button.style.left='';button.style.top='';
+    };
+    if(!mark||!rect||rect.width<165||rect.height<138)return reset();
+    const x=rect.width*(crop?(crop.x+mark.x*crop.width)/view.width:mark.x);
+    const y=rect.height*(crop?(crop.y+mark.y*crop.height)/view.height:mark.y);
+    const gap=Math.max(20,(mark.radius??9)+9);
+    if(x<0||x>rect.width||y<0||y>rect.height)return reset();
+    const label=detailsById.get(id)?.quickTitle;
+    if(!label||label.length>32)return reset();
+    if(button.dataset.pointCommand!==label)button.dataset.pointCommand=label;
+    const parent=button.offsetParent;
+    if(!parent)return reset();
+    const w=button.offsetWidth,h=button.offsetHeight;
+    if(!w||!h||w>rect.width-8)return reset();
+    const hits=(p,left,top)=>{
+      if(p===mark)return false;
+      const cx=rect.width*(crop?(crop.x+p.x*crop.width)/view.width:p.x);
+      const cy=rect.height*(crop?(crop.y+p.y*crop.height)/view.height:p.y);
+      const margin=(p.radius??8)+4;
+      return cx>left-margin&&cx<left+w+margin&&cy>top-margin&&cy<top+h+margin;
+    };
+    const centres=crop?segment.projection.centres:paintedCentres;
+    const candidates=[.5,.23,.77].flatMap(k=>[y-gap-h,y+gap].map(top=>({
+      left:Math.min(rect.width-w-4,Math.max(4,x-w*k)),top
+    })));
+    const free=candidates.find(({left,top})=>top>=4&&top+h<=rect.height-4&&
+      !icons.some(p=>hits(p,left,top))&&!centres.some(p=>hits(p,left,top)));
+    if(!free)return reset();
+    const {left,top}=free;
+    const origin=parent.getBoundingClientRect();
+    button.style.left=Math.round(rect.left-origin.left-parent.clientLeft+left)+'px';
+    button.style.top=Math.round(rect.top-origin.top-parent.clientTop+top)+'px';
   }
   function paintSegment(selected,projection){
     if(!segment)return;
@@ -1966,6 +2020,7 @@ export function renderBrainScene3D(document,scene,options={}){
     const icons=brainIconPositions(frame,points,cssWidth,cssHeight,large,deviceMarkers,layer.starred);
     const {lines:siblings,centres}=brainDeviceSpokes(layer,icons,frame);
     segment.projection={...projection,icons,centres,cssWidth,cssHeight};
+    pointAction(segment.quick,segment.selected(),icons,mirror,rect,projection);
     segment.linePicker?.begin(frame);
     const n=brainRuleNetwork(linksFor(selected),links,recent,running,pulses.get(selected),segment.linePicker?.collect(selected));
     segment.linePicker?.finish();
@@ -2158,6 +2213,7 @@ export function renderBrainScene3D(document,scene,options={}){
     const layer=rect&&currentLayer();
     const icons=rect?brainIconPositions(frame,layer.markers,rect.width,rect.height,layer.large,layer.deviceMarkers,layer.starred):[];
     paintedIcons=icons;
+    if(!focusedMember)pointAction(primary,null,[],canvas,null);
     if(focused&&!focused.captions.length&&!linksFor(focused).length){
       legend.hidden=!layer?.siblings.length;
       if(!legend.hidden)legend.textContent='Feine Linien verbinden die Entitäten mit ihrem Gerät. Wähle den Mittelpunkt für die Geräteansicht.';
@@ -2260,6 +2316,7 @@ export function renderBrainScene3D(document,scene,options={}){
     levelInput=syncDimmer(levelInput,action,primary.parentElement,'brain-brightness',
       ()=>usable()&&focused===selection?focusedMember?.member_id:null,change);
     primary.textContent=action?action.title+' · '+memberName(focusedMember.member_id):'';
+    primary.setAttribute('aria-label',primary.textContent);
     const member=focused===selection&&focusedMember&&currentMember(focusedMember.member_id)?focusedMember.member_id:null;
     if(volumeMember!==member){
       volumeControl?.box.remove();volumeControl=null;volumeMember=member;
@@ -2417,7 +2474,7 @@ export function renderBrainScene3D(document,scene,options={}){
         const signature=focus||pulses.has(selected)?null:[row.shape,w,h,scale,...heading,...tone].join('|');
         if(signature&&thumbnail?.key===signature)return thumbnail.frame;
         clear();
-        const view=brainCameraFrame(focus?devicePose(focus,selected):regionPose(selected),w/h,heading,scale,row);
+        const view=brainCameraFrame(focus?aimAt(devicePose(focus,selected),focus,scale,segment.anchor):regionPose(selected),w/h,heading,scale,row);
         gpu.frame(view);
         gpu.draw(row.buffer,gl.TRIANGLES,tone,1,1);
         bufferContext.clearRect(0,0,buffer.width,buffer.height);
@@ -2434,7 +2491,7 @@ export function renderBrainScene3D(document,scene,options={}){
       return;
     }
     gl.viewport(0,0,canvas.width,canvas.height);clear();
-    frame=brainCameraFrame(pose,aspect,orbit.direction(pose.rear),orbit.zoom,region(focused));
+    frame=brainCameraFrame(aimAt(pose,focusDevice,orbit.zoom,mainAnchor),aspect,orbit.direction(pose.rear),orbit.zoom,region(focused));
     gpu.frame(frame);
     mainPicker?.begin(frame);
     paintMarks();
@@ -2517,6 +2574,7 @@ export function renderBrainScene3D(document,scene,options={}){
       const layer=currentLayer(),{markers:points,links}=layer;
       const {lines:siblings,centres}=brainDeviceSpokes(layer,paintedIcons,frame);
       paintedCentres=centres;
+      if(focusedMember)pointAction(primary,focusedMember.member_id,paintedIcons,canvas,canvas.getBoundingClientRect?.());
       const placed=new Map(links.map(p=>[p.descriptor.member_id,p.position]));
       // Use the same isolated volume as the embedded segment behind the network.
       gl.disable(gl.DEPTH_TEST);gl.enable(gl.BLEND);
@@ -2566,16 +2624,16 @@ export function renderBrainScene3D(document,scene,options={}){
       }
       gl.enable(gl.DEPTH_TEST);gl.clear(gl.DEPTH_BUFFER_BIT);
       const ruleNodes=new Set(linksFor(focused).map(r=>r.member));
-      const ordinary=[],primary=[],compact=[];
+      const ordinary=[],primaryPoints=[],compact=[];
       let highlighted=null;
       for(const icon of paintedIcons){
         const at=placed.get(icon.id);
         if(!at)continue;
         if(icon.id===focusedMember?.member_id)highlighted=at;
-        else if(!ruleNodes.has(icon.id))(icon.radius<hitRadius(icon.large)?compact:icon.large?primary:ordinary).push(at);
+        else if(!ruleNodes.has(icon.id))(icon.radius<hitRadius(icon.large)?compact:icon.large?primaryPoints:ordinary).push(at);
       }
       if(compact.length)gpu.dynamic(compact,gl.POINTS,[.34,.98,.89],5*dpr);
-      if(primary.length)gpu.dynamic(primary,gl.POINTS,[.38,1,.92],24*dpr);
+      if(primaryPoints.length)gpu.dynamic(primaryPoints,gl.POINTS,[.38,1,.92],24*dpr);
       if(ordinary.length)gpu.dynamic(ordinary,gl.POINTS,[.34,.98,.89],(points.length>80?6:points.length>24?10:15)*dpr);
       if(highlighted)gpu.dynamic([highlighted],gl.POINTS,[1,.72,.24],26*dpr);
     }
@@ -2622,6 +2680,8 @@ export function renderBrainScene3D(document,scene,options={}){
     if(orbit){
       // Start at the current effective camera distance even when the last gesture zoomed in.
       const factor=orbit.center();
+      pose=aimAt(pose,focusDevice,factor,mainAnchor);
+      mainAnchor=null;
       if(factor!==1)pose={...pose,radius:pose.radius/factor};
       target={...target,rear:facing()};
     }
@@ -2821,6 +2881,13 @@ export function renderBrainScene3D(document,scene,options={}){
     if(!pendingZone)signal('zone',binding);
     if(!gesture)revealZoom();
   }
+  // Choose the optical centre once at the start of a zoom. A subsequent
+  // tap may select a sibling without moving the pixel the user just hit.
+  function aimAt(base,group,zoom,key){
+    if(!group||zoom<=1||!key||deviceByMember.get(key)!==group)return base;
+    const p=pointsFor(selection).find(p=>p.member_id===key);
+    return p?{...base,target:lerp(base.target,p.position,1-1/(zoom*zoom))}:base;
+  }
   const denseFamily=8;
   function devicePose(group,binding=focused){
     const members=pointsFor(binding).filter(p=>deviceByMember.get(p.member_id)===group);
@@ -2843,6 +2910,7 @@ export function renderBrainScene3D(document,scene,options={}){
     return p&&fromDevice&&group?.members.length>=denseFamily?{...p,frameFamily:true}:p;
   }
   function memberPose(p){
+    if(atlas&&p.zoneFrame)return regionPose(focused);
     if(atlas&&p.frameFamily)return devicePose(focusDevice);
     if(atlas)return {target:[...p.position],radius:Math.min(regionPose(focused).radius*.67,
       focusDevice?devicePose(focusDevice).radius*.8:Infinity)};
@@ -2854,10 +2922,14 @@ export function renderBrainScene3D(document,scene,options={}){
     if(!viewReady())return null;
     return {zone_id:selection.scope.zone_id,shape_id:selection.slot.shape_id,
       orbit:orbit.capture(),segment:segment?.camera.capture()??null,
-      segmentDevice:segment?.device?.device_id??null,segmentMember:segment?.selected()??null,
+      ...(mainAnchor&&focusDevice?{mainAnchor}:{}),
+      ...(segment?.anchor&&segment.device?{segmentAnchor:segment.anchor}:{}),
+      segmentDevice:segment?.device?.device_id??deviceByMember.get(segment?.selected())?.device_id??null,
+      ...(segment?.selected()&&!segment.device?{segmentZoneFrame:true}:{}),segmentMember:segment?.selected()??null,
       level:viewLevel(focused,focusDevice,focusedMember),
       ...(focusedMember?.frameFamily?{frameFamily:true}:{}),
-      device_id:focusDevice?.device_id??null,member_id:focusedMember?.member_id??null};
+      ...(focusedMember?.zoneFrame?{zoneFrame:true}:{}),
+      device_id:focusDevice?.device_id??deviceByMember.get(focusedMember?.member_id)?.device_id??null,member_id:focusedMember?.member_id??null};
   }
   // Resolve the physical device and the point against this exact binding.
   // A fresh snapshot can have new readings, ordering and coordinates.
@@ -2900,11 +2972,15 @@ export function renderBrainScene3D(document,scene,options={}){
     if(hoverJob!==null)win.cancelAnimationFrame(hoverJob);
     hoverJob=null;hover.hidden=true;hovered=null;stepOrigin=null;
     orbit.restore(saved.orbit);
+    mainAnchor=main.group&&deviceByMember.get(saved.mainAnchor)===main.group?saved.mainAnchor:null;
     if(saved.segment){
       segment.camera.restore(saved.segment);
-      segment.restore(part.group,segmentMember);
+      segment.restore(saved.segmentZoneFrame===true&&part.point?null:part.group,segmentMember,
+        part.group&&deviceByMember.get(saved.segmentAnchor)===part.group?saved.segmentAnchor:null);
     }
-    focused=binding;focusDevice=main.group;focusedMember=memberFrame(main.point,main.group,saved.frameFamily===true);
+    focused=binding;focusDevice=main.group;focusedMember=main.point;
+    if(main.point&&saved.zoneFrame===true){focusDevice=null;focusedMember={...main.point,zoneFrame:true};}
+    else if(main.point&&main.group&&saved.frameFamily===true)focusedMember={...main.point,frameFamily:true};
     const target=focusedMember?memberPose(focusedMember):focusDevice?devicePose(focusDevice):
       focused?regionPose(focused):wide;
     pose={...target,rear:facing()};
@@ -2932,13 +3008,19 @@ export function renderBrainScene3D(document,scene,options={}){
       syncDevices();caption();animate(devicePose(point.group));revealZoom();return;
     }
     if(device)inspectDevice(device);
-    else if(anatomy&&focused===selection&&typeof zoneTools?.visit==='function'){
-      // A wheel, pinch, list focus or restored pose never enters this path.
-      if(inspectMember(point,null,false,true)&&focusedMember?.member_id===point.member_id)
-        zoneTools.visit(point.member_id,canvas);
+    else if(anatomy&&focused===selection&&typeof zoneTools?.originalPoint==='function'){
+      // Picking a painted entity is independent of camera movement. Keep
+      // its current frame even at the optical limit and on the way back.
+      const id=point.member_id;
+      if(!currentMember(id))return;
+      leaveRule();
+      focusedMember=focusDevice?{...point,frameFamily:true}:{...point,zoneFrame:true};
+      stepOrigin=null;hover.hidden=true;syncDevices();caption();draw();
+      const picked=focusedMember;
+      zoneTools.originalPoint(id,canvas,()=>usable()&&focused===selection&&focusedMember===picked);
     }else inspectMember(point);
   }
-  function inspectMember(p,origin=null,fromDevice=false,openingCard=false){
+  function inspectMember(p,origin=null,fromDevice=false){
     if(!usable()||!focused)return;
     if(anatomy){
       if(!atlas)return;
@@ -2958,7 +3040,7 @@ export function renderBrainScene3D(document,scene,options={}){
     stepOrigin=origin;focusedMember=memberFrame(p,focusDevice,fromDevice);syncDevices();caption();
     animate(memberPose(focusedMember));
     if(!anatomy)signal('member',focused,p);
-    else if(!openingCard)revealZoom();
+    else revealZoom();
     return true;
   }
   for(const s of bound){
@@ -3049,13 +3131,23 @@ export function renderBrainScene3D(document,scene,options={}){
         }
         // A selected endpoint and its device are separate zoom levels.
         // Never change a real device or steal focus to move up the model.
-        if(focused!==selection||focusedMember||focusDevice||!point||after<=before)return false;
+        if(focusDevice&&before<=1&&after>1){
+          mainAnchor=focusedMember?.member_id??null;
+          if(!mainAnchor&&point){
+            const rect=canvas.getBoundingClientRect();
+            mainAnchor=hitPoint((point.clientX-rect.left)*2/rect.width-1,1-(point.clientY-rect.top)*2/rect.height,rect.width,rect.height)?.member_id??null;
+          }
+        }
+        if(focused!==selection||focusDevice||!point||after<=before)return false;
         const rect=canvas.getBoundingClientRect();
         const hit=hitPoint((point.clientX-rect.left)*2/rect.width-1,1-(point.clientY-rect.top)*2/rect.height,rect.width,rect.height);
-        const group=hit&&visibleGroup(hit.member_id);
-        if(!group||!deviceButtons.has(group)||deviceButtons.get(group).hidden)return false;
+        const group=hit?.group??deviceByMember.get(hit?.member_id);
+        if(!group||!deviceButtons.has(group))return false;
         leaveRule();
-        focusDevice=group;stepOrigin=null;hover.hidden=true;syncDevices();caption();animate(devicePose(group));
+        const key=expandedZone()&&hit.member_id?hit.member_id:uniqueControl(group,id=>!visibleIds||visibleIds.has(id));
+        const selected=pointsFor(selection).find(p=>p.member_id===key);
+        focusDevice=group;focusedMember=selected?{...selected,frameFamily:true}:null;
+        stepOrigin=null;hover.hidden=true;syncDevices();caption();animate(devicePose(group));
         return true;
       }});
     allButtons.add(regionButton);allButtons.add(openCard);
