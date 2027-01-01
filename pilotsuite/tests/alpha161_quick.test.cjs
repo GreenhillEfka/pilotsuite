@@ -624,6 +624,20 @@ test('Workshop · unread definitions and an unresolved blueprint remain distinct
     assert.deepEqual(calls,[]);
   }
 });
+test('Gespeicherte Definition · einzelner Timeout und unlesbare Antwort sind keine allgemeine Zeitgrenze',async()=>{
+  const hint_limits={count:false,time:false,read:true,config_reads:201,source_reads:9};
+  const issues=[{entity_id:'automation.a',reason:'source_timeout'},{entity_id:'automation.b',reason:'source_format'}];
+  const hint_diagnostics={issues,skipped_budget:0,skipped_time:0};
+  for(const module of ['rules','manage']){
+    const {panel,calls}=await mount({module,snapshot:()=>({hint_limits,hint_diagnostics,hints_incomplete:true})});
+    const lines=walk(panel).map(n=>n.textContent).filter(Boolean);
+    assert.ok(lines.includes('automation.a · Zeitüberschreitung beim Lesen der gespeicherten Definition'));
+    assert.ok(lines.includes('automation.b · Antwort zur gespeicherten Definition nicht lesbar'));
+    assert.doesNotMatch(lines.join(' '),/YAML|Nicht geprüft|Labelprüfung vertiefen/);
+    assert.deepEqual(calls,[]);
+  }
+});
+
 test('Definitionen aus der HA-Oberfläche · zwei Lesehinweise teilen eine mögliche YAML-Erklärung',async()=>{
   const hint_limits={count:false,time:false,read:true,config_reads:201,source_reads:9};
   const issues=[{entity_id:'automation.sample_a',reason:'source'},
@@ -797,6 +811,60 @@ test('Sammelsensor · direkte Modulauswahl trennt Einheiten, Teilmengen und Zone
     assert.equal(doc.focus.isConnected,true);
     if(!unit){retire();doc.focus.onclick();assert.equal(panel.dataset.active,module);}
   }
+  assert.deepEqual(calls,[]);
+});
+
+test('Sammelsensor · abgeleitete Werte bleiben einzeln prüfbar, auch bei gleicher Zahl und gleichem Namen',async()=>{
+  const text=root=>walk(root).map(n=>n.textContent).join(' ');
+  for(const [module,kind,title,clsName,unit] of [
+    ['climate','temperature','Temperatur','temperature','°C'],
+    ['climate','humidity','Luftfeuchte','humidity','%'],
+    ['lux','lux','Helligkeit','illuminance','lx']
+  ]){
+    const mountSources=(ids,origin)=>mount({...editor173,module,extra:ids.map(id=>sensor173(id,clsName,unit)),snapshot:entities=>{
+      entities.find(e=>e.entity_id==='sensor.copy').value_origin=origin;
+    }});
+    const label=title+' ('+unit+') · 2 Quellen';
+    const choose='Sammelsensor '+title+' ('+unit+') vorschlagen';
+    const one=await mountSources(['source','copy'],'template');
+    assert.equal(!!pick173(one.panel,label),false);
+    assert.match(text(one.panel),/Abgeleiteter Wert/);
+    walk(one.host).find(n=>n.dataset.module==='rules').onclick();
+    assert.equal(!!pick173(one.panel,'Sammelsensor · '+label),false);
+    walk(one.host).find(n=>n.dataset.module===module).onclick();
+    pick173(one.panel,'Sammelsensoren & Helfer').onclick();
+    assert.equal(!!pick173(one.panel,choose),false);
+    const field=field173(one.panel,'kind');
+    field.value=kind;field.onchange();
+    assert.deepEqual(checked173(one.panel),[]);
+    assert.match(text(one.panel),/dieselbe Messung/);
+    const manual=walk(one.panel).find(n=>n.name==='sources'&&n.value==='sensor.copy');
+    assert.equal(manual.disabled,false);
+    assert.ok(pick173(one.panel,'Vorschau prüfen').disabled);
+    assert.deepEqual(one.calls,[]);
+    const two=await mountSources(['source','copy','second'],'filter');
+    pick173(two.panel,label).onclick();
+    const expected=['sensor.second','sensor.source'];
+    assert.deepEqual(checked173(two.panel),expected);
+    assert.match(text(two.panel),/Abgeleiteter Wert/);
+    assert.deepEqual(two.calls,[]);
+    const manager=await mountSources(['source','copy','second'],'filter');
+    pick173(manager.panel,'Sammelsensoren & Helfer').onclick();
+    pick173(manager.panel,choose).onclick();
+    assert.deepEqual(checked173(manager.panel),expected);
+    assert.deepEqual(manager.calls,[]);
+  }
+});
+
+test('Sammelsensor · neu gemeldete Ableitung entwertet den alten Vorschlag',async()=>{
+  const {panel,zone,calls}=await mount({...editor173,module:'lux',
+    extra:['first','second'].map(id=>sensor173(id,'illuminance','lx'))});
+  const old=pick173(panel,'Helligkeit (lx) · 2 Quellen');
+  const row=zone.input.deviceContent.entity_metadata.find(r=>r.entity_id==='sensor.second');
+  zone.platforms.set(row.member_id,'statistics');
+  old.onclick();
+  assert.deepEqual(checked173(panel),[]);
+  assert.equal(pick173(panel,'Vorschau prüfen')?.disabled??true,true);
   assert.deepEqual(calls,[]);
 });
 

@@ -88,7 +88,7 @@ class Limits(unittest.TestCase):
         w.fixture.source = stored
         v = w.read()
         self.assertEqual(v["hint_diagnostics"], dict(skipped_budget=0, skipped_time=0, issues=[
-            dict(entity_id=w.failed, reason="config"), dict(entity_id="automation.a_145", reason="source")]))
+            dict(entity_id=w.failed, reason="config"), dict(entity_id="automation.a_145", reason="source_timeout")]))
         self.assertEqual(v["hint_limits"], dict(config_reads=201, source_reads=9,
                                                 read=True, count=False, time=False))
         self.assertEqual([h["entity_id"] for h in v["automation_hints"]], [RULE])
@@ -96,6 +96,29 @@ class Limits(unittest.TestCase):
         self.assertEqual((len(w.configs()),len(w.fixture.calls)), (201,9))
         self.assertNotIn("do not expose", str(v))
         self.assertNotIn("hint_diagnostics", BusyInventory(8).read())
+
+    def test_stored_source_issue_keeps_confirmed_rules_and_never_uses_payload_text(self):
+        for error, reason in [(TimeoutError("do not expose"), "source_timeout"),
+                              (json.JSONDecodeError("do not expose", "", 0), "source_format"),
+                              (OSError("do not expose"), "source")]:
+            with self.subTest(reason=reason):
+                w = BusyInventory(8)
+                saved = w.fixture.source
+
+                def stored(uid, timeout):
+                    result = saved(uid, timeout)
+                    if uid == "r_145":
+                        raise error
+                    return result
+
+                w.fixture.source = stored
+                v = w.read()
+                self.assertEqual(v["hint_diagnostics"], dict(skipped_time=0, skipped_budget=0,
+                    issues=[dict(entity_id="automation.a_145", reason=reason)]))
+                self.assertEqual([h["entity_id"] for h in v["automation_hints"]], [RULE])
+                self.assertEqual(len(v["helper_hints"]), 2)
+                self.assertEqual((len(w.configs()), len(w.fixture.calls)), (201, 9))
+                self.assertNotIn("do not expose", str(v))
 
     def test_skipped_counts_include_pending_sources_without_double_counting(self):
         for wire, budget, timed in [(BusyInventory(55),1,0), (BusyInventory(24,slow=True),0,18),

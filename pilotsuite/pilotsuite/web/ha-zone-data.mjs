@@ -404,6 +404,35 @@ function nativePrograms(scope,input,programs,aggregates,unreportedLux,liveReport
           const wait=step.kind==='action'&&(step.label==='delay'||step.label==='wait_template');
           let dynamic=null;
           let label=caption??(step.label==='parallel'?'Parallel':step.label);
+          // The same qualified indices supply the caption and the module links.
+          // A configured alternative never says which trigger actually fired.
+          const selector=step.kind==='condition'&&step.label==='trigger';
+          const selected=selector&&!step.references.length&&Array.isArray(step.trigger_nodes)&&
+            step.trigger_nodes.length<=i&&new Set(step.trigger_nodes).size===step.trigger_nodes.length&&
+            step.trigger_nodes.every(n=>Number.isSafeInteger(n)&&n>=0&&n<i&&detail.steps[n].kind==='trigger')
+            ?step.trigger_nodes.map(n=>'n'+n):[];
+          if(selector){
+            label='Auslöser prüfen · '+(selected.length?
+              'Schritt '+step.trigger_nodes.map(n=>n+1).join(' oder '):'Zuordnung offen');
+            if(!selected.length)partial=true;
+          }
+          // Event sources can have no entity at all. Retain the source type
+          // only: no broker topic, payload, device or inferred operator.
+          if(step.kind==='trigger'&&step.entity===null&&!step.references.length){
+            if(step.label==='mqtt')label='MQTT-Nachricht';
+            if(step.label==='event')label='HA-Ereignis';
+          }
+          if(step.kind==='trigger'&&Number.isSafeInteger(step.trigger_position)&&step.trigger_position>i+1)
+            label+=' · HA-Auslöser '+step.trigger_position;
+          // Label the configured call, keeping its native operation, target and
+          // execution evidence separate. Parallel branches keep their prefix.
+          if(!indirect&&step.kind==='action'&&members.length===step.references.length&&
+             members.length&&members.every(m=>m.domain==='script')){
+            if(step.label==='script.turn_on')label='Skript im Hintergrund starten';
+            else if(members.length===1&&step.label===step.entity&&step.entity===step.references[0]&&
+                    !['script.turn_off','script.toggle','script.reload'].includes(step.label))
+              label='Skript aufrufen und warten';
+          }
           const soundcloud=!indirect&&step.kind==='action'&&step.media_source==='SoundCloud'&&
             ['media_player.select_source','media_player.play_media'].includes(step.label)&&
             step.references.length===1&&step.references[0]===step.entity&&local.get(step.entity)?.domain==='media_player';
@@ -447,7 +476,7 @@ function nativePrograms(scope,input,programs,aggregates,unreportedLux,liveReport
              Array.from(step.branch).every(s=>text(s)&&/^(Wenn|Dann|Sonst|(?:Variante|Parallel) ([1-9]|[12][0-9]|3[0-2]))$/.test(s))){
             const path=step.branch.join(' › ');
             // A text-only step keeps its literal kind, with the branch on its incoming edge.
-            if((intent||(timed||wait)&&!step.references.length)&&detail.edges.some(pair=>pair[1]===i))
+            if((intent||(timed||wait||selector)&&!step.references.length)&&detail.edges.some(pair=>pair[1]===i))
               stepBranches.set(i,path);
             else{
               const prefix=path+' · ';
@@ -469,10 +498,6 @@ function nativePrograms(scope,input,programs,aggregates,unreportedLux,liveReport
           // Retain the typed operation behind the translated caption. This is
           // presentation metadata, not another graph, editor or execution path.
           const primary=step.entity==null?null:members.find(m=>m.entity_id===step.entity)?.member_id??false;
-          const selector=step.kind==='condition'&&step.label==='trigger';
-          const selected=selector&&Array.isArray(step.trigger_nodes)&&step.trigger_nodes.length<=i&&
-            step.trigger_nodes.every(n=>Number.isSafeInteger(n)&&n>=0&&n<i&&detail.steps[n].kind==='trigger')
-            ?step.trigger_nodes.map(n=>'n'+n):[];
           const tests=step.label==='if'&&Array.isArray(step.if_tests)&&step.if_tests.length<=128&&
             step.if_tests.every((n,j)=>n===i+j+1&&detail.steps[n]?.kind==='condition')?step.if_tests.slice():[];
           moduleSteps.push({operation:step.label,kind:step.kind,soundcloud,ids:ids.slice(),
@@ -709,6 +734,8 @@ function checkedDiagnostics(data,limits){
      !Array.isArray(issues)||(issues.length&&!limits.read))return null;
   const reasons=new Map([['identity','Regel-ID unklar'],['config','Konfiguration nicht verfügbar'],
     ['references','Bezüge nicht auswertbar'],['blueprint','Blueprint nicht auswertbar'],
+    ['source_timeout','Zeitüberschreitung beim Lesen der gespeicherten Definition'],
+    ['source_format','Antwort zur gespeicherten Definition nicht lesbar'],
     ['source','Definition über die HA-Oberfläche nicht lesbar']]);
   const rows=new Map();
   for(const issue of issues){

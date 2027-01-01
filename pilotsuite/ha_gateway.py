@@ -1098,7 +1098,11 @@ def configured_flow(config, local, *, managed=False, controller_scope=None):
         elif (kind == "action" and title.startswith("script.")
               and title not in ("script.turn_off", "script.toggle", "script.reload")):
             if title in local:
-                targets.append(title)
+                # A direct script service takes variables in data. Even a variable
+                # called entity_id does not prove that the script controls it.
+                if selectors:
+                    partial = True
+                targets = [title]
             else:
                 partial = True
                 title, targets = "script", []
@@ -1250,6 +1254,10 @@ def configured_flow(config, local, *, managed=False, controller_scope=None):
         nodes = visit(trigger,"trigger",[])
         exits += nodes
         if nodes:
+            # Compact graph step numbers can shift when a trigger is disabled
+            # or unsupported. Keep the 1-based position in HA, never the ID text.
+            if position != nodes[0]:
+                steps[nodes[0]]["trigger_position"] = position + 1
             identity = trigger.get("id", str(position))
             if isinstance(identity, str) and identity and identity.strip() == identity:
                 trigger_ids.setdefault(identity, []).extend(nodes)
@@ -1720,6 +1728,13 @@ def zone_programs(link, marker, managed=lambda _: False, *, source=None, observe
         reads += 1
         try:
             stored = source(uid, min(2, remaining))
+        except TimeoutError:
+            # One source may reach its own timeout before the overall deadline.
+            issues[eid] = "source_timeout"
+            continue
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            issues[eid] = "source_format"
+            continue
         except (Problem, HTTPException, OSError, TypeError, ValueError, RecursionError):
             issues[eid] = "source"
             continue

@@ -1,6 +1,6 @@
 // A view over the same admitted rows used by the device cards and Brain.
 // No registry requests, inferred membership or independent state cache.
-import {catalogMatch,communicationDesk} from './ha-profile.mjs';
+import {catalogMatch,communicationDesk,isDerivedOrigin} from './ha-profile.mjs';
 import {homeKitModule} from './ha-member.mjs';
 import {standardReview,zoneDeviceGroups,zoneModuleLinks} from './ha-zone-data.mjs';
 import {exchange} from './ha-actions.mjs';
@@ -813,6 +813,8 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
     if(zone.parts?.has(row))append(card,'small','ps-z-meta','Teilbereich · '+zone.parts.get(row));
     if(['group','min_max'].includes(zone.platforms?.get(row.member_id)))
       append(card,'small','ps-z-meta','HA-Sammelsensor · eigene Meldung');
+    else if(row.domain==='sensor'&&isDerivedOrigin(zone.platforms?.get(row.member_id)))
+      append(card,'small','ps-z-meta','Abgeleiteter Wert · für Sammelsensoren einzeln prüfen');
     const detailInfo=append(card,'details','ps-entity-information');
     append(detailInfo,'summary','','Entitätsdetails');
     append(detailInfo,'small','ps-z-meta',row.entity_id+(row.device_label?' · '+row.device_label:''));

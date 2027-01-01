@@ -414,3 +414,44 @@ test('Only optionless horizon checks and intact solar bounds qualify, no templat
     assert.ok(!JSON.stringify(route.program.graph).includes('private'));
   }
 });
+
+test('Configured trigger references name actual steps and retain original HA positions after omissions',async()=>{
+  for(const [selection,caption] of [[[0,1],'Auslöser prüfen · Schritt 1 oder 2'],[[1],'Auslöser prüfen · Schritt 2'],
+      [[], 'Auslöser prüfen · Zuordnung offen'],[[1,1],'Auslöser prüfen · Zuordnung offen'],
+      [[0,2],'Auslöser prüfen · Zuordnung offen']]){
+    const {zone,links}=await fixture((p,add)=>{
+      add('timer.wait');
+      const d=p['automation.follow']=linear([{...trigger(motion),trigger_position:2},
+        step('trigger','timer.finished','timer.wait',{trigger_position:3}),
+        step('condition','trigger',null,{trigger_nodes:selection,branch:['Wenn']}),
+        action('light.turn_on',lamp)]);
+      d.edges=[[0,2],[1,2],[2,3]];d.partial=true;
+    });
+    const item=zone.programs.find(p=>p.row.entity_id==='automation.follow');
+    const nodes=item.graph.nodes;
+    assert.match(nodes[0].label,/HA-Auslöser 2/);
+    assert.match(nodes[1].label,/HA-Auslöser 3/);
+    assert.equal(nodes[2].label,caption);
+    assert.deepEqual(item.graph.edges.slice(0,2).map(e=>e.label),['Wenn','Wenn']);
+    if(caption.endsWith('offen'))assert.ok(!links().some(l=>l.program===item));
+    assert.deepEqual(zone.input.companions.ruleInputs[0].evidence,[]);
+  }
+});
+
+test('Shared module and Brain graph distinguish a waiting script call from a background start',async()=>{
+  const id='script.finish';
+  const {zone,row}=await fixture((p,add)=>{
+    add(id,'off',{friendly_name:'Abschluss'});
+    p['automation.follow']=linear([trigger(act),action(id,id),
+      action('script.turn_on',id,{branch:['Parallel 2']}),action('script.turn_off',id),
+      action('script',null),action('script.foreign',null)]);
+  });
+  const item=zone.programs.find(p=>p.row.entity_id==='automation.follow');
+  const nodes=item.graph.nodes;
+  assert.equal(nodes[1].label,'Skript aufrufen und warten · Abschluss');
+  assert.equal(nodes[2].label,'Parallel 2 · Skript im Hintergrund starten · Abschluss');
+  assert.equal(nodes[1].member_id,row(id).member_id);
+  assert.equal(nodes[2].member_id,row(id).member_id);
+  for(const node of nodes.slice(3))assert.doesNotMatch(node.label,/warten|im Hintergrund/);
+  assert.deepEqual(zone.input.companions.ruleInputs[0].evidence,[]);
+});

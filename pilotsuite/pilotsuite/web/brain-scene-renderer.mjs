@@ -137,8 +137,16 @@ function edgeStatus(edge,rule,evidence){
 // Keep only known targetless HA steps in the caption. They have no geometry.
 function textStep(node){
   if(node.member_id!==null||Object.hasOwn(node,'member_ids'))return null;
+  if(node.kind==='trigger'&&/^(?:MQTT-Nachricht|HA-Ereignis)(?: · HA-Auslöser [1-9][0-9]{0,15})?$/.test(node.label))
+    return node.label;
   if(node.kind==='condition'){
     if(node.label==='time')return 'Zeitfenster';
+    if(node.label==='Auslöser prüfen · Zuordnung offen')return node.label;
+    if(node.label.startsWith('Auslöser prüfen · Schritt ')){
+      const choices=node.label.slice('Auslöser prüfen · Schritt '.length).split(' oder ');
+      if(choices.length<=128&&choices.every(n=>/^(?:[1-9]|[1-9][0-9]|1[01][0-9]|12[0-8])$/.test(n)))
+        return node.label;
+    }
     if(/^HA-Ortszeit · (?:Ab (?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?(?: · Vor (?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?)?|Vor (?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?)$/.test(node.label))return node.label;
     if(/^HA-Sonnenstand · (?:Sonne (?:über|unter) Horizont|Nach Sonnen(?:aufgang|untergang)(?: [−+](?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d)?(?: · Vor Sonnen(?:aufgang|untergang)(?: [−+](?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d)?)?|Vor Sonnen(?:aufgang|untergang)(?: [−+](?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d)?)$/.test(node.label))return node.label;
   }

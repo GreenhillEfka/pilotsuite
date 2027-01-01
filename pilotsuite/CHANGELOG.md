@@ -4,6 +4,14 @@
 
 Weitere Änderungen nach dieser Fassung folgen hier.
 
+## [0.1.0-alpha.175] - 2027-01-01
+
+- Für neue Sammelsensoren bleiben abgeleitete Werte wie HA-Vorlagen zunächst abgewählt. So zählt eine Messung mit ihrer Vorlage nicht automatisch doppelt. Im Helferformular kannst du die Quellen einzeln prüfen.
+- Bei der Labelprüfung unterscheidet PilotSuite eine Zeitüberschreitung für eine einzelne gespeicherte Regel von einer unlesbaren Antwort.
+- Unter **Auslöser prüfen** siehst du, welche Schritte für eine Bedingung infrage kommen. Haben mehrere Auslöser dieselbe Kennung, bleiben alle sichtbar. Bei ausgelassenen Schritten steht die ursprüngliche HA-Position am Auslöser.
+- Im Brain erscheinen MQTT-Nachrichten und HA-Ereignisse ohne eigene Entität als Text am Regelpfad. Welche Bedingung tatsächlich erfüllt war, lässt sich aus der Konfiguration allein nicht ablesen.
+- Im Regelpfad erkennst du, ob der aufrufende Zweig auf ein Skript wartet oder es im Hintergrund startet. Eine Entität, die nur als Skriptparameter übergeben wird, bekommt keine eigene Zielkarte.
+
 ## [0.1.0-alpha.174] - 2027-01-01
 
 - Im Heimnetz sendet der Browser bei lokalen HTTP-Anfragen an dieselbe HA-Adresse die erforderliche Herkunft ohne Seitenpfad. Dadurch kann PilotSuite auch in einem eingebetteten WebKit-Fenster den regulären Einstieg prüfen.

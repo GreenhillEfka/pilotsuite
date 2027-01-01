@@ -63,12 +63,13 @@ export function assignmentHints(entries,index){
   }
   return out;
 }
+export const isDerivedOrigin=platform=>derived.has(platform);
 export function originText(platform,unit){
   const kind=['W','kW','MW','mW'].includes(unit)?'Leistung':
     ['Wh','kWh','MWh','J','kJ','MJ'].includes(unit)?'Energie':'Messwert';
   const source=/^[a-z0-9_]{1,60}$/.test(platform??'')?platform:null;
   return kind+' · '+(source?'HA-Integration '+source:'Quelle unbekannt')+' · '+
-    (derived.has(source)?'abgeleiteter Wert, Ausgangsquelle ungeprüft':'Unabhängigkeit unbekannt')+
+    (isDerivedOrigin(source)?'abgeleiteter Wert, Ausgangsquelle ungeprüft':'Unabhängigkeit unbekannt')+
     (kind==='Leistung'?'. Momentaufnahme, kein Verbrauch.':kind==='Energie'?'. Kein Verbrauch für einen bestimmten Zeitraum abgeleitet.':'');
 }
 export function mediaOptions(state,a){
