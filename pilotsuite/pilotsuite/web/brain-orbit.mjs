@@ -1,6 +1,6 @@
 // Camera-only gestures. The surrounding page keeps vertical scrolling,
 // browser pinch zoom and native keyboard navigation.
-export function orbitTools({document,canvas,host,listen,render,usable,level}){
+export function orbitTools({document,canvas,host,listen,render,usable,level,wheelTarget}){
   const home=.22,slop=5;
   let yaw=home,pitch=.12,zoom=1,origin=null,pinch=null,suppress=false;
   const pointers=new Map();
@@ -103,7 +103,9 @@ export function orbitTools({document,canvas,host,listen,render,usable,level}){
     });
   listen(canvas,'wheel',e=>{
     if(e.ctrlKey||e.metaKey||e.defaultPrevented||e.cancelable===false||
-       !usable()||document.activeElement!==canvas)return;
+       !usable())return;
+    // Leave page and browser zoom alone outside an actual model hit.
+    if(document.activeElement!==canvas&&(!valid(e)||!wheelTarget?.(e)))return;
     const unit=e.deltaMode===1?16:e.deltaMode===2?(canvas.clientHeight||200):1;
     const dy=e.deltaY*unit;
     if(!Number.isFinite(dy)||dy===0)return;

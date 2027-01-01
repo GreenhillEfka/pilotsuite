@@ -60,7 +60,8 @@ test('HA rule with motion, presence, lux, light and SoundCloud: reference ≠ ex
   assert.deepEqual(network([],running.concat(running)),idle);
   const fresh=network(start,running,0,{id,started:5000});
   const width=ms=>Math.max(...brainSignalStrokes(fresh,ms).map(s=>s.width));
-  assert.ok(width(0)>2.8);
+  assert.ok(width(0)>=1.75&&width(0)<=2.65);
+  assert.ok(width(1200)<4);
   assert.ok(width(1200)>width(0));
   assert.equal(width(-1),width(0));
   assert.deepEqual(network(start,running,0,{id,started:4999}).flashLinks,[]);

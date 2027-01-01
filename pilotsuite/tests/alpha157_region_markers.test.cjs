@@ -135,6 +135,21 @@ test('same explicit devices cluster and independent IDs stay stable through reor
   assert.deepEqual(volumeMarkers(row,[],null,'A'),[]);
 });
 
+test('thematic affinity favours proximity without moving points to another region or relying on input order',()=>{
+  const row=atlas[2],items=members(48);
+  const theme=p=>'t'+(p.descriptor.i%4);
+  const group=volumeMarkers(row,items,null,'topics',theme);
+  const baseline=volumeMarkers(row,items,null,'topics');
+  const reordered=volumeMarkers(row,items.toReversed(),null,'topics',theme).toReversed();
+  assert.deepEqual(reordered,group);
+  const distance=(a,b)=>Math.hypot(...a.position.map((v,k)=>v-b.position[k]));
+  const peers=rows=>rows.reduce((sum,p,i)=>sum+distance(p,rows[i%4]),0);
+  assert.ok(peers(group)<peers(baseline));
+  for(const p of group)assert.ok(enclosed(row,p.position.map(Math.fround)));
+  assert.equal(new Set(group.map(p=>p.position.join())).size,items.length);
+  assert.ok(Math.max(...group.map(p=>distance(p,group[0])))>Math.max(...row.extent)*.45);
+});
+
 test('an open skin without a bounded interval keeps all identities on a real triangle',()=>{
   const row={shape:'skin',center:[.5,.5,0],extent:[1,1,0],
     data:new Float32Array([0,0,0,0,0,1,1,0,0,0,0,1,0,1,0,0,0,1])};

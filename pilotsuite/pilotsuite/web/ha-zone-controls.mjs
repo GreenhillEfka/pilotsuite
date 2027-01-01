@@ -216,7 +216,8 @@ export function quickIntent({row,value,options}){
   if(['light','input_boolean','switch','fan'].includes(d)&&binary(state)){
     return state==='on'?{title:'Ausschalten',action:d+'.turn_off'}:{title:'Einschalten',action:d+'.turn_on'};
   }
-  if(d==='media_player'&&['media_pause','media_play'].includes(options?.transport))
+  if(d==='media_player'&&((state==='playing'&&options?.transport==='media_pause')||
+     (state==='paused'&&options?.transport==='media_play')))
     return {title:options.transport==='media_pause'?'Pause':'Fortsetzen',action:'media_player.'+options.transport};
   return null;
 }
@@ -450,7 +451,7 @@ export function attachDimmer(host,row,reading,actions,current,name,part='brightn
 }
 
 export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,facts,selected,labels,index,visit,current,showMember,
-  goZone,goBrain,goRule,edit,actions,format,preferences,brain,firstMember,devices=[],grouped,openOriginal,moodPanel,ref,reviewLabels,draft,refresh:reloadZone,serviceRequest=exchange}){
+  goZone,goBrain,goRule,edit,actions,format,preferences,brain,firstMember,devices=[],grouped,openOriginal,cameraFor,moodPanel,ref,reviewLabels,draft,refresh:reloadZone,serviceRequest=exchange}){
   if(!host?.replaceChildren)return;
   host.replaceChildren();host.hidden=false;
   const doc=host.ownerDocument,view=facts.get(zone),allCards=new Map(),badges=new Map();
@@ -846,7 +847,8 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
       }
     };
     if(intent)updateSwitch();
-    make(bar,'Gerätekarte',b=>show(row,b)).dataset.cardOrigin='zone';
+    const camera=row.domain==='camera'&&cameraFor?.(row);
+    make(bar,camera?.title??'Gerätekarte',b=>camera?camera.invoke(b):show(row,b)).dataset.cardOrigin='zone';
     if(openOriginal)make(bar,'Original in HA',()=>openOriginal(row.member_id));
     slider=attachDimmer(card,row,value,actions,current,name(row));
     if(zone.liveReports?.has(row.member_id))cardsLive.set(card,()=>{

@@ -157,6 +157,16 @@ test('Configured HA local time and both parallel branches stay visible without a
   assert.deepEqual(x.render().binding.captions,[]);
 });
 
+test('The converging condition of a long native rule keeps references to late steps in the Brain',async()=>{
+  const selector={...step('condition','trigger'),trigger_nodes:[0,189]};
+  const triggers=Array.from({length:190},()=>({...trigger}));
+  const {render}=await fixture([...triggers,selector,light],[[0,190],[189,190],[190,191]]);
+  const {binding,captions}=render();
+  assert.equal(binding.captions.length,3);
+  assert.ok(captions.every(c=>c.includes('Auslöser prüfen · Schritt 1 oder 190')));
+  assert.equal(binding.edges.length,0);
+});
+
 test('Trigger selectors stay textual and carry their two real edges into the Brain',async()=>{
   for(const [ids,expected] of [[[0],'Schritt 1'],[[],'Zuordnung offen']]){
     const selector={...step('condition','trigger'),trigger_nodes:ids,branch:['Wenn']};

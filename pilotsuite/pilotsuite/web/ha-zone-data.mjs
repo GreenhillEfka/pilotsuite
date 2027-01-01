@@ -316,6 +316,7 @@ function timeCaption(step){
   return parts.length?(solar?'HA-Sonnenstand · ':'HA-Ortszeit · ')+parts.join(' · '):null;
 }
 
+const ruleStepLimit=192; // Per rule, as in ha_gateway.configured_flow.
 function nativePrograms(scope,input,programs,aggregates,unreportedLux,liveReports){
   const {zone_id,revision,snapshot_id}=scope;
   const zone={zone_id,revision,snapshot_id},module_id='Automationen';
@@ -362,7 +363,7 @@ function nativePrograms(scope,input,programs,aggregates,unreportedLux,liveReport
         blueprintRoles=confirmedRoles(detail.blueprint_roles,inputs,refs,local,links);
       }
       if(revisionKnown&&Array.isArray(detail.steps)&&
-         detail.steps.length>0&&detail.steps.length<=128&&Array.isArray(detail.edges)&&
+         detail.steps.length>0&&detail.steps.length<=ruleStepLimit&&Array.isArray(detail.edges)&&
          detail.steps.every(s=>['trigger','condition','action'].includes(s?.kind)&&text(s.label)&&Array.isArray(s.references))&&
          detail.edges.every(pair=>Array.isArray(pair)&&pair.length===2&&pair.every(i=>Number.isSafeInteger(i)&&i>=0&&i<detail.steps.length))){
         partial=detail.partial!==false;
@@ -498,7 +499,7 @@ function nativePrograms(scope,input,programs,aggregates,unreportedLux,liveReport
           // Retain the typed operation behind the translated caption. This is
           // presentation metadata, not another graph, editor or execution path.
           const primary=step.entity==null?null:members.find(m=>m.entity_id===step.entity)?.member_id??false;
-          const tests=step.label==='if'&&Array.isArray(step.if_tests)&&step.if_tests.length<=128&&
+          const tests=step.label==='if'&&Array.isArray(step.if_tests)&&step.if_tests.length<detail.steps.length-i&&
             step.if_tests.every((n,j)=>n===i+j+1&&detail.steps[n]?.kind==='condition')?step.if_tests.slice():[];
           moduleSteps.push({operation:step.label,kind:step.kind,soundcloud,ids:ids.slice(),
             primary,clock:!!caption,arm:Array.isArray(step.branch)?step.branch.at(-1):null,

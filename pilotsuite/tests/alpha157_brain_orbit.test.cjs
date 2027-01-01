@@ -486,6 +486,53 @@ for(const grouped of [false,true])test(grouped?
   assert.equal(select.value,'m');
 });
 
+test('a fast wheel burst retargets the current flight instead of swallowing the next two outward steps',async t=>{
+  const {captureBrainView}=await import('../pilotsuite/web/brain-scene-renderer.mjs');
+  const view=await mount(t,true,{reducedMotion:false});
+  const pending=new Map(),win=view.doc.defaultView;
+  let token=0;
+  win.matchMedia=()=>({matches:false});
+  win.requestAnimationFrame=fn=>{pending.set(++token,fn);return token;};
+  win.cancelAnimationFrame=id=>pending.delete(id);
+  const settle=()=>{
+    for(let i=0;i<6;i++){
+      const frame=[...pending.values()];
+      pending.clear();
+      for(const fn of frame)fn(i*100);
+    }
+    assert.equal(pending.size,0);
+  };
+  view.walk(view.element).find(b=>b.attrs['data-shape-id']).emit('click');settle();
+  view.walk(view.element).find(b=>b.dataset.brainDevice==='dev').emit('click');settle();
+  view.walk(view.element).find(b=>b.attrs['data-brain-member']==='m').emit('click');settle();
+  assert.equal(captureBrainView(view.element).level,'member');
+  view.main.focus();
+  for(const next of ['device','zone','full']){
+    view.main.emit('wheel',{deltaY:120,clientX:110,clientY:100});
+    assert.equal(captureBrainView(view.element).level,next);
+    assert.equal(pending.size,1);
+  }
+  settle();
+  assert.equal(captureBrainView(view.element).level,'full');
+  assert.equal(view.doc.activeElement,view.main);
+});
+
+for(const grouped of [false,true])test('One outward step per level returns to the atlas, grouped='+grouped,async t=>{
+  const {captureBrainView}=await import('../pilotsuite/web/brain-scene-renderer.mjs');
+  const view=await mount(t,grouped);
+  view.walk(view.element).find(b=>b.attrs['data-shape-id']).emit('click');
+  if(grouped)view.walk(view.element).find(b=>b.dataset.brainDevice==='dev').emit('click');
+  view.walk(view.element).find(b=>b.attrs['data-brain-member']==='m').emit('click');
+  const before=view.calls.length;
+  assert.equal(captureBrainView(view.element).level,'member');
+  for(const next of grouped?['device','zone','full']:['zone','full']){
+    view.main.emit('keydown',{key:'-'});
+    assert.equal(captureBrainView(view.element).level,next);
+    assert.equal(captureBrainView(view.element).orbit.zoom,1);
+  }
+  assert.equal(view.calls.length,before);
+});
+
 for(const grouped of [false,true])test('view survives a fresh snapshot without animation, focus, scroll or intent, grouped='+grouped,async t=>{
   const {captureBrainView,restoreBrainView}=await import('../pilotsuite/web/brain-scene-renderer.mjs');
   const old=await mount(t,grouped);
@@ -498,7 +545,8 @@ for(const grouped of [false,true])test('view survives a fresh snapshot without a
   if(grouped)old.walk(old.element).find(b=>b.dataset.brainDevice==='dev').emit('click');
   old.walk(old.element).find(b=>b.attrs['data-brain-member']==='m').emit('click');
   old.main.emit('keydown',{key:'ArrowLeft'});
-  old.main.emit('keydown',{key:'-'});
+  // Magnify before saving. A minus step at 100% now leaves the selected entity.
+  old.main.emit('keydown',{key:'+'});
   const saved=JSON.parse(JSON.stringify(captureBrainView(old.element)));
   assert.equal(saved.level,'member');assert.equal(saved.member_id,'m');
   assert.equal(saved.segmentMember,'m');assert.equal(saved.segmentDevice,grouped?'dev':null);

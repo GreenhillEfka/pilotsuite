@@ -964,6 +964,10 @@ def _sun_bounds(value):
     return bounds if bounds and value.keys() - meta == bounds.keys() else None
 
 
+# Per rule, shared by every branch. Keep in sync with ha-zone-data.mjs.
+_MAX_RULE_STEPS = 192
+
+
 def configured_flow(config, local, *, managed=False, controller_scope=None):
     """Project literal configuration links, never template results, traces or action data."""
     from ha_rules import HELPERS, NUMBER_ID, helper_links, _helper_template
@@ -1033,7 +1037,7 @@ def configured_flow(config, local, *, managed=False, controller_scope=None):
 
     def visit(value, kind, before, path=()):
         nonlocal partial
-        if not isinstance(value,dict) or len(path) > 7 or len(steps) >= 128:
+        if not isinstance(value,dict) or len(path) > 7 or len(steps) >= _MAX_RULE_STEPS:
             partial = True
             return []
         if value.get("enabled",True) is not True:
@@ -1243,7 +1247,7 @@ def configured_flow(config, local, *, managed=False, controller_scope=None):
     def chain(raw,kind,prev,path=()):
         nonlocal partial
         for item in items(raw):
-            if len(steps)>=128:
+            if len(steps) >= _MAX_RULE_STEPS:
                 partial = True
                 break
             prev = visit(item,kind,prev,path)

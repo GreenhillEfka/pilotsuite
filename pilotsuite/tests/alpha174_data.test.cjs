@@ -438,6 +438,50 @@ test('Configured trigger references name actual steps and retain original HA pos
   }
 });
 
+test('Long per-rule snapshots keep late trigger selection and light links through 192 steps',async()=>{
+  for(const size of [189,192,193]){
+    const count=size-2;
+    const {zone,links,row}=await fixture(p=>{
+      const triggers=Array.from({length:count},(_,i)=>trigger(i===count-1?act:motion));
+      const d=p['automation.follow']=linear([...triggers,step('condition','trigger',null,{trigger_nodes:[count-1]}),
+        action('light.turn_on',lamp)]);
+      d.edges=[...triggers.map((_,i)=>[i,count]),[count,count+1]];
+    });
+    const item=zone.programs.find(p=>p.row.entity_id==='automation.follow');
+    const routes=links().filter(l=>l.program===item);
+    assert.ok(links().some(l=>l.program.row.entity_id==='automation.end'));
+    if(size===193){
+      assert.equal(item.graph,null);
+      assert.equal(item.partial,true);
+      assert.deepEqual(routes,[]);
+      continue;
+    }
+    assert.equal(item.graph?.nodes.length,size);
+    assert.equal(item.graph.nodes[count].label,'Auslöser prüfen · Schritt '+count);
+    assert.equal(item.graph.edges.at(-1).to_node_id,'n'+(size-1));
+    assert.equal(routes.length,1);
+    assert.deepEqual(routes[0].sources,[row(act)]);
+    assert.deepEqual(routes[0].targets,[row(lamp)]);
+    assert.deepEqual(zone.input.companions.ruleInputs[0].evidence,[]);
+  }
+});
+
+test('A 189-step partial path keeps its long Wenn chain attached only to Dann',async()=>{
+  const tests=Array.from({length:185},(_,i)=>i+2);
+  const {zone,links}=await fixture(p=>{
+    const d=p['automation.follow']=linear([trigger(act),step('action','if',null,{if_tests:tests}),
+      ...tests.map(()=>({...clock(),branch:['Wenn']})),action('light.turn_on',lamp,{branch:['Dann']}),
+      action('light.turn_off',lamp,{branch:['Sonst']})]);
+    d.edges=[[0,1],...tests.map(i=>[i-1,i]),[1,187],[1,188]];
+    d.partial=true;
+  });
+  const item=zone.programs.find(p=>p.row.entity_id==='automation.follow');
+  assert.equal(item.graph?.nodes.length,189);
+  assert.deepEqual(item.moduleSteps[1].tests,tests);
+  assert.deepEqual(links().filter(l=>l.program===item).map(l=>[l.node,l.gates,l.partial]),
+    [['n187',['time'],true],['n188',[],true]]);
+});
+
 test('Shared module and Brain graph distinguish a waiting script call from a background start',async()=>{
   const id='script.finish';
   const {zone,row}=await fixture((p,add)=>{
