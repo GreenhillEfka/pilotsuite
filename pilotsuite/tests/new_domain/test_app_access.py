@@ -848,6 +848,44 @@ class AppAccess(unittest.TestCase):
             self.assertNotIn(secret,repr(ask.call_args))
             self.assertFalse(self.client.writes)
 
+    def test_styx_hermes_preflight_is_distinct_from_a_dispatched_question(self):
+        from unittest.mock import AsyncMock
+        _,data=self._preview_styx(styx_chat_provider='hermes',styx_hermes_api_key='synthetic-api-material-123')
+        data.update(route=dict(primary='hermes',fallback='none'),confirmed=True)
+        valid=dict(object='list',data=[dict(id='hermes-agent')])
+        other=dict(object='list',data=[dict(id='other')])
+        invalid=dict(object='list',data=[dict(id='other'),dict(id='other')])
+        for read,expected in [
+            ((495,None),'hermes_catalog_tls'),((401,None),'hermes_catalog_auth'),
+            ((403,None),'hermes_catalog_auth'),((503,None),'hermes_catalog_unavailable'),
+            ((200,other),'hermes_model_missing'),((200,invalid),'hermes_catalog_invalid'),
+            ((200,None),'hermes_catalog_invalid'),(TimeoutError(),'hermes_catalog_unavailable')]:
+            with self.subTest(expected=expected),patch('styx_chat.fixed_manual_transport') as create:
+                t=create.return_value
+                t.read=AsyncMock(side_effect=read) if isinstance(read,Exception) else AsyncMock(return_value=read)
+                self.assertEqual(self.request('/styx',data),dict(status=expected))
+                t.read.assert_awaited_once()
+                t.complete.assert_not_called()
+        for code,expected in [(401,'hermes_chat_auth'),(495,'hermes_chat_tls'),(503,'model_unconfirmed')]:
+            with self.subTest(code=code),patch('styx_chat.fixed_manual_transport') as create:
+                t=create.return_value
+                t.read=AsyncMock(return_value=(200,valid))
+                t.complete=AsyncMock(return_value=(code,dict(detail='internal raw response')))
+                self.assertEqual(self.request('/styx',data),dict(status=expected))
+                t.read.assert_awaited_once()
+                t.complete.assert_awaited_once()
+        self.assertFalse(self.client.writes)
+
+    def test_styx_hermes_busy_before_dispatch_does_not_reach_either_destination(self):
+        _,data=self._preview_styx(styx_chat_provider='hermes',styx_chat_fallback='bundled',
+                                  styx_hermes_api_key='synthetic-api-material-123')
+        data.update(route=dict(primary='hermes',fallback='bundled'),confirmed=True)
+        with self.app.model_lock, patch('styx_chat.fixed_manual_transport') as create, patch.object(gateway,'local_explanation') as local:
+            self.assertEqual(self.request('/styx',data),dict(status='model_busy'))
+            create.assert_not_called()
+            local.assert_not_called()
+        self.assertFalse(self.client.writes)
+
     def test_styx_agent_limit_includes_json_escaping_before_dispatch(self):
         _,data=self._preview_styx(styx_chat_provider='hermes',styx_chat_fallback='bundled',
                                   styx_hermes_api_key='synthetic-api-material-123')

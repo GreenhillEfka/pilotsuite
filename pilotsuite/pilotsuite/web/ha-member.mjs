@@ -83,17 +83,41 @@ function appFrame(doc){
       frame.getRootNode()?.host?.localName==='ha-panel-app'?frame:null;
   }catch{return null;}
 }
+// Keep just a visible button's coordinates for this gesture. No layout
+// reference or device state is retained. A canvas still uses the viewport
+// after verification, since the user can continue to navigate the model.
+const originalPress=new WeakMap();
+function visibleAnchor(win,origin){
+  const rect=origin?.getBoundingClientRect?.();
+  return rect&&rect.bottom>0&&rect.top<win.innerHeight?
+    {top:rect.top,width:win.innerWidth,height:win.innerHeight}:null;
+}
+function trackOriginalPress(doc){
+  if(!doc?.addEventListener||originalPress.has(doc)||!appFrame(doc))return;
+  const state={epoch:0,buttons:new WeakMap()};
+  originalPress.set(doc,state);
+  const cancel=()=>{state.epoch++;};
+  doc.addEventListener('pointerdown',event=>{
+    cancel();
+    const button=event.target?.closest?.('button[data-original-launch],button[data-brain-original]');
+    if(button)state.buttons.set(button,{epoch:state.epoch,at:performance.now(),
+      member:button.dataset.brainOriginal,anchor:visibleAnchor(doc.defaultView,button)});
+  },true);
+  for(const name of ['wheel','touchmove','keydown','pointercancel','visibilitychange'])
+    doc.addEventListener(name,cancel,{capture:true,passive:true});
+  doc.defaultView.addEventListener('pagehide',cancel);
+}
 // The host may restore the iframe but leave its inner focus on BODY.
 // Bridge a single dialog return, including transient frame focus. Any
 // intervening interaction or change of view takes priority over restoration.
-function returnToOpener(doc,origin,current,anchor){
+function returnToOpener(doc,origin,current,anchor,button){
   const win=doc.defaultView;
   if(!origin?.isConnected||!win?.addEventListener)return;
   const lifetime=new AbortController(),{signal}=lifetime;
-  let settling=null;
+  let settling=null,settled=false;
   const stop=()=>{win.clearTimeout(opening);win.clearTimeout(settling);lifetime.abort();};
   const opening=win.setTimeout(stop,5000);
-  for(const name of ['pointerdown','keydown','wheel','touchstart','submit','visibilitychange'])
+  for(const name of ['pointerdown','keydown','wheel','touchstart','touchmove','submit','visibilitychange'])
     doc.addEventListener(name,stop,{capture:true,signal});
   doc.addEventListener('focusin',event=>{
     if(event.target!==origin&&event.target!==doc.body&&event.target!==doc.documentElement)stop();
@@ -104,11 +128,14 @@ function returnToOpener(doc,origin,current,anchor){
     // HA may briefly focus the iframe between two dialog layers. In that
     // case wait for the real return. Never move focus out of the host or
     // claim it from a different control, even for a single animation frame.
-    const restore=retry=>{
+    const restore=(retry,final=false)=>{
       if(signal.aborted||!doc.hasFocus())return;
       if((doc.activeElement!==doc.body&&doc.activeElement!==doc.documentElement&&doc.activeElement!==origin)||
          !current()||!origin.isConnected||origin.disabled||origin.closest?.('[hidden],[inert]')||
          origin.checkVisibility?.()===false)return stop();
+      // A late layout change can move a focused opener after two paints.
+      // A final position correction must not take focus back a second time.
+      if(final&&settled&&doc.activeElement!==origin)return stop();
       if(doc.activeElement!==origin)origin.focus({preventScroll:true});
       if(doc.activeElement===origin&&anchor){
         // Keep the visible opener at its original height, even if HA moved
@@ -118,6 +145,7 @@ function returnToOpener(doc,origin,current,anchor){
            Number.isFinite(y)&&Math.abs(y-anchor.top)>0.5)
           win.scrollBy?.({top:y-anchor.top,behavior:'instant'});
         if(retry)return win.requestAnimationFrame(()=>restore(false));
+        if(button&&!final){settled=true;return;}
       }
       if(doc.activeElement===origin||!retry)return stop();
       win.requestAnimationFrame(()=>restore(false));
@@ -125,7 +153,7 @@ function returnToOpener(doc,origin,current,anchor){
     win.addEventListener('focus',()=>{
       // A busy WebView can deliver the first paint after the deadline.
       // Give the very same guards one last chance, then retire this return.
-      settling??=win.setTimeout(()=>{restore(false);stop();},600);
+      settling??=win.setTimeout(()=>{restore(false,true);stop();},600);
       win.requestAnimationFrame(()=>restore(true));
     },{signal});
   },{once:true,signal});
@@ -139,6 +167,13 @@ export function inlineOriginal(doc,selection,current,origin){
   return (async()=>{
     try{
       if(!valid())return false;
+      const win=doc.defaultView;
+      const button=origin?.dataset?.originalLaunch!==undefined||origin?.dataset?.brainOriginal!==undefined;
+      const state=button&&originalPress.get(doc),epoch=state?.epoch;
+      const press=state?.buttons?.get(origin);
+      if(press)state.buttons.delete(origin);
+      const early=button&&(press&&press.epoch===epoch&&press.member===origin.dataset.brainOriginal&&
+        performance.now()-press.at<1000?press.anchor:visibleAnchor(win,origin));
       const r=await fetch('./original',{method:'POST',mode:'same-origin',
         referrerPolicy:globalThis.location?.protocol==='http:'?'strict-origin':'',credentials:'same-origin',
         redirect:'error',cache:'no-store',signal:AbortSignal.timeout(15000),
@@ -147,11 +182,10 @@ export function inlineOriginal(doc,selection,current,origin){
       if(!r.ok)return false;
       const data=await r.json();
       if(data?.status!=='verified'||data.entity_id!==entity_id||!valid())return false;
-      // Capture only after verification, including any scroll during the request.
-      const win=doc.defaultView,rect=origin?.getBoundingClientRect?.();
-      const anchor=rect&&rect.bottom>0&&rect.top<win.innerHeight?
-        {top:rect.top,width:win.innerWidth,height:win.innerHeight}:null;
-      returnToOpener(doc,origin,attached,anchor);
+      // An input during verification may still be coasting at dispatch.
+      // Never restore a partial scroll recorded in the middle of that gesture.
+      const anchor=button?(state?.epoch===epoch?early:null):visibleAnchor(win,origin);
+      returnToOpener(doc,origin,attached,anchor,button);
       frame.dispatchEvent(new CustomEvent('hass-more-info',{bubbles:true,composed:true,
         detail:{entityId:entity_id}}));
       return true;
@@ -162,6 +196,7 @@ export function memberTools(root,zone,view,current,load,selected,pointCheck){
   let opening=0,historyJob=0,activeFigure=null;
   if(!root.querySelectorAll)return;
   const doc=root.ownerDocument;
+  trackOriginalPress(doc);
   const metadata=zone.input.deviceContent.entity_metadata;
   const rows=new Map(metadata.map(r=>[r.member_id,r]));
   const controls=new Map(),names=cardLabels(metadata);

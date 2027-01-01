@@ -73,14 +73,15 @@ def fixed_manual_transport(operator_ca=''):
 
 
 def catalogue_contains(payload,model,key):
+    """True or False for a validated list, None for an invalid catalogue."""
     if type(payload) is not dict or payload.get('object')!='list' or type(payload.get('data')) is not list:
-        return False
+        return None
     rows=payload['data']
-    if not 1<=len(rows)<=64:return False
+    if not 1<=len(rows)<=64:return None
     ids=[]
     for row in rows:
         item=row.get('id') if type(row) is dict else None
-        if not isinstance(item,str) or not MODEL.fullmatch(item) or key in item or item in ids:return False
+        if not isinstance(item,str) or not MODEL.fullmatch(item) or key in item or item in ids:return None
         ids.append(item)
     return model in ids
 
@@ -122,8 +123,13 @@ def request_revision(config_revision, model, request_id, text):
         sha256(text.encode()).hexdigest()],separators=(',',':')).encode()).hexdigest()
 
 
-async def run_manual_chat(*,origin,model,key,text,transport,current):
+async def run_manual_chat(*,origin,model,key,text,transport,current,diagnose=False):
     """Revalidate before catalogue, dispatch and delivery. Never retry/fallback."""
+    dispatched=False
+    def failed(status,reason):
+        # Keep the native contract. The App can request a fixed classification,
+        # never a provider body, identifier, endpoint or exception string.
+        return {'status':reason if diagnose else status}
     try:
         if (not valid_key(key) or not MODEL.fullmatch(model) or not valid_text(text) or key in text or not await current()):
             return {'status':'authority_unavailable'}
@@ -131,16 +137,22 @@ async def run_manual_chat(*,origin,model,key,text,transport,current):
         async with asyncio.timeout(30):
             status,models=await transport.read(ModelsRequest(origin,authorization='Bearer '+key))
             if not await current():return {'status':'authority_unavailable'}
-            if status==495:return {'status':'tls_untrusted'}
-            if status in (401,403):return {'status':'auth_failed'}
-            if status!=200 or not catalogue_contains(models,model,key):return {'status':'model_unavailable'}
+            if status==495:return failed('tls_untrusted','hermes_catalog_tls')
+            if status in (401,403):return failed('auth_failed','hermes_catalog_auth')
+            if status!=200:return failed('model_unavailable','hermes_catalog_unavailable')
+            found=catalogue_contains(models,model,key)
+            if found is None:return failed('model_unavailable','hermes_catalog_invalid')
+            if not found:return failed('model_unavailable','hermes_model_missing')
+            dispatched=True
             status,payload=await transport.complete(ChatRequest(origin,model,text,key))
             # Provider could have acted even on timeout/unparseable output.
             # Post-check role and exact request lease even for failures.
             if not await current():return {'status':'authority_unavailable'}
-            if status==495:return {'status':'tls_untrusted'}
-            if status in (401,403):return {'status':'auth_failed'}
+            if status==495:return failed('tls_untrusted','hermes_chat_tls')
+            if status in (401,403):return failed('auth_failed','hermes_chat_auth')
             if status!=200:return {'status':'outcome_unconfirmed'}
             return message_result(payload,model,key) or {'status':'outcome_unconfirmed'}
     except (ValueError,TypeError,TimeoutError,AttributeError,OSError,UnicodeError,RecursionError):
+        if not dispatched:
+            return failed('outcome_unconfirmed','hermes_catalog_unavailable')
         return {'status':'outcome_unconfirmed'}

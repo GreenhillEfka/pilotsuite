@@ -1,5 +1,12 @@
 # Current state — public baseline and a separate candidate
 
+## 2027-01-01 · Alpha 196
+
+- Unter **Warum?** findest du denselben geprüften Helferhinweis wie bei der Lichtregel. Ein am Blueprint gebundener Luxwert ohne eindeutigen Zweig bleibt als Eingang gekennzeichnet. Doppelte Rollen entfallen.
+- Bei einem direkten SoundCloud-Ziel zeigt die Regelkarte neben der geplanten Quelle den aktuellen HA-Bericht des Players. Eine zentrale Freigabe allein erhält keine Wiedergabemeldung.
+- Nach **Original in HA** hält PilotSuite die Position eines sichtbaren Öffners auch bei verzögerter Darstellung. Eine neue Scrollbewegung oder ein Fokuswechsel hat Vorrang.
+- Styx unterscheidet einen fehlgeschlagenen Modellabruf bei Hermes von einem unbestätigten Chatversand. Hinweise nennen die betroffene Prüfung. Zugangsdaten und Rohantworten bleiben ausgeblendet.
+
 ## 2027-01-01 · Alpha 195
 
 - **Warum?** zeigt zu einer Leuchte die zugehörige Präsenzquelle, den gebundenen Timer und den maximalen Nachlauf, soweit in der Regel vorhanden.

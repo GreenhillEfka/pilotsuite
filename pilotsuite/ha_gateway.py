@@ -2935,7 +2935,7 @@ class InstalledApp(ha.HomeAssistant):
                 link.human(user)
         verify()
         if not self.model_lock.acquire(blocking=False):
-            raise Problem("model_unavailable")
+            raise Problem("model_busy")
 
         def bundled():
             if not self.local_ready():

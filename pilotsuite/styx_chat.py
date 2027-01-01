@@ -168,6 +168,7 @@ class Styx:
             # The joined instruction and JSON escaping may exceed the agent limit.
             # Never silently shorten the approved evidence or redirect this request.
             raise Problem("model_input_limit")
+        reason='model_unavailable'
         for index,target in enumerate(self.targets):
             if index:
                 verify()
@@ -175,15 +176,21 @@ class Styx:
                 if target.name=="hermes":
                     result = asyncio.run(run_manual_chat(origin=target.origin,model=target.model,
                         key=target.key,text=prompt,transport=fixed_manual_transport(target.ca),
-                        current=current))
+                        current=current,diagnose=True))
                     status = result["status"]
                     if status=="outcome_unconfirmed":
                         # An agent may already have acted. Do not retry or redirect.
                         raise Problem("model_unconfirmed")
                     if status=="authority_unavailable":
                         raise Problem("selection_expired")
-                    if status!="answered":
+                    if status in ("hermes_catalog_auth","hermes_catalog_tls","hermes_catalog_invalid",
+                                  "hermes_catalog_unavailable","hermes_model_missing",
+                                  "hermes_chat_auth","hermes_chat_tls"):
+                        reason=status
                         continue
+                    if status!="answered":
+                        # Unrecognized results cannot safely authorize a second dispatch.
+                        raise Problem("model_unconfirmed")
                     answer=result["text"]
                 elif target.name=="bundled":
                     answer=local()
@@ -200,4 +207,4 @@ class Styx:
             if any(t.key and t.key in answer for t in self.targets):
                 raise Problem("model_unavailable")
             return dict(status="explained",answer=answer,provider=target.name,fallback_used=bool(index))
-        raise Problem("model_unavailable")
+        raise Problem(reason)
