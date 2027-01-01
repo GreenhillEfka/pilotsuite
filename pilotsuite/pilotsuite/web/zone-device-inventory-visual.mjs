@@ -415,7 +415,10 @@ function historyFigure(document,entry){
 // a directly assigned light, a sensor or any other category.
 const isDirectLight=row=>row.native?.domain==='light'&&row.membership.basis.includes('direct');
 const isSensor=row=>row.native?.domain==='sensor'||row.native?.domain==='binary_sensor';
-const domainHeading=domain=>{
+const inventoryLabels={automation:'Automationen',scene:'Szenen',script:'Skripte',timer:'Timer',
+  input_number:'Zahlenhelfer',input_boolean:'Schalthelfer',input_select:'Auswahlhelfer',input_datetime:'Datums- und Zeithelfer'};
+const domainHeading=(domain,folded)=>{
+  if(folded&&Object.hasOwn(inventoryLabels,domain))return inventoryLabels[domain];
   const labels={light:'Weitere Leuchten',climate:'Klima',media_player:'Medien',
     switch:'Schalter',vacuum:'Reinigungsgeräte',camera:'Kameras',
     cover:'Beschattung',fan:'Ventilatoren',humidifier:'Luftfeuchte-Geräte'};
@@ -527,16 +530,17 @@ function rowCard(document,row,formatter,history,sharedCount){
   if(history!==undefined)card.append(historyFigure(document,history));
   return card;
 }
-function groupBox(document,label,cls){
-  const section=create(document,'section',cls,undefined,STYLE.group);
-  section.append(create(document,'h4','ps-device-inventory__group-heading',label,STYLE.title));
+function groupBox(document,label,cls,count=null){
+  const section=create(document,count===null?'section':'details',cls,undefined,STYLE.group);
+  section.append(create(document,count===null?'h4':'summary','ps-device-inventory__group-heading',
+    count===null?label:label+' · '+count,STYLE.title));
   return section;
 }
 
 // Prepare the existing canonical rows in producer order first. This retains
 // exact formatter-call order and identity. The presentation groups move the
 // existing detached row objects; they never create a second State row.
-function memberGroups(document,projection,stockSnapshotText,histories,shared){
+function memberGroups(document,projection,stockSnapshotText,histories,shared,folded){
   const cards=new Map(projection.rows.map(row=>[
     row.member_id,rowCard(document,row,stockSnapshotText,histories.get(row.member_id),shared.get(row.member_id))
   ]));
@@ -544,11 +548,13 @@ function memberGroups(document,projection,stockSnapshotText,histories,shared){
   const used=new Set();
   function appendGroup(kind,label,ids,compact=false,domain=null){
     if(!ids.length)return;
-    const group=create(document,'section','ps-device-inventory__member-group',undefined,STYLE.memberGroup);
+    const group=create(document,folded?'details':'section','ps-device-inventory__member-group',
+      undefined,folded?undefined:STYLE.memberGroup);
     group.setAttribute('data-device-group-kind',kind);
     group.setAttribute('aria-label',label);
     if(domain!==null)group.setAttribute('data-domain',domain);
-    group.append(create(document,'p','ps-device-inventory__member-group-title',label,STYLE.subgroupTitle));
+    group.append(create(document,folded?'summary':'p','ps-device-inventory__member-group-title',
+      folded?label+' · '+ids.length:label,STYLE.subgroupTitle));
     const list=create(document,'ul','ps-device-inventory__rows',undefined,compact?STYLE.list:STYLE.grid);
     list.setAttribute('aria-label',label);
     for(const mid of ids){used.add(mid);list.append(cards.get(mid));}
@@ -565,7 +571,7 @@ function memberGroups(document,projection,stockSnapshotText,histories,shared){
     const remaining=projection.rows.filter(row=>members.has(row.member_id)&&!used.has(row.member_id))
       .map(row=>row.member_id);
     appendGroup(domain.domain===null?'unclassified':'domain',
-      domain.domain===null?'Keine Domäne angegeben':domainHeading(domain.domain),remaining,false,domain.domain);
+      domain.domain===null?'Keine Domäne angegeben':domainHeading(domain.domain,folded),remaining,false,domain.domain);
   }
   return box;
 }
@@ -575,11 +581,20 @@ export function renderZoneDeviceInventory(document,projection,expectedScope,{sto
   if(!document||typeof document.createElement!=='function')throw new TypeError('Expected injected document.');
   const outer=create(document,'section','ps-device-inventory',undefined,STYLE.section);
   outer.setAttribute('aria-label','Geräte und Entitäten');
-  outer.append(create(document,'h3','ps-device-inventory__heading','Geräte und Entitäten',STYLE.title),
-    itemText(document,'ps-device-inventory__limit',
-      'Lokale Mitgliedschaften und ausdrücklich gelieferte Metadaten. Mehrere lokale Bezüge zu einer Geräte-ID sind kein Nachweis zusätzlicher Geräte oder anderer Zonen. Gruppen verweisen auf die Mitgliedseinträge; sie zeigen keine weitere Zustandsmessung.'));
   const rows=checkRows(projection,expectedScope);
-  if(!rows||!checkGroups(projection,rows)){
+  const valid=rows&&checkGroups(projection,rows);
+  // The HA zone already provides quick controls and search. Keep its full
+  // inventory mounted, so direct links can reveal the same card and its form.
+  const folded=valid&&rows.size>0&&!!document.getElementById?.('ps-jumps');
+  const content=folded?create(document,'details','ps-inventory-fold'):outer;
+  if(folded){
+    content.append(create(document,'summary','ps-inventory-summary',
+      'Zoneninventar · '+rows.size+(rows.size===1?' Entität':' Entitäten'),STYLE.title));
+    outer.append(content);
+  }else outer.append(create(document,'h3','ps-device-inventory__heading','Geräte und Entitäten',STYLE.title));
+  content.append(itemText(document,'ps-device-inventory__limit',
+      'Lokale Mitgliedschaften und ausdrücklich gelieferte Metadaten. Mehrere lokale Bezüge zu einer Geräte-ID sind kein Nachweis zusätzlicher Geräte oder anderer Zonen. Gruppen verweisen auf die Mitgliedseinträge; sie zeigen keine weitere Zustandsmessung.'));
+  if(!valid){
     outer.setAttribute('data-inventory-status','unavailable');
     outer.append(itemText(document,'ps-device-inventory__neutral','Kein zugeordnetes Geräteinventar verfügbar.'));
     return outer;
@@ -587,11 +602,13 @@ export function renderZoneDeviceInventory(document,projection,expectedScope,{sto
   outer.setAttribute('data-inventory-status','supplied');
   const histories=localHistories(historyBindings,rows,expectedScope);
   if(!rows.size)outer.append(itemText(document,'ps-device-inventory__neutral','Keine lokalen Mitgliedseinträge vorgelegt.'));
-  else outer.append(memberGroups(document,projection,stockSnapshotText,histories,
-    sharedZoneMemberships(houseState,rows,expectedScope)));
+  else content.append(memberGroups(document,projection,stockSnapshotText,histories,
+    sharedZoneMemberships(houseState,rows,expectedScope),folded));
 
   if(projection.device_groups.length||projection.unassigned_device_member_ids.length){
-  const devices=groupBox(document,'Gerätebezüge','ps-device-inventory__devices');
+  const count=projection.device_groups.length,unassigned=projection.unassigned_device_member_ids.length;
+  const devices=groupBox(document,'Gerätebezüge','ps-device-inventory__devices',
+    folded?count+(count===1?' Gerät':' Geräte')+(unassigned?' · '+unassigned+' ohne Geräte-ID':''):null);
   for(const g of projection.device_groups){
     const box=create(document,'div','ps-device-inventory__device-group',undefined,STYLE.group);
     box.append(create(document,'h5','ps-device-inventory__device-heading',displayLiteral(g.label,g.device_id),STYLE.title),
@@ -605,11 +622,12 @@ export function renderZoneDeviceInventory(document,projection,expectedScope,{sto
   if(projection.unassigned_device_member_ids.length)
     devices.append(itemText(document,'ps-device-inventory__unassigned-device','Keine Geräte-ID angegeben für:'),
       referenceList(document,projection.unassigned_device_member_ids,rows));
-  outer.append(devices);
+  content.append(devices);
   }
 
   if(projection.domain_groups.length){
-  const categories=groupBox(document,'Domänen und Geräteklassen','ps-device-inventory__categories');
+  const categories=groupBox(document,'Domänen und Geräteklassen','ps-device-inventory__categories',
+    folded?projection.domain_groups.length:null);
   for(const domain of projection.domain_groups){
     const box=create(document,'div','ps-device-inventory__domain-group',undefined,STYLE.group);
     box.append(create(document,'h5','ps-device-inventory__domain-heading','Domäne: '+(domain.domain??unknown),STYLE.title));
@@ -617,10 +635,11 @@ export function renderZoneDeviceInventory(document,projection,expectedScope,{sto
       'Geräteklasse: '+(c.device_class??unknown)),referenceList(document,c.member_ids,rows));
     categories.append(box);
   }
-  outer.append(categories);
+  content.append(categories);
   }
 
-  const roles=groupBox(document,'Deklarierte Modul- und Zonenbezüge','ps-device-inventory__roles');
+  const roles=groupBox(document,'Deklarierte Modul- und Zonenbezüge','ps-device-inventory__roles',
+    folded?projection.role_groups.length:null);
   for(const g of projection.role_groups){
     const box=create(document,'div','ps-device-inventory__role-group',undefined,STYLE.group);
     box.setAttribute('data-role',g.role);
@@ -640,6 +659,6 @@ export function renderZoneDeviceInventory(document,projection,expectedScope,{sto
   if(projection.unassigned_role_member_ids.length)
     roles.append(itemText(document,'ps-device-inventory__unassigned-role','In keiner Rollendeklaration genannt:'),
       referenceList(document,projection.unassigned_role_member_ids,rows));
-  outer.append(roles);
+  content.append(roles);
   return outer;
 }

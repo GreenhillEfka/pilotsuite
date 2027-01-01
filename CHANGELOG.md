@@ -4,6 +4,14 @@
 
 Weitere Änderungen nach dieser Fassung folgen hier.
 
+## [0.1.0-alpha.181] - 2027-01-01
+
+- Ein Stern markiert deine Favoriten in der aktuellen Zone, in der Gerätekarte und im Brain. Die Gerätekarte öffnet sich direkt über der Ansicht, wenn der Browser dies unterstützt.
+- Über **Zum Helfer** im Brain gelangst du zum selben Entwurf wie im Regelpfad. Änderungen am Helfer in HA bleiben vom Entwurf getrennt.
+- Übersicht, Brain und Zonensegment zeigen dieselbe gemeldete Anwesenheit in Grün. Ein Automationsstart bleibt davon getrennt.
+- Die Hausmeldungen bündeln Warnungen, unklare Zustände und weitere Meldungen. Du kannst lange Gruppen durchsuchen und von der Meldung zur Gerätekarte oder zum HA-Original wechseln.
+- Zoneninventar, Moduldetails, lange Regelpfade und die Zonensteuerung im Brain lassen sich aufklappen. Die Suche öffnet die passende Gerätekarte und behält den Rückweg.
+
 ## [0.1.0-alpha.180] - 2027-01-01
 
 - Schließt du die HA-Originalkarte, bekommst du den Fokus auf der Gerätekarte, im Zonensegment oder im Brain zurück. Eine neue Auswahl hat Vorrang.

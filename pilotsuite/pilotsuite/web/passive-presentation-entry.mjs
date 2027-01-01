@@ -77,7 +77,7 @@ export function mountPilotSuitePresentation(existingRoot){
   // Only the exact latest presented App object reference (not a cache or
   // separately calculated domain state). It prevents a House-only update
   // from introducing a different App context while a zone owns the view.
-  let currentApp=null,formatZone=id=>id,formatMember=null;
+  let currentApp=null,formatZone=id=>id,formatMember=null,formatHouseMember=null,formatHouseEntity=null;
   // Only mounted presentation resources and the exact existing selected
   // scope. No additional App projection, selection owner or device state.
   let currentBrain=null,mountedScope=null,requestBrainSelection=null,reducedMotion=false,notifying=false;
@@ -116,10 +116,13 @@ export function mountPilotSuitePresentation(existingRoot){
   function bindPresentationInputs(options){
     live();busy();
     if(lifecycle!==null)fail('Der vorhandene Auswahl-Lebenszyklus ist bereits gebunden.');
-    if(!record(options,['view_id','plan','stockSnapshotText'],['requestBrainSelection','reducedMotion','formatZone','formatMember'])||
+    if(!record(options,['view_id','plan','stockSnapshotText'],
+       ['requestBrainSelection','reducedMotion','formatZone','formatMember','formatHouseMember','formatHouseEntity'])||
        typeof options.plan!=='function'||typeof options.stockSnapshotText!=='function'||
        (own(options,'requestBrainSelection')&&typeof options.requestBrainSelection!=='function')||
        (own(options,'formatMember')&&typeof options.formatMember!=='function')||
+       (own(options,'formatHouseMember')&&typeof options.formatHouseMember!=='function')||
+       (own(options,'formatHouseEntity')&&(!own(options,'formatHouseMember')||typeof options.formatHouseEntity!=='function'))||
        (own(options,'formatZone')&&typeof options.formatZone!=='function')||
        (own(options,'reducedMotion')&&typeof options.reducedMotion!=='boolean'))
       fail('Vorhandener Ansichtsbezug, Layoutplan und Meldewert-Formatter sind erforderlich.');
@@ -129,6 +132,8 @@ export function mountPilotSuitePresentation(existingRoot){
     writer=options.stockSnapshotText;
     if(own(options,"formatZone"))formatZone=options.formatZone;
     if(own(options,'formatMember'))formatMember=options.formatMember;
+    if(own(options,'formatHouseMember'))formatHouseMember=options.formatHouseMember;
+    if(own(options,'formatHouseEntity'))formatHouseEntity=options.formatHouseEntity;
     requestBrainSelection=own(options,'requestBrainSelection')?options.requestBrainSelection:null;
     reducedMotion=own(options,'reducedMotion')?options.reducedMotion:false;
     status.textContent='Anzeige vorbereitet; aktuelle Daten noch nicht bereitgestellt.';
@@ -142,7 +147,8 @@ export function mountPilotSuitePresentation(existingRoot){
       b=notice(document,'Brain: Szenenbezüge nicht bereitgestellt; keine 3D-Darstellung angeschlossen.');
     }else{
       try{
-        h=renderHouseOverview(document,appView,{stockSnapshotText:writer,formatZone});
+        h=renderHouseOverview(document,appView,{stockSnapshotText:writer,formatZone,
+          ...(formatHouseMember?{formatHouseMember}:{}),...(formatHouseEntity?{formatHouseEntity}:{})});
         house_status='presented';
       }catch{
         // Never present a stale old overview as the current snapshot.

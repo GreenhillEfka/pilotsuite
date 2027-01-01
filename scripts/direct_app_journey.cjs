@@ -114,6 +114,42 @@ module.exports=async function directJourney(browser){
         document.documentElement.scrollWidth<=document.documentElement.clientWidth+1),'horizontal overflow '+width);
       assert.equal(await picker.locator('option').count(),13);
       assert.match(await status.textContent(),/Raum 00/);
+      // One shared speaker in the house, separate routes in its two zones.
+      // Reopening a paginated result must retain the exact ID and filter.
+      const group=page.locator('.ps-house-overview__report-group[data-group="readings"]');
+      const filter=group.locator('.ps-report-filter');
+      const speaker='media_player.portable';
+      const speakerId='registry:'+samples.snapshot.rows.entities.find(e=>e.entity_id===speaker).id;
+      const otherZone=samples.snapshot.slots.find(s=>s.label_id==='z01').zone_id;
+      const report=group.locator('details[data-member-id="'+speakerId+'"]');
+      const toCard=report.locator('li[data-report-zone="'+otherZone+'"] [data-report-action="card"]');
+      const speakerCard=page.locator('li.ps-device-inventory__member-row[data-member-id="'+speakerId+'"]');
+      assert.equal(await group.evaluate(g=>g.open),false);
+      assert.equal(await group.locator('details[data-member-id]').count(),12);
+      await group.locator(':scope > summary').press('Enter');
+      await filter.fill(speaker);
+      assert.equal(await report.count(),1);
+      assert.doesNotMatch(await report.locator(':scope > summary').textContent(),/registry:/);
+      await report.locator(':scope > summary').press('Enter');
+      await toCard.click();
+      assert.equal(await picker.inputValue(),otherZone);
+      assert.ok(await speakerCard.evaluate(c=>c.ownerDocument.activeElement===c));
+      if(await speakerCard.evaluate(c=>typeof c.showPopover==='function'))
+        assert.ok(await speakerCard.evaluate(c=>c.matches(':popover-open')));
+      const favorite=speakerCard.locator('button.ps-pin-star');
+      const favoriteName=await favorite.getAttribute('aria-label');
+      assert.equal(favoriteName,'Tragbarer Testlautsprecher · Favorit');
+      await favorite.press('Space');
+      assert.equal(await favorite.getAttribute('aria-pressed'),'true');
+      assert.equal(await favorite.getAttribute('aria-label'),favoriteName);
+      await favorite.press('Enter');
+      assert.equal(await favorite.getAttribute('aria-pressed'),'false');
+      await speakerCard.locator('.ps-return-link button').press('Enter');
+      assert.equal(await filter.inputValue(),speaker);
+      assert.ok(await toCard.evaluate(b=>b===b.ownerDocument.activeElement));
+      await checkSize();
+      await picker.selectOption({index:0});
+      assert.deepEqual(trips,['snapshot']);
       const graph=page.locator('article[data-rule-id="automation.evening"]');
       assert.equal(await graph.locator('.ps-rule-flow__edge').count(),3);
       const finder=page.locator('#ps-jumps .ps-member-search');

@@ -182,6 +182,75 @@ class EventRevision(unittest.TestCase):
         self.assertEqual((change["entity_id"],change["state"],change["attributes"]),(row["entity_id"],"on",{}))
         self.assertFalse(self.client.writes)
 
+    def test_181_anchor_withdrawal_wakes_once_replays_and_recovers(self):
+        row = next(r for r in self.client.home["states"] if r["entity_id"] == "binary_sensor.anchor")
+        row.update(state="on", last_updated="2026-01-01T09:00:00Z")
+        view = self.request("/snapshot")
+        ref, before = view["layout_ref"], view["events"]
+        self.assertNotIn(row["entity_id"], {k[-1] for k in self.app.layouts[stock.USER].members})
+        for i, (flag, value) in enumerate([("restored", "on"), ("assumed_state", "off")], 1):
+            with self.subTest(flag=flag):
+                stamp = f"2026-01-01T09:0{i}:02Z"
+                self.change(row, stamp, value, **{flag: True, "friendly_name": "omit-me"})
+                self.assertNotEqual(self.events.summary()["signal"], before["signal"])
+                request = {"ref": ref, "after": before["signal"]}
+                result = self.request("/events", request)
+                expected = [dict(entity_id=row["entity_id"], member_id="registry:"+"1"*32,
+                                 device_id=None, state="unknown", last_updated=stamp, attributes={})]
+                self.assertEqual(result["readings"], expected)
+                self.assertFalse(result["starts"] or result["running"])
+                # Neither an older nor an equal timestamp may revive the prior state.
+                self.change(row, f"2026-01-01T09:0{i}:01Z", "on")
+                self.change(row, stamp, "off")
+                self.assertEqual(self.request("/events", request)["readings"], expected)
+                cursor = result["events"]["signal"]
+                self.change(row, f"2026-01-01T09:0{i}:03Z", value, **{flag: True})
+                self.assertEqual(self.events.summary()["signal"], cursor)
+                self.change(row, f"2026-01-01T09:0{i}:04Z", "off" if i == 1 else "on")
+                recovery = self.request("/events", {"ref": ref, "after": cursor})
+                self.assertEqual([r["state"] for r in recovery["readings"]], ["off" if i == 1 else "on"])
+                before = recovery["events"]
+        self.assertFalse(self.client.writes)
+
+    def test_181_anchor_withdrawal_racing_a_newer_snapshot_needs_matching_event(self):
+        row = next(r for r in self.client.home["states"] if r["entity_id"] == "binary_sensor.anchor")
+        row.update(state="off", last_updated="2026-01-01T09:00:00Z")
+        first = self.request("/snapshot", extra={"X-PilotSuite-Window": "a"*32})
+        self.change(row, "2026-01-01T09:00:01Z", "on")
+        stamp = "2026-01-01T09:00:03Z"
+        row.update(state="on", last_updated=stamp, attributes=dict(device_class="occupancy", restored=True))
+        second = self.request("/snapshot", extra={"X-PilotSuite-Window": "b"*32})
+        older = {"ref": first["layout_ref"]}
+        self.change(row, "2026-01-01T09:00:02Z", "off", restored=True)
+        self.change(row, stamp, "on")
+        self.assertNotIn("readings", self.request("/events", older))
+        self.change(row, stamp, "on", restored=True)
+        self.assertEqual([r["state"] for r in self.request("/events", older).get("readings", [])], ["unknown"])
+        self.assertNotIn("readings", self.request("/events", {"ref": second["layout_ref"]}))
+        self.assertFalse(self.client.writes)
+
+    def test_181_anchor_withdrawal_is_not_a_general_binary_sensor_fallback(self):
+        anchor = next(r for r in self.client.home["states"] if r["entity_id"] == "binary_sensor.anchor")
+        anchor.update(last_updated="2026-01-01T09:00:00Z")
+        anchor["attributes"]["restored"] = True
+        member = self.add_member("binary_sensor.side", "e", "on", {"device_class": "occupancy"})
+        view = self.request("/snapshot")
+        self.change(anchor, "2026-01-01T09:00:01Z", "off", assumed_state=True)
+        self.change(member, "2026-01-01T09:00:01Z", "off", restored=True)
+        self.change(member, "2026-01-01T09:00:02Z", "on", assumed_state=True)
+        self.assertEqual(self.events.summary()["signal"], view["events"]["signal"])
+        self.assertNotIn("readings", self.request("/events", {"ref": view["layout_ref"]}))
+        self.change(anchor, "2026-01-01T09:00:02Z", "on")
+        cursor = self.events.summary()["signal"]
+        self.change(anchor, "2026-01-01T09:00:03Z", "on", restored=1)
+        self.change(anchor, "2026-01-01T09:00:04Z", "on", assumed_state="true")
+        self.change(anchor, "2026-01-01T09:00:05", "on", restored=True)
+        self.send("state_changed", entity_id=anchor["entity_id"], old_state=anchor,
+                  new_state=dict(member, attributes={"restored": True}, last_updated="2026-01-01T09:00:06Z"))
+        self.assertEqual(self.events.summary()["signal"], cursor)
+        self.assertNotIn("readings", self.request("/events", {"ref": view["layout_ref"]}))
+        self.assertFalse(self.client.writes)
+
     def test_174_activity_only_local_states_no_action_or_media_payload(self):
         members = [self.add_member(eid, rid, "off", {}) for eid, rid in [
             ("binary_sensor.entry", "b"), ("input_boolean.present", "c"),

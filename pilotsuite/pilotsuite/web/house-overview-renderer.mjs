@@ -200,7 +200,7 @@ function prepare(app){
     inventories.set(zone.zone_id,result);
   }
   expect((inventory.status==='provided')===(inventories.size>0),'Widersprüchlicher Inventarstatus.');
-  return {house,zones,members,perZone,inventories,inventoryStatus:inventory.status,areaReferences};
+  return {house,zones,members,perZone,originals,inventories,inventoryStatus:inventory.status,areaReferences};
 }
 function memberValue(member,formatter){
   const {report}=member;
@@ -486,12 +486,12 @@ function zoneCard(doc,root,zone,data,formatted,formatZone){
 }
 // Display labels only: qualify each already admitted identity once. Never
 // use a label as a scope key or invoke the formatter during later rendering.
-function qualifyZoneDisplayLabels(zoneIds,options){
+function qualifyDisplayLabels(ids,options,key){
   let formatter;
-  try{formatter=Object.getOwnPropertyDescriptor(options,'formatZone')?.value;}
+  try{formatter=Object.getOwnPropertyDescriptor(options,key)?.value;}
   catch{/* optional formatter is not usable */}
   const labels=new Map();
-  for(const id of zoneIds){
+  for(const id of ids){
     if(labels.has(id))continue;
     let label=id;
     if(typeof formatter==='function'){
@@ -505,16 +505,145 @@ function qualifyZoneDisplayLabels(zoneIds,options){
   return {labels,named:typeof formatter==='function'};
 }
 
+// Only explicit warning states receive emphasis. A switch, a free-form
+// value or an absent report cannot tell us whether a household is safe.
+const WARNINGS=new Map([['warning','Warnung'],['alarm','Alarm'],['alert','Alarm'],
+  ['critical','Kritisch'],['error','Fehler'],['fault','Störung'],['problem','Problem']]);
+function reportCaption(member,formatted){
+  const {report}=member;
+  if(report.status==='conflicting_reports')return ['conflict','Widerspruch'];
+  if(report.status==='not_supplied')return ['unknown','Keine Meldung'];
+  const state=report.value.state;
+  const warning=WARNINGS.get(state);
+  if(warning)return ['warning',warning];
+  const value=formatted.get(member.id);
+  if(!state||state==='unknown'||state==='unavailable')return ['unknown',value];
+  if(report.supplied_in_zone_ids.length<member.memberships.length)return ['unknown',value+' · teils ohne Meldung'];
+  return ['reading',value];
+}
+function rawReport(value){
+  const state=value.state===null?'Ohne Wert':value.state===''?'Leerer Wert':value.state;
+  return state+(value.unit?' '+value.unit:'')+
+    (value.brightnessPct!=null?' · Helligkeit '+value.brightnessPct+' %':'')+
+    (value.source_id?' · Quelle '+value.source_id:' · Quelle nicht angegeben')+
+    (value.reported_at?' · '+value.reported_at:'');
+}
+function reportTitle(label,id,entity){
+  if(label!==id&&label!==entity)return label;
+  // An entity's object name is a readable fallback, never a new identifier.
+  const words=entity?.split('.').slice(1).join(' ').replace(/_+/g,' ').trim();
+  return words?words.charAt(0).toUpperCase()+words.slice(1):'Ohne Namen';
+}
+function appendReport(doc,parent,item){
+  const row=add(parent,doc,'details',H+'__member');
+  row.setAttribute('data-member-id',item.id);
+  row.setAttribute('data-report-status',item.status);
+  row.setAttribute('data-priority',item.priority);
+  const summary=add(row,doc,'summary',H+'__disclosure-title');
+  add(summary,doc,'span',H+'__member-title',item.label);
+  add(summary,doc,'span',H+'__member-value',item.caption);
+  add(summary,doc,'span',H+'__member-zones',item.zones.length>2?item.zones.length+' Zonen':item.zones.join(' · '));
+  const entity=item.entity&&item.entity!==item.id?'Entität '+item.entity+' · ':'';
+  add(row,doc,'p',H+'__member-source',entity+'ID '+item.id);
+  const details=add(row,doc,'ul',H+'__memberships');
+  for(const line of item.lines)add(details,doc,'li','',line.text).setAttribute('data-report-zone',line.zone);
+  return summary;
+}
+const REPORT_PAGE=12;
+const foldReport=s=>s.normalize('NFKC').replace(/\s+/g,' ').trim().toLowerCase();
+// Only the current detached projection is searchable. Render new rows on
+// demand, keeping expanded rows and their original IDs on "Weitere anzeigen".
+function pageReports(doc,section,title,entries){
+  for(const item of entries)item.match=foldReport(
+    [item.label,item.id,item.entity,item.caption,item.state,...item.zones].join(' '));
+  const filter=add(section,doc,'input','ps-report-filter');
+  filter.setAttribute('type','search');
+  filter.setAttribute('placeholder','Name, Zone, Wert oder Entitäts-ID');
+  filter.setAttribute('aria-label',title+' durchsuchen');
+  const count=add(section,doc,'p','ps-report-count');
+  count.setAttribute('role','status');
+  const list=add(section,doc,'div',H+'__report-page');
+  const more=add(section,doc,'button','ps-report-more','Weitere anzeigen');
+  more.setAttribute('type','button');
+  let matches=entries,shown=0;
+  function next(focusNew){
+    const limit=Math.min(shown+REPORT_PAGE,matches.length);
+    let first;
+    while(shown<limit){
+      const summary=appendReport(doc,list,matches[shown++]);
+      first??=summary;
+    }
+    count.textContent=matches.length===0?'Keine Treffer':
+      shown<matches.length?shown+' von '+matches.length+' Treffern':shown+' Treffer';
+    if(focusNew)first?.focus();
+    more.hidden=shown===matches.length;
+  }
+  filter.addEventListener('keydown',event=>{
+    if(event.key==='Enter'){event.preventDefault();event.stopPropagation();}
+  });
+  filter.addEventListener('input',()=>{
+    const term=foldReport(filter.value);
+    matches=term?entries.filter(item=>item.match.includes(term)):entries;
+    shown=0;list.textContent='';next(false);
+  });
+  more.addEventListener('click',()=>next(true));
+  // A shared member can remount this same snapshot in another zone.
+  // Only rebuild up to its old page, without moving keyboard focus.
+  section.addEventListener('ps-report-reveal',event=>{
+    const target=matches.findIndex(item=>item.id===event.detail);
+    while(target>=shown&&shown<matches.length)next(false);
+  });
+  next(false);
+}
+function houseReports(doc,root,data,formatted,formatZone,labels,entities){
+  const panel=add(root,doc,'section',H+'__members');
+  panel.setAttribute('data-overview-group','house-members');
+  if(!data.members.size){add(panel,doc,'p',H+'__note','Keine Meldungen.');return;}
+  const groups={attention:[],unknown:[],readings:[]},local=new Map();
+  for(const member of data.members.values()){
+    const [priority,caption]=reportCaption(member,formatted);
+    const group=priority==='reading'?'readings':priority==='unknown'?'unknown':'attention';
+    const {id,report}=member,entity=entities?.get(id);
+    const label=reportTitle(labels.get(id),id,entity);
+    const zones=member.memberships.map(m=>formatZone(m.zone_id));
+    const lines=member.memberships.map((m,i)=>{
+      let value=report.value;
+      // Conflicts have no canonical value. Retain each local observation
+      // without choosing a winner or copying across zones.
+      if(priority==='conflict'&&m.report_supplied){
+        if(!local.has(m.zone_id))local.set(m.zone_id,index(data.originals.get(m.zone_id).members,'id'));
+        value=local.get(m.zone_id).get(id);
+        expect(value?.snapshot_id===member.snapshot_id,'Zonenmeldung ohne passenden Zeitbezug.');
+      }
+      return {zone:m.zone_id,text:zones[i]+' · '+basisText(m.basis)+' · '+(m.report_supplied?rawReport(value):'Keine Meldung')};
+    });
+    groups[group].push({id,entity,priority,caption,label,zones,lines,status:report.status,state:report.value?.state});
+  }
+  const sort=new Intl.Collator('de',{numeric:true});
+  for(const [key,title] of [['attention','Warnungen und Konflikte'],['unknown','Unklar'],
+      ['readings','Weitere Meldungen']]){
+    const entries=groups[key];
+    if(!entries.length)continue;
+    entries.sort((a,b)=>sort.compare(a.label,b.label));
+    const section=disclosure(doc,panel,H+'__report-group',title+' · '+entries.length,key);
+    section.setAttribute('data-group',key);
+    if(key==='attention')section.setAttribute('open','');
+    if(key!=='attention'&&entries.length>REPORT_PAGE)pageReports(doc,section,title,entries);
+    else for(const item of entries)appendReport(doc,section,item);
+  }
+}
+
 /**
  * Render one read-only existing app overview; the caller owns any later mount
  * or selection. stockSnapshotText is the existing supplied passive formatter.
  */
 export function renderHouseOverview(document,appReadView,options){
   expect(document&&typeof document.createElement==='function'&&options&&typeof options==='object'&&
-    !Array.isArray(options)&&Reflect.ownKeys(options).every(k=>k==='stockSnapshotText'||k==='formatZone')&&Object.hasOwn(options,'stockSnapshotText')&&
+    !Array.isArray(options)&&Reflect.ownKeys(options).every(k=>['stockSnapshotText','formatZone','formatHouseMember','formatHouseEntity'].includes(k))&&
+    (!Object.hasOwn(options,'formatHouseEntity')||Object.hasOwn(options,'formatHouseMember'))&&Object.hasOwn(options,'stockSnapshotText')&&
     typeof options.stockSnapshotText==='function','DOM und bestehender Meldewert-Formatter erforderlich.');
   const data=prepare(appReadView),{house,zones,members}=data;
-  const {labels:zoneLabels,named}=qualifyZoneDisplayLabels([...zones.values()].map(zone=>zone.zone_id),options);
+  const {labels:zoneLabels,named}=qualifyDisplayLabels(zones.keys(),options,'formatZone');
   const formatZone=id=>zoneLabels.get(id)??id;
   // A local presentation lookup, not a second store: format each consistently
   // reported global member at most once in this detached render.
@@ -523,11 +652,24 @@ export function renderHouseOverview(document,appReadView,options){
     const value=memberValue(member,options.stockSnapshotText);
     if(value!==null)formatted.set(member.id,value);
   }
-  const root=el(document,'section',H);
-  root.setAttribute('aria-label','Hausübersicht');
-  root.setAttribute('data-overview-layout','compact');
-  root.setAttribute('data-snapshot-id',house.snapshot_id);
-  add(root,document,'h2','','Hausübersicht');
+  const overview=el(document,'section',H);
+  overview.setAttribute('aria-label','Hausübersicht');
+  let root=overview;
+  if(Object.hasOwn(options,'formatHouseMember')){
+    const names=qualifyDisplayLabels(members.keys(),options,'formatHouseMember');
+    expect(names.named,'Namensfunktion für Hausmeldungen erforderlich.');
+    const entities=Object.hasOwn(options,'formatHouseEntity')?
+      qualifyDisplayLabels(members.keys(),options,'formatHouseEntity'):null;
+    expect(!entities||entities.named,'Entitätsfunktion für Hausmeldungen erforderlich.');
+    overview.setAttribute('data-overview-layout','reports');
+    add(overview,document,'h2','','Hausmeldungen · Stand beim Abruf');
+    houseReports(document,overview,data,formatted,formatZone,names.labels,entities?.labels);
+    root=disclosure(document,overview,H+'__snapshot','Zonendetails · Stand beim Abruf ('+zones.size+')','snapshot');
+  }else{
+    root.setAttribute('data-overview-layout','compact');
+    add(root,document,'h2','','Hausübersicht');
+  }
+  overview.setAttribute('data-snapshot-id',house.snapshot_id);
   add(root,document,'p',H+'__note','Snapshot: '+house.snapshot_id+'. Gemeldete Zustände sind keine Aussage über tatsächliche physische Anwesenheit.');
   // Only the app's named zone overview adds this line. Keep raw snapshot
   // views unchanged. Count no role reports or devices in place of anchors.
@@ -556,6 +698,12 @@ export function renderHouseOverview(document,appReadView,options){
   const cards=add(root,document,'section',H+'__zones');
   if(!zones.size)add(cards,document,'p',H+'__note','Keine Zonen in der bereitgestellten Ansicht.');
   for(const zone of zones.values())zoneCard(document,cards,zone,data,formatted,formatZone);
+  if(root===overview)legacyPool(document,root,members,formatted,formatZone);
+  add(root,document,'p',H+'__note',text(house.statement_limit));
+  add(root,document,'p',H+'__note',text(appReadView.statement_limit));
+  return overview;
+}
+function legacyPool(document,root,members,formatted,formatZone){
   const global=disclosure(document,root,H+'__members','Mitglieder im Haus (je Kennung einmal)','house-members');
   if(!members.size)add(global,document,'p',H+'__note','Keine Mitgliedschaften bereitgestellt.');
   else{
@@ -572,7 +720,4 @@ export function renderHouseOverview(document,appReadView,options){
         formatZone(m.zone_id)+' · '+basisText(m.basis)+' · '+(m.report_supplied?'Meldung bereitgestellt':'Meldung nicht bereitgestellt'));
     }
   }
-  add(root,document,'p',H+'__note',text(house.statement_limit));
-  add(root,document,'p',H+'__note',text(appReadView.statement_limit));
-  return root;
 }

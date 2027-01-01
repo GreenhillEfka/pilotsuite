@@ -65,13 +65,14 @@ function appFrame(doc){
   }catch{return null;}
 }
 // The host may restore the iframe but leave its inner focus on BODY.
-// Only bridge the first window blur/return after a verified opening. Any
+// Bridge a single dialog return, including transient frame focus. Any
 // intervening interaction or change of view takes priority over restoration.
 function returnToOpener(doc,origin,current){
   const win=doc.defaultView;
   if(!origin?.isConnected||!win?.addEventListener)return;
   const lifetime=new AbortController(),{signal}=lifetime;
-  const stop=()=>{win.clearTimeout(opening);lifetime.abort();};
+  let settling=null;
+  const stop=()=>{win.clearTimeout(opening);win.clearTimeout(settling);lifetime.abort();};
   const opening=win.setTimeout(stop,5000);
   for(const name of ['pointerdown','keydown','submit','visibilitychange'])
     doc.addEventListener(name,stop,{capture:true,signal});
@@ -81,13 +82,22 @@ function returnToOpener(doc,origin,current){
   win.addEventListener('pagehide',stop,{signal});
   win.addEventListener('blur',()=>{
     win.clearTimeout(opening);
-    win.addEventListener('focus',()=>win.requestAnimationFrame(()=>{
-      if(signal.aborted)return;
-      stop();
-      if(doc.hasFocus()&&(doc.activeElement===doc.body||doc.activeElement===doc.documentElement)&&
-         current()&&origin.isConnected&&!origin.disabled&&!origin.closest?.('[hidden],[inert]')&&
-         origin.checkVisibility?.()!==false)origin.focus({preventScroll:true});
-    }),{once:true,signal});
+    // HA may briefly focus the iframe between two dialog layers. In that
+    // case wait for the real return. Never move focus out of the host or
+    // claim it from a different control, even for a single animation frame.
+    const restore=retry=>{
+      if(signal.aborted||!doc.hasFocus())return;
+      if((doc.activeElement!==doc.body&&doc.activeElement!==doc.documentElement)||
+         !current()||!origin.isConnected||origin.disabled||origin.closest?.('[hidden],[inert]')||
+         origin.checkVisibility?.()===false)return stop();
+      origin.focus({preventScroll:true});
+      if(doc.activeElement===origin||!retry)return stop();
+      win.requestAnimationFrame(()=>restore(false));
+    };
+    win.addEventListener('focus',()=>{
+      settling??=win.setTimeout(stop,600);
+      win.requestAnimationFrame(()=>restore(true));
+    },{signal});
   },{once:true,signal});
 }
 export function inlineOriginal(doc,selection,current,origin){

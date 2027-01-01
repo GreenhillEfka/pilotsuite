@@ -200,6 +200,7 @@ def _reading_base(layout, rows, marker="habitus_zone"):
     # Presence anchors participate only in the read stream. They are never
     # appended to layout.members, the selection/command inventory.
     readable = dict(layout.members)
+    anchors = set()
     for row in rows["entities"]:
         rid, eid = row.get("id"), row["entity_id"]
         if not isinstance(rid,str) or not eid.startswith("binary_sensor.") or marker not in row["labels"]:
@@ -207,6 +208,7 @@ def _reading_base(layout, rows, marker="habitus_zone"):
         zone = "ha-zone-" + rid
         for tag in row["labels"]:
             if tag != marker and (zone, tag) in layout.allowed:
+                anchors.add(eid)
                 readable[zone, tag, "registry:"+rid, eid] = (row.get("device_id"),row.get("platform"),None)
     for zone, tag, _, eid in readable:
         if eid.startswith(("light.", "input_number.", "input_boolean.", "binary_sensor.",
@@ -228,17 +230,23 @@ def _reading_base(layout, rows, marker="habitus_zone"):
             if not all(k in attrs for k in ("min", "max", "step")):
                 continue
             limits = tuple(attrs[k] for k in ("min", "max", "step"))
-        binding = member, device, platform, unit, limits, frozenset(zones[eid])
+        binding = member, device, platform, unit, limits, frozenset(zones[eid]), eid in anchors
         base[eid] = binding, stamp, _live_reading(eid, binding, state)
     return base
 
 
 def _live_reading(eid, binding, state):
-    member, device, _, unit, limits, _ = binding
+    member, device, _, unit, limits, _, anchor = binding
     value, attrs = state.get("state"), state.get("attributes")
-    if (not isinstance(value, str) or not isinstance(attrs, dict)
-            or any(attrs.get(k, False) is not False for k in ("restored", "assumed_state"))):
+    if not isinstance(value, str) or not isinstance(attrs, dict):
         return None
+    flags = attrs.get("restored", False), attrs.get("assumed_state", False)
+    if any(flag is not False for flag in flags):
+        # Withdraw only a verified zone anchor. Use the same neutral projection
+        # for pending snapshots and events, never the uncertain on/off value.
+        if not anchor or not all(type(flag) is bool for flag in flags):
+            return None
+        value = "unknown"
     fields = {}
     if value not in ("unknown", "unavailable"):
         if eid.startswith("media_player."):

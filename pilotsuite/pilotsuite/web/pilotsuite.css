@@ -472,12 +472,12 @@
 }
 .ps-tools > * { min-width:0; max-width:100%; margin:0; }
 .ps-tools label { display:grid; gap:.2rem; font-weight:600; }
-.ps-tools button,.ps-tools select {
+.ps-tools button,.ps-tools select,.ps-return-link button {
   max-width:100%; min-width:0; min-height:44px;
   font:inherit; border:1px solid var(--ps-evidence-line); border-radius:.6rem;
   padding:.55rem .85rem; color:var(--ps-accent); background:var(--ps-panel);
 }
-.ps-tools button { cursor:pointer; }
+.ps-tools button,.ps-return-link button { cursor:pointer; }
 .ps-tools button[data-direct-part="detail-switch"] {
   font-weight: 650;
   background: var(--ps-accent-soft);
@@ -1237,3 +1237,133 @@ html[data-brain-atlas] .ps-presentation-root__brain{grid-row:1;grid-template-col
 #ps-rules > fieldset > fieldset :is(label,small,p) {margin-block:.18rem;line-height:1.4}
 #ps-rules > fieldset > fieldset :is(select,input,button) {max-width:100%;overflow-wrap:anywhere}
 .ps-rule-return-hint:not([hidden]) {display:block;margin:.5rem 0 .85rem;overflow-wrap:anywhere}
+
+/* One anchor signal across the zone tiles, the selected zone and the Brain.
+   The independent start, running, selection and focus outlines stay intact. */
+:is(.ps-connect,.ps-presentation-root){
+  --ps-occupied:#096048;--ps-occupied-wash:#def6e9;--ps-occupied-line:#49ac89;
+}
+@media (prefers-color-scheme:dark){
+  :is(.ps-connect,.ps-presentation-root){
+    --ps-occupied:#96f4cf;--ps-occupied-wash:#113c35;--ps-occupied-line:#55d6a6;
+  }
+}
+#ps-zones .ps-z-tile[data-presence=on]{
+  background:linear-gradient(118deg,var(--ps-occupied-wash) 22%,var(--ps-panel) 150%);
+  border-inline-end:4px solid var(--ps-occupied-line);
+}
+#ps-zones .ps-z-tile .ps-z-presence{justify-self:start;font-weight:620;font-size:.9rem}
+#ps-zones .ps-z-tile[data-presence=on] .ps-z-presence{color:var(--ps-occupied)}
+#ps-zones .ps-z-tile[data-presence=on] .ps-z-presence::before{background:currentColor}
+#ps-zones .ps-z-tile[data-presence=unknown] .ps-z-presence{color:var(--ps-unknown)}
+#ps-zones .ps-reading[data-presence=on]{
+  background:var(--ps-occupied-wash);color:var(--ps-occupied);border-color:var(--ps-occupied-line);font-weight:680
+}
+.ps-brain-stage .ps-brain-key[data-presence]{border-radius:.4rem}
+.ps-brain-stage .ps-brain-key[data-presence=on]{
+  border-inline-end:.32rem solid #6bf5bd;font-weight:750;
+}
+.ps-brain-stage .ps-brain-key[data-presence=on]:not([data-pulse=true]):not([data-running=true]){
+  color:#f1fff9;background:#075442;
+}
+.ps-brain-stage .ps-brain-key[data-presence=unknown]{border-inline-end:.25rem dotted #e1c08c}
+.ps-brain-3d__zones button[data-presence=on]::after{content:'●';margin-left:.45rem;color:#6bf5bd}
+.ps-brain-3d__zones button[data-presence=unknown]::after{content:'?';margin-left:.45rem;color:#e1c08c}
+.ps-brain-presence{
+  justify-self:start;align-self:start;font-weight:650;line-height:1.45;font-size:.88rem;
+  color:#d8e6f4;background:#243a50;border-radius:1rem;padding:.18rem .65rem;overflow-wrap:anywhere;
+}
+.ps-brain-presence[data-presence=on]{color:#a9ffdc;background:#114c40}
+.ps-brain-presence[data-presence=unknown]{color:#ffe0a7;background:#473923}
+.ps-zone-segment[data-presence=on]{border-color:#68d8b6}
+.ps-anatomical :is(.ps-brain-flow,.ps-brain-zone-tools)>summary{
+  display:list-item;min-height:44px;color:#a5efdf;background:#132740;
+  padding:.7rem .85rem;border-radius:.65rem;cursor:pointer;font-weight:660;
+}
+.ps-anatomical :is(.ps-brain-flow,.ps-brain-zone-tools)>summary:hover{background:#203e59}
+.ps-anatomical :is(.ps-brain-flow,.ps-brain-zone-tools)>summary:focus-visible{outline:3px solid var(--sea);outline-offset:2px}
+.ps-brain-flow[open]{border-bottom:1px solid #3e546b;padding-bottom:.65rem}
+.ps-brain-flow[open]>p{font-size:.92rem;line-height:1.45}
+.ps-anatomical .ps-brain-zone-tools>#ps-zones{margin-top:.6rem}
+#ps-zones .ps-z-linked>summary{cursor:pointer;color:var(--ps-accent);font-weight:610;padding:.55rem 0;min-height:44px}
+
+/* Put the current report before the technical record. Large groups retain
+   one entry per native member and the original zone-specific detail. */
+.ps-presentation-root [data-overview-layout=reports]{gap:.65rem}
+.ps-presentation-root [data-overview-layout=reports] .ps-house-overview__members{border:0;padding:0}
+.ps-presentation-root :is(.ps-house-overview__report-group,.ps-house-overview__snapshot,.ps-inventory-fold){
+  min-width:0;border:1px solid var(--ps-line);border-radius:.72rem;padding:0 .68rem;background:var(--ps-panel);
+}
+.ps-presentation-root .ps-house-overview__report-group+.ps-house-overview__report-group{margin-top:.5rem}
+.ps-presentation-root .ps-house-overview__report-group[data-group=attention]{border-inline-start:.28rem solid var(--ps-unknown)}
+.ps-presentation-root .ps-house-overview__report-group[data-group=attention]>summary{color:var(--ps-unknown)}
+.ps-presentation-root .ps-house-overview__report-group .ps-house-overview__member{
+  border-bottom:1px solid var(--ps-line);padding:.12rem 0;margin:0;font-size:.9rem;overflow-wrap:anywhere
+}
+.ps-presentation-root .ps-house-overview__member[hidden]{display:none}
+.ps-presentation-root .ps-house-overview__member>summary{font-weight:400;line-height:1.4;color:var(--ps-text)}
+.ps-presentation-root .ps-house-overview__member-value{display:inline;margin-left:.5rem;font-variant-numeric:tabular-nums}
+.ps-house-overview__member-zones{display:block;color:var(--ps-muted);padding-left:1.05rem;font-size:.82rem}
+.ps-house-overview__member-source,.ps-report-count{color:var(--ps-muted);font-size:.85rem}
+.ps-presentation-root .ps-report-filter{
+  display:block;width:100%;min-width:0;font:inherit;padding:.5rem .65rem;min-height:44px;margin-top:.55rem;
+  color:var(--ps-text);background:var(--ps-alt);border:1px solid var(--ps-line);border-radius:.6rem;
+}
+.ps-presentation-root .ps-report-more{
+  font:inherit;font-weight:640;cursor:pointer;color:var(--ps-accent);background:var(--ps-accent-soft);
+  border:1px solid var(--ps-line);border-radius:.6rem;min-height:44px;padding:.5rem .85rem;margin:.5rem 0;
+}
+.ps-presentation-root .ps-device-inventory details>summary{min-height:44px;overflow-wrap:anywhere;cursor:pointer}
+.ps-presentation-root .ps-inventory-summary{font-weight:670;color:var(--ps-accent)}
+
+/* The house and the selected zone have very different detail lengths.
+   Expanding either uses the available width, with no empty side column. */
+.ps-presentation-root .ps-app-shell:has(> .ps-presentation-root__house [data-overview-layout=reports]):has(> .ps-presentation-root__selected) {
+  grid-template-columns:minmax(0,1fr)
+}
+.ps-presentation-root .ps-zone-report>summary{
+  font-weight:650;line-height:1.4;color:var(--ps-accent);cursor:pointer;
+  border-radius:.65rem;background:var(--ps-panel);border:1px solid var(--ps-line);
+  padding:.8rem 1rem;min-height:44px;overflow-wrap:anywhere;
+}
+.ps-presentation-root .ps-zone-report[open]>summary{margin-bottom:.45rem}
+.ps-presentation-root [data-overview-layout=reports] .ps-report-tools{margin:.45rem 0 .65rem}
+.ps-presentation-root .ps-house-overview__member>summary,
+.ps-presentation-root .ps-house-overview__report-group>summary{min-height:44px;line-height:1.4;cursor:pointer}
+
+/* One local favorite, with the same target size even in the compact inspector. */
+:is(#ps-zones,.ps-presentation-root) button.ps-pin-star,
+#ps-zones .ps-zone-segment .ps-z-actions button.ps-pin-star {
+  display:inline-grid;place-items:center;width:44px;min-width:44px;max-width:44px;height:44px;
+  flex:0 0 44px;padding:0;border:1px solid transparent;border-radius:50%;
+  cursor:pointer;background:transparent;color:var(--ps-accent);
+  font:normal 1.45rem/1 system-ui,sans-serif!important
+}
+#ps-zones .ps-z-item>button.ps-pin-star{float:inline-end;margin-inline-start:.25rem}
+:is(#ps-zones,.ps-presentation-root) button.ps-pin-star[aria-pressed=true]{
+  background:#fff1c7;color:#845100;border-color:#e4c577
+}
+:is(#ps-zones .ps-zone-segment,.ps-presentation-root .ps-anatomical) button.ps-pin-star{color:#bee4fc}
+:is(#ps-zones .ps-zone-segment,.ps-presentation-root .ps-anatomical) button.ps-pin-star[aria-pressed=true]{
+  color:#ffd76e;background:#433922;border-color:#ac8d40
+}
+:is(#ps-zones,.ps-presentation-root) button.ps-pin-star:hover{border-color:currentColor}
+
+/* Same live element and native light-dismiss. Avoid scrolling to a second
+   rendering of the device or moving an open edit to a separate form. */
+:is(#ps-zones,.ps-presentation-root) [data-in-place]:popover-open{
+  position:fixed;inset:0;margin:auto;box-sizing:border-box;width:min(34rem,calc(100% - 1.5rem));
+  max-width:calc(100% - 1.5rem);max-height:min(78dvh,48rem);overflow:auto;overscroll-behavior:contain;
+  background:var(--ps-panel);color:var(--ps-text);border:1px solid var(--ps-line);
+  border-radius:1rem;padding:1rem;box-shadow:0 14px 60px #0a243a4d;
+}
+[data-in-place]::backdrop{background:rgba(3,17,34,.32)}
+[data-in-place]>.ps-return-link{position:sticky;top:0;z-index:1;background:var(--ps-panel)}
+.ps-brain-3d [data-brain-helper]{font-size:.89rem;border-color:#519d9d;color:#bbf3eb}
+
+#ps-zones button.ps-z-attention{
+  background:#ffe7b4;color:#5b3300;border:1px solid #c17b12;font-weight:650;
+  max-width:100%;min-height:44px;justify-self:start;white-space:normal;overflow-wrap:anywhere
+}
+.ps-presentation-root .ps-house-overview__report-group:not([data-in-place])>:is(.ps-attention-close,.ps-attention-when){display:none}
+.ps-presentation-root .ps-attention-when{display:inline-block;margin:.25rem .75rem .5rem 0}
