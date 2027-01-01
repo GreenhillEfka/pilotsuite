@@ -385,6 +385,56 @@ test('Kein Verlaufssprung aus einer anderen Regel, für fremde Lichter oder ohne
   }
 });
 
+test('Nur die beobachtete Lichtfolge ergänzt den Präsenzvergleich in Habitus und Styx',async t=>{
+  const f=await fixture({state:'5'}),times=[100e6,400e6,430e6,440e6];
+  const timeline=[[times[0],'presence','off'],[times[1],'light','off'],[times[2],'presence','on'],[times[3],'light','on']];
+  const base={...sample,starts:1,return_seconds:[330],timeline};
+  const positive={...base,last_light_return_us:times};
+  const extra=Array.from({length:62},(_,i)=>[(441+i)*1e6,'light',i%2?'on':'off']);
+  const date=new Date(100e3).toLocaleString('de-DE');
+  for(const r of [positive,{...positive,omitted:6,timeline:extra.slice(2)},
+       {...positive,omitted:2,timeline:[...timeline.slice(2),...extra.slice(0,58)]}]){
+    const ui=await compareLight(t,f,r);
+    const line=ui.rows().find(n=>n.textContent.startsWith('Letzte beobachtete Folge'))?.textContent;
+    assert.ok(line&&line.includes(date)&&ui.evidence.includes(line));
+    assert.match(ui.text(),/Ein beobachteter Aus–Ein-Abstand der Zonenpräsenz/);
+    assert.match(ui.text(),/5 Min\. · 0 von 1 · Rückkehr nach Ablauf/);
+    assert.match(ui.text(),/6 Min\. · 1 von 1 · Rückkehr vor Ablauf/);
+    assert.match(line,/5 min 30 s.*10 s.*40 s.*Ursache offen/);
+    assert.match(ui.evidence,/5 min 0\/1, 6 min 1\/1, 7 min 1\/1/);
+    assert.equal(ui.requests.length,1);
+    ui.clear();assert.equal(ui.evidence,'');
+  }
+  // Legacy payloads, initially off, continuously on, missing and simultaneous reports.
+  for(const r of [base,{...base,timeline:timeline.filter((_,i)=>i!==1)},
+       {...base,with_light:0,timeline:[timeline[0],timeline[2]]},
+       ...[410e6,430e6].map(at=>({...base,coverage:'gaps',starts:0,with_light:0,return_seconds:[],
+         timeline:[...timeline.slice(0,2),[at,'gap',null]]}))]){
+    const ui=await compareLight(t,f,r);
+    assert.doesNotMatch(ui.text()+ui.evidence,/Letzte beobachtete Folge/);
+    assert.match(ui.evidence,/Fenster mit Licht/);
+    if(r.return_seconds.length)assert.match(ui.evidence,/5 min 0\/1, 6 min 1\/1/);
+  }
+});
+
+test('Lichtfolge braucht vier passende, streng geordnete Meldungen im selben Zeitfenster',async()=>{
+  const {validResult}=await import(web+'ha-insights.mjs');
+  const times=[100e6,400e6,430e6,440e6];
+  const timeline=[[times[0],'presence','off'],[times[1],'light','off'],[times[2],'presence','on'],[times[3],'light','on']];
+  const report={...sample,starts:1,return_seconds:[330],timeline,last_light_return_us:times};
+  const valid=patch=>validResult({...report,...patch},'habitus',[{id:'local'}]);
+  assert.equal(valid({}),true);
+  for(const last_light_return_us of [null,{},[],times.slice(1),[...times,450e6],
+       [100e6,430e6,430e6,440e6],[100e6,400e6,430e6,901e6],[100e6,400e6+.5,430e6,440e6]])
+    assert.equal(valid({last_light_return_us}),false);
+  for(const patch of [{first_common_us:100e6},{return_seconds:[329]},{timeline:[]},
+      {timeline:timeline.slice(1)},{timeline:timeline.slice(0,3)},
+      {timeline:[timeline[0],[400e6,'light','on'],...timeline.slice(2)]},
+      {timeline:[...timeline.slice(0,2),[410e6,'gap',null],...timeline.slice(2)]},
+      {timeline:[...timeline,...timeline.map(([t,k,v])=>[t+400e6,k,v])],return_seconds:[330,330]}])
+    assert.equal(valid(patch),false);
+});
+
 test('Genau am Ablauf bleibt die Reihenfolge offen, im Modul, freien Vergleich und Styx',async t=>{
   const f=await fixture({state:'5'});
   const report={...sample,starts:3,reference:0,with_light:0,return_seconds:[239.999999,240,240.000001],

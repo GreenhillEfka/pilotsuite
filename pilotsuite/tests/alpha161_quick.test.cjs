@@ -1346,3 +1346,65 @@ test('Restoring existing modules reads no service and falls back when the last s
   assert.equal(walk(fresh.host).find(e=>e.dataset.module==='light').attrs['aria-pressed'],'true');
   assert.equal(reads,0);
 });
+
+test('Live fan readings reach the climate control, inventory and Brain without starting a rule',async()=>{
+  const {acceptReadings}=await import(web+'ha-zone-data.mjs');
+  const {brainRuleNetwork}=await import(web+'brain-scene-renderer.mjs');
+  const {panel,zones,zone,activity,calls}=await mount({module:'climate',
+    extra:[['fan.studio',['a','b'],'off',{}]]});
+  const card=cards(panel).find(c=>cls(c,'ps-z-name').title==='fan.studio');
+  const id=card.dataset.directMember,button=part(card,'switch');
+  const row=zone.liveReports.get(id).row;
+  const report=(s,state,extra={})=>({entity_id:row.entity_id,member_id:id,state,device_id:null,
+    last_updated:'2026-12-20T10:00:0'+s+'Z',attributes:{},...extra});
+  const points=['rule',id].map((member_id,j)=>({descriptor:{member_id},position:[j,0,0]}));
+  const check=(state,buttonName)=>{
+    for(const z of zones){
+      const {row,link,report}=z.liveReports.get(id);
+      assert.equal(report.record.entity.state,state);
+      assert.equal(link.stock_member.state,state);
+      const rule={member:'rule',row:{snapshot_id:row.snapshot_id},refs:[row],samples:new Map([[row,link.stock_member]])};
+      const n=brainRuleNetwork([rule],points,new Map());
+      assert.equal(n.lit.length,state==='on'?1:0);
+      assert.equal(n.running.length+n.starts.length+n.runLinks.length,0);
+    }
+    assert.equal(card.dataset.power,buttonName?state:'unknown');
+    assert.equal(cls(card,'ps-z-value').textContent,state);
+    assert.equal(part(card,'switch'),button);
+    if(buttonName)assert.equal(button.textContent,buttonName);
+    else{assert.ok(button.hidden);button.onclick();}
+    assert.deepEqual(calls,[]);
+  };
+  check('off','Einschalten');
+  activity.readings(acceptReadings(zones,[report(1,'on')]));
+  for(const sample of [report(1,'off'),report(2,'off',{device_id:'other'}),
+    report(2,'off',{attributes:{percentage:99}}),report(2,'playing')])
+    assert.equal(acceptReadings(zones,[sample]).size,0);
+  check('on','Ausschalten');
+  activity.readings(acceptReadings(zones,[report(2,'unknown')]));
+  check('unknown');
+  activity.readings(acceptReadings(zones,[report(3,'unavailable')]));
+  check('unavailable');
+  activity.readings(acceptReadings(zones,[report(4,'off')]));
+  check('off','Einschalten');
+});
+
+test('A restored fan or lamp has no action until a strictly newer ordinary HA reading',async()=>{
+  const {acceptReadings}=await import(web+'ha-zone-data.mjs');
+  for(const [eid,module] of [['fan.test','climate'],['light.test','light']]){
+    const {panel,zone,zones,activity,calls}=await mount({module,
+      extra:[[eid,['a'],'on',{restored:true,brightness:255}]]});
+    const card=cards(panel).find(c=>cls(c,'ps-z-name').title===eid);
+    const id=card.dataset.directMember;
+    const sample={entity_id:eid,member_id:id,state:'on',device_id:null,attributes:{},
+      last_updated:'2026-12-20T10:00:00Z'};
+    assert.equal(card.dataset.power,'unknown');
+    assert.ok(!part(card,'switch'));
+    assert.ok(!part(card,'brightness'));
+    assert.equal(acceptReadings(zones,[sample]).size,0);
+    activity.readings(acceptReadings(zones,[{...sample,last_updated:'2026-12-20T10:00:01Z'}]));
+    assert.equal(card.dataset.power,'on');
+    assert.equal(part(card,'switch').textContent,'Ausschalten');
+    assert.deepEqual(calls,[]);
+  }
+});

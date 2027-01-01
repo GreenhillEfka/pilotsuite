@@ -940,7 +940,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
     slider=attachDimmer(card,row,value,actions,current,name(row));
     if(zone.liveReports?.has(row.member_id))cardsLive.set(card,()=>{
       readingLabel.textContent=zone.cardReadings?.get(row)??format(value);
-      if(['light','input_boolean','switch'].includes(row.domain))card.dataset.power=binary(value.state)??'unknown';
+      if(['light','input_boolean','switch','fan'].includes(row.domain))card.dataset.power=binary(value.state)??'unknown';
       updateSwitch();
       refreshVolume?.();
       if(row.domain==='light'&&!slider?.isConnected)slider=attachDimmer(card,row,value,actions,current,name(row));
@@ -1172,12 +1172,11 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
       }
       append(notice,'small','ps-z-meta','Vorhandene Quellen weiterverwenden.');
     }
-    paths.reviewSlot=append(box,'div');
-    paths.root=append(box,'div');
-    append(box,'strong','','Planung für die Zone');
-    const steps=append(box,'ol');
+    const setup=append(box,'details','ps-helper-set');
+    append(setup,'summary','','Planung für die Zone');
+    const steps=append(setup,'ol');
     const groups=[...(zone.aggregates?.values()??[])].filter(x=>x.kind==='presence');
-    append(steps,'li','','Anwesenheit · '+zone.scope.anchor+(groups.length?' · Sammelsensoren: '+groups.length:''));
+    append(steps,'li','','Anwesenheit · '+zone.title+' · '+zone.scope.anchor+(groups.length?' · Sammelsensoren: '+groups.length:''));
     const lightSource=view.groups.lux.length?'Helligkeit · '+view.groups.lux.length+(view.groups.lux.length===1?' Messstelle':' Messstellen')+' · Luxgrenze optional':
       suggestedLux?'Helligkeitssensor noch nicht zugeordnet · Label prüfen':'Kein Helligkeitssensor zugeordnet.';
     append(steps,'li','',lightSource);
@@ -1186,18 +1185,32 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
     const bar=tools(box);
     if(plan.timeRules.length)make(bar,'Tageszeit · '+plan.timeRules.length,()=>draw('time',true));
     if(plan.musicRules.length)make(bar,'SoundCloud · '+plan.musicRules.length,()=>draw('mood',true));
+    // A new draft needs unambiguous defaults. An existing rule already
+    // declares its own target, even with many lights or no lux gate.
     const luxDraft=edit&&presenceLightDraft(zone,view);
+    paths.entered=new Map();
+    for(const rule of view.rules){
+      const recipe=rule.program.recipe;
+      if(!rule.managed||recipe?.when!=='entered')continue;
+      if(!paths.entered.has(recipe.target))paths.entered.set(recipe.target,[]);
+      paths.entered.get(recipe.target).push(rule);
+    }
     if(plan.gap&&edit){
       append(box,'p','','Keine direkt verknüpfte Regel. Prüfe vor dem Anlegen auch weitere HA-Regeln für das Ziel.');
       if(!luxDraft)make(bar,'Lichtregel bei Präsenz vorbereiten',b=>edit.open(null,b,plan.lights.length===1?plan.lights[0].row.entity_id:null));
     }else if(!openTags&&view.rules.length)append(box,'p','','Prüfe zuerst die vorhandenen Regeln und ihre Helfer. Auch deaktivierte Regeln bleiben erhalten.');
     if(zone.hintsIncomplete)append(box,'p','ps-z-meta','Hausprüfung unvollständig. Lokale Entwürfe können sich mit weiteren Regeln oder Szenen überschneiden.');
     if(luxDraft){
-      const caption=plan.gap?'Präsenzlicht mit Luxgrenze planen':'Lokales Licht mit Luxgrenze vergleichen';
-      make(bar,caption,b=>{
-        const preset=presenceLightDraft(zone,view);
-        if(preset&&preset.target===luxDraft.target&&preset.lux===luxDraft.lux)edit.open(null,b,null,preset);
-      });
+      // The HA rule key uses zone, transition and target, even if the
+      // existing rule has another condition, action or presence source.
+      paths.presence={target:luxDraft.target,bar:tools(box)};
+      if(!paths.entered.has(luxDraft.target)){
+        const caption=plan.gap?'Präsenzlicht mit Luxgrenze planen':'Lokales Licht mit Luxgrenze vergleichen';
+        make(paths.presence.bar,caption,b=>{
+          const preset=presenceLightDraft(zone,view);
+          if(preset&&preset.target===luxDraft.target&&preset.lux===luxDraft.lux)edit.open(null,b,null,preset);
+        });
+      }
     }
     if(reloadZone&&ref){
       const offers=moduleProposals(zone,view,'plan');
@@ -1210,7 +1223,86 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
       if(plan.lights.length&&!offers.some(x=>x.kind==='scene'))
         fromModule(bar,'Lichtszene vorbereiten','scene','manual-scene',{path:box});
     }
+    paths.reviewSlot=append(box,'div');
+    paths.search=append(box,'div');
+    paths.root=append(box,'div');
     return paths;
+  }
+  // Filter only the mounted list, keeping the rule path, editor and drafts
+  // intact. A link to a different rule must also reveal its destination.
+  function planSearch(paths){
+    if(!paths||paths.entries.size<6)return;
+    const norm=value=>value.normalize('NFKC').replace(/\s+/g,' ').trim().toLocaleLowerCase('de');
+    const records=[];
+    for(const [program,{entry,heading}] of paths.entries){
+      const terms=[heading.textContent];
+      for(const row of [program.row,...(program.references??[])]){
+        if(!row)continue;
+        terms.push(row.entity_id,row.label,row.device_label,...(row.aliases??[]));
+      }
+      records.push([entry,norm(terms.join(' '))]);
+    }
+    const bar=paths.search;
+    bar.className='ps-plan-find';
+    const label=append(bar,'label','','Regel, Gerät oder Helfer im Modulplan');
+    const field=append(label,'input');
+    field.type='search';field.maxLength=96;field.autocomplete='off';
+    field.placeholder='Name oder Entitäts-ID';
+    const count=append(bar,'span','ps-z-meta');
+    count.setAttribute('role','status');
+    function filter(){
+      const words=norm(field.value).split(' ');
+      let total=0;
+      for(const [entry,text] of records){
+        entry.hidden=!words.every(word=>text.includes(word));
+        if(!entry.hidden)total++;
+      }
+      count.textContent=total===records.length?total+' Regeleinträge':
+        total?'Passende Regeleinträge · '+total+' von '+records.length:'Keine Treffer im Modulplan';
+    }
+    field.value='';
+    field.oninput=filter;
+    paths.reveal=entry=>{if(entry.hidden){field.value='';filter();}};
+    filter();
+  }
+  function presencePath(paths,r,routes,state,jump,localBar){
+    if(!edit)return;
+    const p=r.program,{recipe,graph}=p;
+    const eligible=routes.filter(link=>link.from==='presence'&&link.to==='light');
+    if(eligible.length!==1||eligible[0].targets.length!==1)return;
+    const target=eligible[0].targets[0];
+    if(!plan.lights.some(({row})=>row===target))return;
+    const owned=paths.entered.get(target.entity_id)??[];
+    // The typed binding carries the transition for some external rules.
+    // Neither an arbitrary state trigger nor a scene membership proves it.
+    const explicit=plan.reviews.get(r)?.bound.find(f=>f.role==='duration'&&f.entity===zone.scope.anchor);
+    if(!owned.includes(r)&&(r.managed||explicit?.when!=='entered'))return;
+    const source=recipe?.presence_source??zone.scope.anchor;
+    const action=recipe?.action??'light.turn_on';
+    const matches=links=>links.some(link=>{
+      if(link.program!==p||link.partial||link.from!=='presence'||link.to!=='light'||
+         link.sources.length!==1||link.sources[0].entity_id!==source||
+         link.targets.length!==1||link.targets[0]!==target)return false;
+      const step=p.moduleSteps[graph.nodes.findIndex(n=>n.node_id===link.node)];
+      return step?.primary===target.member_id&&step.operation===action;
+    });
+    if(!matches(routes))return;
+    const valid=()=>p.graph===graph&&p.recipe===recipe&&p.revision===r.revision&&
+      matches(zoneModuleLinks(zone));
+    const same=source===zone.scope.anchor&&action==='light.turn_on';
+    const label=same?'Präsenzlicht':action==='light.turn_off'?'Licht aus bei Präsenzbeginn':'Andere Präsenzquelle';
+    const bar=paths.presence?.target===target.entity_id?paths.presence.bar:localBar;
+    const title=label+' · '+captionFor(target)+' · '+(bar===localBar?'':captionFor(r.row)+' · ')+state;
+    const link=make(bar,title,b=>{if(valid())jump(b);});
+    link.dataset.presencePath=r.id;
+    if(same&&owned.length===1&&owned[0]===r&&r.state==='on'&&edit.canEdit?.(p)){
+      const adjust=make(bar,'Bestehende Regel anpassen',b=>{
+        if(valid()&&r.state==='on'&&edit.canEdit(p))edit.open(p,b);
+      });
+      adjust.setAttribute('aria-label',adjust.textContent+' · '+title);
+      adjust.dataset.presenceEdit=r.id;
+    }
+    return bar===localBar;
   }
   // One local rule can cover several modules. Link the mounted path directly:
   // opening a managed rule through goRule would open its editor instead.
@@ -1271,11 +1363,13 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
       origin=button;
       path.open=true;back.hidden=false;visit(summary);
     };
-    make(tools(entry),graph?'Zum Regelpfad':'Zu den Eingängen',jump);
+    const localBar=tools(entry);
     const back=make(path,'Zurück zu „Module verbinden“',()=>{
       if(visit(origin)){back.hidden=true;path.open=wasOpen;}
     });
     back.hidden=true;
+    if(!graph||!presencePath(paths,r,routes,state,jump,localBar))
+      make(localBar,graph?'Zum Regelpfad':'Zu den Eingängen',jump);
     // Index only qualified fixed settings. Both shortcuts open the same
     // mounted path, including its original helper choices and draft.
     if(review?.fixed.length){
@@ -1304,6 +1398,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
         const link=make(entry,text+' · '+related.row.entity_id+' · über '+junction.member.entity_id,()=>{
           const other=paths.entries.get(related);
           if(!other?.entry.isConnected)return;
+          paths.reveal?.(other.entry);
           other.entry.open=true;visit(other.heading);
         });
         link.dataset[direction+'Rule']=related.row.entity_id;
@@ -1605,6 +1700,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
     if(!list.length&&!zone.hintsIncomplete)append(panel,'p','',filter?'Kein eindeutig verknüpfter Regelpfad für diese Entität.':
       openTags?'Die vorgeschlagenen Zuordnungen sind noch offen.':zone.incomplete?'Regelbestand unvollständig.':'Keine Automation in dieser Zone zugeordnet.');
     renderRules(list,paths,origin?.entry.scenes);
+    planSearch(paths);
   }
   function renderRules(list,paths,viaScenes,container=panel){
     for(const r of list){

@@ -10,7 +10,7 @@ const domains=new Set(['binary_sensor','sensor','light','switch','media_player',
   'fan','cover','input_boolean','input_number','number','select','input_select',
   'timer','automation','scene','script','camera','humidifier','vacuum']);
 const domain=eid=>eid.split('.')[0];
-const liveBinary=new Set(['switch','input_boolean','binary_sensor','script']);
+const liveBinary=new Set(['switch','fan','input_boolean','binary_sensor','script']);
 const liveMedia=new Set(['on','off','idle','playing','paused','buffering','standby']);
 function index(rows,key){
   const found=new Map();
@@ -791,7 +791,16 @@ export function prepareHaZones({labels,entities,areas,devices,states,programs,au
     const rows=entities.filter(e=>visible(e)&&domains.has(domain(e.entity_id))&&
       e.labels.includes(tag)&&!e.labels.includes(marker));
     const safe=e=>({entity_id:e.entity_id,id:e.id,labels:[tag],disabled_by:null,hidden_by:null});
-    const members=rows.map(e=>({id:e.entity_id,...reading(stateIndex.get(e.entity_id))}));
+    const members=rows.map(e=>{
+      const s=stateIndex.get(e.entity_id),sample=reading(s);
+      // A restored output has no current state to show or act on. Keep only
+      // its stamped, neutral position for the next strictly newer live event.
+      if(!sample.state&&['light','fan'].includes(domain(e.entity_id))&&readingStamp(s.last_updated)!==null){
+        const flags=[s.attributes?.restored??false,s.attributes?.assumed_state??false];
+        if(flags.includes(true)&&flags.every(v=>typeof v==='boolean'))sample.state='unknown';
+      }
+      return {id:e.entity_id,...sample};
+    });
     const stock_zone={id:anchor,tag,name,members};
     const preparation=prepareStockScopeAliases({scope,stock_snapshot_id:snapshot_id,
       stock_projection:{status:'current',zones:[stock_zone],selected:{anchor,tag}},

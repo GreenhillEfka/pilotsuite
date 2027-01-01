@@ -4,6 +4,13 @@
 
 Weitere Änderungen nach dieser Fassung folgen hier.
 
+## [0.1.0-alpha.187] - 2027-01-01
+
+- Im Modulplan führt ein passender Präsenzlicht-Pfad zur bestehenden Regel. Eine bearbeitbare aktive PilotSuite-Regel lässt sich von dort öffnen. Der Entwurf für dieselbe Regel entfällt.
+- Habitus und Styx zeigen bei vier aufeinanderfolgenden Meldungen die Zeit bis zur erneuten Präsenz und die Dauer zwischen Licht aus und Licht ein getrennt. Die Ursache bleibt offen.
+- Ventilatoren folgen den aktuellen HA-Meldungen. Die Playerkarte passt ihre Optionen an den gemeldeten Zustand an. Das gilt auch für den Wiedergabestatus unter Stimmung.
+- Beim Neuladen kann die Zonenansicht auch dann zurückkehren, wenn der Browser den Ereignisabruf unmittelbar vor dem Seitenwechsel abbricht.
+
 ## [0.1.0-alpha.186] - 2027-01-01
 
 - Der Zonenkopf führt bei einer unvollständigen hausweiten Labelprüfung direkt zum Prüfbericht. Über den Modulplan erreichst du die Hinweise für deine Zone.

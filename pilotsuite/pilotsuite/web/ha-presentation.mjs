@@ -239,16 +239,22 @@ const paneSections=new Set(['detail','brain',...Object.keys(zonePages)]);
 function matchingPane(section,tab){
   return paneSections.has(section)&&(!Object.hasOwn(zonePages,section)||section===tab);
 }
-export function rememberPane(doc,view,id,prefs,now=Date.now()){
+function paneHint(view,id,prefs,at){
+  const key=view?.view_keys?.[id];
+  if(view?.events?.connected!==true||typeof key!=='string'||!/^[0-9a-f]{64}$/.test(key)||
+     !matchingPane(prefs.section,prefs.module))return null;
+  const tab=paneTabs.has(prefs.module)?prefs.module:null;
+  return {key,at,tab,section:prefs.section};
+}
+function savePane(doc,hint){
   try{
     const store=doc.defaultView?.sessionStorage;
     store?.removeItem(paneKey);
-    const key=view?.view_keys?.[id];
-    if(!store||!view?.events?.connected||typeof key!=='string'||!/^[0-9a-f]{64}$/.test(key)||
-        !matchingPane(prefs.section,prefs.module))return;
-    const tab=paneTabs.has(prefs.module)?prefs.module:null;
-    store.setItem(paneKey,JSON.stringify({key,at:now,tab,section:prefs.section}));
+    if(hint)store?.setItem(paneKey,JSON.stringify(hint));
   }catch{} // Private storage may be disabled.
+}
+export function rememberPane(doc,view,id,prefs,now=Date.now()){
+  savePane(doc,paneHint(view,id,prefs,now));
 }
 export function takePane(doc,view,now=Date.now()){
   try{
@@ -277,7 +283,7 @@ export function otherZoneView(doc,input,plan){
 export function startHaPresentation({root,status,picker,connect,disconnect,refresh,plan,request=post,editor=null,save=saveLayout,readSeries=readMeasurement,actions=null}){
   const doc=root.ownerDocument;
   let active=null,session=null,choice=null,selected=null,seq=0,stopped=false,disconnecting=false;
-  let dockZone=null,visibleView=null,parked=null;
+  let dockZone=null,visibleView=null,parked=null,interruptedPane=null;
   const preferences={section:'house',module:null,defaults:new Map()};
   let interacted=false,interaction=0,paused=false,closeCameras=()=>{},refreshStarts=null,endStarts=null,refreshValues=null;
   const live=doc.getElementById?.('ps-live');
@@ -677,7 +683,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
       const editorLink=bindRules(doc,zone,result,current,actions,row=>{
         const own=byKey(root,'[data-zone-id]','data-zone-id',zone.scope.zone_id);
         if(own)visit(byKey(own,'[data-native-id]','data-native-id',row.entity_id));
-      },load);
+      },load,undefined,labels);
       endStarts?.();endStarts=refreshStarts=refreshValues=null;
       if(root.querySelectorAll&&root.querySelector){
         const rules=new Map(zone.programs.filter(x=>x.row.domain==='automation').map(x=>[x.row.entity_id,x]));
@@ -909,7 +915,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
               if(state)state.textContent=text;
             }
             const tools=card?.querySelector('.ps-tools');
-            if(tools&&['light','switch','input_boolean','media_player'].includes(entry.row.domain)&&actions){
+            if(tools&&['light','switch','input_boolean','fan','media_player'].includes(entry.row.domain)&&actions){
               syncDetailSwitch(tools,entry,actions,current,labels.get(id));
               detailVolumes?.get(id)?.();
               if(entry.row.domain==='light'&&!tools.querySelector('[data-live-dimmer]'))
@@ -1206,7 +1212,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
           }
           if(!quiet())interacted=true;
           notify(live&&view.hasReadings?
-            'Licht, Binärsensoren, Schalter, Helfer, Player und Skripte werden abgeglichen. Weitere Daten über „Zonen aktualisieren“.':
+            'Licht, Binärsensoren, Schalter, Helfer, Lüfter, Player und Skripte werden abgeglichen. Weitere Daten über „Zonen aktualisieren“.':
             live?'Automationsstarts live · '+manual:manual);
         }
         schedule();
@@ -1227,6 +1233,11 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
         }
         const reason=error?.name==='TimeoutError'?'Zeitgrenze beim Ereignisabgleich erreicht.':
           error?.name==='TypeError'?'Keine gültige Antwort beim Ereignisabgleich.':interrupted;
+        // WebKit can cancel a pending events fetch just before pagehide.
+        // Still retire every control immediately. Carry only the opaque
+        // navigation hint, with the original expiry, never a failed HA reply.
+        if(error instanceof TypeError&&visibleView===view)
+          interruptedPane=paneHint(view,selected,preferences,Date.now());
         failed(error.message,reason);
       }
     }
@@ -1235,6 +1246,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
   function load(){renewedAt=-Infinity;return read(false);}
   async function read(automatic,prior=null,transition=null,review=null,draft=null,renewal=null){
     if(stopped||disconnecting||doc.hidden||!root.isConnected)return;
+    interruptedPane=null;
     if(transition){
       // Keep the old image, never its ability to issue another command.
       // No temporary loading screen, picker reset or navigation.
@@ -1329,7 +1341,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
   }
   async function forget(){
     if(disconnecting||stopped)return;
-    clear();selected=null;disconnecting=true;
+    clear();selected=null;parked=null;interruptedPane=null;disconnecting=true;
     status.textContent='Verbindung wird getrennt …';
     try{
       const result=await request('./disconnect',AbortSignal.timeout(15000));
@@ -1377,7 +1389,9 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
   };
   doc.addEventListener('visibilitychange',()=>doc.hidden?hide():resume(),opt);
   doc.defaultView?.addEventListener('pagehide',()=>{
-    rememberPane(doc,visibleView??parked?.view,selected,preferences,parked?.at??Date.now());
+    if(interruptedPane&&!visibleView&&!parked)savePane(doc,interruptedPane);
+    else rememberPane(doc,visibleView??parked?.view,selected,preferences,parked?.at??Date.now());
+    interruptedPane=null;
     hide();parked=null;
   },opt);
   doc.defaultView?.addEventListener('pageshow',e=>{if(e.persisted)resume();},opt);

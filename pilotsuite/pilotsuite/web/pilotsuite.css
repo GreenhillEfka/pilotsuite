@@ -998,6 +998,11 @@ html[data-brain-atlas] .ps-presentation-root__brain{grid-row:1;grid-template-col
 .ps-module-plan>summary{cursor:pointer;font-weight:650;min-height:44px;line-height:1.45}
 .ps-module-plan[open]>summary{margin-bottom:.55rem}
 .ps-module-plan li,.ps-helper-hint li{margin:.3rem 0}
+.ps-plan-find{display:flex;flex-wrap:wrap;align-items:end;gap:.25rem .75rem;margin:.75rem 0}
+.ps-plan-find label{min-width:0;flex:1 1 18rem;font-size:.9rem;font-weight:600}
+#ps-zones .ps-plan-find input{display:block;width:100%;min-width:0;box-sizing:border-box;min-height:44px;margin-top:.2rem;font-size:1rem}
+.ps-plan-find span{padding-block:.35rem}
+.ps-module-plan .ps-helper-set[hidden]{display:none}
 .ps-helper-hint{border-inline-start:4px solid var(--ps-accent)}
 .ps-z-panel textarea,#ps-rules input[type=time]{width:100%;min-width:0;max-width:100%;box-sizing:border-box}
 
@@ -1406,13 +1411,13 @@ html[data-brain-atlas] .ps-presentation-root__brain{grid-row:1;grid-template-col
 }
 #ps-zones .ps-set-jumps{margin-top:.56rem;gap:.3rem}
 #ps-zones .ps-set-jumps button{border:0;background:var(--ps-accent-soft);font-weight:650;padding:.48rem .7rem}
-#ps-zones .ps-control-set summary{list-style:none}
-#ps-zones .ps-control-set summary::-webkit-details-marker{display:none}
-#ps-zones .ps-control-set summary::before{
+#ps-zones :is(.ps-control-set,.ps-module-plan) summary{list-style:none}
+#ps-zones :is(.ps-control-set,.ps-module-plan) summary::-webkit-details-marker{display:none}
+#ps-zones :is(.ps-control-set,.ps-module-plan) summary::before{
  content:'';display:inline-block;width:.43rem;height:.43rem;vertical-align:.13rem;
  margin:0 .6rem 0 .13rem;border-inline-end:2px solid currentColor;border-block-end:2px solid currentColor;transform:rotate(-45deg)
 }
-#ps-zones :is(.ps-control-set[open],.ps-control-set details[open])>summary::before{transform:rotate(45deg)}
+#ps-zones :is(.ps-control-set[open],.ps-control-set details[open],.ps-module-plan[open],.ps-module-plan details[open])>summary::before{transform:rotate(45deg)}
 #ps-zones [data-compact-control][data-power=on]{border-inline-start:3px solid #bd821d}
 #ps-zones [data-compact-control][data-power=unknown]{border-inline-start:3px dotted var(--ps-muted)}
 #ps-zones .ps-control-set summary:focus-visible{outline:3px solid var(--ps-accent);outline-offset:1px;border-radius:.38rem}

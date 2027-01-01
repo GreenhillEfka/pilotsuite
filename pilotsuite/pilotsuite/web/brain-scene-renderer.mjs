@@ -730,7 +730,7 @@ function plainData(points){
 }
 // The end of a reference may light up independently of the automation. An
 // enabled automation, lux value or selected source is not evidence of activity.
-const binarySignals=new Set(['light','input_boolean','switch','binary_sensor']);
+const binarySignals=new Set([...toggleDomains,'binary_sensor']);
 // Literal, revision-bound chain only. Its strokes show the configuration
 // belonging to a current run. They cannot identify an executed step.
 function simpleRoute(item){

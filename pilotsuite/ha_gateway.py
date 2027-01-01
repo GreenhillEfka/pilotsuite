@@ -225,7 +225,7 @@ def _reading_base(layout, rows, marker="habitus_zone"):
                 readable[zone, tag, "registry:"+rid, eid] = (row.get("device_id"),row.get("platform"),None)
     for (zone, tag, _, eid), (_, platform, _) in readable.items():
         if eid.startswith(("light.", "input_number.", "input_boolean.", "binary_sensor.",
-                           "switch.", "media_player.")) or (eid.startswith("script.") and platform == "script"):
+                           "switch.", "fan.", "media_player.")) or (eid.startswith("script.") and platform == "script"):
             zones.setdefault(eid, set()).add((zone, tag))
     for (_, _, member, eid), (device, platform, unit) in readable.items():
         if eid not in zones or eid in base:
@@ -243,13 +243,13 @@ def _reading_base(layout, rows, marker="habitus_zone"):
             if not all(k in attrs for k in ("min", "max", "step")):
                 continue
             limits = tuple(attrs[k] for k in ("min", "max", "step"))
-        # Only withdraw a light if every zone has a verified anchor and the
+        # Only withdraw an output if every zone has a verified anchor and the
         # exact same registry, device and platform binding in this layout.
-        bound_light = eid.startswith("light.") and bool(zones[eid]) and all(
+        bound_output = eid.startswith(("light.", "fan.")) and bool(zones[eid]) and all(
             (zone, tag) in layout.allowed
             and layout.members.get((zone, tag, member, eid)) == (device, platform, unit)
             for zone, tag in zones[eid])
-        binding = member, device, platform, unit, limits, frozenset(zones[eid]), eid in anchors or bound_light
+        binding = member, device, platform, unit, limits, frozenset(zones[eid]), eid in anchors or bound_output
         base[eid] = binding, stamp, _live_reading(eid, binding, state)
     return base
 
@@ -267,7 +267,7 @@ def _live_reading(eid, binding, state):
         return None
     flags = attrs.get("restored", False), attrs.get("assumed_state", False)
     if any(flag is not False for flag in flags):
-        # Verified anchors and their bound lights use the same neutral
+        # Verified anchors and their bound outputs use the same neutral
         # projection in snapshots and events. Never forward uncertain brightness.
         if not can_withdraw or not all(type(flag) is bool for flag in flags):
             return None
@@ -277,7 +277,7 @@ def _live_reading(eid, binding, state):
         if eid.startswith("media_player."):
             if value not in ("on", "off", "idle", "playing", "paused", "buffering", "standby"):
                 return None
-        elif eid.startswith(("input_boolean.", "binary_sensor.", "switch.")):
+        elif eid.startswith(("input_boolean.", "binary_sensor.", "switch.", "fan.")):
             if value not in ("on", "off"):
                 return None
         elif limits is None:

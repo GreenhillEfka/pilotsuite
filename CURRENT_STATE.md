@@ -1,5 +1,12 @@
 # Current state — public baseline and a separate candidate
 
+## 2027-01-01 · Alpha 187
+
+- Im Modulplan führt ein passender Präsenzlicht-Pfad zur bestehenden Regel. Eine bearbeitbare aktive PilotSuite-Regel lässt sich von dort öffnen. Der Entwurf für dieselbe Regel entfällt.
+- Habitus und Styx zeigen bei vier aufeinanderfolgenden Meldungen die Zeit bis zur erneuten Präsenz und die Dauer zwischen Licht aus und Licht ein getrennt. Die Ursache bleibt offen.
+- Ventilatoren folgen den aktuellen HA-Meldungen. Die Playerkarte passt ihre Optionen an den gemeldeten Zustand an. Das gilt auch für den Wiedergabestatus unter Stimmung.
+- Beim Neuladen kann die Zonenansicht auch dann zurückkehren, wenn der Browser den Ereignisabruf unmittelbar vor dem Seitenwechsel abbricht.
+
 ## 2027-01-01 · Alpha 186
 
 - Der Zonenkopf führt bei einer unvollständigen hausweiten Labelprüfung direkt zum Prüfbericht. Über den Modulplan erreichst du die Hinweise für deine Zone.

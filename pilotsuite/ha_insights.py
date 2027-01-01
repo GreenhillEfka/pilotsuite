@@ -151,10 +151,18 @@ def _habitus(events,end,intervals):
                 after.append(Window(at,at+60*SECOND,Coverage.UNKNOWN))
                 filled = at+60*SECOND
     compared = compare_windows(tuple(after),tuple(before),tuple(seen))
-    return dict(starts=len(after),with_light=compared.episodes.unknown_with_b,
-                reference=compared.reference.unknown_with_b,eligible=compared.episodes.eligible,
-                return_seconds=gaps,timeline=[[t,role,state] for t,role,state in events[-60:]],
-                omitted=max(0,len(events)-60))
+    report = dict(starts=len(after),with_light=compared.episodes.unknown_with_b,
+                  reference=compared.reference.unknown_with_b,eligible=compared.episodes.eligible,
+                  return_seconds=gaps,timeline=[[t,role,state] for t,role,state in events[-60:]],
+                  omitted=max(0,len(events)-60))
+    # Use consecutive changes in the full, single-light stream. A gap
+    # (including simultaneous changes) breaks adjacency. No causal inference.
+    pattern = [('presence','off'), ('light','off'), ('presence','on'), ('light','on')]
+    for i in range(len(events)-4, -1, -1):
+        if [event[1:] for event in events[i:i+4]] == pattern:
+            report['last_light_return_us'] = [event[0] for event in events[i:i+4]]
+            break
+    return report
 
 
 def project(raw,sensors,start,end,mode):

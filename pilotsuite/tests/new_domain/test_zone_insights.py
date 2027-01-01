@@ -81,6 +81,48 @@ class Observations(unittest.TestCase):
         self.assertEqual(report.project(raw,{A:(Z,'occupancy',0),'light.desk':(Z,'light',0)},
                                         0,900*SECOND,'habitus')['coverage'],'gaps')
 
+    def test_light_return_needs_four_consecutive_changes_before_timeline_cut(self):
+        def observe(light, presence=((1,'on'),(100,'off'),(430,'on'))):
+            raw={A:[row(t,s,'occupancy') for t,s in presence],
+                 'light.desk':[row(t,s,None) for t,s in light]}
+            sensors={A:(Z,'occupancy',0),'light.desk':(Z,'light',0)}
+            return report.project(raw,sensors,0,900*SECOND,'habitus')
+
+        # A and B share both counters and the same presence interval.
+        sequence=[(1,'on'),(400,'off'),(440,'on')]
+        key='last_light_return_us'
+        ticks=[s*SECOND for s in (100,400,430,440)]
+        a=observe(sequence)
+        self.assertEqual(a[key],ticks)
+        b=observe([(1,'off'),(440,'on')])
+        c=observe([(1,'on')])
+        for result in (a,b,c):
+            self.assertEqual(result['return_seconds'],[330])
+            self.assertFalse(result['complete'])
+            self.assertEqual(result['eligible'],0)
+        self.assertEqual([r['with_light'] for r in (a,b,c)],[1,1,0])
+        for result in (b,c):
+            self.assertNotIn(key,result)
+
+        # D and E break adjacency. A second on/off pair cannot be skipped.
+        for changes in [sequence[:2]+[(410,'unavailable'),(440,'on')],
+                        sequence[:2]+[(430,'on')]]:
+            result=observe(changes)
+            self.assertEqual(result['coverage'],'gaps')
+            self.assertEqual(result['return_seconds'],[])
+            self.assertNotIn(key,result)
+        self.assertNotIn(key,observe(sequence[:2]+[(410,'on'),(415,'off'),(440,'on')]))
+
+        # F retains the latest full sequence even when no step is visible.
+        cut=observe(sequence+[(441+i,'on' if i%2 else 'off') for i in range(62)])
+        self.assertEqual(cut[key],ticks)
+        self.assertEqual((cut['omitted'],len(cut['timeline'])),(6,60))
+        self.assertGreater(cut['timeline'][0][0],ticks[-1])
+        latest=observe(sequence+[(800,'off'),(840,'on')],
+                       [(1,'on'),(100,'off'),(430,'on'),(500,'off'),(830,'on')])
+        self.assertEqual(latest['return_seconds'],[330,330])
+        self.assertEqual(latest[key],[s*SECOND for s in (500,800,830,840)])
+
     def test_incomplete_or_simultaneous_window_does_not_count_as_learning(self):
         sensors={A:(Z,'occupancy',0),'light.desk':(Z,'light',0)}
         def sample(rows):

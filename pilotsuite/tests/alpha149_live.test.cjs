@@ -33,6 +33,7 @@ async function fixture(t,scoped=false,initialFailure=false,withLight=false){
     assert.equal(path,'./events');assert.equal(init.method,'POST');f.lastBody=JSON.parse(init.body);if(!scoped)assert.equal(init.body,'{}');
     ++f.polls;f.pollSignal=init.signal;
     if(f.awaitPoll)await f.awaitPoll;
+    if(f.cancelFetch)throw new TypeError("cancelled");
     return {ok:!f.error,json:async()=>f.error?{status:f.error}:
       {status:'events',events:{...summary(),connected:!f.offline},...(withLight?{waited_ms:15000,readings:f.readings,running:f.running??[]}:{})}};
   });
@@ -42,7 +43,7 @@ async function fixture(t,scoped=false,initialFailure=false,withLight=false){
     const label='Raum '+f.reads;
     f.readSignal=signal;
     if(f.awaitRead)await f.awaitRead;
-    return {status:'supplied',layout_ref:scoped?'p'.repeat(24):undefined,marker,events:f.omit?undefined:{...summary(),connected:!f.offline},rows:{
+    return {status:'supplied',view_keys:f.viewKeys,layout_ref:scoped?'p'.repeat(24):undefined,marker,events:f.omit?undefined:{...summary(),connected:!f.offline},rows:{
       ...(f.programs?{programs:f.programs}:{}),
       labels:[{label_id:marker},{label_id:'a',name:label}],areas:[],devices:[],
       entities:[{entity_id:'binary_sensor.a',id:'1'.repeat(32),labels:[marker,'a'],hidden_by:null,disabled_by:null},
@@ -692,5 +693,33 @@ for(const mode of ['same','different-raw','older','duplicate','other-snapshot','
     await show();
     assert.equal(f.reads,mode==='same'?1:2);
     assert.equal(f.commands,undefined);
+  });
+}
+
+for(const cause of ['cancelled','admin_required','new-read']){
+  test('only a transport cancellation before pagehide may retain the current pane: '+cause,async t=>{
+    const {takePane}=await import('../pilotsuite/web/ha-presentation.mjs');
+    const f=await fixture(t,true),store=new Map(),zone_id='ha-zone-'+'1'.repeat(32);
+    f.win.sessionStorage={getItem:k=>store.get(k),setItem:(k,v)=>store.set(k,v),removeItem:k=>store.delete(k)};
+    f.viewKeys={[zone_id]:'c'.repeat(64)};
+    await f.app.refresh();
+    f.picker.value=zone_id;f.picker.dispatchEvent(new Event('change'));
+    if(cause==='admin_required')f.error=cause;
+    else f.cancelFetch=true;
+    await f.tick();
+    assert.equal(f.root.textContent,'');
+    assert.equal(store.size,0);
+    if(cause==='new-read'){
+      f.viewKeys={};await f.app.refresh();
+    }
+    f.win.dispatchEvent(new Event('pagehide'));
+    const view={events:{connected:true},zones:[{scope:{zone_id}}],view_keys:{[zone_id]:'c'.repeat(64)}};
+    if(cause==='cancelled'){
+      assert.equal(store.size,1);
+      assert.deepEqual(Object.keys(JSON.parse([...store.values()][0])).sort(),['at','key','section','tab']);
+      assert.deepEqual(takePane(f.doc,view),{zone_id,module:null,section:'detail'});
+    }
+    assert.equal(store.size,0);
+    assert.equal(takePane(f.doc,view),null);
   });
 }

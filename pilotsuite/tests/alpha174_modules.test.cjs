@@ -14,7 +14,7 @@ const rule=(rev,...steps)=>({revision:rev.repeat(64),managed:false,partial:false
 const anchor='binary_sensor.anchor',lamp='light.desk',lux='sensor.sun',scene='scene.late';
 const presence=step('trigger','state',anchor,{from:'on',to:'off',declared:{role:'duration',value:5}});
 const light=step('action','light.turn_off',lamp);
-async function mount({programs={},extra=[],incomplete=false,hints=false,helperHints=[],automationHints,view='rules',sensor='0',lampState='on',added=[],scope='a',draft}={}){
+async function mount({programs={},enabled=[],extra=[],incomplete=false,hints=false,helperHints=[],automationHints,view='rules',sensor='0',lampState='on',added=[],scope='a',draft}={}){
   const {prepareHaZones,acceptReadings}=await import(web+'ha-zone-data.mjs');
   const {showZoneControls,zoneFacts}=await import(web+'ha-zone-controls.mjs');
   const {bindRules}=await import(web+'ha-rules.mjs');
@@ -28,7 +28,7 @@ async function mount({programs={},extra=[],incomplete=false,hints=false,helperHi
   add(lamp,lampState);add('light.far','on',{},['far']);
   if(sensor!==null)add(lux,sensor,{device_class:'illuminance',unit_of_measurement:'lx'});
   for(const args of extra)add(...args);
-  for(const id of Object.keys(programs))add(id);
+  for(const id of Object.keys(programs))add(id,enabled.includes(id)?'on':'off');
   for(const args of added)add(...args);
   const helper_hints=helperHints.map(([role,entity_id,automation])=>({role,entity_id,automation,zone:'ha-zone-'+entities[0].id}));
   const {zones}=prepareHaZones({labels,entities,areas:[],devices:[],states,programs,incomplete,hints_incomplete:hints,
@@ -193,6 +193,155 @@ test('Vorschläge gehen in die vorhandene Vorschau, ohne Lücken oder Sollwerte 
   button(panel,'Zurück zu Verbindungen').onclick();
   assert.equal(doc.focus,button(panel,'Lichtszene aus 1 Lampe vorbereiten'));
   assert.ok(find(panel,n=>n.className==='ps-z-item ps-module-plan').open);
+});
+
+test('Präsenzlicht öffnet den bestehenden Pfad und nur bewusst die eigene Regel mit Helfer und Nachtfenster',async()=>{
+  const id='automation.night',limit='input_number.dim';
+  const start=step('trigger','state',anchor,{from:'off',to:'on',minutes:5});
+  const threshold=step('condition','numeric_state',lux,{helper:limit,references:[lux,limit]});
+  const time=step('condition','time',null,{after:'22:00:00',before:'06:00:00'});
+  const program={...rule('a',start,threshold,time,step('action','light.turn_on',lamp)),managed:true};
+  const options={programs:{[id]:program},extra:[[limit,'35',{unit_of_measurement:'lx'}]]};
+  for(const enabled of [[id],[]]){
+    const {panel,editor,calls,zone,doc}=await mount({...options,enabled});
+    const plan=find(panel,n=>n.className==='ps-z-item ps-module-plan');
+    const before=structuredClone(zone.programs[0].recipe);
+    const path=find(attr(panel,'rule',id),n=>n.className==='ps-path');
+    const link=attr(plan,'presencePath',id);
+    assert.ok(link);
+    assert.match(link.textContent,enabled.length?/Aktiviert/:/Deaktiviert/);
+    assert.ok(!button(plan,'Lokales Licht mit Luxgrenze vergleichen'));
+    assert.ok(button(panel,'Regel entwerfen & simulieren'));
+    assert.ok(!path.open&&!editor.open);
+    plan.open=true;link.onclick();
+    assert.ok(path.open&&!editor.open);assert.equal(doc.focus,path.querySelector('summary'));
+    button(path,'Zurück zu „Module verbinden“').onclick();
+    assert.equal(doc.focus,link);assert.ok(!path.open&&plan.open);
+    const adjust=attr(plan,'presenceEdit',id);
+    if(enabled.length){
+      adjust.onclick();
+      assert.ok(editor.open);assert.match(words(editor),/Regel anpassen/);
+      assert.equal(attr(editor,'ruleHelper','threshold').value,limit);
+      const value=label=>find(editor,n=>n.parentElement?.textContent===label).value;
+      assert.equal(value('Helligkeit'),lux);
+      assert.equal(value('Zustand bleibt bestehen (Minuten, 0 für sofort)'),5);
+      assert.equal(value('Tageszeit · ab (optional)'),'22:00');
+      assert.equal(value('Bis (ausschließlich)'),'06:00');
+    }else assert.ok(!adjust);
+    assert.deepEqual(zone.programs[0].recipe,before);
+    assert.equal(zone.programs[0].revision,program.revision);
+    assert.deepEqual(calls,[]);
+  }
+});
+
+test('Präsenzlicht erkennt die belegte Regel-ID auch bei anderer Aktion und lässt Abwesenheit separat',async()=>{
+  const id='automation.existing';
+  for(const entered of [true,false]){
+    const start=step('trigger','state',anchor,{from:entered?'off':'on',to:entered?'on':'off',minutes:0});
+    const {panel,calls,editor}=await mount({enabled:[id],programs:{[id]:{...rule('b',start,light),managed:true}}});
+    const link=attr(panel,'presencePath',id);
+    if(entered)assert.match(link.textContent,/Licht aus bei Präsenzbeginn/);
+    else assert.ok(!link);
+    assert.ok(!attr(panel,'presenceEdit',id));
+    assert.equal(!!button(panel,'Lokales Licht mit Luxgrenze vergleichen'),!entered);
+    assert.ok(!editor.open);assert.deepEqual(calls,[]);
+  }
+});
+
+test('Eine lokale Regel- und Helfersuche lässt den Weg zur gefilterten Folgeregel offen',async()=>{
+  const helper='input_boolean.ready',motion='binary_sensor.pir';
+  const programs={
+    'automation.source':rule('a',step('trigger','state',motion),step('action','input_boolean.turn_on',helper)),
+    'automation.lamp':rule('b',step('trigger','state',helper),step('condition','numeric_state',lux),light)
+  };
+  for(const rev of ['c','d','e','f'])programs['automation.other_'+rev]=rule(rev,presence,light);
+  const {panel,doc,calls}=await mount({programs,extra:[[motion,'on',{device_class:'motion'}],[helper]]});
+  const plan=find(panel,n=>n.className==='ps-z-item ps-module-plan');
+  plan.open=true;
+  const input=find(plan,n=>n.type==='search');
+  const visible=()=>all(plan).filter(n=>n.dataset.moduleRule&&!n.hidden).map(n=>n.dataset.moduleRule);
+  assert.ok(input);assert.equal(visible().length,6);
+  input.value='INPUT_BOOLEAN.ready';input.oninput();
+  assert.deepEqual(visible().sort(),['automation.lamp','automation.source']);
+  input.value='  PIR   Ready  ';input.oninput();
+  assert.deepEqual(visible(),['automation.source']);
+  const source=attr(plan,'moduleRule','automation.source'),target=attr(plan,'moduleRule','automation.lamp');
+  source.open=true;
+  attr(source,'nextRule','automation.lamp').onclick();
+  assert.equal(input.value,'');assert.equal(visible().length,6);
+  assert.ok(target.open&&source.open);
+  assert.equal(doc.focus,target.querySelector('summary'));
+  input.value='kein-treffer';input.oninput();assert.deepEqual(visible(),[]);
+  assert.match(words(plan),/Keine Treffer im Modulplan/);
+  input.value='';input.oninput();assert.ok(source.open&&target.open);
+  assert.deepEqual(calls,[]);
+});
+
+test('Mehrere gleichnamige Lichtziele behalten eigene Regeln, Luxquellen und Grenzhelfer',async()=>{
+  const a='automation.one',b='automation.two',second='light.shelf',otherLux='sensor.outside';
+  const h1='input_number.inside',h2='input_number.outside';
+  const make=(rev,sensor,limit,target)=>({...rule(rev,
+    step('trigger','state',anchor,{from:'off',to:'on',minutes:0}),
+    step('condition','numeric_state',sensor,{helper:limit,references:[sensor,limit]}),
+    step('action','light.turn_on',target)),managed:true});
+  for(const [selected,target,helper] of [[a,lamp,h1],[b,second,h2]]){
+    const {panel,editor,calls,doc}=await mount({enabled:[a,b],programs:{
+      [b]:make('b',otherLux,h2,second),[a]:make('a',lux,h1,lamp)},
+      extra:[[second,'off'],[otherLux,'12',{device_class:'illuminance',unit_of_measurement:'lx'}],
+        [h1,'35',{unit_of_measurement:'lx'}],[h2,'45',{unit_of_measurement:'lx'}]]});
+    const plan=find(panel,n=>n.className==='ps-z-item ps-module-plan');
+    plan.open=true;
+    assert.equal(all(plan).filter(n=>n.dataset.presencePath).length,2);
+    assert.ok(!button(plan,'Lokales Licht mit Luxgrenze vergleichen'));
+    const entry=attr(plan,'moduleRule',selected);
+    entry.open=true;
+    const link=attr(entry,'presencePath',selected);
+    assert.ok(link.textContent.includes(target));
+    assert.ok(!button(entry,'Zum Regelpfad'));
+    link.onclick();
+    const path=find(attr(panel,'rule',selected),n=>n.className==='ps-path');
+    assert.equal(doc.focus,path.querySelector('summary'));
+    button(path,'Zurück zu „Module verbinden“').onclick();
+    assert.equal(doc.focus,link);
+    attr(entry,'presenceEdit',selected).onclick();
+    assert.ok(editor.open);
+    assert.equal(attr(editor,'ruleHelper','threshold').value,helper);
+    assert.deepEqual(calls,[]);
+  }
+});
+
+test('Eine bestehende Regel ohne Luxsensor hat ein Ziel, aber keine automatische Lux-Vorwahl',async()=>{
+  const id='automation.room';
+  const start=step('trigger','state',anchor,{from:'off',to:'on',minutes:0});
+  const {panel}=await mount({sensor:null,enabled:[id],programs:{[id]:{...rule('a',start,
+    step('action','light.turn_on',lamp)),managed:true}}});
+  assert.ok(attr(panel,'presencePath',id));
+  assert.ok(attr(panel,'presenceEdit',id));
+  assert.ok(!button(panel,'Lokales Licht mit Luxgrenze vergleichen'));
+});
+
+test('Präsenzlicht trennt Fremdregel, unklare Richtung, Szenenbezug und veraltete Zuordnung',async()=>{
+  const id='automation.native',delay='input_number.delay';
+  const on=step('action','light.turn_on',lamp);
+  const start=step('trigger','state',anchor,{from:'off',to:'on',declared:{role:'duration',helper:delay},
+    references:[anchor,delay]});
+  const threshold=step('condition','numeric_state',lux,{declared:{role:'threshold',value:35}});
+  const options={extra:[[delay,'5',{unit_of_measurement:'min'}]],programs:{
+    [id]:rule('a',start,threshold,on),'automation.unknown':rule('b',presence,threshold,on),
+    'automation.leave':rule('c',{...start,from:'on',to:'off'},threshold,on),
+    'automation.scene':rule('d',start,step('action','scene.turn_on',scene)),[scene]:{members:[lamp],partial:false}}};
+  const {panel,editor,doc,calls,zone}=await mount(options);
+  const plan=find(panel,n=>n.className==='ps-z-item ps-module-plan');
+  const link=attr(plan,'presencePath',id);
+  assert.ok(link);assert.equal(all(plan).filter(n=>n.dataset.presencePath).length,1);
+  assert.ok(!attr(plan,'presenceEdit',id));
+  assert.ok(button(plan,'Lokales Licht mit Luxgrenze vergleichen'));
+  link.onclick();
+  const path=find(attr(panel,'rule',id),n=>n.className==='ps-path');
+  assert.equal(doc.focus,path.querySelector('summary'));assert.ok(!editor.open);
+  button(path,'Zurück zu „Module verbinden“').onclick();
+  zone.programs.find(p=>p.row.entity_id===id).graph.rule_revision='f'.repeat(64);
+  link.onclick();assert.ok(!path.open&&!editor.open);assert.deepEqual(calls,[]);
 });
 
 test('Kein eindeutiges Angebot aus fehlenden, fremden, unvollständigen oder belegten Quellen',async()=>{

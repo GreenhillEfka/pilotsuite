@@ -1,4 +1,4 @@
-// Display preferences stay in this document. Only stars can cross a direct action refresh.
+// Only stars can cross a direct action refresh or an explicit label review.
 import {cardLabels} from './ha-member.mjs';
 
 const rows=z=>z.input.deviceContent.entity_metadata;
@@ -242,9 +242,34 @@ export function discovery(panel,entries,readIndex,pick,current){
 }
 
 function media(box,options,open){
-  if(!Object.keys(options).length||!open)return;
-  const panel=el(box,'details','','ps-sound');
-  el(panel,'summary','Wiedergabe und Klang');
+  if(!open)return;
+  let panel,summary,controls,signature;
+  // The admitted option object is refreshed in place. Never let a visible
+  // Pause button change meaning mid-click, or retain stale mode choices.
+  function update(){
+    const next=JSON.stringify(options);
+    if(signature===next)return;
+    signature=next;
+    if(!panel){
+      if(!Object.keys(options).length)return;
+      panel=el(box,'details','','ps-sound');
+      summary=el(panel,'summary','Wiedergabe und Klang');
+      controls=el(panel,'div');
+    }
+    if(controls.contains(box.ownerDocument.activeElement))summary.focus();
+    controls.replaceChildren();
+    if(!Object.keys(options).length){
+      el(controls,'small','Für die aktuelle Meldung sind keine Klangoptionen belegt.');
+      return;
+    }
+    mediaControls(controls,{...options},(button,name,data)=>{
+      if(signature===JSON.stringify(options))open(button,name,data);
+    });
+  }
+  update();
+  return update;
+}
+function mediaControls(panel,options,open){
   const send=(b,name,data)=>open(b,'media_player.'+name,data);
   if(options.transport)action(panel,options.transport==='media_pause'?'Pause prüfen':'Fortsetzen prüfen',b=>send(b,options.transport,{}));
   if('muted' in options)action(panel,options.muted?'Ton einschalten prüfen':'Stummschalten prüfen',
@@ -310,9 +335,9 @@ export function profileFor(view,previousPins=null){
     const readings=new Map(z.input.scopeAliasInput.preparation.registry_member_links.map(x=>[x.member_id,x.stock_member]));
     const state=saved.get(z)??{pins:new Set(),mood:null};
     saved.set(z,state);
-    const controls=new Map(),players=[],pins=new WeakMap(),pinnedValues=new Map();
+    const controls=new Map(),players=[],mediaUpdates=new Map(),pins=new WeakMap(),pinnedValues=new Map();
     const caption=el(panel,'summary');
-    el(panel,'p','Sterne bleiben beim direkten Schalten in derselben Ansicht erhalten. Eine neue Sitzung oder manuelle Aktualisierung setzt sie zurück.');
+    el(panel,'p','Sterne bleiben beim direkten Schalten und bei der vertieften Labelprüfung für dieselbe Zuordnung erhalten. Eine neue Sitzung oder „Zonen aktualisieren“ setzt sie zurück.');
     const list=el(panel,'ul','','ps-profile-list');
     const reset=action(panel,'Alle Favoriten lösen',()=>{
       if(!current())return;
@@ -349,9 +374,10 @@ export function profileFor(view,previousPins=null){
         const peers=index.get(m.entity_id)??[];
         if(peers.length>1)el(box,'small','Geteilter Player · '+peers.map(p=>p.title).join(' · '),'ps-origin');
         players.push(m);
-        media(box,z.sounds?.get(m.member_id)??{},actions&&((b,name,data)=>{
+        const update=media(box,z.sounds?.get(m.member_id)??{},actions&&((b,name,data)=>{
           if(current())actions.openEntity(m,current,b,name,data);
         }));
+        if(update)mediaUpdates.set(m.member_id,update);
       }
       controls.set(m.member_id,m);
       pin(card.querySelector('.ps-device-inventory__member-summary')??box,m.member_id);
@@ -374,7 +400,7 @@ export function profileFor(view,previousPins=null){
       if(!state.pins.size)el(list,'li','Mit dem Stern am Gerät legst du hier einen Favoriten ab.');
       onPins?.(new Set(pinnedValues.keys()));
     }
-    let moodBox=null,notify=null;
+    let moodBox=null,notify=null,paintMood=null;
     if(players.length){
       const field=el(panel,'fieldset');moodBox=field;field.className='ps-zone-mood';
       el(field,'legend','Atmosphäre · persönliche Auswahl');
@@ -385,12 +411,16 @@ export function profileFor(view,previousPins=null){
       if(state.mood){player.value=state.mood.player.member_id;mood.value=state.mood.value;}
       const note=el(field,'p');note.setAttribute('role','status');
       const see=action(field,'Zur Playerkarte',b=>{if(state.mood)open(state.mood.player,b);});
+      paintMood=()=>{
+        const m=state.mood?.player;
+        note.textContent=m?text(m)+' · Wunsch „'+state.mood.value+'“. Gemeldet: '+(z.cardReadings?.get(m)??format(readings.get(m.member_id))):'Keine Stimmung gewählt.';
+        see.hidden=!m;notify?.(state.mood);
+      };
       const update=()=>{
         if(!current())return;
         const m=players.find(p=>p.member_id===player.value);
         state.mood=m&&mood.selectedIndex>0?{player:m,value:mood.value}:null;
-        note.textContent=state.mood?text(m)+' · Wunsch „'+mood.value+'“. Gemeldet: '+(z.cardReadings?.get(m)??format(readings.get(m.member_id))):'Keine Stimmung gewählt.';
-        see.hidden=!state.mood;draw();notify?.(state.mood);
+        draw();paintMood();
       };
       player.onchange=mood.onchange=update;update();
       el(field,'small','Diese Auswahl startet keine Wiedergabe und verändert keine Szene oder Regel.');
@@ -403,6 +433,8 @@ export function profileFor(view,previousPins=null){
       return ()=>{if(onPins===listener)onPins=null;};
     },refresh(changes){
       if(!current())return;
+      for(const id of changes.keys())mediaUpdates.get(id)?.();
+      if(state.mood&&changes.has(state.mood.player.member_id))paintMood?.();
       for(const [id,field] of pinnedValues){
         const change=changes.get(id);
         if(change&&field.isConnected)field.textContent=change.text;

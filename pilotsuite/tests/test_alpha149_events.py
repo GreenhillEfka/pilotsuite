@@ -304,6 +304,31 @@ class EventRevision(unittest.TestCase):
             self.assertNotIn("current", projected["attributes"])
         self.assertFalse(self.client.writes)
 
+    def test_fan_reports_follow_the_labelled_member_only_without_motion_or_speed(self):
+        fan = self.add_member("fan.room", "b", "off", {}, device="dev1")
+        other = self.add_member("fan.away", "c", "off", {}, labels=["other"])
+        snap = self.request("/snapshot")
+        ref = snap["layout_ref"]
+        cursor = snap["events"]["signal"]
+        for step, (state, flags, expected) in enumerate([
+            ("on", {}, "on"), ("on", {"assumed_state": True}, "unknown"),
+            ("off", {}, "off"), ("off", {"restored": True}, "unknown"),
+            ("unavailable", {}, "unavailable"), ("on", {}, "on")
+        ], 1):
+            stamp = f"2026-01-01T09:00:0{step}Z"
+            self.change(other, stamp, "on")
+            self.change(fan, stamp, state, percentage=37, oscillating=True, brightness=63, **flags)
+            self.assertNotEqual(cursor, self.events.summary()["signal"])
+            result = self.request("/events", {"ref": ref, "after": cursor})
+            self.assertEqual(result["readings"], [dict(entity_id="fan.room",
+                device_id="dev1", member_id="registry:"+"b"*32, state=expected,
+                last_updated=stamp, attributes={})])
+            cursor = result["events"]["signal"]
+        self.change(fan, "2026-01-01T09:00:06Z", "off")
+        self.change(fan, "2026-01-01T09:00:07Z", "invalid")
+        self.assertEqual(cursor, self.events.summary()["signal"])
+        self.assertFalse(self.client.writes)
+
     def test_174_activity_only_local_states_no_action_or_media_payload(self):
         members = [self.add_member(eid, rid, "off", {}) for eid, rid in [
             ("binary_sensor.entry", "b"), ("input_boolean.present", "c"),
