@@ -113,6 +113,45 @@ class StandardPath(unittest.TestCase):
                 self.assertNotIn("branch", flow["steps"][-1])
                 self.assertFalse(any(b == len(flow["steps"])-1 for _, b in flow["edges"]))
 
+    def test_complete_parallel_joins_both_children_to_the_next_action(self):
+        end = dict(self.light, action="light.turn_off")
+        flow = configured_flow({"actions": [self.fork, end]}, self.local)
+        self.assertFalse(flow["partial"])
+        self.assertEqual([s["label"] for s in flow["steps"]],
+                         ["parallel", "light.turn_on", "script.turn_on", "light.turn_off"])
+        self.assertEqual(flow["edges"], [[0, 1], [0, 2], [1, 3], [2, 3]])
+
+    def test_independent_alternative_does_not_hide_a_later_local_parallel_join(self):
+        end = dict(self.light, action="light.turn_off")
+        for earlier, edges in (
+            ({"if": [self.time], "then": [self.music]}, [[0, 1], [0, 2]]),
+            ({"choose": [{"conditions": [self.time], "sequence": [self.music]}]}, [[0, 1], [1, 2]]),
+        ):
+            with self.subTest(earlier=next(iter(earlier))):
+                flow = configured_flow({"actions": [earlier, self.fork, end]}, self.local)
+                self.assertTrue(flow["partial"])
+                self.assertEqual([s["label"] for s in flow["steps"][3:]],
+                                 ["parallel", "light.turn_on", "script.turn_on", "light.turn_off"])
+                # No guessed exit from the earlier alternative into the independent fork.
+                self.assertEqual(flow["edges"], edges + [[3, 4], [3, 5], [4, 6], [5, 6]])
+
+    def test_unresolved_parallel_child_blocks_inner_and_outer_joins_even_after_if(self):
+        end = dict(self.light, action="light.turn_off")
+        unknown = dict(self.music, target={"entity_id": "script.foreign"})
+        broken = {"parallel": [self.light, unknown]}
+        nested = {"parallel": [{"sequence": [broken, self.music]}, self.light]}
+        for earlier in ([], [{"if": [self.time], "then": [self.music]}]):
+            for fork in (broken, nested):
+                with self.subTest(prior_if=bool(earlier), nested=fork is nested):
+                    flow = configured_flow({"actions": [*earlier, fork, end]}, self.local)
+                    self.assertTrue(flow["partial"])
+                    self.assertNotIn("script.foreign", str(flow))
+                    first = 3 if earlier else 0
+                    edges = [[0, 1], [0, 2]] if earlier else []
+                    local = [[0, 1], [1, 2], [1, 3], [0, 5]] if fork is nested else [[0, 1], [0, 2]]
+                    self.assertEqual(flow["edges"], edges + [[first+a, first+b] for a, b in local])
+                    self.assertEqual(flow["steps"][-1]["label"], "light.turn_off")
+
     def test_parallel_in_variant_keeps_numbering_and_limits(self):
         cfg = {"action": {"choose": [{"sequence": self.fork}]}}
         flow = configured_flow(cfg, self.local)

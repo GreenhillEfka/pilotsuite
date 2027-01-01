@@ -1369,7 +1369,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
         append(parts,'span','',field.title+' · Helfer '+field.helper);
       append(box,'p','ps-z-meta','Vorschlag für diese Präsenz-Licht-Regel · Prüfe unten, welche festen Werte du über Zonenhelfer einstellen möchtest. Vorhandene Bindungen bleiben bestehen.');
     }
-    append(box,'small','ps-z-meta','Konfigurierter Regelpfad · '+r.id+(r.partial?' · Ausschnitt':''));
+    append(box,'small','ps-z-meta','Konfigurierter Regelpfad · '+r.id+(r.partial?' · '+(r.program.excerpt||'Ausschnitt'):''));
     const flow=append(box,'ol','ps-flow-items'),helpers=new Map();
     // Numbered destinations come only from the same directed graph shown in the Brain.
     for(const node of graph.nodes){

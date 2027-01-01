@@ -94,15 +94,25 @@ test('Configured alternatives stay distinct in the selected rule and Brain capti
     {...delay,branch},{...sceneStep,branch},{...light,branch:['Sonst']},{...sceneStep,branch:['Sonst']}],
     [[0,1],[0,2],[2,3],[2,4],[4,5],[0,6],[6,7]]);
   const rule=scene.zones[0].modules[0].ruleProjection.rules[0];
-  assert.deepEqual(rule.nodes.map(n=>n.label),['if','Wenn · state · Zonenpräsenz','Dann · choose',
+  assert.deepEqual(rule.nodes.map(n=>n.label),['Wenn-Abfrage','Wenn · state · Zonenpräsenz','Auswahl',
     'Dann › Variante 1 · light.turn_on · Lampe','delay','Dann › Variante 2 · scene.turn_on · Abend',
     'Sonst · light.turn_on · Lampe','Sonst · scene.turn_on · Abend']);
+  assert.equal(rule.edges[1].label,'Dann');
   assert.equal(rule.edges[3].label,'Dann › Variante 2');
   for(const node of rule.nodes)assert.ok(pane.textContent.includes(node.label),node.label);
   const {binding,captions}=render();
-  assert.deepEqual(binding.captions.map(p=>[p.edge.edge_id,p.status]),[['e4','configured'],['e6','configured']]);
-  assert.match(captions[0],/Wartezeit → Dann › Variante 2 · scene\.turn_on · Abend/);
-  assert.match(captions[1],/Sonst · light\.turn_on · Lampe → Sonst · scene\.turn_on · Abend/);
+  assert.deepEqual(binding.captions.map(p=>[p.edge.edge_id,p.status]),rule.edges.map(e=>[e.edge_id,'configured']));
+  assert.ok(binding.captions.slice(0,6).every(c=>!c.drawn));
+  assert.match(captions[1],/Wenn-Abfrage → Auswahl.*Dann/);
+  assert.match(captions[4],/Wartezeit → Dann › Variante 2 · scene\.turn_on · Abend/);
+  assert.match(captions[6],/Sonst · light\.turn_on · Lampe → Sonst · scene\.turn_on · Abend/);
+});
+
+test('Foreign references on a control step never imply a text-only branch',async()=>{
+  for(const kind of ['if','choose','parallel']){
+    const f=await fixture([trigger,step('action',kind,'sensor.foreign'),light],[[0,1],[1,2]]);
+    assert.deepEqual(f.render().captions,[]);
+  }
 });
 
 test('Branch captions accept only the fixed vocabulary and admitted depth',async()=>{

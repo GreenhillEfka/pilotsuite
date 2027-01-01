@@ -1,5 +1,10 @@
 # Current state — public baseline and a separate candidate
 
+## 2027-01-01 · Alpha 178
+
+- Im **Brain** und in den **Verbindungen** siehst du wieder beide Wege zum nächsten Schritt, wenn zwei vollständig dargestellte Parallelzweige nach einer unabhängigen Verzweigung zusammenlaufen.
+- Bei einem unklaren Parallelzweig bleibt die Verbindung offen. Bei einem **Ausschnitt** unterscheidet die Anzeige zwischen separat gezeigten Verzweigungen und einer tatsächlichen Kürzung auf 192 Schritte.
+
 ## 2027-01-01 · Alpha 177
 
 - Unter **Verwalten** und **Verbindungen** kannst du die Labelprüfung jetzt auch vertiefen, wenn nur eine einzelne gespeicherte Regeldefinition zu lange braucht und noch Abrufe frei sind.

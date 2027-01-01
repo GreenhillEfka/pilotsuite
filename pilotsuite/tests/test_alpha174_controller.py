@@ -42,6 +42,7 @@ class Controller(unittest.TestCase):
             with self.subTest(actions=count):
                 flow=g.configured_flow({"actions":[light]*count},{"light.one"})
                 self.assertEqual(flow["partial"],count>192)
+                self.assertIs(flow.get("step_limit_hit", False),count>192)
                 self.assertEqual(len(flow["steps"]),192)
                 self.assertEqual(flow["edges"],[[i,i+1] for i in range(191)])
 
@@ -57,6 +58,7 @@ class Controller(unittest.TestCase):
         self.assertEqual(flow["edges"][-2:],[[189,190],[190,191]])
         overflow=g.configured_flow(dict(triggers=[early]*193),self.local)
         self.assertTrue(overflow["partial"])
+        self.assertIs(overflow.get("step_limit_hit"),True)
         self.assertEqual(len(overflow["steps"]),192)
         self.assertEqual(overflow["edges"],[])
 
