@@ -370,21 +370,24 @@ function pickBrainAnchor(frame,positions,x,y,width,height,large){
   return tied?null:best;
 }
 const hitRadius=large=>large?13:9;
-function pickProjectedMember(icons,positions,x,y,width,height){
+export function pickProjectedPoint(icons,positions,x,y,width,height,centres=[]){
   if(!(width>0&&height>0&&Math.abs(x)<=1&&Math.abs(y)<=1))return null;
-  // Close siblings can share a hit radius. Pick the actual nearest centre,
-  // never whichever device happened to render first.
+  // A small screen can put a visible device centre inside the touch target
+  // of a child. Compare both types in CSS pixels, independent of paint order.
   let hit=null,best=Infinity;
-  for(const m of icons){
-    const d=Math.hypot((m.x-(1+x)/2)*width,(m.y-(1-y)/2)*height);
-    if(d>Math.max(m.radius??0,hitRadius(m.large))||d>best+1e-8)continue;
-    if(Math.abs(d-best)<1e-8){hit=null;continue;}
-    hit=m;best=d;
-  }
-  return hit?positions.find(p=>p.member_id===hit.id)??null:null;
+  const consider=(point,radius)=>{
+    const d=Math.hypot((point.x-(1+x)/2)*width,(point.y-(1-y)/2)*height);
+    if(!(d<=radius))return;
+    if(d<best-1e-8){hit=point;best=d;}
+    else if(Math.abs(d-best)<=1e-8)hit=null;
+  };
+  for(const m of icons)consider(m,Math.max(m.radius??0,hitRadius(m.large)));
+  for(const c of centres)consider(c,8);
+  if(!hit||hit.group)return hit;
+  return positions.find(p=>p.member_id===hit.id)??null;
 }
 export function pickBrainMember(frame,positions,x,y,width,height,large=null,deviceMarkers=null){
-  return pickProjectedMember(brainIconPositions(frame,positions,width,height,large,deviceMarkers),
+  return pickProjectedPoint(brainIconPositions(frame,positions,width,height,large,deviceMarkers),
     positions,x,y,width,height);
 }
 // A configured action endpoint is a visual priority, never a run indication.
@@ -493,16 +496,6 @@ export function brainDeviceSpokes(layer,icons,frame){
   }
   return {lines,centres};
 }
-function pickDeviceCentre(centres,x,y,width,height){
-  let hit=null,best=8;
-  for(const c of centres){
-    const d=Math.hypot((c.x-(1+x)/2)*width,(c.y-(1-y)/2)*height);
-    if(d>=best){if(d===best)hit=null;continue;}
-    best=d;hit=c;
-  }
-  return hit;
-}
-
 // Preserve the zone's identity when several automations start together.
 export function regionTint(rgb,remaining){
   if(!(remaining>0))return rgb;
@@ -1493,7 +1486,7 @@ export function renderBrainScene3D(document,scene,options={}){
   let paintedIcons=[],paintedCentres=[];
   function hitPoint(x,y,w,h){
     const layer=currentLayer();
-    return anatomy?pickProjectedMember(paintedIcons,layer.markers,x,y,w,h)??pickDeviceCentre(paintedCentres,x,y,w,h):
+    return anatomy?pickProjectedPoint(paintedIcons,layer.markers,x,y,w,h,paintedCentres):
       pickBrainAnchor(frame,layer.markers,x,y,w,h,layer.large);
   }
   function visibleGroup(id){
@@ -1717,8 +1710,7 @@ export function renderBrainScene3D(document,scene,options={}){
       const px=((event.clientX-rect.left)/sx-x)/width;
       const py=((event.clientY-rect.top)/sy-y)/height;
       if(px<0||px>1||py<0||py>1)return null;
-      return pickProjectedMember(icons,layer().markers,2*px-1,1-2*py,cssWidth,cssHeight)??
-        pickDeviceCentre(segment.projection.centres,2*px-1,1-2*py,cssWidth,cssHeight);
+      return pickProjectedPoint(icons,layer().markers,2*px-1,1-2*py,cssWidth,cssHeight,segment.projection.centres);
     };
     const camera=orbitTools({document,canvas:mirror,host:inspector,listen,render:draw,usable:active,
       wheelTarget:e=>!!device||camera.zoom>1||!!pickAt(e),

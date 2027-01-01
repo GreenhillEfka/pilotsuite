@@ -404,3 +404,26 @@ test('A lit switch never turns the lamp marker on, even after live changes',asyn
   check('mixed',/Gemischt.*Licht ein.*Schalter aus/);
   assert.deepEqual(calls,[]);
 });
+
+test('Dense Brain: choose the nearest centre or child, including narrow segment touch targets',async()=>{
+  const {pickProjectedPoint}=await renderer();
+  const centre={group:{device_id:'fixture'},x:.5,y:.5};
+  const child={member_id:'sensor-13'};
+  for(const [width,offset,near,radius] of [[393,.72,6.84,5],[320,1.26,5.28,4],[1280,.5,12,5]]){
+    const gap=offset+near;
+    const icon={id:child.member_id,x:.5+gap/width,y:.5,radius,large:width===1280};
+    const at=(px,icons=[icon],centres=[centre])=>
+      pickProjectedPoint(icons,[child],2*px/width,0,width,295,centres);
+    assert.equal(at(offset),centre);
+    assert.equal(at(gap),child);
+    assert.equal(at(gap-.5),child);
+    assert.equal(at(gap/2),null,'equidistant targets have no unambiguous winner');
+    assert.equal(at(-9),null);
+    assert.equal(at(offset,[icon],[]),child,'no hidden device hit');
+    const sibling={...icon,id:'another',x:.5+(gap-2)/width};
+    assert.equal(at(gap-1,[icon,sibling]),null,'two tied children do not fall through to the centre');
+    assert.equal(at(gap-1,[sibling,icon]),null);
+    assert.equal(at(0,[]),centre);
+    assert.equal(at(0,[],[]),null);
+  }
+});

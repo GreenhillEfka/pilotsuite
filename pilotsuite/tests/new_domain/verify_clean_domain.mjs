@@ -243,8 +243,8 @@ const pins = [
   ],
   [
     "../../pilotsuite/web/brain-scene-renderer.mjs",
-    156122,
-    "32be514f370c5fdca588d053caf58633a127b361386031a35e230d2c9232c276"
+    155948,
+    "c1225c42ef4516b653f20f932a4216583b593ad6f0e652bec9619cf92b8d0130"
   ],
   [
     "./semantic-brain-mesh.test.mjs",
