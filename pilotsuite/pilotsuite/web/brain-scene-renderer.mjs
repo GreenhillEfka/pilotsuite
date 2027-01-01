@@ -935,6 +935,7 @@ export function refreshBrainReadings(panel,changes,labelsByRule){
 
 // The caller owns this short-lived JSON value. No DOM nodes, actions, prior
 // readings or geometry coordinates are carried to a replacement renderer.
+export function releasedBrainZoom(element){return activities.get(element)?.releasedZoom?.()??null;}
 export function captureBrainView(element){return activities.get(element)?.capture()??null;}
 export function restoreBrainView(element,saved){return activities.get(element)?.restore(saved)??false;}
 
@@ -1271,7 +1272,7 @@ export function renderBrainScene3D(document,scene,options={}){
         element.dataset.networkReady="true";
       };
     };
-    activities.set(element,{connect,capture,restore,refreshReadings});
+    activities.set(element,{connect,capture,restore,refreshReadings,releasedZoom:()=>releasedZoom});
     cleanups.push(()=>{activities.delete(element);recent.clear();openRule=null;});
     exampleNote=node(document,'p','ps-rule-example');
     exampleNote.hidden=true;surface.append(exampleNote);
@@ -1286,7 +1287,7 @@ export function renderBrainScene3D(document,scene,options={}){
     const row=detailsById.get(key);
     return !!selection&&row?.member_id===key&&row?.snapshot_id===selection.scope.snapshot_id&&id(row.entity_id);
   }
-  let focused=anatomy?null:selection;
+  let focused=anatomy?null:selection,pendingZone=null,releasedZoom=null;
   let atlas=null,regions=null,orbit=null,hovered=null,hoverJob=null;
   const local=new Map();
   const region=b=>regions?.get(b?.slot.shape_id);
@@ -2384,7 +2385,10 @@ export function renderBrainScene3D(document,scene,options={}){
     if(anatomy&&element.dataset?.overview==='true'){signal('zone',binding);return;}
     stepOrigin=null;focused=binding;focusDevice=null;focusedMember=null;refreshDetails();
     animate(regionPose(binding));
-    signal('zone',binding);
+    // A new zone replaces the canvas. Keep both contacts on this one
+    // until the last release, even if the user reverses direction.
+    pendingZone=gesture&&orbit?.dragging&&binding!==selection?binding:null;
+    if(!pendingZone)signal('zone',binding);
     if(!gesture)revealZoom();
   }
   function devicePose(group,binding=focused){
@@ -2518,6 +2522,7 @@ export function renderBrainScene3D(document,scene,options={}){
       focusDevice=null;syncDevices();caption();animate(regionPose(old));
       if(!gesture)deviceButtons.get(group)?.focus?.({preventScroll:true});
     }else{
+      pendingZone=null;
       zoneTools?.undock?.();
       focused=null;refreshDetails();animate(anatomy?wide:fullPose);
       if(!gesture)zoneButtons.get(old.slot.shape_id)?.focus?.({preventScroll:true});
@@ -2557,6 +2562,15 @@ export function renderBrainScene3D(document,scene,options={}){
       return Math.abs(x)<=1&&Math.abs(y)<=1?byID.get(hitRegion(point,x,y)):null;
     }
     orbit=orbitTools({document,canvas,host:surface,listen,render:draw,usable,
+      endPinch:complete=>{
+        const zone=pendingZone;
+        pendingZone=null;
+        if(!zone||zone!==focused||!element.isConnected)return;
+        if(!complete){zoomOut(true);return;}
+        // Only this synchronous zone selection can take the final camera.
+        releasedZoom={zone_id:zone.scope.zone_id,shape_id:zone.slot.shape_id,orbit:orbit.capture()};
+        try{signal('zone',zone);}finally{releasedZoom=null;}
+      },
       wheelTarget:e=>!!atlas&&(!!focused||e.deltaY<0&&!!regionAt(e)||orbit.zoom>1),
       level:(before,after,point)=>{
         if(!atlas)return false;

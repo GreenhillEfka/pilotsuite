@@ -4,7 +4,7 @@ import {profileFor} from './ha-profile.mjs';
 import {refreshRuleLabels} from './rule-flow-visual.mjs';
 import {bindInsights} from './ha-insights.mjs';
 import {bindRules,windowStarts,windowRuns} from './ha-rules.mjs';
-import {deviceSymbol,brainShapeKeys,brainVolumeSlot,connectBrainRules,refreshBrainReadings,captureBrainView,restoreBrainView} from './brain-scene-renderer.mjs';
+import {deviceSymbol,brainShapeKeys,brainVolumeSlot,connectBrainRules,refreshBrainReadings,releasedBrainZoom,captureBrainView,restoreBrainView} from './brain-scene-renderer.mjs';
 import {exchange} from './ha-actions.mjs';
 import {cardLabels,memberTools,readMeasurement,selectedMeasurement} from './ha-member.mjs';
 import {collectHaZones,zoneDeviceGroups,acceptReadings} from './ha-zone-data.mjs';
@@ -857,6 +857,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
         if(intent.scope.zone_id===selected){dockZone?.(true);return;}
         picker.focus({preventScroll:true});
         if(doc.activeElement===picker){
+          const zoom=releasedBrainZoom(root.querySelector('.ps-anatomical'));
           preferences.section='brain';
           choice(intent.scope.zone_id);
           const fresh=byKey(root,'[data-shape-id]','data-shape-id',intent.shape_id);
@@ -869,7 +870,13 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
               // The asynchronous atlas must never pull focus back from a new selection.
               if(generationId===active&&!stopped&&!doc.hidden&&fresh.isConnected&&
                  selected===intent.scope.zone_id&&doc.activeElement===panel){
-                fresh.click();panel.scrollIntoView({block:'start'});
+                fresh.click();
+                if(zoom){
+                  const current=captureBrainView(panel);
+                  if(current?.level==='zone'&&current.zone_id===zoom.zone_id&&current.shape_id===zoom.shape_id)
+                    restoreBrainView(panel,{...current,orbit:zoom.orbit});
+                }
+                panel.scrollIntoView({block:'start'});
                 panel.querySelector('canvas')?.focus({preventScroll:true});
               }
             };

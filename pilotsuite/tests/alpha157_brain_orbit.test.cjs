@@ -2,7 +2,7 @@
 const test=require('node:test');
 const assert=require('node:assert/strict');
 
-async function camera(){
+async function camera(endPinch){
   const {orbitTools}=await import('../pilotsuite/web/brain-orbit.mjs');
   const element=()=>({children:[],append(child){this.children.push(child);},setAttribute(){},removeAttribute(){}});
   const host=element(),canvas=element(),document={createElement:element,activeElement:canvas};
@@ -10,7 +10,7 @@ async function camera(){
   canvas.setPointerCapture=id=>captured.push(id);
   canvas.clientHeight=180;
   let active=true,frames=0;
-  const orbit=orbitTools({document,canvas,host,render(){frames++;},usable:()=>active,
+  const orbit=orbitTools({document,canvas,host,endPinch,render(){frames++;},usable:()=>active,
     listen(node,name,fn){node[name]=fn;}});
   const pointer=(type,id,x,y=0,extra={})=>canvas[type]({pointerId:id,clientX:x,clientY:y,
     button:0,isPrimary:id===1,pointerType:'touch',...extra});
@@ -55,6 +55,23 @@ for(const firstUp of [1,2])test(`pinch keeps heading, rebases finger ${3-firstUp
   pointer('pointerdown',1,42);
   pointer('pointerup',1,42);
   assert.equal(orbit.consume(),false);
+});
+
+test('pinch settles once after both releases, remembering cancellation of either contact',async()=>{
+  const results=[];
+  const {orbit,pointer,stop}=await camera(ok=>results.push([ok,orbit.dragging,orbit.zoom]));
+  for(const end of ['pointerup','pointercancel','lostpointercapture','pointerleave']){
+    pointer('pointerdown',1,0);pointer('pointerdown',2,100);
+    orbit.center();pointer('pointermove',2,109);
+    pointer(end,1);pointer('lostpointercapture',1);
+    assert.deepEqual(results,[]);
+    pointer('pointerup',2);pointer('lostpointercapture',2);
+    assert.deepEqual(results.splice(0),[[end==='pointerup',false,1.09]]);
+  }
+  pointer('pointerdown',1,0);pointer('pointerup',1);
+  pointer('pointerdown',1,0);pointer('pointerdown',2,100);
+  stop();pointer('pointerup',2);pointer('pointerup',1);
+  assert.deepEqual(results,[]);
 });
 
 test('pinch uses both axes and the current camera scale, including center and the existing limits',async()=>{
