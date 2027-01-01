@@ -192,12 +192,17 @@ export function lightAfterrun(zone,view,light){
   if(!target)return null;
   let match=null;
   for(const [rule,review] of reviews){
-    const {graph,recipe}=rule.program;
-    const action=graph.nodes.at(-1);
+    const {graph,recipe,moduleSteps}=rule.program;
+    // The standard review also accepts switch-on rules. Only a typed,
+    // single-target switch-off can support this afterrun comparison.
+    if(!Array.isArray(moduleSteps)||moduleSteps.length!==graph.nodes.length)continue;
+    const step=moduleSteps.at(-1),action=graph.nodes.at(-1);
+    if(step?.kind!=='action'||step.operation!=='light.turn_off'||step.primary!==light.id||
+       !Array.isArray(step.ids)||step.ids.length!==1||step.ids[0]!==light.id)continue;
     const field=review.bound.find(f=>f.role==='duration');
     if(!field||field.entity!==zone.scope.anchor||(recipe?.when??field.when)!=='left'||
        action.kind!=='action'||action.member_id!==light.id||!rule.refs.includes(target)||
-       (recipe&&recipe.target!==target.entity_id))continue;
+       (recipe&&(recipe.action!==step.operation||recipe.target!==target.entity_id)))continue;
     if(match)return null;
     match={rule,helper:field.helper};
   }

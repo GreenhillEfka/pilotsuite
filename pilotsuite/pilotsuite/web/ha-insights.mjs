@@ -169,11 +169,11 @@ function showLearning(box,r,chosen,reveal,previous,answerQuestion,afterrun){
     const bound=r.coverage==='limited'&&r.first_common_us!=null&&!r.timeline.some(([,kind])=>kind==='gap')&&afterrun?.(light);
     if(bound){
       const status=bound.state==='on'?'aktiviert':bound.state==='off'?'deaktiviert':'Status offen';
-      el(sim,'p','Nachlauf ab Freimeldung · '+bound.rule+' ('+status+') · '+bound.helper+' · gemeldet '+bound.minutes+' min');
+      el(sim,'p','Nachlauf ab Freimeldung · '+bound.rule+' ('+status+') · '+bound.helper+' · beim Vergleich gemeldet '+bound.minutes+' min');
       const list=el(sim,'ul');
       const values=[bound.minutes,...bound.variants.filter(v=>v.valid).map(v=>v.minutes)];
       const counts=values.sort((a,b)=>a-b).map(n=>{
-        const covered=compare(list,n,n===bound.minutes?' · gemeldeter Wert':'');
+        const covered=compare(list,n,n===bound.minutes?' · beim Vergleich gemeldeter Wert':'');
         return n+' min '+covered+'/'+r.return_seconds.length;
       });
       comparison=' Nachlauf beim Vergleich · '+bound.helper+' · gemeldet '+bound.minutes+' min · '+

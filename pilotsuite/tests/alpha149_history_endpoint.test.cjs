@@ -166,3 +166,66 @@ test('mouse activation of the native card keeps its own focus, indirect requests
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(seen.length,2,'a focus change cancels a delayed original');
 });
+
+test('the native dialog returns focus once to the same live opener, without replaying a submission',async t=>{
+  const {memberTools}=await import('../pilotsuite/web/ha-member.mjs');
+  const frame=new EventTarget(),view=new EventTarget(),host={localName:'ha-panel-app'};
+  const paint=[];
+  Object.assign(view,{frameElement:frame,requestAnimationFrame:fn=>paint.push(fn),setTimeout,clearTimeout});
+  Object.assign(frame,{localName:'iframe',isConnected:true,contentWindow:view,getRootNode:()=>({host})});
+  let current=true,requests=0,opens=0,restored=0;
+  const doc=Object.assign(new EventTarget(),{defaultView:view,hidden:false,body:{},hasFocus:()=>true,
+    createElement(tag){return {tag,items:[],dataset:{},isConnected:true,append(...els){this.items.push(...els);},
+      setAttribute(){},checkVisibility(){return !this.hidden;},
+      focus(options){assert.equal(options.preventScroll,true);doc.activeElement=this;restored++;}};}});
+  const row={member_id:'m',label:'Lampe',entity_id:'light.test',domain:'light'};
+  const card=Object.assign(doc.createElement('li'),{querySelector:()=>null,getAttribute:()=>row.member_id});
+  const zone={scope:{zone_id:'z',tag:'t'},input:{deviceContent:{entity_metadata:[row]},
+    scopeAliasInput:{preparation:{registry_member_links:[]}}}};
+  const root={ownerDocument:doc,querySelectorAll:()=>[card]};
+  const launch=memberTools(root,zone,{layout_ref:'view'},()=>current).get('m'),form=card.items[0].items[0];
+  t.mock.method(globalThis,'fetch',async()=>{requests++;return {ok:true,json:()=>({status:'verified',entity_id:row.entity_id})};});
+  frame.addEventListener('hass-more-info',()=>{
+    opens++;
+    doc.activeElement=doc.body;
+    view.dispatchEvent(new Event('blur'));
+  });
+  const back=()=>{
+    view.dispatchEvent(new Event('focus'));
+    for(const fn of paint.splice(0))fn();
+  };
+  const cases=['direct','indirect','different control','pointer','retired','removed','hidden','disabled',
+    'different member','new frame','pagehide','visibilitychange','interrupted return'];
+  for(const scenario of cases){
+    const button=doc.createElement('button');
+    button.dataset.brainOriginal='m';
+    const direct=scenario==='direct',origin=direct?launch:button;
+    doc.activeElement=direct?doc.body:button;
+    form.onsubmit({submitter:direct?launch:null,preventDefault(){}});
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.ok(doc.activeElement===doc.body);
+    restored=0;
+    if(scenario==='retired')current=false;
+    if(scenario==='removed')button.isConnected=false;
+    if(scenario==='disabled')button.disabled=true;
+    if(scenario==='hidden')button.hidden=true;
+    if(scenario==='different member')button.dataset.brainOriginal='other';
+    if(scenario==='new frame')view.frameElement=null;
+    if(scenario==='different control')doc.activeElement=launch;
+    if(scenario==='pointer')doc.dispatchEvent(new Event('pointerdown'));
+    if(scenario==='pagehide')view.dispatchEvent(new Event('pagehide'));
+    if(scenario==='visibilitychange')doc.dispatchEvent(new Event('visibilitychange'));
+    if(scenario==='interrupted return'){
+      view.dispatchEvent(new Event('focus'));
+      doc.dispatchEvent(new Event('keydown'));
+    }
+    back();
+    assert.equal(restored,direct||scenario==='indirect'?1:0,scenario);
+    if(restored)assert.ok(doc.activeElement===origin);
+    current=true;view.frameElement=frame;doc.activeElement=doc.body;
+    view.dispatchEvent(new Event('blur'));back();
+    assert.ok(doc.activeElement===doc.body,'retire after return or cancellation');
+  }
+  assert.equal(requests,cases.length);
+  assert.equal(opens,cases.length);
+});
