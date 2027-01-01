@@ -19,7 +19,7 @@ async function mount(t,selection){
   t.mock.method(globalThis,'fetch',async(path,init)=>{
     calls.push({path,method:init.method,body:JSON.parse(init.body)});
     if(f.wait)await f.wait.promise;
-    return {ok:true,json:async()=>f.reply};
+    return {ok:!f.failed,json:async()=>f.reply};
   });
   const bind=()=>bindStyx(doc,zone,view,'selection',()=>f.current,selection);
   const note=bind();
@@ -135,4 +135,29 @@ test('The local Ollama service is a separate recipient and an earlier confirmati
   assert.match(f.notice.textContent,/Ollama \(lokaler Dienst\)/);
   assert.ok(f.notice.textContent.includes(explained.answer));
   assert.equal(f.confirm.checked,false);
+});
+
+test('Styx trennt Katalog, Chatversand und offenen Ausgang ohne automatische Wiederholung',async t=>{
+  const f=await mount(t,route('hermes'));
+  f.failed=true;
+  for(const [status,reason] of [
+    ['model_busy',/Styx bearbeitet.*Keine Frage gesendet/],['hermes_catalog_tls',/TLS/],['hermes_catalog_auth',/Zugriff/],
+    ['hermes_catalog_unavailable',/nicht erreichbar/],['hermes_catalog_invalid',/nicht auswertbar/],
+    ['hermes_model_missing',/Modell fehlt/],['hermes_chat_auth',/Chat.*Zugriff/],
+    ['hermes_chat_tls',/Chat.*TLS/],['model_unconfirmed',/Verarbeitung durch Hermes ist möglich/],
+    ['unexpected',/Verarbeitung durch Hermes ist möglich/]
+  ]){
+    f.reply={status,detail:'internal raw response'};
+    const before=f.calls.length;
+    f.accept();await f.ask.onclick();
+    assert.match(f.notice.textContent,reason);
+    assert.doesNotMatch(f.notice.textContent,/internal raw response/);
+    if(status.startsWith('hermes_catalog_')||status==='hermes_model_missing'){
+      assert.match(f.notice.textContent,/Keine Frage an Hermes gesendet/);
+      assert.doesNotMatch(f.notice.textContent,/Verarbeitung durch Hermes ist möglich/);
+    }
+    assert.equal(f.confirm.checked,false);
+    await f.ask.onclick();
+    assert.equal(f.calls.length,before+1);
+  }
 });

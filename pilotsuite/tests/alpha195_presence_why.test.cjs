@@ -18,7 +18,7 @@ const program=(target,trigger=motion,after=timer,maximum=cap)=>({
          step('action','light.turn_on',target),step('action','light.turn_off',target)],
   edges:[[0,2],[1,3]]
 });
-async function setup({programs={[rule]:program(lamp)},timerState='active',tweak=()=>{}}={}){
+async function setup({programs={[rule]:program(lamp)},timerState='active',helperHints=[],extra=[],tweak=()=>{}}={}){
   const {prepareHaZones,acceptReadings}=await import(path+'ha-zone-data.mjs');
   const {showZoneControls,zoneFacts}=await import(path+'ha-zone-controls.mjs');
   const {reportText}=await import(path+'ha-presentation.mjs');
@@ -40,8 +40,10 @@ async function setup({programs={[rule]:program(lamp)},timerState='active',tweak=
   add('input_number.second','13',minutes);
   add('timer.other_zone','active',{},['far']);
   add(lamp,'on');add(right,'off');
+  for(const entity of extra)add(...entity);
   for(const id of Object.keys(programs))add(id,'on');
   const {zones}=prepareHaZones({entities,states,devices:[],areas:[],programs,
+    helper_hints:helperHints.map(([automation,role,entity_id])=>({zone:'ha-zone-'+entities[0].id,automation,role,entity_id})),
     labels:['habitus_zone','room','far'].map(label_id=>({label_id,name:label_id==='room'?'Werkstatt':label_id})),
     sensor_groups:[{zone_id:'ha-zone-'+entities[0].id,label_id:'room',member_id:members.get(source),
       kind:'presence',total:2,reported:1}]},'snapshot');
@@ -166,4 +168,38 @@ test('Timer in Warum?, Regelkarte und Verbindungszeile wechseln zusammen und beh
 test('Warum? Anzeige allein erzeugt weder einen Präsenzbezug noch eine Timerdauer bei entfallener Bindung',async()=>{
   const {select}=await setup({tweak:z=>{z.programs[0].startRevision='b'.repeat(64);}});
   assert.doesNotMatch(select(lamp)(),/Präsenzquelle|Nachlauftimer|Obergrenze/);
+});
+
+test('Warum? übernimmt nur die geprüften Labelhinweise derselben Regel, ohne Messwert oder fremde Zuordnung',async()=>{
+  const twin='automation.same_name',limit='input_number.limit',other='input_number.other';
+  const options={programs:{[rule]:program(lamp),[twin]:program(right)},
+    helperHints:[[rule,'lux_grenze_entitaet',limit],[twin,'lux_grenze_entitaet',other]]};
+  const {select,host}=await setup(options);
+  const why=select(lamp);
+  const note='Luxgrenze · input_number.limit · Label „Werkstatt“ prüfen.';
+  assert.ok(text(all(host).find(n=>n.dataset.ruleSuggestions===rule)).includes(note));
+  assert.equal(why().split(note).length,2);
+  assert.doesNotMatch(why(),/input_number\.other|limit · \d+ lx/);
+  const otherWhy=select(right);
+  assert.match(otherWhy(),/input_number\.other/);
+  assert.doesNotMatch(otherWhy(),/input_number\.limit/);
+  const stale=await setup({...options,tweak:z=>{z.programs.find(p=>p.row.entity_id===rule).startRevision='9'.repeat(64);}});
+  assert.doesNotMatch(stale.select(lamp)(),/input_number\.limit/);
+  const duplicate=await setup({...options,helperHints:[...options.helperHints,[rule,'lux_grenze_entitaet',other]]});
+  assert.doesNotMatch(duplicate.select(lamp)(),/input_number\.(other|limit)/);
+});
+
+test('Luxgrenze ohne Bedingungszuordnung bleibt ein Eingang des Blueprints und folgt exakt dem Helfer',async()=>{
+  const id='input_number.limit',limits={unit_of_measurement:'lx',min:0,max:200,step:1};
+  const native=program(lamp);
+  native.blueprint_inputs.push(id);
+  native.blueprint_roles.push({role:'lux_grenze_entitaet',entity_id:id});
+  const {select,change}=await setup({programs:{[rule]:native},extra:[[id,'35',limits]]});
+  const why=select(lamp);
+  assert.match(why(),/Blueprint-Eingang · Luxgrenze · Test · input_number.limit · 35 lx/);
+  assert.equal(why().split('Luxgrenze · ').length,2);
+  change(id,'0',1,limits);
+  assert.match(why(),/Luxgrenze · Test · input_number.limit · 0 lx/);
+  change(id,'unavailable',2);
+  assert.doesNotMatch(why(),/limit · (35|0) lx/);
 });

@@ -7,7 +7,7 @@ import re
 import ssl
 from aiohttp import ClientConnectorCertificateError,ClientError,ClientSession,ClientTimeout,DummyCookieJar
 
-from .hermes_catalog_tls import _BoundCatalogueTransport,catalogue_tls_context,MAX_BYTES
+from .hermes_catalog_tls import _BoundCatalogueTransport,catalogue_tls_context,MAX_BYTES,parse_json
 from .hermes_models_contract import DEFAULT_HERMES_BASE,ModelsRequest,canonical_base,valid_key
 
 MODEL=re.compile(r'[A-Za-z0-9][A-Za-z0-9._:/-]{0,95}\Z')
@@ -19,16 +19,6 @@ def valid_text(value):
     return (type(value) is str and 0<len(value)<=MAX_TEXT and value.strip() and
             len(value.encode('utf-8','strict'))<=MAX_UTF8 and
             all(ord(c)>=32 or c in '\n\r\t' for c in value) and '\x7f' not in value)
-
-
-def parse_json(raw):
-    def pairs(items):
-        result={}
-        for key,value in items:
-            if key in result:raise ValueError('duplicate field')
-            result[key]=value
-        return result
-    return json.loads(raw,object_pairs_hook=pairs,parse_constant=lambda _:(_ for _ in ()).throw(ValueError('invalid number')))
 
 
 @dataclass(frozen=True)
@@ -73,14 +63,15 @@ def fixed_manual_transport(operator_ca=''):
 
 
 def catalogue_contains(payload,model,key):
+    """True or False for a validated list, None for an invalid catalogue."""
     if type(payload) is not dict or payload.get('object')!='list' or type(payload.get('data')) is not list:
-        return False
+        return None
     rows=payload['data']
-    if not 1<=len(rows)<=64:return False
+    if len(rows)>64:return None
     ids=[]
     for row in rows:
         item=row.get('id') if type(row) is dict else None
-        if not isinstance(item,str) or not MODEL.fullmatch(item) or key in item or item in ids:return False
+        if not isinstance(item,str) or not MODEL.fullmatch(item) or key in item or item in ids:return None
         ids.append(item)
     return model in ids
 
@@ -122,8 +113,13 @@ def request_revision(config_revision, model, request_id, text):
         sha256(text.encode()).hexdigest()],separators=(',',':')).encode()).hexdigest()
 
 
-async def run_manual_chat(*,origin,model,key,text,transport,current):
+async def run_manual_chat(*,origin,model,key,text,transport,current,diagnose=False):
     """Revalidate before catalogue, dispatch and delivery. Never retry/fallback."""
+    dispatched=False
+    def failed(status,reason):
+        # Keep the native contract. The App can request a fixed classification,
+        # never a provider body, identifier, endpoint or exception string.
+        return {'status':reason if diagnose else status}
     try:
         if (not valid_key(key) or not MODEL.fullmatch(model) or not valid_text(text) or key in text or not await current()):
             return {'status':'authority_unavailable'}
@@ -131,16 +127,22 @@ async def run_manual_chat(*,origin,model,key,text,transport,current):
         async with asyncio.timeout(30):
             status,models=await transport.read(ModelsRequest(origin,authorization='Bearer '+key))
             if not await current():return {'status':'authority_unavailable'}
-            if status==495:return {'status':'tls_untrusted'}
-            if status in (401,403):return {'status':'auth_failed'}
-            if status!=200 or not catalogue_contains(models,model,key):return {'status':'model_unavailable'}
+            if status==495:return failed('tls_untrusted','hermes_catalog_tls')
+            if status in (401,403):return failed('auth_failed','hermes_catalog_auth')
+            if status!=200:return failed('model_unavailable','hermes_catalog_unavailable')
+            found=catalogue_contains(models,model,key)
+            if found is None:return failed('model_unavailable','hermes_catalog_invalid')
+            if not found:return failed('model_unavailable','hermes_model_missing')
+            dispatched=True
             status,payload=await transport.complete(ChatRequest(origin,model,text,key))
             # Provider could have acted even on timeout/unparseable output.
             # Post-check role and exact request lease even for failures.
             if not await current():return {'status':'authority_unavailable'}
-            if status==495:return {'status':'tls_untrusted'}
-            if status in (401,403):return {'status':'auth_failed'}
+            if status==495:return failed('tls_untrusted','hermes_chat_tls')
+            if status in (401,403):return failed('auth_failed','hermes_chat_auth')
             if status!=200:return {'status':'outcome_unconfirmed'}
             return message_result(payload,model,key) or {'status':'outcome_unconfirmed'}
     except (ValueError,TypeError,TimeoutError,AttributeError,OSError,UnicodeError,RecursionError):
+        if not dispatched:
+            return failed('outcome_unconfirmed','hermes_catalog_unavailable')
         return {'status':'outcome_unconfirmed'}

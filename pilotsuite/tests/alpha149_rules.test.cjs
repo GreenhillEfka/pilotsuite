@@ -299,3 +299,66 @@ test('Dokumentwechsel, Fremdbezug, ID-Tausch, fehlende Meldung oder zwischenzeit
   const g=await draft();g.go();const old=g.helper();g.choose(g.minutes,12);
   assert(!old(made));
 });
+
+test('Der Nachlauf nennt in Beispiel und Vorschau nur die gewählte Sammelpräsenz',async()=>{
+  const light={domain:'light',entity_id:'light.lamp',member_id:'lamp',snapshot_id:'s',label:'Lampe'};
+  const group={domain:'binary_sensor',entity_id:'binary_sensor.part',member_id:'part',snapshot_id:'s',label:'Teilbereich'};
+  const zone={title:'Test',scope:{anchor:'binary_sensor.zone',tag:'zone',zone_id:'z',snapshot_id:'s'},programs:[],
+    input:{scopeAliasInput:{preparation:{registry_member_links:[
+      {member_id:'part',entity_id:group.entity_id,stock_member:{state:'off'}},
+      {member_id:'anchor',entity_id:'binary_sensor.zone',stock_member:{state:'on'}}]}},
+      deviceContent:{entity_metadata:[light,group]}},
+    aggregates:new Map([[group,{kind:'presence',total:2,reported:2}]])};
+  const f=await form(null,{fixture:{zone,view:{layout_ref:'snapshot'}}});
+  const pick=name=>f.all('select').find(s=>s.parentElement.text===name);
+  const simulate=f.all('button').find(b=>b.text==='Beispiel durchspielen');
+  assert.ok(f.editor.open(null,null,light.entity_id));
+  pick('Auslöser').value=pick('Beispiel für Präsenz').value='left';
+  pick('Ziel und Aktion').value='1';
+  f.minutes.value=5;
+  f.all('input').find(i=>i.parentElement.text==='Dauer des Zustands in Minuten').value=2;
+  for(const source of [group.entity_id,'']){
+    pick('Präsenzquelle').value=source;f.fields.oninput();
+    simulate.onclick();
+    const sample=f.all('output')[0].textContent;
+    await f.check.onclick();
+    assert.equal(f.calls.at(-1)[1].presence_source,source||undefined);
+    for(const text of [sample,f.note.textContent]){
+      assert.match(text,/kann die Regel das Licht trotzdem ausschalten/);
+      assert.match(text,source?/Sammelpräsenz.*binary_sensor\.part/:/Zonenanker.*binary_sensor\.zone/);
+      assert.doesNotMatch(text,source?/Meldet die Zone|binary_sensor\.zone/:/binary_sensor\.part/);
+    }
+  }
+  assert.deepEqual(f.calls.map(([path])=>path),['rule-preview','rule-preview']);
+});
+
+test('Das explizite Abschlussskript bleibt vom gleichnamigen Musikskript unterscheidbar',async()=>{
+  const a={domain:'script',entity_id:'script.a',member_id:'a',snapshot_id:'s',label:'Abend'};
+  const b={...a,entity_id:'script.b',member_id:'b'};
+  const light={domain:'light',entity_id:'light.lamp',member_id:'lamp',snapshot_id:'s',label:'Lampe'};
+  const zone={title:'Test',scope:{anchor:'binary_sensor.zone',tag:'zone',zone_id:'z',snapshot_id:'s'},programs:[],endScript:a,
+    input:{scopeAliasInput:{preparation:{registry_member_links:[]}},deviceContent:{entity_metadata:[light,a,b]}}};
+  const f=await form(null,{fixture:{zone,view:{layout_ref:'snapshot'}}});
+  const pick=name=>f.all('select').find(s=>s.parentElement.text===name);
+  assert.ok(f.editor.open(null,null,light.entity_id));
+  const music=pick('Parallel zum Einschalten des Lichts');
+  for(const menu of [music,pick('Ziel und Aktion')]){
+    const text=id=>menu.children.find(o=>o.textContent.includes(id)).textContent;
+    assert.match(text(a.entity_id),/Zonenabschluss/);
+    assert.doesNotMatch(text(b.entity_id),/Zonenabschluss/);
+  }
+  for(const script of [a,b]){
+    music.value=script.entity_id;f.fields.oninput();
+    f.all('button').find(n=>n.text==='Beispiel durchspielen').onclick();
+    const sample=f.all('output')[0].textContent;
+    await f.check.onclick();
+    for(const text of [sample,f.note.textContent])assert.equal(/Zonenabschluss/.test(text),script===a);
+    assert.equal(f.calls.at(-1)[1].music_script,script.entity_id);
+  }
+  assert.deepEqual(f.calls.map(([path])=>path),['rule-preview','rule-preview']);
+  zone.endScript={...a,snapshot_id:'stale'};
+  const other=await form(null,{fixture:{zone,view:{layout_ref:'new'}}});
+  for(const select of other.all('select'))
+    assert.ok(select.children.every(o=>!o.textContent.includes('Zonenabschluss')));
+  assert.deepEqual(other.calls,[]);
+});

@@ -46,7 +46,8 @@ async function mount({programs={},enabled=[],extra=[],devices=[],sensorGroups=[]
     replaceChildren(){for(const n of this.children)n.parentElement=null;this.children=[];},
     get textContent(){return this._text??'';},set textContent(text){this._text=text;this.replaceChildren();},
     querySelector(s){return find(this,n=>s===n.tag||s==='.'+n.className);},
-    querySelectorAll(s){return s==='[data-direct-member]'?all(this).filter(n=>n.dataset.directMember):[];},
+    querySelectorAll(s){return s==='[data-live-caption]'?all(this).filter(n=>n.dataset.liveCaption!==undefined):
+      s==='[data-direct-member]'?all(this).filter(n=>n.dataset.directMember):[];},
     get valueAsNumber(){return Number(this.value);},checkValidity(){return true;}
   })};
   const host=doc.createElement('main'),editor=doc.createElement('details'),calls=[];
@@ -88,8 +89,8 @@ async function mount({programs={},enabled=[],extra=[],devices=[],sensorGroups=[]
     preferences:{section:'detail',module:view,defaults:new Map()}});
   const panel=find(host,n=>n.className==='ps-z-panel');
   const row=id=>zone.input.deviceContent.entity_metadata.find(r=>r.entity_id===id);
-  const change=(id,state,second=1,attributes={})=>live.readings(acceptReadings(zones,[{member_id:row(id).member_id,entity_id:id,
-    device_id:null,state,attributes,last_updated:'2027-01-01T10:00:0'+second+'Z'}]));
+  const change=(id,state,second=1,attributes={},media_info)=>live.readings(acceptReadings(zones,[{member_id:row(id).member_id,entity_id:id,
+    device_id:null,state,attributes,...(media_info?{media_info}:{}),last_updated:'2027-01-01T10:00:0'+second+'Z'}]));
   return {zone,panel,editor,doc,calls,live,change,edit,brain,host,rules:facts.get(zone).rules,expire:()=>{active=false;},row,open:id=>attr(host,'module',id).onclick()};
 }
 
@@ -1245,5 +1246,29 @@ test('Zwei gebundene Texthelfer bleiben reine Rollenhinweise ohne Status oder Sc
   }
   assert.match(words(panel),/Nur die Zuordnung prüfen/);
   assert.doesNotMatch(words(panel),/input_text\.other|input_text\.not_ours/);
+  assert.deepEqual(calls,[]);
+});
+
+test('Direktes SoundCloud-Ziel zeigt die echte HA-Quelle auch im Regelpfad, ohne Fremdziel oder Ausführung',async()=>{
+  const player='media_player.local',twin='media_player.twin',music='automation.music';
+  const {panel,change,row,calls}=await mount({extra:[[player,'playing',{source:'TV'}],[twin,'playing',{source:'Radio'}]],
+    programs:{[music]:rule('a',step('trigger','state',anchor),
+      step('action','media_player.select_source',player,{media_source:'SoundCloud'}),
+      step('action','media_player.media_pause',twin))}});
+  const article=attr(panel,'rule',music);
+  const wire=attr(article,'liveCaption',row(player).member_id);
+  assert.ok(wire);
+  assert.match(wire.textContent,/SoundCloud vorgesehen · Gemeldet · Wiedergabe · Quelle TV/);
+  assert.doesNotMatch(words(article),/Quelle Radio/);
+  const info={members:[row(player).member_id],previous:false,next:false,title:'Test'};
+  change(player,'playing',2,{}, {...info,source:'HDMI'});
+  change(player,'playing',1,{}, {...info,source:'TV'});
+  assert.match(wire.textContent,/Quelle HDMI/);
+  change(player,'playing',3,{},info);
+  assert.doesNotMatch(wire.textContent,/Quelle /);
+  assert.match(wire.textContent,/SoundCloud vorgesehen · Gemeldet · Wiedergabe/);
+  change(player,'unavailable',4);
+  assert.match(wire.textContent,/SoundCloud vorgesehen · Gemeldet · Nicht verfügbar/);
+  assert.ok(wire.isConnected);
   assert.deepEqual(calls,[]);
 });

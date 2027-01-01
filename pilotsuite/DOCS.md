@@ -1,8 +1,8 @@
 # PilotSuite für Home Assistant
 
-> Dokumentation für PilotSuite 0.1.0-alpha.195.
+> Dokumentation für PilotSuite 0.1.0-alpha.196.
 
-- Release: `0.1.0-alpha.195`
+- Release: `0.1.0-alpha.196`
 
 ### Beim erneuten Öffnen
 
@@ -20,7 +20,7 @@ Die Hausmeldungen und **Moduldetails** zeigen den Stand beim Abruf. Für den akt
 
 Ab neun Einträgen bündelt **Licht & Schalter** die vorhandenen Leuchten, Schalter und Schalthelfer. Die erste Gruppe ist offen. Die Karten der übrigen Gruppen werden beim ersten Aufklappen aufgebaut. Die Zähler im Kopf folgen auch in einer geschlossenen Gruppe den gemeldeten Zuständen. Mit **Schalter** springst du zu ihren Bedienelementen. Der Gruppenkopf zählt offene Meldungen separat. Ein Schalter mit unbekanntem Zustand zählt weiterhin zur Gruppe.
 
-Klicke auf den Namen für die Gerätekarte oder auf **Original in HA**. Das Sternchen bleibt direkt neben dem Namen. Unter **Details** siehst du die Entität und ihre Verbindungen. **Zugehörige Automationen** vor den Gruppen zeigt die Regelpfade und die darin gebundenen Helfer. Aufklappen und Wechseln zwischen den Gruppen löst keinen Schaltbefehl aus.
+Klicke auf den Namen für die Gerätekarte oder auf **Original in HA**. Das Sternchen bleibt direkt neben dem Namen. Unter **Details** siehst du die Entität und ihre Verbindungen. **Zugehörige Automationen** vor den Gruppen zeigt die Regelpfade und die darin gebundenen Helfer. Aufklappen und Wechseln zwischen den Gruppen löst keinen Schaltbefehl aus. Nach dem Schließen der Originalkarte kehrst du zum sichtbaren Öffner zurück, solange Auswahl und Ansicht noch passen. Eine eigene Scrollbewegung oder ein neuer Fokus hat Vorrang.
 
 ### Direkt an der Auswahl bleiben
 
@@ -56,13 +56,13 @@ Bei Geräten mit vielen Entitäten öffnet sich ein engerer Ausschnitt. Über di
 
 ## Vom Sensor zur Wirkung
 
-Bei einer Leuchte zeigt **Warum?** für den jeweiligen Regelpfad die vorhandenen Präsenzquellen und die zugehörigen Helfer. Der aktuelle Timerstatus, eine gemeldete Dauer im Ruhezustand und der maximale Nachlauf sind verschiedene Angaben. Beim Start wechselt die Anzeige zur gemeldeten Endzeit, beim Pausieren zur gemeldeten Restdauer. Fehlen diese Angaben, bleibt nur der Status. Die Varianten für ±1 oder ±2 Minuten erscheinen erst wieder mit einer passenden Ruhedauer. Die Konfiguration allein verrät nicht, welcher Schritt zuletzt ausgeführt wurde.
+Bei einer Leuchte zeigt **Warum?** für den jeweiligen Regelpfad die vorhandenen Präsenzquellen und die zugehörigen Helfer. Der aktuelle Timerstatus, eine gemeldete Dauer im Ruhezustand und der maximale Nachlauf sind verschiedene Angaben. Beim Start wechselt die Anzeige zur gemeldeten Endzeit, beim Pausieren zur gemeldeten Restdauer. Fehlen diese Angaben, bleibt nur der Status. Die Varianten für ±1 oder ±2 Minuten erscheinen erst wieder mit einer passenden Ruhedauer. Die Konfiguration allein verrät nicht, welcher Schritt zuletzt ausgeführt wurde. Ein bereits bekannter Helfer ohne direktes Zonenlabel erscheint unter der zugehörigen Regel als Prüfhinweis. Nach der Zuordnung und einem neuen Abruf zeigt ein eindeutig gebundener Helfer seinen Messwert. Bei „Blueprint-Eingang“ bleibt offen, in welchem Zweig die Regel ihn verwendet.
 
 Beim Blueprint „Licht am Durchgang“ können zusätzlich zwei vorhandene interne Helfer in der Zuordnungsprüfung erscheinen. **Automatikbesitz** bezeichnet die eigenen Lichtziele der Regel. Das **Impulsbuch** gehört zum gestuften Nachlauf. PilotSuite zeigt die Referenzen ohne die Textinhalte. Ein Besitzmerker einer zweiten Lichtfunktion bleibt davon getrennt. Die Hinweise ändern weder die Zuordnung noch die Steuerung.
 
 Die Zuordnungsprüfung unterscheidet ein nachweislich fehlendes Zonenlabel von einer unbekannten Herkunft. Bei mehr als 256 belegten Labelzielen im Haus haben die eigenen Zonenlabels der Regeln Vorrang. Die Auswahl bleibt ein Ausschnitt. Vor einer Änderung solltest du auch Zielverweise in Skripten und Vorlagen prüfen.
 
-Bei gemeinsam genutzten Mediaplayern folgt die Quellenanzeige in allen zugeordneten Zonen der aktuellen HA-Meldung. Eine laufende Quelle allein belegt keine automatische Teilnahme an SoundCloud.
+Bei gemeinsam genutzten Mediaplayern folgt die Quellenanzeige in allen zugeordneten Zonen der aktuellen HA-Meldung. Eine laufende Quelle allein belegt keine automatische Teilnahme an SoundCloud. Öffne die zugeordneten Einträge einer Regel. Am direkten Playerziel stehen „SoundCloud vorgesehen“ und die aktuelle HA-Meldung nebeneinander. Eine andere Quelle wie TV kann gerade aktiv sein.
 
 Prüfe unter **Modulplan ansehen** zuerst die vorgeschlagenen Zuordnungen. Eine unmarkierte Lichtregel kann bereits den passenden Melder und das zugehörige Licht verwenden. Prüfe den Nachlauftimer und die Luxgrenze getrennt. **Bestehende Regeln angleichen** zeigt geeignete Lichtregeln mit festen Werten und bereits zugeordneten Helfern. Öffne die Regel, um die Konfiguration zu prüfen. Das Ansehen ändert keine Zuordnung und startet keine Automation.
 
@@ -189,6 +189,10 @@ Der vorherige Eintrag für die Adresse bleibt beim Update zulässig und wird ign
 Unter **Stimmung & Musik → Lichtszene vorbereiten** kannst du ein bis 32 Lampen auswählen. Die Vorlage enthält den gemeldeten Schaltzustand und gegebenenfalls die native Helligkeit. Prüfe die Werte im HA-Szeneneditor und speichere dort als neue Szene. Füge bei Bedarf das Zonenlabel hinzu und aktualisiere die Zone. Farbe und Effekte sind nicht Bestandteil dieser Vorlage.
 
 ### Geräte, Sammelsensoren und Helfer in einer Zone
+
+Beim Ausschalten mit Nachlauf nennen Simulation und Vorschau die tatsächlich gewählte Präsenzquelle. Auch wenn der Zonenanker schon wieder Präsenz meldet, kann eine andere, weiterhin freie Sammelpräsenz das Ausschalten auslösen. Ein erneutes Einschalten des Lichts allein stoppt die Wartezeit nicht.
+
+Einen eindeutig zugeordneten **Zonenabschluss** erkennst du in der Skriptwahl. Wählst du ihn parallel zum Licht, weist die Vorschau auf ein mögliches erneutes Ausschalten hin. Prüfe vor der Übernahme, welche Geräte das Skript betrifft.
 
 Wählst du im Regelentwurf ein Licht und ein paralleles Skript, siehst du vorhandene Regelbezüge zu beiden Zielen. Eine Regel, die beide nennt, erscheint einmal. Entfernst du das Skript aus dem Entwurf, bleibt der Vergleich für das Licht. Prüfe dabei deaktivierte Regeln und offene Zuordnungen. Eine Erwähnung im Regelpfad kann auch eine Bedingung sein. Ohne Treffer bleibt offen, ob weitere Automationen das Gerät steuern.
 
@@ -336,7 +340,9 @@ Im allgemeinen HA-Aktionsformular führt **Vorschau prüfen** noch nichts aus. E
 | `ollama_local` | Serveradresse im privaten Netz, z. B. `http://ollama.local:11434`, und ein dort installiertes lokales Modell mit genauem Namen. Bei einem API-Schlüssel ist HTTPS erforderlich. Prüfe am Server selbst, dass das Modell lokal läuft. |
 | `ollama_cloud` | Modellname und eigener Cloud-Schlüssel für [Ollama Cloud](https://docs.ollama.com/cloud). Die bestätigte Frage und der sichtbare Kontext können das Haus verlassen. |
 
-**Hermes kann eigene Werkzeuge ausführen.** Prüfe die Konfiguration deines Agenten vor dem Verbinden. PilotSuite fordert eine Erklärung an und behandelt die Antwort als Text. Bei unbestätigter Verarbeitung durch den Agenten prüfe dessen Verlauf, bevor du erneut fragst. PilotSuite wiederholt eine solche Anfrage nicht automatisch.
+Vor der Frage an Hermes prüft Styx, ob das gewählte Modell angeboten wird. Eine leere Liste bedeutet, dass das Modell fehlt. Enthält die Antwort doppelte JSON-Felder, ist die Liste nicht eindeutig. In beiden Fällen bleibt die Frage in PilotSuite.
+
+**Hermes kann eigene Werkzeuge ausführen.** Prüfe die Konfiguration deines Agenten vor dem Verbinden. PilotSuite fordert eine Erklärung an und behandelt die Antwort als Text. Bei unbestätigter Verarbeitung durch den Agenten prüfe dessen Verlauf, bevor du erneut fragst. PilotSuite wiederholt eine solche Anfrage nicht automatisch. Wenn der Modellabruf scheitert, zeigt Styx je nach Befund einen Hinweis zur Zertifikatsprüfung, zum Zugriff, zur Modellliste oder zur Modellwahl. „Keine Frage an Hermes gesendet“ bezieht sich nur auf Hermes. Ein bestätigtes Ausweichziel kann die Frage erhalten. Bei einer unklaren Antwort nach Chatversand bleibt der Ausgang offen.
 
 Als Ausweichziel kannst du das mitgelieferte Modell oder einen anderen eingerichteten Ollama-Dienst wählen. Verwende je Dienst eigene Schlüssel. Ohne Ausweichziel bleibt es bei dem gewählten Anbieter. Eine Konfiguration allein bestätigt noch keine Verbindung.
 

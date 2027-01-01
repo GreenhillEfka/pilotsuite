@@ -9,7 +9,10 @@ export function ruleChoices(zone){
     const {entity_id:eid,label,domain}=row;
     const name=label===eid?eid:label+' · '+eid;
     if(domain==='scene')targets.push({name:'Szene aktivieren · '+name,target:eid,action:'scene.turn_on'});
-    if(domain==='script')targets.push({name:'Skript starten · '+name,target:eid,action:'script.turn_on'});
+    if(domain==='script'){
+      const role=row===zone.endScript?'Zonenabschluss':'Skript starten';
+      targets.push({name:role+' · '+name,target:eid,action:'script.turn_on'});
+    }
     if(domain==='light')for(const [verb,id] of [['Licht an','turn_on'],['Licht aus','turn_off']])
       targets.push({name:verb+' · '+name,target:eid,action:'light.'+id});
     if(domain==='sensor'&&row.device_class==='illuminance'){
@@ -116,10 +119,18 @@ export function ruleInput(zone,ref,selection){
     ...(Object.keys(helpers).length?{helpers}:{})};
 }
 
-function afterrunHint({when,action,minutes}){
-  return when==='left'&&action==='light.turn_off'&&minutes>0
-    ? ' Erneutes Einschalten des Lichts unterbricht den Nachlauf nicht. Meldet die Zone weiter keine Präsenz und sind alle Bedingungen erfüllt, kann die Regel das Licht trotzdem ausschalten.'
-    : '';
+function ruleHint(zone,{when,action,minutes,presence_source,target,music_script}){
+  const end=zone.endScript;
+  if(end&&zone.input.deviceContent.entity_metadata.includes(end)){
+    if(music_script===end.entity_id)
+      return ' Achtung, der Zonenabschluss läuft laut Entwurf parallel zum Licht. Er kann das Licht wieder ausschalten. Skript in HA prüfen.';
+    if(action==='script.turn_on'&&target===end.entity_id)
+      return ' Ziel ist der Zonenabschluss. Prüfe vor der Übernahme, welche Geräte das Skript betrifft.';
+  }
+  if(when!=='left'||action!=='light.turn_off'||minutes<=0)return '';
+  const source=presence_source?'die Sammelpräsenz '+presence_source:'der Zonenanker '+zone.scope.anchor;
+  return ' Erneutes Einschalten des Lichts unterbricht den Nachlauf nicht. Meldet '+source+
+    ' weiter keine Präsenz und sind alle Bedingungen erfüllt, kann die Regel das Licht trotzdem ausschalten.';
 }
 
 // Use the sample's local clock at condition evaluation, after the trigger delay.
@@ -437,7 +448,7 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
     if(verdict.dataset)verdict.dataset.outcome=result;
     if(editing)projection?.({item:editing,data,result,message:message[result]});
     verdict.textContent='Simulation · '+zone.title+' · '+targets[target.value].name+' — '+message[result]+
-      ' Keine Aktion ausgeführt. Aktivierung und laufende Automationen sind im Beispiel nicht berücksichtigt.'+afterrunHint(data);
+      ' Keine Aktion ausgeführt. Aktivierung und laufende Automationen sind im Beispiel nicht berücksichtigt.'+ruleHint(zone,data);
   });
   simulate.className='ps-simulate';
   sample.oninput=sample.onchange=clearWalk;
@@ -623,7 +634,7 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
         save.textContent='Änderung in HA speichern';
         note.textContent='Änderung an '+editing.row.entity_id+'. Nicht gleichzeitig in HA bearbeiten. Beim Neuladen können Wartezeiten enden.';
       }
-      note.textContent+=afterrunHint(data);
+      note.textContent+=ruleHint(zone,data);
       save.hidden=confirmed.hidden=false;
     }catch(error){if(valid(n))note.textContent=failure(error);}
   }

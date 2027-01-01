@@ -2055,6 +2055,28 @@ const styxProviders=new Map([
   ['ollama_local','Ollama (lokaler Dienst)'],['ollama_cloud','Ollama Cloud']
 ]);
 
+const hermesPreflight=new Map([
+  ['hermes_catalog_tls','TLS-Prüfung beim Laden der Modellliste fehlgeschlagen. Prüfe das Zertifikat.'],
+  ['hermes_catalog_auth','Zugriff auf die Modellliste abgelehnt. Prüfe die Berechtigung in der App-Konfiguration.'],
+  ['hermes_catalog_unavailable','Modellliste nicht erreichbar oder Abruf fehlgeschlagen.'],
+  ['hermes_catalog_invalid','Modellliste nicht auswertbar.'],
+  ['hermes_model_missing','Das konfigurierte Modell fehlt in der Modellliste.']
+]);
+function styxProblem(code,primary,fallback){
+  if(code==='model_busy')return 'Styx bearbeitet gerade eine andere Frage. Keine Frage gesendet.';
+  if(code==='model_input_limit')
+    return 'Die Auswahl und die Frage sind zusammen zu lang für Hermes. Kürze die Frage oder wähle weniger Belege. Es wurde nichts an den Anbieter gesendet.';
+  if(primary==='hermes'){
+    const suffix=fallback==='none'?'':' Auch vom Ausweichziel liegt keine bestätigte Antwort vor.';
+    if(hermesPreflight.has(code))return 'Hermes · '+hermesPreflight.get(code)+' Keine Frage an Hermes gesendet.'+suffix;
+    if(code==='hermes_chat_auth')return 'Hermes-Chat · Zugriff abgelehnt. Prüfe die Chatberechtigung.'+suffix;
+    if(code==='hermes_chat_tls')return 'Hermes-Chat · TLS-Prüfung fehlgeschlagen. Prüfe das Zertifikat.'+suffix;
+  }
+  if(code==='model_unconfirmed'||primary==='hermes')
+    return 'Keine bestätigte Agentenantwort. Eine Verarbeitung durch Hermes ist möglich. Prüfe den Verlauf vor einer weiteren Frage.';
+  return 'Styx ist gerade nicht verfügbar. Prüfe die App-Konfiguration oder aktualisiere die Zone.';
+}
+
 export function bindStyx(doc,zone,view,ref,current,route){
   const area=doc.getElementById?.('ps-styx');
   if(!area)return;
@@ -2159,11 +2181,7 @@ export function bindStyx(doc,zone,view,ref,current,route){
         notice.textContent=(fallback_used?'Antwort vom Ausweichziel ':'Antwort von ')+styxProviders.get(provider)+' · '+answer.answer;
       }else notice.textContent=answer.answer;
     }catch(error){
-      if(valid())notice.textContent=error?.message==='model_input_limit'
-        ?'Die Auswahl und die Frage sind zusammen zu lang für Hermes. Kürze die Frage oder wähle weniger Belege. Es wurde nichts an den Anbieter gesendet.'
-        :error?.message==='model_unconfirmed'||primary==='hermes'
-        ?'Keine bestätigte Agentenantwort. Eine Verarbeitung durch Hermes ist möglich. Prüfe den Verlauf vor einer weiteren Frage.'
-        :'Styx ist gerade nicht verfügbar. Prüfe die App-Konfiguration oder aktualisiere die Zone.';
+      if(valid())notice.textContent=styxProblem(error?.message,primary,fallback);
     }finally{
       if(q.isConnected){
         if(!valid())notice.textContent='';

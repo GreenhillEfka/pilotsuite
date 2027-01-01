@@ -213,3 +213,35 @@ test('Später Bildaufbau nach HA-Rückkehr verliert den Fokus nicht und übergeh
     paint();assert.equal(doc.activeElement,doc.body);
   }
 });
+
+test('Sichtbarer Originalknopf behält den Platz ab der Auswahl, späteres Scrollen hat Vorrang',async t=>{
+  for(const phase of ['press','verify','late','wheel','touchmove','resize','change'])await t.test(phase,async t=>{
+    const {doc,view,rows,tools,requests,back}=await setup(t);
+    const button=doc.createElement('button');
+    button.dataset.brainOriginal=rows[1].member_id;
+    button.closest=s=>s.includes('data-brain-original')?button:null;
+    const timers=new Map();
+    Object.assign(view,{innerWidth:1044,innerHeight:900,
+      setTimeout(fn,ms){timers.set(ms,fn);return ms;},clearTimeout(ms){timers.delete(ms);},
+      scrollBy({top,behavior}){assert.equal(behavior,'instant');view.scrollY+=top;}
+    });
+    const y=()=>1300-view.scrollY;
+    button.getBoundingClientRect=()=>({top:y(),bottom:y()+44});
+    const start=y();
+    const press=new Event('pointerdown');
+    Object.defineProperty(press,'target',{value:button});
+    doc.dispatchEvent(press);
+    if(phase==='press')view.scrollY-=156;
+    tools.original(rows[1].member_id,button);
+    if(phase==='resize')view.innerHeight=840;
+    if(phase==='wheel'||phase==='touchmove')doc.dispatchEvent(new Event(phase));
+    if(!['press','late','change'].includes(phase))view.scrollY-=156;
+    requests.at(-1).reply(rows[1].entity_id);await tick();
+    back();
+    if(phase==='change')button.dataset.brainOriginal=rows[0].member_id;
+    if(['late','change'].includes(phase))view.scrollY-=156;
+    timers.get(600)?.();
+    assert.equal(y()-start,['press','verify','late'].includes(phase)?0:156);
+    assert.equal(requests.length,1);
+  });
+});

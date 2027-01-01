@@ -17,6 +17,16 @@ MAX_CA_BYTES = 16 * 1024
 _PEM = re.compile(r"-----BEGIN CERTIFICATE-----[ \t\r\n]+([A-Za-z0-9+/= \t\r\n]+)-----END CERTIFICATE-----",re.ASCII)
 
 
+def parse_json(raw):
+    def pairs(items):
+        result={}
+        for key,value in items:
+            if key in result:raise ValueError('duplicate field')
+            result[key]=value
+        return result
+    return json.loads(raw,object_pairs_hook=pairs,parse_constant=lambda _:(_ for _ in ()).throw(ValueError('invalid number')))
+
+
 class _BoundCatalogueTransport:
     def __init__(self, *, approved_origin, tls_context):
         self._origin = canonical_base(approved_origin)
@@ -47,7 +57,11 @@ class _BoundCatalogueTransport:
                         body.extend(chunk)
                         if len(body) > MAX_BYTES:
                             return 502, None
-                    return 200, json.loads(body)
+                    try:
+                        return 200, parse_json(body)
+                    except (ValueError, RecursionError):
+                        # A reply arrived, but cannot establish model availability.
+                        return 200, None
         except ClientConnectorCertificateError:
             return 495, None
         except (ClientError, ValueError, OSError, TimeoutError, RecursionError):

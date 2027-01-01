@@ -212,10 +212,14 @@ export function zoneFacts(zone){
   // identities. Reuse it for both the module plan and spatial handovers.
   const moduleRoutes=zoneModuleLinks(zone),junctions=[];
   const byProgram=new Map(rules.map(r=>[r.program,r]));
-  for(const rule of rules){rule.junctions=[];rule.controllerInputs=new Set();}
+  for(const rule of rules){rule.junctions=[];rule.controllerInputs=new Set();rule.soundTargets=new Set();}
   const readers=new Map();
   for(const route of moduleRoutes){
-    for(const input of route.controllerRows??[])byProgram.get(route.program)?.controllerInputs.add(input);
+    const rule=byProgram.get(route.program);
+    for(const input of route.controllerRows??[])rule?.controllerInputs.add(input);
+    if(rule&&route.to==='soundcloud'&&!route.mediaVia)for(const target of route.targets){
+      if(target.domain==='media_player'&&rule.refs.includes(target))rule.soundTargets.add(target);
+    }
     for(const row of route.sources){
       if(!readers.has(row))readers.set(row,new Set());
       readers.get(row).add(route.program);
@@ -1769,7 +1773,8 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
         const row=links.length===1?links[0].row:null;
         return row&&sample(row)&&sample(row)===view.helpers.get(row)?row:null;
       };
-      const timer=bound('nachlauf'),maximum=bound('maximalnachlauf');
+      const timer=bound('nachlauf'),maximum=bound('maximalnachlauf'),threshold=bound('lux_grenze_entitaet');
+      let thresholdShown=false;
       if(timer||maximum){
         if(!presenceSources.size)append(section,'div','ps-z-meta','Präsenzquelle im Lichtpfad offen');
         report(section,()=>'Nachlauftimer · '+(timer?
@@ -1823,7 +1828,10 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
               const refs=stepLinks(zone,rule,field.node);
               if(!refs.includes(row))continue;
               const helper=refs.find(r=>r.entity_id===field.helper&&r.domain==='input_number');
-              if(helper)report(part,()=>'Luxgrenze · '+name(helper)+' · '+lux(sample(helper)));
+              if(helper){
+                if(helper===threshold)thresholdShown=true;
+                report(part,()=>'Luxgrenze · '+name(helper)+' · '+lux(sample(helper)));
+              }
               else if(!field.helper&&Number.isFinite(field.value))
                 append(part,'div','ps-z-meta','Luxgrenze · '+field.value+' lx fest');
             }
@@ -1832,6 +1840,16 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
           if(route.gates.includes('helper')&&(role==='erlauben'||role==='sperre'))
             report(part,()=>helperLabels[role]+' · '+name(row)+' · '+state(sample(row)));
         }
+      }
+      // This validated input belongs to the blueprint, not necessarily
+      // to this lamp's branch. Show it once outside the action steps.
+      if(threshold&&!thresholdShown)
+        report(section,()=>'Blueprint-Eingang · Luxgrenze · '+captionFor(threshold)+' · '+lux(sample(threshold))+' · Zweig offen');
+      const tags=ruleTagHints(rule);
+      if(tags.length){
+        const fold=append(section,'details','ps-entity-information');
+        append(fold,'summary','','Zonenlabel der Regel prüfen · '+tags.length);
+        renderRuleTags(fold,tags);
       }
       report(section,()=>stamp&&!stamp.hidden&&stamp.textContent?stamp.textContent:'Kein aktueller Laufbeleg');
       runControl(section,null,rule.row,rule,target);
@@ -2239,7 +2257,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
     const summary=append(details,'summary','',name(row)+' · '+helperCaption(view,row,format));
     const roles=(rule.program.parameters??[]).filter(p=>p.helper===row.entity_id).map(p=>p.title);
     for(const input of blueprintBindings(rule))if(input.row===row)roles.push(helperLabels[input.role]);
-    append(details,'small','ps-z-meta',roles.length?'Konfiguriert · '+roles.join(', ')+' über '+row.entity_id:row.entity_id);
+    append(details,'small','ps-z-meta',roles.length?'Konfiguriert · '+[...new Set(roles)].join(', ')+' über '+row.entity_id:row.entity_id);
     let update;
     if(row.domain==='input_number'){
       details.dataset.liveHelper=row.member_id;
@@ -2507,12 +2525,15 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
     const key=normalized(row);
     ruleNames.set(key,(ruleNames.get(key)??0)+1);
   }
+  function ruleTagHints(rule){
+    if(!rule.revision||rule.program.startRevision!==rule.revision||!zone.programs.includes(rule.program))return [];
+    // A qualified rule-level hint never supplies a value or proves a branch.
+    return (zone.helperHints??[]).filter(h=>h.zone===zone.scope.zone_id&&h.automation===rule.id&&
+      Object.hasOwn(helperLabels,h.role));
+  }
   function ruleSuggestions(line,rule){
     if(!rule.revision||rule.program.startRevision!==rule.revision||!zone.programs.includes(rule.program))return;
-    // The visible module's global hint index is keyed by role. Only use
-    // the source's exact local binding here, never the first similar role.
-    const tags=(zone.helperHints??[]).filter(h=>h.zone===zone.scope.zone_id&&h.automation===rule.id&&
-      Object.hasOwn(helperLabels,h.role));
+    const tags=ruleTagHints(rule);
     const {row,program}=rule;
     let suggested;
     if((ruleNames.get(normalized(row))>1||row.label===rule.id)&&!rule.partial&&
@@ -2533,6 +2554,9 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
     fold.dataset.ruleSuggestions=rule.id;
     append(fold,'summary','',suggested&&tags.length?'Name und Zonenlabel prüfen':suggested?'Namensvorschlag':'Zonenlabel prüfen');
     if(suggested)append(fold,'p','ps-z-meta','Namensvorschlag für '+rule.id+' · '+suggested);
+    renderRuleTags(fold,tags);
+  }
+  function renderRuleTags(fold,tags){
     for(const hint of tags){
       append(fold,'p','ps-z-meta',helperLabels[hint.role]+' · '+hint.entity_id+' · Label „'+zone.title+'“ prüfen.');
     }
@@ -2563,13 +2587,20 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
       for(const row of r.refs){
         const sensor=view.groups.lux.find(entry=>entry.row===row)?.value;
         const label=(bound.has(row)?bound.get(row)+' · ':'')+(r.controllerInputs.has(row)?'SoundCloud-Eingang · ':'')+name(row);
+        const soundTarget=r.soundTargets.has(row);
         const caption=()=>{
+          if(soundTarget){
+            const sample=r.samples.get(row);
+            const reading=zone.cardReadings.get(row)??(sample?.state==='unavailable'?'Nicht verfügbar':
+              known(sample?.state)?format(sample):'Unbekannt');
+            return label+' · SoundCloud vorgesehen · Gemeldet · '+reading;
+          }
           const reading=helperCaption(view,row,format)||(sensor?.unit==='lx'&&
             Number.isFinite(sensor.numeric)&&sensor.numeric>=0?'Gemeldet · '+format(sensor):'');
           return label+(reading?' · '+reading:'');
         };
         const wire=make(links,caption(),b=>show(row,b));
-        if(view.helpers.has(row)||sensor){
+        if(view.helpers.has(row)||sensor||soundTarget){
           wire.dataset.liveCaption=row.member_id;
           liveLabels.set(wire,()=>{wire.textContent=caption();});
         }
@@ -2970,7 +3001,8 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
       lightJump.hidden=!view.groups.light.some(quickIntent);
     const helpersChanged=[...changes.keys()].some(id=>zone.liveReports?.get(id)?.row.domain==='input_number');
     const timerChanged=[...changes.keys()].some(id=>zone.liveReports?.get(id)?.row.domain==='timer');
-    if(helpersChanged||timerChanged||view.groups.lux.some(({row})=>changes.has(row.member_id))){
+    const soundChanged=view.groups.mood.some(({row})=>row.domain==='media_player'&&changes.has(row.member_id));
+    if(helpersChanged||timerChanged||soundChanged||view.groups.lux.some(({row})=>changes.has(row.member_id))){
       for(const parent of brainPath?[panel,brainPath.line]:[panel]){
         for(const el of parent.querySelectorAll('[data-live-caption]')){
           if(el.dataset.liveCaption?changes.has(el.dataset.liveCaption):helpersChanged)liveLabels.get(el)?.();
