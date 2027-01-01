@@ -361,6 +361,15 @@ export function zoneDeviceSections(entries,devices){
   return sections;
 }
 
+// Only divide long switch lists. Classify by the actual HA domain, never
+// by a name or reported state. Each card keeps its exact row and binding.
+export function moduleCollections(zone,id,entries){
+  if(entries.length<=8||!['light','switches'].includes(id))return null;
+  const byType=Array.from(zoneSections(zone,entries),([title,rows])=>({title,rows,kind:rows[0].row.domain}));
+  const order=['light','switch','input_boolean'];
+  return byType.sort((a,b)=>order.indexOf(a.kind)-order.indexOf(b.kind));
+}
+
 // One dimmer for the zone, device card and both Brain views. Native input
 // events paint the target. A completed gesture dispatches one existing action.
 export function attachDimmer(host,row,reading,actions,current,name,part='brightness'){
@@ -481,6 +490,8 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
   };
   const name=row=>labels.get(row.member_id)??row.label;
   const recent=new Map();
+  const groupReadings=new Map();
+  let linkedActivity;
   let runs=new Map();
   const running=rule=>rule.revision&&runs.get(rule.id)?.revision===rule.revision?runs.get(rule.id):null;
   const summaryOf=rules=>{
@@ -508,6 +519,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
     live.textContent=[last?'HA-Start · '+name(last.row)+' · '+time(ruleSignal(last,recent))+(here.length>1?' + '+(here.length-1)+' weitere':''):
       total&&!ongoing?'HA-Start in anderer Zone · Zonenübersicht öffnen':'',
       ongoing||(!last&&elsewhere?'Laufend in anderer Zone · Zonenübersicht öffnen':'')].filter(Boolean).join(' · ');
+    linkedActivity?.();
     for(const [rule,{line,stamp,planStamp}] of badges){
       const ts=ruleSignal(rule,recent);
       line.dataset.started=String(!!ts);
@@ -830,7 +842,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
   function tools(box){return append(box,'div','ps-z-actions');}
   function show(row,origin){showMember(row.member_id,origin);}
   const connectionOrigins=new Map();
-  function control(box,entry){
+  function control(box,entry,compact=false){
     const {row,value}=entry;
     const card=append(box,'article','ps-z-item');
     card.dataset.directMember=row.member_id;
@@ -848,7 +860,8 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
     else if(row.domain==='sensor'&&isDerivedOrigin(zone.platforms?.get(row.member_id)))
       append(card,'small','ps-z-meta','Abgeleiteter Wert · für Sammelsensoren einzeln prüfen');
     const detailInfo=append(card,'details','ps-entity-information');
-    append(detailInfo,'summary','','Entitätsdetails');
+    if(compact)card.dataset.compactControl='';
+    const infoTitle=append(detailInfo,'summary','',compact?'Details':'Entitätsdetails');
     append(detailInfo,'small','ps-z-meta',row.entity_id+(row.device_label?' · '+row.device_label:''));
     if(row.aliases?.length)append(detailInfo,'small','ps-z-meta','Auch bekannt als '+row.aliases.join(' · '));
     if(zone.aggregates?.has(row)){
@@ -859,6 +872,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
       row.domain==='timer'&&!known(value.state)?format(value):zone.cardReadings?.get(row)??format(value);
     const readingLabel=append(card,'span','ps-z-value',state);
     const bar=tools(card),intent=quickIntent(entry);
+    const extra=compact?tools(detailInfo):bar;
     const direct=(origin,intent,data={})=>actions.openQuick(row,current,origin,intent.action,data,
       {name:name(row),title:intent.title,state:value.state});
     let toggle=null,slider=null,refreshVolume=null;
@@ -879,7 +893,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
     };
     if(intent)updateSwitch();
     const camera=row.domain==='camera'&&cameraFor?.(row);
-    make(bar,camera?.title??'Gerätekarte',b=>camera?camera.invoke(b):show(row,b)).dataset.cardOrigin='zone';
+    make(extra,camera?.title??'Gerätekarte',b=>camera?camera.invoke(b):show(row,b)).dataset.cardOrigin='zone';
     if(openOriginal)make(bar,'Original in HA',b=>openOriginal(row.member_id,b)).dataset.originalLaunch='';
     slider=attachDimmer(card,row,value,actions,current,name(row));
     if(zone.liveReports?.has(row.member_id))cardsLive.set(card,()=>{
@@ -890,7 +904,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
       if(row.domain==='light'&&!slider?.isConnected)slider=attachDimmer(card,row,value,actions,current,name(row));
     });
     if(edit&&['light','scene','script'].includes(row.domain))
-      make(bar,'Regel entwerfen',b=>edit.open(null,b,row.entity_id));
+      make(extra,'Regel entwerfen',b=>edit.open(null,b,row.entity_id));
     const volume=attachVolume(card,entry,actions,current,name(row));
     refreshVolume=volume?.refresh;
     const climate=climateIntent(entry);
@@ -900,10 +914,11 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
     });
     const links=view.rules.filter(r=>r.refs.includes(row));
     if(links.length){
-      const origin=make(bar,'Verbindungen · '+links.length,()=>{
+      const origin=make(extra,'Verbindungen · '+links.length,()=>{
         draw('rules',true,{entry,from:preferences.module,quickOpen:preferences.quickZone===key});
       });
       connectionOrigins.set(row,origin);
+      if(compact)infoTitle.textContent='Details · '+links.length+(links.length===1?' Verbindung':' Verbindungen');
     }
     if(entry.scene){
       const {members,partial}=entry.scene;
@@ -927,6 +942,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
         }
       }
     }
+    if(compact)card.append(detailInfo);
   }
   const link=(box,caption,path)=>{
     const a=append(box,'a','ps-handoff',caption);
@@ -1470,9 +1486,9 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
       openTags?'Die vorgeschlagenen Zuordnungen sind noch offen.':zone.incomplete?'Regelbestand unvollständig.':'Keine Automation in dieser Zone zugeordnet.');
     renderRules(list,paths,origin?.entry.scenes);
   }
-  function renderRules(list,paths,viaScenes){
+  function renderRules(list,paths,viaScenes,container=panel){
     for(const r of list){
-      const line=append(panel,'article','ps-z-rule');line.dataset.rule=r.id;line.dataset.state=r.state??'unknown';
+      const line=append(container,'article','ps-z-rule');line.dataset.rule=r.id;line.dataset.state=r.state??'unknown';
       const text=r.state==='on'?'Aktiviert':r.state==='off'?'Deaktiviert':'Status offen';
       append(line,'small','ps-z-kind',(r.managed?'PilotSuite':'Home Assistant')+' · '+text);
       make(line,name(r.row),b=>goRule(r.id,b),'ps-z-name');
@@ -1668,7 +1684,60 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
     if(requested)void load();
     else{status.textContent='Für '+zone.title+' bei Bedarf neu laden.';again.textContent='Öffnen';}
   }
+  function deviceList(list,id,group,compact=false){
+    for(const {group:device,entries} of zoneDeviceSections(group,devices)){
+      if(!device){
+        if(id==='more')append(list,'h4','ps-z-unbound','Einzelne Entitäten ohne Gerätezuordnung');
+        if(id==='more'&&entries.length>6){
+          for(const [label,rows] of zoneSections(zone,entries)){
+            const section=append(list,'details','ps-zone-device ps-loose-set');
+            const title=append(section,'summary');
+            append(title,'strong','',label+' ('+rows.length+')');
+            for(const row of rows)control(section,row);
+          }
+        }else for(const row of entries)control(list,row,compact);
+        continue;
+      }
+      const wrapper=append(list,'details','ps-zone-device');
+      wrapper.dataset.zoneDevice=device.device_id;
+      wrapper.open=id!=='more'&&(!compact||entries.length===1||entries[0].row.domain==='light');
+      const header=append(wrapper,'summary');
+      append(header,'strong','',device.label).title=device.device_id;
+      append(header,'small','ps-z-meta',entries.length===1?'1 Entität':entries.length+' Entitäten');
+      if(selected&&brain&&!brain.hasAttribute('data-brain-held'))
+        make(wrapper,'Gerät im Brain',origin=>goBrain(origin,device.device_id));
+      const target=compact?append(wrapper,'div','ps-z-list ps-group-members'):wrapper;
+      if(compact)wrapper.className+=' ps-wide-device';
+      for(const row of entries)control(target,row,compact);
+    }
+  }
+  // One count per typed group. Update the summary in place so a report
+  // cannot move an open control, close a group or change the reading order.
+  function compactList(id,collections){
+    const jumps=collections.length>1?tools(panel):null;
+    if(jumps)jumps.className+=' ps-set-jumps';
+    const stack=append(panel,'div','ps-z-list ps-control-sets');
+    for(const [i,{title,rows,kind}] of collections.entries()){
+      const box=append(stack,'details','ps-control-set');
+      box.dataset.controlSet=kind;
+      box.open=i===0;
+      const heading=append(box,'summary');
+      append(heading,'strong','',title+' · '+rows.length);
+      if(jumps)make(jumps,title,()=>{box.open=true;visit(heading);}).setAttribute('aria-label','Zur Gruppe '+title);
+      const note=append(heading,'span','ps-set-count');
+      const update=()=>{
+        const tally={on:0,off:0,unknown:0};
+        for(const {value} of rows)tally[binary(value.state)??'unknown']++;
+        note.textContent=lightsText(tally);
+      };
+      update();
+      for(const {row} of rows)groupReadings.set(row.member_id,update);
+      deviceList(append(box,'div','ps-z-list ps-compact-list'),id,rows,true);
+    }
+  }
   function draw(id,move=false,connection=null,initialKind=null,carry=null,entry=null){
+    linkedActivity=null;
+    groupReadings.clear();
     presenceModule=null;
     helperOrigins.clear();
     planView=planOrigin=null;
@@ -1733,30 +1802,10 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
         make(panel,'Stimmung auswählen',()=>open('ps-profile','fieldset select'));
       if(edit&&['presence','lux'].includes(id))make(panel,'Präsenz- und Lichtregel planen',b=>edit.open(null,b));
       if(!group.length)append(panel,'p','ps-z-meta',({presence:'Keine weiteren Melder oder Timer zugeordnet.',lux:'Kein Helligkeitssensor zugeordnet.',mood:'Keine Szene und kein Player zugeordnet.'})[id]??'Keine passenden Geräte zugeordnet.');
-      const list=append(panel,'div','ps-z-list');
-      for(const {group:device,entries} of zoneDeviceSections(group,devices)){
-        if(!device){
-          if(id==='more')append(list,'h4','ps-z-unbound','Einzelne Entitäten ohne Gerätezuordnung');
-          if(id==='more'&&entries.length>6){
-            for(const [label,rows] of zoneSections(zone,entries)){
-              const section=append(list,'details','ps-zone-device ps-loose-set');
-              const title=append(section,'summary');
-              append(title,'strong','',label+' ('+rows.length+')');
-              for(const row of rows)control(section,row);
-            }
-          }else for(const row of entries)control(list,row);
-          continue;
-        }
-        const wrapper=append(list,'details','ps-zone-device');
-        wrapper.dataset.zoneDevice=device.device_id;
-        wrapper.open=id!=='more';
-        const header=append(wrapper,'summary');
-        append(header,'strong','',device.label).title=device.device_id;
-        append(header,'small','ps-z-meta',entries.length===1?'1 Entität':entries.length+' Entitäten');
-        if(selected&&brain&&!brain.hasAttribute('data-brain-held'))
-          make(wrapper,'Gerät im Brain',origin=>goBrain(origin,device.device_id));
-        for(const row of entries)control(wrapper,row);
-      }
+      const collections=moduleCollections(zone,id,group);
+      const related=collections?append(panel,'div','ps-related-slot'):null;
+      if(collections)compactList(id,collections);
+      else deviceList(append(panel,'div','ps-z-list'),id,group);
       if(id!=='more'){
         const members=new Set(group.map(x=>x.row));
         const affected=view.rules.filter(r=>id==='presence'&&(r.anchor||r.program.moduleRoles?.includes('presence'))||
@@ -1764,8 +1813,22 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
           blueprintBindings(r).some(({role})=>moduleHints[id]?.some(([key])=>key===role))||
           r.refs.some(row=>members.has(row)));
         if(affected.length){
-          append(panel,'h4','','Zugehörige Automationen · '+affected.length);
-          renderRules(affected);
+          const title='Zugehörige Automationen · '+affected.length;
+          if(related){
+            const box=append(related,'details','ps-control-set ps-linked-rules');
+            const summary=append(box,'summary');
+            append(summary,'strong','',title);
+            const status=append(summary,'span','ps-set-count');
+            linkedActivity=()=>{
+              const n=affected.filter(r=>ruleSignal(r,recent)).length;
+              status.textContent=[n?'HA-Start · '+n:'',summaryOf(affected)].filter(Boolean).join(' · ');
+              status.hidden=!status.textContent;
+            };
+            renderRules(affected,null,null,box);
+          }else{
+            append(panel,'h4','',title);
+            renderRules(affected);
+          }
         }
       }
     }
@@ -1820,7 +1883,13 @@ export function showZoneControls({deviceSymbol,house,host,chooser,zones,zone,fac
     if(totals)showTotals(houseSummary(zones,facts));
     if([...changes.keys()].some(id=>zone.liveReports?.get(id)?.row.domain==='input_number'))
       for(const el of panel.querySelectorAll('[data-live-caption]'))liveLabels.get(el)?.();
-    for(const id of changes.keys())quickLive.get(id)?.();
+    const changedGroups=new Set();
+    for(const id of changes.keys()){
+      quickLive.get(id)?.();
+      const update=groupReadings.get(id);
+      if(update)changedGroups.add(update);
+    }
+    for(const update of changedGroups)update();
     for(const card of host.querySelectorAll('[data-direct-member]'))
       if(changes.has(card.dataset.directMember))cardsLive.get(card)?.();
   };

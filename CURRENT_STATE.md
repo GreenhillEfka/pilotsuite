@@ -1,5 +1,11 @@
 # Current state — public baseline and a separate candidate
 
+## 2027-01-01 · Alpha 182
+
+- Bei mehr als acht Einträgen unter **Licht & Schalter** oder **Schalthelfer** siehst du aufklappbare Gruppen mit der Zahl der eingeschalteten, ausgeschalteten und ungeklärten Zustände. Die Sprungtasten führen direkt zur passenden Gruppe.
+- Gerätename, Stern, Schalten und verfügbare Dimmer bleiben an der Karte. **Original in HA** öffnet die Entität. Unter **Details** findest du weitere Angaben und vorhandene Verbindungen.
+- **Zugehörige Automationen** steht bei langen Lichtlisten vor den Geräten. Aufklappen zeigt die bestehenden Regelpfade und Helfer der Zone.
+
 ## 2027-01-01 · Alpha 181
 
 - Ein Stern markiert deine Favoriten in der aktuellen Zone, in der Gerätekarte und im Brain. Die Gerätekarte öffnet sich direkt über der Ansicht, wenn der Browser dies unterstützt.

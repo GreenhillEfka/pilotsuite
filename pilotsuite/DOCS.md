@@ -1,8 +1,8 @@
 # PilotSuite für Home Assistant
 
-> Dokumentation für PilotSuite 0.1.0-alpha.181.
+> Dokumentation für PilotSuite 0.1.0-alpha.182.
 
-- Release: `0.1.0-alpha.181`
+- Release: `0.1.0-alpha.182`
 
 ## Was ist gerade los?
 
@@ -11,6 +11,12 @@ Grün markierte **Habituszonen** melden Anwesenheit. Die Markierung bleibt auf d
 **Haus · Warnungen und Konflikte** erscheint bei entsprechenden Meldungen direkt in der Übersicht und der Zone. Ein Klick öffnet die hausweite Liste vom letzten Abruf. Bei **Schließen** kehrst du zur Auswahl zurück. Unter **Hausmeldungen** findest du dieselben Einträge. Öffne **Unklar** für fehlende oder unvollständige Meldungen. In langen Gruppen kannst du nach Name, Zone, Wert oder Entitäts-ID suchen. Klappe eine Zeile auf, um die genaue Herkunft und die Zuordnung zu sehen. Bei gemeinsam genutzten Geräten wählst du dort die passende Zone aus. **Zur Gerätekarte** öffnet die Bedienung in PilotSuite. **Original in HA** öffnet die Entität in Home Assistant.
 
 Die Hausmeldungen und **Moduldetails** zeigen den Stand beim Abruf. Für den aktuellen Zonenstatus nutze die Zonenkarte. Die Präsenz in der offenen Styx-Vorschau folgt derselben bestätigten Meldung. Eine zurückgezogene Meldung lässt die Präsenz offen. Im **Brain** erreichst du die **Zonensteuerung** direkt im geöffneten Segment. Die Gerätesuche öffnet die passende Gruppe im Zoneninventar.
+
+### Licht und Schalter in großen Zonen
+
+Ab neun Einträgen bündelt **Licht & Schalter** die vorhandenen Leuchten, Schalter und Schalthelfer. Die erste Gruppe ist offen. Mit **Schalter** springst du zu ihren Bedienelementen. Der Gruppenkopf zählt offene Meldungen separat. Ein Schalter mit unbekanntem Zustand zählt weiterhin zur Gruppe.
+
+Klicke auf den Namen für die Gerätekarte oder auf **Original in HA**. Das Sternchen bleibt direkt neben dem Namen. Unter **Details** siehst du die Entität und ihre Verbindungen. **Zugehörige Automationen** vor den Gruppen zeigt die Regelpfade und die darin gebundenen Helfer. Aufklappen und Wechseln zwischen den Gruppen löst keinen Schaltbefehl aus.
 
 ### Direkt an der Auswahl bleiben
 
