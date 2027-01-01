@@ -7,6 +7,38 @@ const other={...light,entity_id:'light.floor',member_id:'registry:'+'b'.repeat(3
 function zone(title,rows){return {scope:{zone_id:title},title,input:{deviceContent:{entity_metadata:rows}}};}
 const z=zone('A',[light,other]),y=zone('B',[other]);
 
+test('Gerätekarte nach Direktaktion bleibt am identischen Öffner in Zone, Segment oder Brain',async()=>{
+ const {deviceSheetOrigin}=await import('../pilotsuite/web/ha-presentation.mjs');
+ const id=light.member_id;
+ const button=()=>({isConnected:true,closest:()=>null,checkVisibility:()=>true});
+ const zone=button(),name=button(),segment=button(),brain=button(),marker=button();
+ marker.getAttribute=key=>key==='data-brain-member'?id:null;
+ const neighbor=button();
+ neighbor.getAttribute=()=>other.member_id;
+ const local={dataset:{directMember:id},querySelector:key=>key==='.ps-z-name'?name:zone};
+ const zoneHost={querySelector:()=>segment},panel={querySelector:()=>brain,querySelectorAll:()=>[neighbor,marker]};
+ const saved={member_id:id,segmentMember:id};
+ const pick=(surface,restored=true)=>deviceSheetOrigin(surface,id,local,zoneHost,panel,restored&&saved);
+ assert.equal(pick('zone'),zone);assert.equal(pick('name'),name);
+ assert.equal(pick('segment'),segment);assert.equal(pick('brain'),brain);
+ assert.equal(pick('brain-marker'),marker);
+ marker.isConnected=false;
+ assert.equal(pick('brain-marker'),null);
+ marker.isConnected=true;
+ assert.equal(pick('segment',false),null);assert.equal(pick('brain',false),null);
+ saved.segmentMember=other.member_id;
+ assert.equal(pick('segment'),null);assert.equal(pick('brain'),brain);
+ saved.member_id=other.member_id;
+ assert.equal(pick('brain'),null);assert.equal(pick('brain-marker'),null);assert.equal(pick('other'),null);
+ local.dataset.directMember=other.member_id;
+ assert.equal(pick('name'),null);assert.equal(pick('zone'),null);
+ local.dataset.directMember=id;
+ name.disabled=true;zone.checkVisibility=()=>false;
+ assert.equal(pick('name'),null);assert.equal(pick('zone'),null);
+ zone.checkVisibility=()=>true;zone.isConnected=false;
+ assert.equal(pick('zone'),null);
+});
+
 test('Übersicht vergleicht bestätigte IDs, trennt fehlende, ersetzte und geteilte Geräte',async()=>{
  const {catalogMatch,memberIndex}=await load(),idx=memberIndex([z,y]);
  assert.deepEqual(catalogMatch(light.entity_id,{member:light.member_id},idx),['single','A']);
@@ -161,7 +193,7 @@ test('Wiedergabe und Stimmung folgen der Live-Meldung, alte Klangoptionen lösen
      get isConnected(){return this===root||this===profile||!!this.parentElement?.isConnected;},
      append(c){this.children.push(c);c.parentElement=this;},
      replaceChildren(){for(const c of this.children)c.parentElement=null;this.children=[];},
-     contains(t){return all(this).includes(t);},focus(){doc.activeElement=this;}})};
+     contains(t){return all(this).includes(t);},focus(options){doc.activeElement=this;doc.focusOptions=options;}})};
  const profile=doc.createElement('details'),root=doc.createElement('section'),li=doc.createElement('li'),
    tools=doc.createElement('div');
  root.append(li);li.append(tools);
@@ -191,6 +223,7 @@ test('Wiedergabe und Stimmung folgen der Live-Meldung, alte Klangoptionen lösen
  const play=find('Fortsetzen prüfen');
  assert.ok(play);
  assert.equal(doc.activeElement.tag,'summary');
+ assert.equal(doc.focusOptions.preventScroll,true);
  old.onclick();mute.onclick();mode.onclick();
  assert.deepEqual(calls,[]);
  assert.deepEqual(seen.at(-1),['Ruhe','Pausiert']);
@@ -203,4 +236,37 @@ test('Wiedergabe und Stimmung folgen der Live-Meldung, alte Klangoptionen lösen
  play.onclick();assert.equal(calls.length,1);
  assert.ok(all(profile).some(n=>n.textContent.includes('Ruhe')&&n.textContent.includes('unavailable')));
  update(4,'playing');assert.ok(find('Pause prüfen'));assert.equal(calls.length,1);
+});
+
+test('Brain-Linie bindet Regel, Revision und optionalen Zweig an genau eine Zone im aktiven Snapshot',async()=>{
+  const {brainLineRule}=await import('../pilotsuite/web/ha-zone-controls.mjs');
+  const id='automation.same',revision='b'.repeat(64),member='registry:'+'2'.repeat(32);
+  const owner=zone_id=>{
+    const scope={zone_id,revision:'current',snapshot_id:'sample'};
+    const row={entity_id:id,member_id:member,domain:'automation',snapshot_id:scope.snapshot_id,label:'Licht'};
+    const graph={scope,rule_id:id,rule_revision:revision,edges:[{edge_id:'e0'},{edge_id:'e1'}]};
+    const program={row,graph,startRevision:revision};
+    const rule={row,id,member,revision,program};
+    return {scope,programs:[program],rule};
+  };
+  const a=owner('A'),b=owner('B');
+  const pick=(s,r=a.rule,e='e1')=>brainLineRule(a,[r],s,id,revision,e);
+  assert.equal(pick({...a.scope}),a.rule);
+  assert.equal(pick(a.scope,a.rule,null),a.rule);
+  assert.equal(pick(b.scope),null);
+  assert.equal(pick(a.scope,b.rule),null);
+  assert.equal(pick(a.scope,a.rule,'e2'),null);
+  assert.equal(pick({...a.scope,revision:'old'}),null);
+  assert.equal(pick({...a.scope,snapshot_id:'old'}),null);
+  assert.equal(brainLineRule(a,[a.rule,b.rule],a.scope,id,revision),null);
+  assert.equal(brainLineRule(a,[a.rule],a.scope,id,'a'.repeat(64)),null);
+  const {graph}=a.programs[0];
+  graph.scope=b.scope;
+  assert.equal(pick(a.scope),null);
+  graph.scope=a.scope;
+  graph.edges.push({edge_id:'e1'});
+  assert.equal(pick(a.scope),null);
+  a.programs[0].graph=null;
+  assert.equal(pick(a.scope),null);
+  assert.equal(pick(a.scope,a.rule,null),a.rule);
 });

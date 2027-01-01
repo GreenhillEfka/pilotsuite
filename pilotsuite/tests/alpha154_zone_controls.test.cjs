@@ -347,7 +347,8 @@ test('Ein Einstieg für Habituszonen, die gewählte Zone öffnet separat ohne zw
   assert.equal(navItems[1].children[0],chooser);
   assert.equal(navItems[1].children[1].getAttribute('aria-label'),'Zone öffnen · '+zone.title);
   assert.deepEqual(navItems.filter(b=>b.dataset.page).map(b=>b.dataset.page),['house','brain','rules','mood','learn']);
-  assert.equal(navItems.find(b=>b.className==='ps-nav-context').textContent,zone.title);
+  const context=navItems.find(b=>b.className==='ps-nav-context');
+  assert.equal(context.textContent,'Alle Zonen');
   assert.equal(navItems.find(b=>b.dataset.page==='rules').getAttribute('aria-describedby'),'ps-zone-context');
   assert.equal(navItems.find(b=>b.dataset.page==='house').getAttribute('aria-describedby'),undefined);
   const mod=nodes.filter(n=>n.dataset.module&&n.tag==='button');
@@ -363,6 +364,9 @@ test('Ein Einstieg für Habituszonen, die gewählte Zone öffnet separat ohne zw
   const overview=()=>{
     assert.deepEqual(current(),['Habituszonen']);
     assert.equal(summary.hidden,false);
+    assert.equal(context.textContent,'Alle Zonen');
+    assert.equal(navItems[1].children[1].hidden,true);
+    assert.equal(grid.children.some(b=>b.getAttribute('aria-current')==='true'),false);
     assert.equal(grid.hidden,false);
     assert.equal(detail.hidden,true);
     assert.equal(back.hidden,true);
@@ -371,6 +375,9 @@ test('Ein Einstieg für Habituszonen, die gewählte Zone öffnet separat ohne zw
   };
   overview();
   skip.onclick();assert.equal(focused.textContent,'Habituszonen');
+  grid.children[0].onclick();
+  assert.equal(navItems[1].children[1].hidden,false);
+  assert.equal(context.textContent,zone.title);
   navItems[1].children[1].onclick();assert.equal(focused.id,'ps-zone-title');
   back.onclick();overview();
   grid.children[0].onclick();

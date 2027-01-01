@@ -256,7 +256,7 @@ function media(box,options,open){
       summary=el(panel,'summary','Wiedergabe und Klang');
       controls=el(panel,'div');
     }
-    if(controls.contains(box.ownerDocument.activeElement))summary.focus();
+    if(controls.contains(box.ownerDocument.activeElement))summary.focus({preventScroll:true});
     controls.replaceChildren();
     if(!Object.keys(options).length){
       el(controls,'small','Für die aktuelle Meldung sind keine Klangoptionen belegt.');

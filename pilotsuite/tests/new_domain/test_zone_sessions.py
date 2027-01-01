@@ -34,6 +34,18 @@ class Sessions(unittest.TestCase):
         self.case.app.events._invalidate()
         self.assertNotEqual(initial, hint())
 
+    def test_pane_position_bound_to_local_identity_even_with_equal_count(self):
+        zid = 'ha-zone-' + '1'*32
+        def key():
+            return self.call('/snapshot')['view_keys'][zid]
+        home = self.case.client.home
+        entry = next(item for item in home['entities'] if item['entity_id'] == 'sensor.temp')
+        initial = key()
+        home['entities'].reverse()
+        self.assertEqual(initial, key())
+        entry['id'] = 'e'*32
+        self.assertNotEqual(initial, key())
+
     def test_draft_hint_follows_only_the_same_document_and_actor_after_creation(self):
         def hint(n=1, **kw):
             value = self.call('/snapshot', extra={'X-PilotSuite-Window': str(n).zfill(32)}, **kw)

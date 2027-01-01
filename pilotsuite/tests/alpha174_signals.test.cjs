@@ -3,7 +3,7 @@ const test=require('node:test');
 const assert=require('node:assert/strict');
 
 const revision='d'.repeat(64),id='automation.path';
-async function graph({shutdown=false}={}){
+async function graph({shutdown=false,blueprint=false}={}){
   const {prepareHaZones,acceptReadings}=await import('../pilotsuite/web/ha-zone-data.mjs');
   const {zoneFacts}=await import('../pilotsuite/web/ha-zone-controls.mjs');
   const {windowRuns,windowStarts}=await import('../pilotsuite/web/ha-rules.mjs');
@@ -27,6 +27,13 @@ async function graph({shutdown=false}={}){
     step('condition','numeric_state','sensor.lux'),step('action','light.turn_on','light.room'),
     step('action','media_player.play_media','media_player.music',{media_source:'SoundCloud'})];
   const programs={[id]:{revision,steps,edges:shutdown?[[0,1]]:[[0,1],[1,2],[2,3],[2,4]],managed:false,partial:false}};
+  if(blueprint){
+    add('input_number.limit','75',{unit_of_measurement:'lx',min:0,max:300,step:1});
+    add('automation.z_blueprint','off');
+    programs['automation.z_blueprint']={revision,managed:false,partial:true,
+      blueprint_inputs:['input_number.limit','sensor.lux','light.room'],
+      blueprint_roles:[{role:'lux',entity_id:'sensor.lux'}]};
+  }
   const {zones}=prepareHaZones({labels,entities,states,devices:[],areas:[],programs},'r');
   const [zone]=zones,{rules}=zoneFacts(zone),[rule]=rules;
   const points=[rule.row,...rule.refs].map(({member_id},i)=>({descriptor:{member_id},position:[i,0,0]}));
@@ -35,7 +42,7 @@ async function graph({shutdown=false}={}){
     windowStarts(zone.programs,s,elapsed),windowRuns(zone.programs,r,elapsed),pulse);
   const sample=(entity_id,state,seconds=1)=>acceptReadings(zones,[{entity_id,member_id:rule.refs.find(x=>x.entity_id===entity_id).member_id,
     device_id:null,state,attributes:{},last_updated:'2027-01-01T00:00:0'+seconds+'Z'}]);
-  return {rule,rules,points,start,running,network,sample,brainSignalStrokes};
+  return {zone,rule,rules,points,start,running,network,sample,brainSignalStrokes};
 }
 
 test('HA rule with motion, presence, lux, light and SoundCloud: reference ≠ executed branch',async()=>{
@@ -204,4 +211,135 @@ test('A later light ON cannot revive a completed linear OFF route or identify th
   const later=network(start,[],21000);
   assert.ok(later.lit.includes(endpoint));
   for(const key of ['activeLinks','routeLinks','runLinks','originLinks','starts'])assert.deepEqual(later[key],[]);
+});
+
+// Fictional local membership in a fixed camera, independent of a browser or HA.
+test('Brain line hits preserve scope, deduplicate one rule and keep overlapping zones separate',async()=>{
+  const {brainCameraFrame,brainLineChoices,brainRuleNetwork}=await import('../pilotsuite/web/brain-scene-renderer.mjs');
+  const {rule,rules,points}=await graph();
+  const frame=brainCameraFrame({target:[0,0,0],radius:1.68},1,[0,0,1]);
+  const {zone_id,snapshot_id,revision:rev}=rule.program.graph.scope;
+  const scope={zone_id,snapshot_id,revision:rev},other={...scope,zone_id:'other'};
+  const binding={scope},lines=[];
+  points[0].position=[-.5,0,0];
+  points[1].position=[.5,0,0];
+  const n=brainRuleNetwork(rules,points.slice(0,2),new Map(),new Map(),null,
+    (rule,a,b)=>lines.push({binding,rule,a,b}));
+  assert.equal(lines.length,1,'the nine dashes are one link; no invisible targets');
+  assert.equal(n.lines.length,18);
+  const centre={x:0,y:0,width:600,height:400};
+  const at=(offset,touch=false)=>brainLineChoices(lines,frame,{...centre,y:offset*2/centre.height,touch});
+  assert.equal(at(0)[0].scope,scope);
+  assert.equal(at(0)[0].rule,rule);
+  assert.equal(at(0)[0].edge,null,'a membership is not a directed execution');
+  assert.equal(at(5).length,0);
+  assert.equal(at(5,true).length,1);
+  assert.equal(at(8,true).length,0);
+  assert.equal(at(NaN).length,0);
+  lines.push({...lines[0],binding:{scope:other}});
+  lines.push({...lines[0]});
+  assert.deepEqual(at(0).map(hit=>hit.scope),[scope,other]);
+  assert.equal(brainLineChoices(lines,frame).length,2,'keyboard includes the two memberships');
+  const row={...rule.row,entity_id:'automation.other',member_id:'other'};
+  const peer={...rule,id:row.entity_id,member:row.member_id,row,program:{...rule.program,row}};
+  lines.push({...lines[0],rule:peer,a:[0,-.5,0],b:[0,.5,0]});
+  assert.deepEqual(at(0).map(hit=>hit.rule),[rule,rule,peer]);
+  assert.deepEqual(at(24).map(hit=>hit.rule),[peer]);
+  assert.deepEqual(brainLineChoices([{...lines[0],binding:{scope:{...scope,snapshot_id:'stale'}}}],frame,centre),[]);
+  assert.deepEqual(brainLineChoices([{...lines[0],rule:{...rule,revision:'stale'}}],frame,centre),[]);
+});
+
+test('A verified Blueprint input without steps stays selectable beside an overlapping rule',async()=>{
+  const {brainCameraFrame,brainRuleNetwork,brainLineCollector,brainLineChoices}=await import('../pilotsuite/web/brain-scene-renderer.mjs');
+  const {brainLineRule}=await import('../pilotsuite/web/ha-zone-controls.mjs');
+  const {zone,rules}=await graph({blueprint:true});
+  const native=rules.find(r=>r.id===id),blueprint=rules.find(r=>r.id==='automation.z_blueprint');
+  assert.equal(blueprint.program.graph,null);
+  assert.equal(blueprint.state,'off');
+  const a=[-.5,0,0],b=[.5,0,0];
+  const points=[native.row,blueprint.row,...blueprint.refs].map((row,i)=>
+    ({descriptor:{member_id:row.member_id},position:i<2?a:b}));
+  const lines=[],collect=brainLineCollector(lines,{scope:zone.scope});
+  const drawn=brainRuleNetwork(rules,points,new Map(),new Map(),null,collect);
+  assert.equal(drawn.dim.length,54,'all three configured Blueprint references remain visible');
+  assert.equal(drawn.activeLinks.length+drawn.runLinks.length+drawn.starts.length,0);
+  assert.equal(lines.filter(l=>l.rule===blueprint).length,2,'one numeric helper and one verified sensor role');
+  const frame=brainCameraFrame({target:[0,0,0],radius:1},1,[0,0,1]);
+  for(const point of [null,{x:0,y:0,width:480,height:360}]){
+    const hits=brainLineChoices(lines,frame,point);
+    assert.deepEqual(new Set(hits.map(h=>h.rule)),new Set([native,blueprint]));
+    assert.equal(hits.length,2,'no duplicate for multiple overlapping inputs');
+    const hit=hits.find(h=>h.rule===blueprint);
+    assert.equal(hit.edge,null);
+    assert.equal(brainLineRule(zone,rules,hit.scope,hit.rule.id,hit.rule.revision,hit.edge),blueprint);
+    assert.equal(brainLineRule(zone,rules,hit.scope,hit.rule.id,hit.rule.revision,'e0'),null);
+  }
+});
+
+test('A Blueprint spoke needs its exact original reference and revision, never an inferred step',async()=>{
+  const {brainLineCollector}=await import('../pilotsuite/web/brain-scene-renderer.mjs');
+  const {zone,rules}=await graph({blueprint:true});
+  const r=rules.find(rule=>rule.id==='automation.z_blueprint');
+  const helper=r.refs.find(row=>row.domain==='input_number');
+  const lines=[],collect=brainLineCollector(lines,{scope:zone.scope}),a=[0,0,0],b=[1,0,0];
+  collect({...r,revision:null},a,b,null,helper);
+  collect({...r,program:{...r.program,startRevision:null}},a,b,null,helper);
+  collect({...r,program:{...r.program,startRevision:'c'.repeat(64)}},a,b,null,helper);
+  collect(r,a,b,'e0',helper);
+  collect(r,a,b,null,{...helper});
+  collect(r,a,b,null,r.refs.find(row=>row.domain==='light'));
+  collect(r,a,b);
+  assert.equal(lines.length,0);
+  collect(r,a,b,null,helper);
+  assert.equal(lines.length,1);
+});
+
+test('Only the rendered directed path supplies an edge, never the separate violet simulation',async()=>{
+  const {brainCameraFrame,drawBrainRulePaths,brainLineChoices}=await import('../pilotsuite/web/brain-scene-renderer.mjs');
+  const {rule}=await graph();
+  const frame=brainCameraFrame({target:[0,0,0],radius:1},1,[0,0,1]);
+  const a=[-.5,0,0],b=[.5,0,0],c=[-.5,.5,0];
+  const positions=['A','B','C'].map((member_id,i)=>({member_id,position:[a,b,c][i]}));
+  const path={a,b,rule:{rule_id:rule.id},edge:rule.program.graph.edges[0],status:'configured'};
+  const focused={positions,scope:rule.program.graph.scope,edges:[path],captions:[]};
+  const offered=[];
+  const render=placed=>drawBrainRulePaths({focused,placed,programMember:()=>null,color:()=>[0,0,0],gl:{},
+    gpu:{dynamic(){}},rehearsal:{anchor:'A',target:'C',message:'Test',reached:true},dpr:1,
+    onPath:(p,start,end)=>offered.push({binding:focused,rule,edge:p.edge.edge_id,a:start,b:end})});
+  render(new Map([['A',a],['C',c]]));
+  assert.equal(offered.length,0,'hidden end and visible simulation do not make a rule line');
+  render(new Map([['A',a],['B',b],['C',c]]));
+  assert.equal(offered.length,1);
+  const at={x:0,y:0,width:300,height:300};
+  assert.equal(brainLineChoices(offered,frame,at)[0].edge,path.edge.edge_id);
+  offered.push({...offered[0],edge:rule.program.graph.edges[1].edge_id});
+  const same=brainLineChoices(offered,frame,at);
+  assert.equal(same.length,1);
+  assert.equal(same[0].edge,null,'indistinguishable steps open the rule, never an assumed branch');
+});
+
+test('Only a clear miss on the device and its children can select a line behind them',async()=>{
+  const {pickProjectedPoint}=await import('../pilotsuite/web/brain-scene-renderer.mjs');
+  const marker={id:'light',x:.51,y:.5},centre={group:{},x:.49,y:.5};
+  const member={member_id:'light'};
+  let lineChecks=0;
+  const hit=x=>pickProjectedPoint([marker],[member],x,0,400,300,[centre],()=>lineChecks++);
+  assert.equal(hit(.02),member);
+  assert.equal(hit(-.02),centre);
+  assert.equal(hit(0),null);
+  assert.equal(lineChecks,0);
+  assert.equal(hit(.2),null);
+  assert.equal(lineChecks,1);
+});
+
+test('Brain rule buttons distinguish visible aliases, with one label per rule',async()=>{
+  const {brainRuleTitles}=await import('../pilotsuite/web/brain-scene-renderer.mjs');
+  const second='automation.second',third='automation.third';
+  const captions=[id,id,second,third].map(rule_id=>({rule:{rule_id,label:
+    rule_id===third?'Einzelregel':rule_id===id?'Licht abends':'Licht  abends'}}));
+  const titles=brainRuleTitles({captions},[],()=>null);
+  assert.equal(titles.size,3);
+  assert.equal(titles.get(id),'Licht abends · '+id);
+  assert.equal(titles.get(second),'Licht  abends · '+second);
+  assert.equal(titles.get(third),'Einzelregel');
 });

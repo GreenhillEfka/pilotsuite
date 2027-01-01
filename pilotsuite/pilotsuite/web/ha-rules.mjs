@@ -705,5 +705,5 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
     }
     updateOffers();
   }
-  return {open,canEdit,offerDraft,fixedHandoff,fixedReturn,onSimulation:fn=>{projection=fn;},onHelpers,onModules};
+  return {open,canEdit,offerDraft,fixedHandoff,fixedReturn,canLeave:()=>!saving&&(!dirty||doc.defaultView?.confirm?.('Den ungespeicherten Regelentwurf beim Zonenwechsel verwerfen?')===true),onSimulation:fn=>{projection=fn;},onHelpers,onModules};
 }

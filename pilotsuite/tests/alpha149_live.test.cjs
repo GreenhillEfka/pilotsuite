@@ -359,6 +359,33 @@ test('a new frame receives only a one-use view hint after a fresh matching snaps
   assert.equal(takePane(denied,view,5000),null);
 });
 
+test('fresh frame scroll hint stores only a bounded ordinal in a matching inventory',async()=>{
+  const {rememberPane,takePane}=await import('../pilotsuite/web/ha-presentation.mjs');
+  const key='8'.repeat(64),zone_id='zone-a',card={dataset:{directMember:'registry:b'},
+    getBoundingClientRect:()=>({top:203.4,width:60,height:42,bottom:245.4})};
+  const rows=[{member_id:'registry:b'},{member_id:'registry:a'}];
+  const view={events:{connected:true},view_keys:{[zone_id]:key},zones:[{scope:{zone_id},
+    input:{deviceContent:{entity_metadata:rows}}}]};
+  let stored;
+  const doc={getElementById:()=>({dataset:{active:'light'},querySelectorAll:()=>[card]}),
+    defaultView:{scrollY:723,innerHeight:820,sessionStorage:{
+      getItem:()=>stored,setItem:(k,v)=>stored=v,removeItem:()=>stored=null}}};
+  const save=()=>rememberPane(doc,view,zone_id,{section:'detail',module:'light'},2000);
+  save();
+  assert.doesNotMatch(stored,/registry|zone-a/);
+  assert.deepEqual(takePane(doc,view,2300).pos,[1,2,203]);
+  assert.equal(takePane(doc,view,2400),null);
+  save();
+  assert.equal(takePane(doc,{...view,view_keys:{[zone_id]:'9'.repeat(64)}},2400),null);
+  for(const bad of [[2,2,0],[0,3,-4097],[0,1,1.25],[-1,1,0],[0,2,1,0]]){
+    save();
+    stored=JSON.stringify({...JSON.parse(stored),pos:bad});
+    assert.equal(takePane(doc,view,2500).pos,undefined);
+  }
+  rows[0]=rows[1];save();
+  assert.equal(takePane(doc,view,3000).pos,undefined);
+});
+
 test('a scoped expired watch retires the old view and reads once, never repeats a write or loops',async t=>{
   const f=await fixture(t,true);
   const hold=Promise.withResolvers();

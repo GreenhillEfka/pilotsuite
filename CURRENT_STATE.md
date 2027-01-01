@@ -1,5 +1,11 @@
 # Current state — public baseline and a separate candidate
 
+## 2027-01-01 · Alpha 189
+
+- Die Hausübersicht startet mit „Alle Zonen“. Die Auswahl öffnet direkt die jeweilige Zone. Unter den Kernwerten folgen ihr Brain-Segment und die Zonensteuerung. Beim Zurückgehen bleiben die lokalen Details in der Zone.
+- Eine Regellinie im Brain öffnet die zugehörige Regelkarte mit Helfern und Vergleich. Bei mehreren Treffern wählst du die Regel selbst. Derselbe Zugang ist in der Liste verfügbar.
+- Beim Schalten und Dimmen bleibt die Karte vor Ort. Bei einer kurzen Unterbrechung kann die App die Leseposition nach einem passenden neuen Abruf wiederherstellen. Bei geänderter Gerätezuordnung entfällt dieser Rückweg.
+
 ## 2027-01-01 · Alpha 188
 
 - Bei mehreren Leuchten zeigt der Modulplan für das gewählte Ziel die zugehörigen Regeln und Szenen. Präsenzbeginn und Präsenzende erscheinen nur bei eindeutigem Schaltpfad. Der Rückweg führt zum selben Eintrag.

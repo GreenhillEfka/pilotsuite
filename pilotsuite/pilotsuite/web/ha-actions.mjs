@@ -32,7 +32,7 @@ export function outcome(data){
   if(data?.status!=='completed')return 'Ausführung unklar. In Home Assistant prüfen. Kein automatischer Neuversuch.';
   const state=data.observed;
   return 'Home Assistant hat die Aktion abgeschlossen.'+(state?
-    ' Zuletzt gemeldeter Zustand '+display(state.state)+' '+(state.unit||'')+
+    ' Bei der Bestätigung gemeldeter Zustand '+display(state.state)+' '+(state.unit||'')+
      (state.updated?' · '+new Date(state.updated).toLocaleString('de-DE'):''):
     ' Die Gerätewirkung ist offen.');
 }

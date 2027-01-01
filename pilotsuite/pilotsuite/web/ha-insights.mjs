@@ -206,7 +206,8 @@ function showLearning(box,r,chosen,reveal,previous,answerQuestion,afterrun){
     const single=r.return_seconds.length===1;
     el(sim,'summary','Nachlauf vergleichen · '+(single?'Ein beobachteter Aus–Ein-Abstand':
       r.return_seconds.length+' beobachtete Aus–Ein-Abstände')+' der Zonenpräsenz');
-    el(sim,'p','Gezählt werden Rückkehrmeldungen vor Ablauf der Vergleichszeit. Genau an der Grenze bleibt die Reihenfolge offen.');
+    const basis='Die Zone kann bereits verzögert frei melden. Ein vorgelagerter Timer lässt sich damit nicht bewerten.';
+    el(sim,'p','Gezählt werden Rückkehrmeldungen vor Ablauf der Vergleichszeit. Genau an der Grenze bleibt die Reihenfolge offen. '+basis);
     const compare=(list,n,caption='')=>{
       const limit=n*60;
       const covered=r.return_seconds.filter(g=>g<limit).length;
@@ -222,13 +223,20 @@ function showLearning(box,r,chosen,reveal,previous,answerQuestion,afterrun){
       el(sim,'p','Nachlauf ab Freimeldung · '+bound.rule+' ('+status+') · '+bound.helper+' · beim Vergleich gemeldet '+bound.minutes+' min');
       const list=el(sim,'ul');
       const values=[bound.minutes,...bound.variants.filter(v=>v.valid).map(v=>v.minutes)];
+      const before=r.return_seconds.filter(g=>g<bound.minutes*60).length;
+      const atBase=r.return_seconds.includes(bound.minutes*60);
       let tied=false;
       const counts=values.sort((a,b)=>a-b).map(n=>{
         const {covered,boundary}=compare(list,n,n===bound.minutes?' · beim Vergleich gemeldeter Wert':'');
+        if(n!==bound.minutes&&!atBase&&!boundary){
+          const delta=covered-before;
+          const item=list.children[list.children.length-1];
+          item.textContent+=delta===0?' · gleich viele vor Ablauf':' · '+Math.abs(delta)+(delta>0?' mehr':' weniger')+' vor Ablauf';
+        }
         if(boundary)tied=true;
         return n+' min '+covered+'/'+r.return_seconds.length+(boundary?' ('+boundary+' genau an der Grenze)':'');
       });
-      comparison=' Nachlauf beim Vergleich · '+bound.helper+' · gemeldet '+bound.minutes+' min · '+
+      comparison=' '+basis+' Nachlauf beim Vergleich · '+bound.helper+' · gemeldet '+bound.minutes+' min · '+
         bound.rule+' ('+status+'). Hypothetisch ab Freimeldung für die Präsenzabstände · '+
         counts.join(', ')+(tied?'. Reihenfolge am Grenzwert offen':'')+'. Keine Wirkung belegt.';
     }
