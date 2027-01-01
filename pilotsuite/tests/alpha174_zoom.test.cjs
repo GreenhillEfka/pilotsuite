@@ -319,3 +319,28 @@ test('The overview and the opened segment keep the same local centres, even for 
     }
   }
 });
+
+test('Direct refresh carries only a star for the exact scoped identity, never a missing or replaced member',async()=>{
+  const {profileFor,profilePinKey}=await import('../pilotsuite/web/ha-profile.mjs');
+  const key='a'.repeat(64),identity='registry:'+'b'.repeat(32);
+  const m={member_id:identity,entity_id:'light.ceiling',device_id:'one',domain:'light',label:'Lamp',snapshot_id:'s'};
+  const make=(patch={},scopePatch={},owner=key,rows=true)=>{
+    const current={...scope,tag:'zone',anchor:'binary_sensor.local',...scopePatch};
+    const list=rows?[{...m,snapshot_id:current.snapshot_id,...patch}]:[];
+    const zone={scope:current,input:{deviceContent:{entity_metadata:list}}};
+    return {view_keys:{[current.zone_id]:owner},zones:[zone]};
+  };
+  const view=make(),star=profilePinKey(view,view.zones[0],m),pins=new Set([star]);
+  assert.ok(star);
+  const next=make({label:'Other name',state:'on'},{snapshot_id:'fresh',revision:'new'});
+  assert.deepEqual(profileFor(next,pins).pinSelection(),pins);
+  assert.deepEqual(profileFor(next).pinSelection(),new Set());
+  for(const changed of [make({entity_id:'light.other'}),make({member_id:'registry:'+'c'.repeat(32)}),
+    make({device_id:'elsewhere'}),make({snapshot_id:'old'}),make({domain:'switch'}),make({}, {zone_id:'other'}),
+    make({}, {tag:'other'}),make({}, {anchor:'binary_sensor.new'}),make({},{},'c'.repeat(64)),
+    make({},{},null),make({},{},key,false),{...next,draft_scope:'d'.repeat(64)}]){
+    const empty=profileFor(changed,pins).pinSelection();
+    assert.equal(empty.size,0);
+    assert.equal(profileFor(next,empty).pinSelection().size,0);
+  }
+});

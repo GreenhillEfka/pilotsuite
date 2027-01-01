@@ -318,7 +318,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
     if(disconnect)disconnect.hidden=!['marker_missing','no_matching_zones','owner_mismatch','read_unavailable','inconsistent_data','display'].includes(code);
   }
 
-  function display(result,received=performance.now(),draft=null){
+  function display(result,received=performance.now(),draft=null,previousPins=null){
     const {zones}=result;
     if(!zones.length){inform(result.reason);return;}
     const markers=doc.getElementById?.('brain-markers');
@@ -363,7 +363,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
       const row=houseRows.get(id);
       return row?(houseNames.get(row)??row.label):id;
     };
-    const otherViews=new Map(),profile=profileFor(result);
+    const otherViews=new Map(),profile=profileFor(result,previousPins);
     let observed=received;
     let restoreReport;
     const programs=new Map();
@@ -564,7 +564,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
             const link=card?.querySelector('.ps-return-link button');
             const back=link&&{surface:link.dataset.cardOrigin,shape:link.dataset.returnShape,
               search:link.dataset.searchOrigin===row.member_id?doc.querySelector('#ps-jumps .ps-member-search input')?.value:null};
-            const transition={origin,back,technical:!!card?.querySelector('.ps-device-technical')?.open};
+            const transition={origin,back,pins:profile.pinSelection(),technical:!!card?.querySelector('.ps-device-technical')?.open};
             return await read(false,null,transition)?transition.view:null;
           },
           resume:({brain,part,attach,view})=>{
@@ -1307,7 +1307,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
           preferences.section=saved.section;
         }
       }
-      display(data,received,interaction===initialInput?draft:null);
+      display(data,received,interaction===initialInput?draft:null,transition?.pins);
       if(current()&&data.zones.length){
         if(review&&selected===review.zone_id&&data.zones.some(({scope:s})=>
             s.zone_id===selected&&s.anchor===review.anchor&&s.tag===review.tag)){

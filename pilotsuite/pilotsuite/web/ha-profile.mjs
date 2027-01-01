@@ -1,4 +1,4 @@
-// Display preferences live only for this exact mounted HA snapshot.
+// Display preferences stay in this document. Only stars can cross a direct action refresh.
 import {cardLabels} from './ha-member.mjs';
 
 const rows=z=>z.input.deviceContent.entity_metadata;
@@ -269,9 +269,38 @@ function media(box,options,open){
   el(panel,'small','Eine Änderung braucht eine eigene Bestätigung in Home Assistant.');
 }
 
-export function profileFor(view){
+// In-memory comparison only. The HA view key changes with the owner or
+// structure. Neither a matching label nor the entity name is sufficient.
+export function profilePinKey(view,z,m){
+  const {zone_id,anchor,tag,snapshot_id}=z.scope,key=view.view_keys?.[zone_id];
+  if(typeof key!=='string'||!/^[a-f0-9]{64}$/.test(key)||
+     !zone_id||!anchor||!tag||!snapshot_id||m.snapshot_id!==snapshot_id||
+     !registry.test(m.member_id)||!m.entity_id||!m.domain)return null;
+  return JSON.stringify([key,view.draft_scope??null,zone_id,anchor,tag,m.member_id,m.entity_id,m.device_id??null,m.domain]);
+}
+
+export function profileFor(view,previousPins=null){
   const index=memberIndex(view.zones),saved=new Map();
-  return {index,bind(root,z,current,reveal,actions,format){
+  // Rebind all previously pinned zones immediately. An absent member must
+  // not reappear if its zone was not visited between two commands.
+  if(previousPins?.size)for(const z of view.zones){
+    const pins=new Set(rows(z).filter(m=>{
+      const key=profilePinKey(view,z,m);
+      return key!==null&&previousPins.has(key);
+    }));
+    if(pins.size)saved.set(z,{pins,mood:null});
+  }
+  function pinSelection(){
+    const result=new Set();
+    for(const [z,state] of saved){
+      for(const m of state.pins){
+        const key=profilePinKey(view,z,m);
+        if(key)result.add(key);
+      }
+    }
+    return result;
+  }
+  return {index,pinSelection,bind(root,z,current,reveal,actions,format){
     const panel=root.ownerDocument.getElementById?.('ps-profile');
     if(!panel||!root.querySelectorAll)return;
     panel.hidden=true;panel.open=false;panel.replaceChildren();
@@ -283,7 +312,7 @@ export function profileFor(view){
     saved.set(z,state);
     const controls=new Map(),players=[],pins=new WeakMap(),pinnedValues=new Map();
     const caption=el(panel,'summary');
-    el(panel,'p','Nur diese Zonenansicht bis zur nächsten Aktualisierung. Die normale Geräteliste bleibt vollständig.');
+    el(panel,'p','Sterne bleiben beim direkten Schalten in derselben Ansicht erhalten. Eine neue Sitzung oder manuelle Aktualisierung setzt sie zurück.');
     const list=el(panel,'ul','','ps-profile-list');
     const reset=action(panel,'Alle Favoriten lösen',()=>{
       if(!current())return;
@@ -327,6 +356,7 @@ export function profileFor(view){
       controls.set(m.member_id,m);
       pin(card.querySelector('.ps-device-inventory__member-summary')??box,m.member_id);
     }
+    for(const m of state.pins)if(controls.get(m.member_id)!==m)state.pins.delete(m);
     let onPins=null;
     function draw(){
       caption.textContent='Meine Zone · '+state.pins.size+' angeheftet'+(state.mood?' · '+state.mood.value:'');

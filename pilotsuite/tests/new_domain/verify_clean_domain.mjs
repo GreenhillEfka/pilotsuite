@@ -1458,8 +1458,8 @@ const pins = [
   ],
   [
     "../../pilotsuite/web/ha-presentation.mjs",
-    106009,
-    "908a009d2b813b4d7481d4fe16e3ebe3fb8f745b2a70f3f1ed2ecf9b492d8ea3"
+    106085,
+    "4412ba4e98cbebef04f9dba2d3cd29475fe2b6c74a55bae45e50ba19060274d8"
   ],
   [
     "../../pilotsuite/web/connected.html",
@@ -1478,8 +1478,8 @@ const pins = [
   ],
   [
     "../../DOCS.md",
-    52769,
-    "6433ce30fc30c8d4fb7c6ff5b48da7e778f8750e4edd273b2781d976d0baeb04"
+    52914,
+    "41181b968de7de74f1de69a735aa6685dd66b847dc09c3a576627fc1c6764f85"
   ],
   [
     "./ha-zone-data.test.mjs",
@@ -1953,8 +1953,8 @@ const pins = [
   ],
   [
     "../../pilotsuite/web/ha-profile.mjs",
-    19468,
-    "992b4dcd8652ac5a979fd73e6fc74c8aaa94f5315295d8833f1c51344d8a76a1"
+    20861,
+    "0b318bdae2066fe0c99be5b67847e35b64661a9cfc707d2b710bfdf0696c7258"
   ],
   [
     "../../pilotsuite/web/ha-insights.mjs",
