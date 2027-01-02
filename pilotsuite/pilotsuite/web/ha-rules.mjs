@@ -1124,16 +1124,18 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
   }
   function failure(error){
     const cause=error.message;
-    return cause==='owner_required'?'Nur das HA-Eigentümerkonto kann Regeln anlegen.':
+    return cause==='room_pilot_read_only'?'Lesender Raum-Pilot aktiv. Zonen-Konfiguration nicht freigegeben. Pilot bewusst beenden und neu auswählen.':
+      cause==='owner_required'?'Nur das HA-Eigentümerkonto kann Regeln anlegen.':
       cause==='unlisted'?'HA meldet die gewählte Aktion nicht mehr. Prüfe das Ziel und die Aktion.':
-      cause==='rule_target_review_required'?'Ein möglicher Gegenpfad lässt sich nicht vollständig prüfen. Prüfe die vorhandene Regel und ihre Zweige in Home Assistant. Keine Übernahme.':
-      cause==='rule_target_conflict'?(targetGuard?.replace?'Eine aktive Regel kann diese Lichtziele beim selben Anwesenheitswechsel mit einem gleich- oder gegenläufigen Befehl schalten. Prüfe die bestehenden Regelpfade. Keine Übernahme.':'Eine aktive Regel kann diese Lichtziele beim selben Anwesenheitswechsel gegensätzlich schalten. Prüfe zuerst die bestehenden Regelpfade. Keine Übernahme.'):
+      cause==='rule_target_review_required'?'Ein möglicher bestehender Lichtpfad lässt sich nicht vollständig prüfen. Prüfe die vorhandene Regel und ihre Zweige in Home Assistant. Keine Übernahme oder Neuanlage.':
+      cause==='rule_area_unresolved'?'Mehrere Teilräume erkannt. Neue Lichtregel erst nach eindeutiger Raumzuordnung möglich. Bestehende Regeln und manuelle Bedienung bleiben erhalten.':
+      cause==='rule_target_conflict'?'Eine aktive Regel kann diese Lichtziele beim selben Anwesenheitswechsel gleich- oder gegenläufig schalten. Prüfe den vorhandenen Regelpfad zur Wiederverwendung. Keine zusätzliche Steuerung.':
       cause==='rule_options_review_required'?(targetGuard?.replace?'Beim reinen Zielwechsel müssen alle übrigen bestätigten Regeln und Optionen unverändert bleiben. Neue Einstellungen getrennt an der Originalregel prüfen. Keine Übernahme.':'Die Auswahl darf vorhandene Musik-, Uhrzeit- oder Helferverknüpfungen nicht nebenbei entfernen. Prüfe die vorhandene Regel und ihre übrigen Optionen getrennt.'):
       cause==='scene_target_review_required'?'Mitglieder, native Szenendefinition oder Gruppenzuordnung sind nicht vollständig in dieser Zone belegt. Bitte zuerst die Original-Szene bzw. Gruppe in HA prüfen. Kein neuer Regelentwurf.':
       ['rule_unavailable','read_unavailable'].includes(cause)?'HA konnte den aktuellen Stand nicht liefern. Prüfe die Regel erneut.':
       cause==='expired'?'Die Vorschau ist abgelaufen oder nicht mehr aktuell. Prüfe die Regel erneut.':
       cause==='rule_receipt_mismatch'?'Der frühere lokale Beleg passt nicht zu diesem Entwurf. Prüfe die Automationen in HA. Es wird nichts überschrieben.':
-      cause==='rule_exists'?'Diese Kombination aus Zone, Auslöser und Ziel ist bereits vergeben. Prüfe die vorhandene Automation in HA.':
+      cause==='rule_exists'?'Diese Kombination aus Zone, Auslöser und Ziel ist bereits vergeben. Prüfe den vorhandenen Pfad in HA; nicht erneut anlegen.':
       cause==='invalid_request'&&pair?.value===freezeClock?'Erst die aktuellen Zeiten übernehmen. Andere Änderungen danach getrennt prüfen.':
       cause==='selection_expired'&&targetGuard?'Lichtzielauswahl oder Regelbindung geändert. Die Zone neu laden und die Einzellichter erneut prüfen.':
       cause==='selection_expired'&&pair?.value?'Zeithelfer oder Regelbindung geändert. Die Zone neu laden und beide Quellen prüfen.':
@@ -1301,7 +1303,7 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
     if(editing)request.edit=true;
     ticket=null;saving=save.disabled=fields.disabled=check.disabled=accept.disabled=true;
     note.textContent=editing?'HA verarbeitet die Änderung …':'HA verarbeitet die neue Automation …';
-    const uncertain=editing?'Änderung nicht bestätigt. Bitte zuerst die gespeicherte Regel in HA prüfen.':'Anlage oder Zuordnung unklar. Prüfe zuerst die Automationen in HA. Keine automatische Wiederholung.';
+    const uncertain=editing?'Änderung nicht bestätigt; eine neue oder alte Steuerung kann bereits aktiv sein. Bitte zuerst die gespeicherte Regel in HA prüfen. Keine Wiederholung.':'Anlage oder Zuordnung unklar; der gespeicherte Pfad kann bereits aktiv sein. Prüfe zuerst die Automationen in HA. Keine Wiederholung.';
     let result;
     try{
       result=await ask('rule-create',request,AbortSignal.timeout(65000));
@@ -1309,7 +1311,7 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
       if(!current()||!save.isConnected)return;
       // Only explicit refusals before the HA write allow another manual preview.
       if(['rule_exists','rule_receipt_mismatch','selection_expired','owner_required','expired',
-          'unlisted','rule_unavailable','read_unavailable','invalid_request','admin_required'].includes(error.message)){
+          'unlisted','rule_unavailable','read_unavailable','invalid_request','admin_required','room_pilot_read_only','rule_area_unresolved','rule_target_conflict','rule_target_review_required','rule_options_review_required','scene_target_review_required'].includes(error.message)){
         saving=check.disabled=accept.disabled=false;fields.disabled=!!targetGuard?.replace;
         invalidate();
         note.textContent=failure(error);
@@ -1327,8 +1329,7 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
       refresh();return;
     }
     note.textContent=result?.status==='rule_saved_unverified'?
-      (targetGuard?'Speicherung in HA gemeldet, genaue Zielmenge oder Regelbindung jedoch nicht bestätigt. Bitte Originalregel und Gruppe prüfen. Keine automatische Wiederholung · ':
-        'In HA gespeichert. Aktivierung oder Zonenlabel ausstehend. Bitte in HA prüfen · ')+result.rule_id:uncertain;
+      'Speicherung in HA gemeldet, Regelbindung oder Zielprüfung nicht bestätigt. Der Pfad kann bereits aktiv sein. Bitte Originalregel und Ziele prüfen. Nicht erneut anlegen · '+result.rule_id:uncertain;
   }
   // Shared one-refresh receipt. Neither a success message nor a matching
   // display name can substitute for the new registry member in the next view.

@@ -105,13 +105,19 @@ class JointClockLight(TestCase):
            "conditions":[],"actions":[{"action":"light.turn_on","target":{"entity_id":self.group}}]}
         self.sim.client.rules[rival]=c
         self.fields["ref"]=self.call("/snapshot")["layout_ref"]
-        p=self.qualified()
+        # Revised contract: even a foreign same-direction overlapping
+        # active path needs review/reuse. A disjoint literal endpoint or
+        # disabled rule remains eligible; no existing rule is changed.
+        self.assertEqual(self.preview()["status"],"rule_target_conflict")
         c["actions"][0]["action"]="light.turn_off"
         self.assertEqual(self.preview()["status"],"rule_target_conflict")
-        c["actions"][0]["action"]="light.turn_on"
-        p=self.qualified()
-        c["actions"][0]["action"]="light.turn_off"
-        self.assertNotEqual(self.call("/rule-create",dict(ticket=p["ticket"]))["status"],"rule_created")
+        for command in ("light.turn_on","light.turn_off"):
+            c["actions"][0].update(action=command,target={"entity_id":self.ids[2]})
+            p=self.qualified()
+            c["actions"][0]["target"]={"entity_id":self.group}
+            self.assertEqual(self.call("/rule-create",dict(ticket=p["ticket"]))["status"],"rule_target_conflict")
+        next(r for r in self.raw["states"] if r["entity_id"]==rival)["state"]="off"
+        self.qualified()
         self.assertEqual(self.sim.posts,[])
         self.assertEqual(self.sim.client.writes,[])
 

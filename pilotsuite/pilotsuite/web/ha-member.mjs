@@ -1,6 +1,47 @@
 import {renderSourceComparison,renderThermostatHistory} from './zone-device-inventory-visual.mjs';
 // Reuse the current member projection and the existing device history binding.
 // Only a deliberate selection may request one series or open the HA original.
+// Membership means the native, admitted current Area-reference roster,
+// not another sensor's value, a guessed average or independent evidence.
+export function climateReferenceMembership(zone,row){
+  const kind=row?.domain==='sensor'?row.device_class:null;
+  if(!['temperature','humidity'].includes(kind))return null;
+  const scope=zone?.scope,input=zone?.input,metadata=input?.deviceContent?.entity_metadata;
+  const declaration=input?.scopeAliasInput?.areaMeasurements?.declaration;
+  const field=kind==='temperature'?'temperature_entity_id':'humidity_entity_id';
+  if(!scope||!Array.isArray(metadata)||typeof declaration?.[field]!=='string'||
+    !['zone_id','revision','snapshot_id'].every(k=>declaration.scope?.[k]===scope[k]))return null;
+  const eid=declaration[field],oldRows=metadata.filter(r=>r.entity_id===eid);
+  const old=oldRows.length===1?oldRows[0]:null;
+  const history=zone.climateHistory?.get(kind),configured=zone.climateAlternatives?.get(kind)?.configured;
+  const platform=old&&zone.platforms?.get(old.member_id);
+  const group=['group','min_max'].includes(platform)||configured?.kind==='group'||history?.kind==='aggregate';
+  // A direct single reporter has no group roster to classify. A derived
+  // or unresolved reference can have one; do not infer its constituents.
+  if(!group)return !old||['template','statistics','filter','average','trend','integration','derivative','utility_meter'].includes(platform)?'unknown':null;
+  const local=r=>r&&metadata.includes(r)&&r.snapshot_id===scope.snapshot_id&&r.domain==='sensor'&&r.device_class===kind&&
+    /^registry:[a-f0-9]{32}$/.test(r.member_id)&&metadata.filter(v=>v.entity_id===r.entity_id||v.member_id===r.member_id).length===1;
+  if(!local(old)||!local(row))return 'unknown';
+  if(row===old)return 'reference';
+  const ids=history?.source_ids,rows=history?.sources;
+  if(history?.kind!=='aggregate'||history.sources_complete!==true||history.zone_id!==scope.zone_id||
+    history.label_id!==scope.tag||history.area_id!==declaration.area_id||history.row!==old||
+    history.entity_id!==eid||history.member_id!==old.member_id||
+    !Array.isArray(ids)||!Array.isArray(rows)||ids.length<2||ids.length!==rows.length||
+    new Set(ids).size!==ids.length||new Set(rows.map(r=>r?.member_id)).size!==rows.length||
+    rows.some((r,i)=>!local(r)||r===old||r.entity_id!==ids[i]))return 'unknown';
+  if(configured&&(configured.kind!=='group'||configured.row!==old||configured.entity_id!==eid||
+    configured.member_id!==old.member_id||configured.unit!==history.unit||!Array.isArray(configured.source_ids)||
+    configured.source_ids.length!==ids.length||configured.source_ids.some((id,i)=>id!==ids[i])||
+    !Array.isArray(configured.sources)||configured.sources.length!==rows.length||
+    configured.sources.some((r,i)=>r!==rows[i])))return 'unknown';
+  return rows.includes(row)?'member':'nonmember';
+}
+export function climateReferenceMembershipText(status){
+  const captions={member:'Teil der aktuellen Referenz',nonmember:'Nicht Teil der aktuellen Referenz (Quellenliste vollständig belegt)',
+    unknown:'Zugehörigkeit zur aktuellen Referenz offen',reference:'Aktuelle Sammelreferenz'};
+  return Object.hasOwn(captions,status)?captions[status]:null;
+}
 // A temporarily unavailable observation has no numeric value or unit.
 // The Recorder still belongs to the same sensor if its native binding is
 // intact. Never borrow a neighbouring sensor's unit or invent a live value.
@@ -220,6 +261,13 @@ export function memberTools(root,zone,view,current,load,selected,pointCheck){
       const report=card.querySelector('.ps-device-inventory__report-value');
       if(report)report.textContent=value;
     }
+    const membership=climateReferenceMembership(zone,row),caption=climateReferenceMembershipText(membership);
+    const previous=card.querySelector('[data-climate-reference-membership]');
+    if(caption){
+      const note=previous??doc.createElement('div');note.className='ps-z-meta';
+      note.dataset.climateReferenceMembership=membership;note.textContent=caption+' · Stand beim Einlesen';
+      if(!previous)card.append(note);
+    }else previous?.remove?.();
     if(!view.layout_ref)continue;
     const entity_id=row.entity_id;
     const fields=()=>({ref:view.layout_ref,zone_id:zone.scope.zone_id,label_id:zone.scope.tag,member_id,entity_id});

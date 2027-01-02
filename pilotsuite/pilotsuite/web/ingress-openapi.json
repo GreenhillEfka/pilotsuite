@@ -192,6 +192,52 @@
                           "items": {
                             "$ref": "#/components/schemas/ClimateAlternativeReview"
                           }
+                        },
+                        "room_pilot_zones": {
+                          "type": "array",
+                          "maxItems": 1,
+                          "description": "Flüchtiger Verweigerungsmarker für den aktuell zugelassenen Zonenanker des Eigentümers; keine Konfigurationsfreigabe. Auswahlwechsel oder fehlende Raumprojektion heben ihn nicht auf.",
+                          "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                              "zone_id",
+                              "label_id"
+                            ],
+                            "properties": {
+                              "zone_id": {
+                                "type": "string",
+                                "minLength": 1
+                              },
+                              "label_id": {
+                                "type": "string",
+                                "minLength": 1
+                              }
+                            }
+                          }
+                        },
+                        "room_pilot_candidates": {
+                          "type": "array",
+                          "maxItems": 1024,
+                          "description": "Optionale bereits im Owner-Snapshot zulässige Pilot-Auswahlbereiche, keine Raum-Zuordnungs- oder Schreibfreigabe. Bei Überschreitung der bestehenden Layoutgrenze wird kein solches Angebot ausgegeben.",
+                          "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                              "zone_id",
+                              "label_id"
+                            ],
+                            "properties": {
+                              "zone_id": {
+                                "type": "string",
+                                "minLength": 1
+                              },
+                              "label_id": {
+                                "type": "string",
+                                "minLength": 1
+                              }
+                            }
+                          }
                         }
                       }
                     },
@@ -690,7 +736,12 @@
                           "const": "history_comparison"
                         },
                         "unit": {
-                          "enum": ["lx", "°C", "°F", "%"]
+                          "enum": [
+                            "lx",
+                            "°C",
+                            "°F",
+                            "%"
+                          ]
                         },
                         "window": {
                           "$ref": "#/components/schemas/Window"
@@ -1094,7 +1145,7 @@
         "summary": "Ziele und Profile der gewählten Zone",
         "x-pilotsuite-kind": "read",
         "x-pilotsuite-try": false,
-        "description": "Je nach Modus HomeKit-Ziel, Kommunikationsprofil oder vorhandene Dashboard-Verweise. Keine Kopplung und kein Versand. Der time-policy-Modus ist ein ausschließlich lesender, eigentümergebundener Vorschauvergleich aktueller nativer Zeitkandidaten: Hausquelle → Zonenverschiebung/-grenzen → engere Modulausnahme. Keine gespeicherte Zuordnung, kein Ticket, kein HA-Schaltbefehl. ToD-Datumsgrenzen sind beobachtete Intervalle, nicht gesicherte tägliche Einstellungen. Module können die Hausphasen direkt erben oder alle Grenzen um einen eigenen signierten Versatz relativ zur unveränderten Hausbasis verschieben; Zonenlayer optional. Engere Modul-Ausnahme und hypothetische Änderung einzelner Hausgrenzen bleiben getrennte Entwürfe. Keine Änderung nativer Ruhe-/Sicherheitsfenster. Der music-choice-Modus prüft die gewählte Katalogidentität und lokale Player-Identität einer bereits gelesenen nativen Musikregel ausdrücklich getrennt erneut. Sonos-Config-Entry und gleiche Favoriten-ID belegen keinen gemeinsamen Haushalt. Eigentümergebunden und rein lesend; keine Haushaltsbindung, keine Zuordnung zum dynamischen Favoritenhelfer, kein Schreibpfad. Der music-helpers-Modus prüft eine vorhandene native Benutzer-Speicherautomation und ihre exakt benannten SoundCloud-Auswahlhelfer. Dynamische Raumzuordnung bleibt offen; kein Schreibbefehl. Der macro-roles-Modus vergleicht ausdrücklich ausgewählte, zuvor beobachtete wörtliche Makro-Importnamen in einer flüchtigen Kopie der bereits zugelassenen aktuellen Regeln. Nur Eigentümer, keine Datei- oder Jinja-Ausführung, keine behauptete Semantik, kein Schreibpfad, keine persistente Zuordnung. fixed-timer-review ist eine ausschliesslich lesende Eigentümer-Nachprüfung einer direkt belegten lokalen Restart-Regel, mit wörtlichen Ein-/Aus-Trigger-IDs und demselben nativen Einzel-Timer. Keine rekonstruierte Laufzeit, Anwesenheit oder Gesamtsteuerung; nur aktuell gemeldete positive Ruhezustandsdauer, soweit eindeutig; begrenzter lokaler Regel-Census, nicht alle möglichen Schreiber belegt.",
+        "description": "Je nach Modus HomeKit-Ziel, Kommunikationsprofil oder vorhandene Dashboard-Verweise. Keine Kopplung und kein Versand. Der time-policy-Modus ist ein ausschließlich lesender, eigentümergebundener Vorschauvergleich aktueller nativer Zeitkandidaten: Hausquelle → Zonenverschiebung/-grenzen → engere Modulausnahme. Keine gespeicherte Zuordnung, kein Ticket, kein HA-Schaltbefehl. ToD-Datumsgrenzen sind beobachtete Intervalle, nicht gesicherte tägliche Einstellungen. Module können die Hausphasen direkt erben oder alle Grenzen um einen eigenen signierten Versatz relativ zur unveränderten Hausbasis verschieben; Zonenlayer optional. Engere Modul-Ausnahme und hypothetische Änderung einzelner Hausgrenzen bleiben getrennte Entwürfe. Keine Änderung nativer Ruhe-/Sicherheitsfenster. Der music-choice-Modus prüft die gewählte Katalogidentität und lokale Player-Identität einer bereits gelesenen nativen Musikregel ausdrücklich getrennt erneut. Sonos-Config-Entry und gleiche Favoriten-ID belegen keinen gemeinsamen Haushalt. Eigentümergebunden und rein lesend; keine Haushaltsbindung, keine Zuordnung zum dynamischen Favoritenhelfer, kein Schreibpfad. Der music-helpers-Modus prüft eine vorhandene native Benutzer-Speicherautomation und ihre exakt benannten SoundCloud-Auswahlhelfer. Dynamische Raumzuordnung bleibt offen; kein Schreibbefehl. Der macro-roles-Modus vergleicht ausdrücklich ausgewählte, zuvor beobachtete wörtliche Makro-Importnamen in einer flüchtigen Kopie der bereits zugelassenen aktuellen Regeln. Nur Eigentümer, keine Datei- oder Jinja-Ausführung, keine behauptete Semantik, kein Schreibpfad, keine persistente Zuordnung. fixed-timer-review ist eine ausschliesslich lesende Eigentümer-Nachprüfung einer direkt belegten lokalen Restart-Regel, mit wörtlichen Ein-/Aus-Trigger-IDs und demselben nativen Einzel-Timer. Keine rekonstruierte Laufzeit, Anwesenheit oder Gesamtsteuerung; nur aktuell gemeldete positive Ruhezustandsdauer, soweit eindeutig; begrenzter lokaler Regel-Census, nicht alle möglichen Schreiber belegt. room-structure ist eine ausdrücklich ausgelöste Eigentümer-Lesung des vorhandenen Habituszonen-Dashboards. Nur der aktuelle Zonen-Reader und minimierte native Bereichs-/Entitätsreferenzen; kein dynamisches Nachladen externer Verweise und keine Vorlagen-Ausführung. Der aktivierte Pilot verweigert Konfigurationsschreibvorgänge bis zum ausdrücklichen Beenden. room-pilot-exit beendet ausschließlich die flüchtige Verweigerung nach aktueller Eigentümer- und Auswahlprüfung; alte Konfigurationstickets werden dabei nicht wiederhergestellt. Kein HA-Schreibbefehl.",
         "x-pilotsuite-max-request-bytes": 16384,
         "parameters": [
           {
@@ -1133,7 +1184,9 @@
                         "enum": [
                           "homekit",
                           "communication",
-                          "dashboards"
+                          "dashboards",
+                          "room-structure",
+                          "room-pilot-exit"
                         ]
                       }
                     }
@@ -2136,10 +2189,443 @@
                           "enum": [
                             "homekit",
                             "communication",
-                            "dashboards"
+                            "dashboards",
+                            "room-structure"
                           ]
                         }
-                      }
+                      },
+                      "allOf": [
+                        {
+                          "if": {
+                            "properties": {
+                              "mode": {
+                                "const": "room-structure"
+                              }
+                            }
+                          },
+                          "then": {
+                            "required": [
+                              "room_structure",
+                              "effect",
+                              "write_supported",
+                              "room_pilot_active"
+                            ],
+                            "properties": {
+                              "room_structure": {
+                                "oneOf": [
+                                  {
+                                    "type": "null"
+                                  },
+                                  {
+                                    "type": "object",
+                                    "additionalProperties": false,
+                                    "required": [
+                                      "zone_id",
+                                      "label_id",
+                                      "panel_order",
+                                      "rooms",
+                                      "complete",
+                                      "unresolved"
+                                    ],
+                                    "properties": {
+                                      "zone_id": {
+                                        "type": "string",
+                                        "minLength": 1
+                                      },
+                                      "label_id": {
+                                        "type": "string",
+                                        "minLength": 1
+                                      },
+                                      "panel_order": {
+                                        "type": "integer",
+                                        "minimum": 0
+                                      },
+                                      "rooms": {
+                                        "type": "array",
+                                        "maxItems": 128,
+                                        "items": {
+                                          "type": "object",
+                                          "additionalProperties": false,
+                                          "required": [
+                                            "area_id",
+                                            "name",
+                                            "presence",
+                                            "references",
+                                            "route",
+                                            "back_path",
+                                            "route_proof",
+                                            "order",
+                                            "native_measurements"
+                                          ],
+                                          "properties": {
+                                            "area_id": {
+                                              "type": "string",
+                                              "minLength": 1,
+                                              "maxLength": 255
+                                            },
+                                            "name": {
+                                              "type": "string",
+                                              "minLength": 1,
+                                              "maxLength": 255
+                                            },
+                                            "presence": {
+                                              "oneOf": [
+                                                {
+                                                  "type": "null"
+                                                },
+                                                {
+                                                  "type": "object",
+                                                  "additionalProperties": false,
+                                                  "required": [
+                                                    "member_id",
+                                                    "entity_id"
+                                                  ],
+                                                  "properties": {
+                                                    "member_id": {
+                                                      "type": "string",
+                                                      "pattern": "^registry:[a-f0-9]{32}$"
+                                                    },
+                                                    "entity_id": {
+                                                      "type": "string",
+                                                      "minLength": 1,
+                                                      "maxLength": 255
+                                                    }
+                                                  }
+                                                }
+                                              ]
+                                            },
+                                            "references": {
+                                              "type": "object",
+                                              "additionalProperties": false,
+                                              "required": [
+                                                "timer",
+                                                "helper",
+                                                "temperature",
+                                                "humidity",
+                                                "lux"
+                                              ],
+                                              "properties": {
+                                                "timer": {
+                                                  "type": "array",
+                                                  "maxItems": 128,
+                                                  "items": {
+                                                    "type": "object",
+                                                    "additionalProperties": false,
+                                                    "required": [
+                                                      "member_id",
+                                                      "entity_id"
+                                                    ],
+                                                    "properties": {
+                                                      "member_id": {
+                                                        "type": "string",
+                                                        "pattern": "^registry:[a-f0-9]{32}$"
+                                                      },
+                                                      "entity_id": {
+                                                        "type": "string",
+                                                        "minLength": 1,
+                                                        "maxLength": 255
+                                                      }
+                                                    }
+                                                  }
+                                                },
+                                                "helper": {
+                                                  "type": "array",
+                                                  "maxItems": 128,
+                                                  "items": {
+                                                    "type": "object",
+                                                    "additionalProperties": false,
+                                                    "required": [
+                                                      "member_id",
+                                                      "entity_id"
+                                                    ],
+                                                    "properties": {
+                                                      "member_id": {
+                                                        "type": "string",
+                                                        "pattern": "^registry:[a-f0-9]{32}$"
+                                                      },
+                                                      "entity_id": {
+                                                        "type": "string",
+                                                        "minLength": 1,
+                                                        "maxLength": 255
+                                                      }
+                                                    }
+                                                  }
+                                                },
+                                                "temperature": {
+                                                  "type": "array",
+                                                  "maxItems": 128,
+                                                  "items": {
+                                                    "type": "object",
+                                                    "additionalProperties": false,
+                                                    "required": [
+                                                      "member_id",
+                                                      "entity_id"
+                                                    ],
+                                                    "properties": {
+                                                      "member_id": {
+                                                        "type": "string",
+                                                        "pattern": "^registry:[a-f0-9]{32}$"
+                                                      },
+                                                      "entity_id": {
+                                                        "type": "string",
+                                                        "minLength": 1,
+                                                        "maxLength": 255
+                                                      }
+                                                    }
+                                                  }
+                                                },
+                                                "humidity": {
+                                                  "type": "array",
+                                                  "maxItems": 128,
+                                                  "items": {
+                                                    "type": "object",
+                                                    "additionalProperties": false,
+                                                    "required": [
+                                                      "member_id",
+                                                      "entity_id"
+                                                    ],
+                                                    "properties": {
+                                                      "member_id": {
+                                                        "type": "string",
+                                                        "pattern": "^registry:[a-f0-9]{32}$"
+                                                      },
+                                                      "entity_id": {
+                                                        "type": "string",
+                                                        "minLength": 1,
+                                                        "maxLength": 255
+                                                      }
+                                                    }
+                                                  }
+                                                },
+                                                "lux": {
+                                                  "type": "array",
+                                                  "maxItems": 128,
+                                                  "items": {
+                                                    "type": "object",
+                                                    "additionalProperties": false,
+                                                    "required": [
+                                                      "member_id",
+                                                      "entity_id"
+                                                    ],
+                                                    "properties": {
+                                                      "member_id": {
+                                                        "type": "string",
+                                                        "pattern": "^registry:[a-f0-9]{32}$"
+                                                      },
+                                                      "entity_id": {
+                                                        "type": "string",
+                                                        "minLength": 1,
+                                                        "maxLength": 255
+                                                      }
+                                                    }
+                                                  }
+                                                }
+                                              }
+                                            },
+                                            "route": {
+                                              "oneOf": [
+                                                {
+                                                  "type": "null"
+                                                },
+                                                {
+                                                  "type": "string",
+                                                  "pattern": "^/[a-z0-9_-]{1,128}/[a-z0-9_-]{1,128}$"
+                                                }
+                                              ]
+                                            },
+                                            "back_path": {
+                                              "oneOf": [
+                                                {
+                                                  "type": "null"
+                                                },
+                                                {
+                                                  "type": "string",
+                                                  "pattern": "^/[a-z0-9_-]{1,128}/[a-z0-9_-]{1,128}$"
+                                                }
+                                              ]
+                                            },
+                                            "route_proof": {
+                                              "enum": [
+                                                "internal-roundtrip",
+                                                "external-view",
+                                                "external-unchecked"
+                                              ]
+                                            },
+                                            "order": {
+                                              "type": "integer",
+                                              "minimum": 0
+                                            },
+                                            "native_measurements": {
+                                              "type": "object",
+                                              "additionalProperties": false,
+                                              "required": [
+                                                "temperature",
+                                                "humidity"
+                                              ],
+                                              "properties": {
+                                                "temperature": {
+                                                  "type": "object",
+                                                  "additionalProperties": false,
+                                                  "required": [
+                                                    "reference",
+                                                    "sources"
+                                                  ],
+                                                  "properties": {
+                                                    "reference": {
+                                                      "oneOf": [
+                                                        {
+                                                          "type": "null"
+                                                        },
+                                                        {
+                                                          "type": "object",
+                                                          "additionalProperties": false,
+                                                          "required": [
+                                                            "member_id",
+                                                            "entity_id"
+                                                          ],
+                                                          "properties": {
+                                                            "member_id": {
+                                                              "type": "string",
+                                                              "pattern": "^registry:[a-f0-9]{32}$"
+                                                            },
+                                                            "entity_id": {
+                                                              "type": "string",
+                                                              "minLength": 1,
+                                                              "maxLength": 255
+                                                            }
+                                                          }
+                                                        }
+                                                      ]
+                                                    },
+                                                    "sources": {
+                                                      "oneOf": [
+                                                        {
+                                                          "type": "null"
+                                                        },
+                                                        {
+                                                          "type": "array",
+                                                          "minItems": 2,
+                                                          "maxItems": 128,
+                                                          "items": {
+                                                            "type": "object",
+                                                            "additionalProperties": false,
+                                                            "required": [
+                                                              "member_id",
+                                                              "entity_id"
+                                                            ],
+                                                            "properties": {
+                                                              "member_id": {
+                                                                "type": "string",
+                                                                "pattern": "^registry:[a-f0-9]{32}$"
+                                                              },
+                                                              "entity_id": {
+                                                                "type": "string",
+                                                                "minLength": 1,
+                                                                "maxLength": 255
+                                                              }
+                                                            }
+                                                          }
+                                                        }
+                                                      ]
+                                                    }
+                                                  }
+                                                },
+                                                "humidity": {
+                                                  "type": "object",
+                                                  "additionalProperties": false,
+                                                  "required": [
+                                                    "reference",
+                                                    "sources"
+                                                  ],
+                                                  "properties": {
+                                                    "reference": {
+                                                      "oneOf": [
+                                                        {
+                                                          "type": "null"
+                                                        },
+                                                        {
+                                                          "type": "object",
+                                                          "additionalProperties": false,
+                                                          "required": [
+                                                            "member_id",
+                                                            "entity_id"
+                                                          ],
+                                                          "properties": {
+                                                            "member_id": {
+                                                              "type": "string",
+                                                              "pattern": "^registry:[a-f0-9]{32}$"
+                                                            },
+                                                            "entity_id": {
+                                                              "type": "string",
+                                                              "minLength": 1,
+                                                              "maxLength": 255
+                                                            }
+                                                          }
+                                                        }
+                                                      ]
+                                                    },
+                                                    "sources": {
+                                                      "oneOf": [
+                                                        {
+                                                          "type": "null"
+                                                        },
+                                                        {
+                                                          "type": "array",
+                                                          "minItems": 2,
+                                                          "maxItems": 128,
+                                                          "items": {
+                                                            "type": "object",
+                                                            "additionalProperties": false,
+                                                            "required": [
+                                                              "member_id",
+                                                              "entity_id"
+                                                            ],
+                                                            "properties": {
+                                                              "member_id": {
+                                                                "type": "string",
+                                                                "pattern": "^registry:[a-f0-9]{32}$"
+                                                              },
+                                                              "entity_id": {
+                                                                "type": "string",
+                                                                "minLength": 1,
+                                                                "maxLength": 255
+                                                              }
+                                                            }
+                                                          }
+                                                        }
+                                                      ]
+                                                    }
+                                                  }
+                                                }
+                                              }
+                                            }
+                                          }
+                                        }
+                                      },
+                                      "complete": {
+                                        "type": "boolean"
+                                      },
+                                      "unresolved": {
+                                        "type": "integer",
+                                        "minimum": 0
+                                      }
+                                    }
+                                  }
+                                ]
+                              },
+                              "effect": {
+                                "const": "none"
+                              },
+                              "write_supported": {
+                                "const": false
+                              },
+                              "room_pilot_active": {
+                                "const": true
+                              }
+                            }
+                          }
+                        }
+                      ]
                     },
                     {
                       "type": "object",
@@ -2816,6 +3302,41 @@
                           ]
                         }
                       }
+                    },
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "status",
+                        "ref",
+                        "zone_id",
+                        "label_id",
+                        "mode",
+                        "room_pilot_active"
+                      ],
+                      "properties": {
+                        "ref": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "zone_id": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "label_id": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "status": {
+                          "const": "room-pilot-exited"
+                        },
+                        "mode": {
+                          "const": "room-pilot-exit"
+                        },
+                        "room_pilot_active": {
+                          "const": false
+                        }
+                      }
                     }
                   ]
                 }
@@ -2995,14 +3516,37 @@
                       "type": "array",
                       "items": {
                         "type": "object",
-                        "required": ["member_id", "entity_id", "device_id", "state", "attributes", "last_updated"],
+                        "required": [
+                          "member_id",
+                          "entity_id",
+                          "device_id",
+                          "state",
+                          "attributes",
+                          "last_updated"
+                        ],
                         "properties": {
-                          "member_id": {"type": "string"},
-                          "entity_id": {"type": "string"},
-                          "device_id": {"type": ["string", "null"]},
-                          "state": {"type": "string"},
-                          "attributes": {"type": "object"},
-                          "last_updated": {"type": "string", "format": "date-time"}
+                          "member_id": {
+                            "type": "string"
+                          },
+                          "entity_id": {
+                            "type": "string"
+                          },
+                          "device_id": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "state": {
+                            "type": "string"
+                          },
+                          "attributes": {
+                            "type": "object"
+                          },
+                          "last_updated": {
+                            "type": "string",
+                            "format": "date-time"
+                          }
                         }
                       }
                     }
@@ -4743,15 +5287,30 @@
                         }
                       },
                       "dependentRequired": {
-                        "house_reference": ["added_label", "other_consumers_unknown"],
-                        "added_label": ["house_reference"],
-                        "climate_reference": ["other_consumers_unknown"]
+                        "house_reference": [
+                          "added_label",
+                          "other_consumers_unknown"
+                        ],
+                        "added_label": [
+                          "house_reference"
+                        ],
+                        "climate_reference": [
+                          "other_consumers_unknown"
+                        ]
                       },
                       "dependentSchemas": {
                         "other_consumers_unknown": {
                           "oneOf": [
-                            {"required": ["house_reference"]},
-                            {"required": ["climate_reference"]}
+                            {
+                              "required": [
+                                "house_reference"
+                              ]
+                            },
+                            {
+                              "required": [
+                                "climate_reference"
+                              ]
+                            }
                           ]
                         }
                       },
@@ -4885,8 +5444,12 @@
                     },
                     "reference_saved": {
                       "oneOf": [
-                        {"$ref": "#/components/schemas/HouseLuxIdentity"},
-                        {"$ref": "#/components/schemas/ClimateReferenceReceipt"}
+                        {
+                          "$ref": "#/components/schemas/HouseLuxIdentity"
+                        },
+                        {
+                          "$ref": "#/components/schemas/ClimateReferenceReceipt"
+                        }
                       ]
                     },
                     "rule_definition_changed": {
@@ -4895,8 +5458,12 @@
                     }
                   },
                   "dependentRequired": {
-                    "reference_saved": ["rule_definition_changed"],
-                    "rule_definition_changed": ["reference_saved"]
+                    "reference_saved": [
+                      "rule_definition_changed"
+                    ],
+                    "rule_definition_changed": [
+                      "reference_saved"
+                    ]
                   }
                 }
               }
@@ -4956,11 +5523,27 @@
                     "target_review": {
                       "type": "object",
                       "description": "Nur im Zonenregel-Entwurf für eine belegte native Szene oder Lichtgruppe. Bekannte direkte Zielmenge; keine vollständige Wirkungsprüfung.",
-                      "required": ["kind", "members", "effects_complete"],
+                      "required": [
+                        "kind",
+                        "members",
+                        "effects_complete"
+                      ],
                       "properties": {
-                        "kind": {"enum": ["scene", "group"]},
-                        "members": {"type": "array", "items": {"type": "string"}},
-                        "effects_complete": {"const": false}
+                        "kind": {
+                          "enum": [
+                            "scene",
+                            "group"
+                          ]
+                        },
+                        "members": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "effects_complete": {
+                          "const": false
+                        }
                       }
                     }
                   }
@@ -6272,10 +6855,20 @@
         "type": "object",
         "description": "Explicit previous target of one receipt-backed canonical V1 light rule. Native target and expected old leaves only; no group membership change.",
         "additionalProperties": false,
-        "required": ["entity_id", "member_id", "light_targets"],
+        "required": [
+          "entity_id",
+          "member_id",
+          "light_targets"
+        ],
         "properties": {
-          "entity_id": {"type": "string", "pattern": "^light\\.[a-z0-9_]{1,192}$"},
-          "member_id": {"type": "string", "pattern": "^registry:[a-f0-9]{32}$"},
+          "entity_id": {
+            "type": "string",
+            "pattern": "^light\\.[a-z0-9_]{1,192}$"
+          },
+          "member_id": {
+            "type": "string",
+            "pattern": "^registry:[a-f0-9]{32}$"
+          },
           "light_targets": {
             "type": "array",
             "minItems": 1,
@@ -6284,10 +6877,19 @@
             "items": {
               "type": "object",
               "additionalProperties": false,
-              "required": ["entity_id", "member_id"],
+              "required": [
+                "entity_id",
+                "member_id"
+              ],
               "properties": {
-                "entity_id": {"type": "string", "pattern": "^light\\.[a-z0-9_]{1,192}$"},
-                "member_id": {"type": "string", "pattern": "^registry:[a-f0-9]{32}$"}
+                "entity_id": {
+                  "type": "string",
+                  "pattern": "^light\\.[a-z0-9_]{1,192}$"
+                },
+                "member_id": {
+                  "type": "string",
+                  "pattern": "^registry:[a-f0-9]{32}$"
+                }
               }
             }
           }
@@ -6297,54 +6899,161 @@
         "type": "object",
         "allOf": [
           {
-            "if": {"required": ["replace_light_target"]},
+            "if": {
+              "required": [
+                "replace_light_target"
+              ]
+            },
             "then": {
-              "required": ["edit", "light_targets"],
-              "not": {"anyOf": [
-                {"required": ["presence_source"]},
-                {"required": ["recipe_version"]},
-                {"required": ["color_temperature"]},
-                {"required": ["freeze_time_helpers"]}
-              ]},
+              "required": [
+                "edit",
+                "light_targets"
+              ],
+              "not": {
+                "anyOf": [
+                  {
+                    "required": [
+                      "presence_source"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "recipe_version"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "color_temperature"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "freeze_time_helpers"
+                    ]
+                  }
+                ]
+              },
               "oneOf": [
-                {"properties": {"when": {"const": "entered"}, "action": {"const": "light.turn_on"}}},
-                {"properties": {"when": {"const": "left"}, "action": {"const": "light.turn_off"}}}
+                {
+                  "properties": {
+                    "when": {
+                      "const": "entered"
+                    },
+                    "action": {
+                      "const": "light.turn_on"
+                    }
+                  }
+                },
+                {
+                  "properties": {
+                    "when": {
+                      "const": "left"
+                    },
+                    "action": {
+                      "const": "light.turn_off"
+                    }
+                  }
+                }
               ]
             }
           }
         ],
-        "if": {"required": ["time_helpers"]},
+        "if": {
+          "required": [
+            "time_helpers"
+          ]
+        },
         "then": {
           "properties": {
-            "when": {"const": "entered"},
-            "action": {"const": "light.turn_on"}
+            "when": {
+              "const": "entered"
+            },
+            "action": {
+              "const": "light.turn_on"
+            }
           },
-          "not": {"anyOf": [
-            {"required": ["freeze_time_helpers"]},
-            {"required": ["music_script"]}
-          ]},
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "freeze_time_helpers"
+                ]
+              },
+              {
+                "required": [
+                  "music_script"
+                ]
+              }
+            ]
+          },
           "dependentRequired": {
-            "recipe_version": ["color_temperature"],
-            "color_temperature": ["recipe_version"],
-            "time_window": ["recipe_version", "color_temperature"]
+            "recipe_version": [
+              "color_temperature"
+            ],
+            "color_temperature": [
+              "recipe_version"
+            ],
+            "time_window": [
+              "recipe_version",
+              "color_temperature"
+            ]
           },
-          "if": {"required": ["color_temperature"]},
-          "then": {"properties": {"light_targets": {"maxItems": 1}}}
+          "if": {
+            "required": [
+              "color_temperature"
+            ]
+          },
+          "then": {
+            "properties": {
+              "light_targets": {
+                "maxItems": 1
+              }
+            }
+          }
         },
         "else": {
-          "not": {"required": ["time_offset_minutes"]},
-          "if": {"required": ["freeze_time_helpers"]},
+          "not": {
+            "required": [
+              "time_offset_minutes"
+            ]
+          },
+          "if": {
+            "required": [
+              "freeze_time_helpers"
+            ]
+          },
           "then": {
-            "required": ["edit", "time_window"],
+            "required": [
+              "edit",
+              "time_window"
+            ],
             "properties": {
-              "when": {"const": "entered"},
-              "action": {"const": "light.turn_on"}
+              "when": {
+                "const": "entered"
+              },
+              "action": {
+                "const": "light.turn_on"
+              }
             },
-            "not": {"anyOf": [
-              {"required": ["color_temperature"]},
-              {"required": ["recipe_version"]},
-              {"required": ["music_script"]}
-            ]}
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "color_temperature"
+                  ]
+                },
+                {
+                  "required": [
+                    "recipe_version"
+                  ]
+                },
+                {
+                  "required": [
+                    "music_script"
+                  ]
+                }
+              ]
+            }
           }
         },
         "additionalProperties": false,
@@ -6469,10 +7178,19 @@
             "description": "Entered/light.turn_on only: bind two distinct existing native time-only helpers. A separate colour recipe is allowed on the same supported leaf; optional time_window then remains an independent absolute guard. Offset applies only to the pair, never the colour curve or absolute guard. No parallel music. Existing bindings cannot silently be removed.",
             "type": "object",
             "additionalProperties": false,
-            "required": ["after", "before"],
+            "required": [
+              "after",
+              "before"
+            ],
             "properties": {
-              "after": {"type": "string", "pattern": "^input_datetime\\.[a-z0-9_]{1,192}$"},
-              "before": {"type": "string", "pattern": "^input_datetime\\.[a-z0-9_]{1,192}$"}
+              "after": {
+                "type": "string",
+                "pattern": "^input_datetime\\.[a-z0-9_]{1,192}$"
+              },
+              "before": {
+                "type": "string",
+                "pattern": "^input_datetime\\.[a-z0-9_]{1,192}$"
+              }
             }
           },
           "time_offset_minutes": {
@@ -6485,10 +7203,19 @@
             "description": "Explicit edit only for the simple unshifted, non-colour recipe: freeze exactly this existing pair at its current values, supplied as time_window. No other change to the rule or either helper. Future helper changes no longer apply.",
             "type": "object",
             "additionalProperties": false,
-            "required": ["after", "before"],
+            "required": [
+              "after",
+              "before"
+            ],
             "properties": {
-              "after": {"type": "string", "pattern": "^input_datetime\\.[a-z0-9_]{1,192}$"},
-              "before": {"type": "string", "pattern": "^input_datetime\\.[a-z0-9_]{1,192}$"}
+              "after": {
+                "type": "string",
+                "pattern": "^input_datetime\\.[a-z0-9_]{1,192}$"
+              },
+              "before": {
+                "type": "string",
+                "pattern": "^input_datetime\\.[a-z0-9_]{1,192}$"
+              }
             }
           },
           "time_window": {
@@ -6519,7 +7246,10 @@
           },
           "recipe_version": {
             "type": "integer",
-            "enum": [2, 3],
+            "enum": [
+              2,
+              3
+            ],
             "description": "Explicit fixed-Kelvin V2 or HA-local clock V3 recipe; stable automation UID."
           },
           "color_temperature": {
@@ -6527,26 +7257,87 @@
               {
                 "type": "object",
                 "additionalProperties": false,
-                "required": ["kelvin", "min_kelvin", "max_kelvin", "manual_guard"],
+                "required": [
+                  "kelvin",
+                  "min_kelvin",
+                  "max_kelvin",
+                  "manual_guard"
+                ],
                 "properties": {
-                  "kelvin": {"type": "integer", "minimum": 1, "maximum": 20000},
-                  "min_kelvin": {"type": "integer", "minimum": 1, "maximum": 20000},
-                  "max_kelvin": {"type": "integer", "minimum": 1, "maximum": 20000},
-                  "manual_guard": {"type": "string", "pattern": "^input_boolean\\.[a-z0-9_]{1,192}$"}
+                  "kelvin": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 20000
+                  },
+                  "min_kelvin": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 20000
+                  },
+                  "max_kelvin": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 20000
+                  },
+                  "manual_guard": {
+                    "type": "string",
+                    "pattern": "^input_boolean\\.[a-z0-9_]{1,192}$"
+                  }
                 }
               },
               {
                 "type": "object",
                 "additionalProperties": false,
-                "required": ["night_kelvin", "day_kelvin", "min_kelvin", "max_kelvin", "manual_guard", "anchors", "time_basis"],
+                "required": [
+                  "night_kelvin",
+                  "day_kelvin",
+                  "min_kelvin",
+                  "max_kelvin",
+                  "manual_guard",
+                  "anchors",
+                  "time_basis"
+                ],
                 "properties": {
-                  "night_kelvin": {"type": "integer", "minimum": 1, "maximum": 20000},
-                  "day_kelvin": {"type": "integer", "minimum": 1, "maximum": 20000},
-                  "min_kelvin": {"type": "integer", "minimum": 1, "maximum": 20000},
-                  "max_kelvin": {"type": "integer", "minimum": 1, "maximum": 20000},
-                  "manual_guard": {"type": "string", "pattern": "^input_boolean\\.[a-z0-9_]{1,192}$"},
-                  "anchors": {"type": "array", "minItems": 4, "maxItems": 4, "items": {"type": "integer", "minimum": 0, "maximum": 1439}},
-                  "time_basis": {"type": "string", "enum": ["ha_local_clock"]}
+                  "night_kelvin": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 20000
+                  },
+                  "day_kelvin": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 20000
+                  },
+                  "min_kelvin": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 20000
+                  },
+                  "max_kelvin": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 20000
+                  },
+                  "manual_guard": {
+                    "type": "string",
+                    "pattern": "^input_boolean\\.[a-z0-9_]{1,192}$"
+                  },
+                  "anchors": {
+                    "type": "array",
+                    "minItems": 4,
+                    "maxItems": 4,
+                    "items": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 1439
+                    }
+                  },
+                  "time_basis": {
+                    "type": "string",
+                    "enum": [
+                      "ha_local_clock"
+                    ]
+                  }
                 }
               }
             ],

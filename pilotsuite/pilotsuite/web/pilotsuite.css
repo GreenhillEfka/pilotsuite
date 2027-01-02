@@ -1698,3 +1698,18 @@ body:has(#ps-zones :is(.ps-z-house,.ps-house-settings):not([hidden])) :is(#ps-ju
 .ps-health-matter{font-size:.92rem;line-height:1.4;padding-bottom:.5rem}
 .ps-health-matter>h3{font-size:1rem;margin:.35rem 0}
 .ps-health-matter>button{min-height:44px;min-width:0;max-width:100%;white-space:normal;overflow-wrap:anywhere;text-align:start}
+
+/* Passive, scope-bound room pilot; reuse existing cards without two-column
+ * wasted space for a single aggregate reading. */
+#ps-zones [data-room-pilot] .ps-room-pilot-grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,16rem),1fr));min-width:0;}
+#ps-zones [data-room-pilot] .ps-room-pilot-single{grid-template-columns:minmax(0,1fr);}
+#ps-zones [data-room-pilot] .ps-room-pilot-tabs button{flex:1 1 5.3rem;min-width:0;}
+#ps-zones [data-room-pilot] .ps-z-item{overflow-wrap:anywhere;}
+
+
+#ps-zones [data-room-pilot] > h3,#ps-zones [data-room-pilot] > small{display:block;}
+#ps-zones [data-room-pilot] > small{margin:.35rem 0;}
+
+
+#ps-zones .ps-room-pilot-recovery{margin-top:.55rem;color:var(--ps-text);}
+#ps-zones .ps-room-pilot-recovery>strong{display:block;color:var(--ps-text);}

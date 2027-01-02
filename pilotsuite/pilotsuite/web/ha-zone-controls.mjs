@@ -8,6 +8,8 @@ import {exchange} from './ha-actions.mjs';
 import {bindZoneHelpers,moduleProposals,presenceLightDraft,reuseStatus,zoneSections} from './ha-zone-helpers.mjs';
 import {ruleHelperChoices,helperAvailability} from './ha-rules.mjs';
 import {mountMatterMap} from './ha-network-map.mjs';
+import {roomProjection,acceptDashboardRoomStructure} from './ha-zone-data.mjs';
+import {mountRoomPilot,roomPilotEnabled,roomPilotReady,roomPilotOffered,missingRoomPilotSelection} from './ha-room-pilot.mjs';
 
 export function sharedZoneText(row,index){
   const [kind,titles]=catalogMatch(row.entity_id,{member:row.member_id},index);
@@ -669,6 +671,62 @@ export function stepLinks(zone,rule,nodeId){
   return ids.filter(id=>byId.has(id)).map(id=>byId.get(id));
 }
 
+// Compare only the literal, local configuration projection already in this
+// layout. This is not a consumer census, a live trace or a write admission.
+export function climateReferenceChangeReview(zone,view,kind,choice){
+  const comparison=zone?.climateAlternatives?.get(kind),prior=comparison?.configured;
+  const declaration=zone?.input?.scopeAliasInput?.areaMeasurements?.declaration;
+  const field=kind==='temperature'?'temperature_entity_id':kind==='humidity'?'humidity_entity_id':null;
+  if(!field||!prior||!choice||!comparison.candidates.includes(choice)||prior.row===choice.row||
+    declaration?.area_id!==comparison.area_id||declaration?.[field]!==prior.entity_id||
+    !['zone_id','revision','snapshot_id'].every(k=>declaration.scope?.[k]===zone.scope[k])||
+    !Array.isArray(view?.rules)||!Array.isArray(zone.programs))return null;
+  const metadata=zone.input.deviceContent.entity_metadata;
+  if(!Array.isArray(metadata)||![prior,choice].every(c=>metadata.includes(c.row)&&c.row.snapshot_id===zone.scope.snapshot_id&&
+    c.row.entity_id===c.entity_id&&c.row.member_id===c.member_id&&c.row.domain==='sensor'&&
+    c.row.device_class===kind&&c.unit===prior.unit))return null;
+  const subjects=[{row:prior.row,side:'Bisher'},{row:choice.row,side:'Alternative'}];
+  const found=[];let checked=0,partial=0,opaque=0;
+  for(const rule of view.rules){
+    if(brainLineRule(zone,view.rules,zone.scope,rule.id,rule.revision)!==rule)continue;
+    const program=rule.program,graph=program.graph,steps=program.moduleSteps;
+    if(!Array.isArray(rule.refs)||!Array.isArray(program.references))continue;
+    checked++;
+    const refs=subjects.filter(x=>rule.refs.includes(x.row)&&program.references.includes(x.row));
+    const valid=graph&&Array.isArray(graph.nodes)&&graph.nodes.length>0&&Array.isArray(steps)&&steps.length===graph.nodes.length&&graph.nodes.every((node,i)=>{
+      if(!node)return false;
+      const step=steps[i],ids=node.member_ids??(node.member_id?[node.member_id]:[]);
+      return node.node_id==='n'+i&&step?.kind===node.kind&&typeof step.operation==='string'&&
+        Array.isArray(ids)&&Array.isArray(step.ids)&&new Set(ids).size===ids.length&&
+        ids.length===step.ids.length&&ids.every((id,j)=>id===step.ids[j]);
+    });
+    if(!valid||rule.partial)partial++;
+    if(!valid||rule.partial||steps.some(step=>step.operation==='template'||step.operation==='wait_template'||
+      step.operation==='script'||step.operation.startsWith('script.')||step.operation.startsWith('scene.')||
+      step.mediaIntent))opaque++;
+    if(!refs.length)continue;
+    const matches=[];
+    for(const subject of refs){
+      let linked=false;
+      if(valid)for(const [i,node] of graph.nodes.entries()){
+        const step=steps[i];
+        if(!step.ids.includes(subject.row.member_id)||!stepLinks(zone,rule,node.node_id).includes(subject.row))continue;
+        linked=true;
+        const direct=['trigger','condition'].includes(step.kind)&&['state','numeric_state'].includes(step.operation)&&
+          step.primary===subject.row.member_id;
+        matches.push({side:subject.side,entity_id:subject.row.entity_id,step:i+1,node_id:node.node_id,
+          kind:step.kind,operation:step.operation,direct});
+      }
+      if(!linked)matches.push({side:subject.side,entity_id:subject.row.entity_id,step:null,direct:false});
+    }
+    found.push({rule,matches});
+  }
+  return {found,checked,total:view.rules.length,partial,opaque,
+    scripts:zone.programs.filter(p=>p.row?.domain==='script').length,
+    scenes:zone.programs.filter(p=>p.row?.domain==='scene').length,
+    consumer_status:checked?'partial':'unknown',write_supported:false};
+}
+
 // Describe the same read-only configured steps, not a second end rule.
 // A timer and switch in the same rule do not prove which alternative ran,
 // which branch reached the command, or whether the helper changed state.
@@ -1261,9 +1319,35 @@ const healthRelevanceText={configured_reference:'Konfigurierte Referenz',configu
 const healthSurfaceTitles={house:'Haus',zone:'Zone',brain:'Brain',segment:'Brain-Segment'};
 const healthScopeEqual=(a,b)=>a===b||!!a&&!!b&&['zone_id','revision','snapshot_id'].every(k=>a[k]===b[k]);
 const healthTimeText=t=>t?new Date(t).toLocaleString('de-DE'):'Zeit nicht belegt';
+// Explain the very same current, verified native witnesses already used by
+// Brain spokes. Group identical shared witnesses only for presentation; do
+// not concatenate different rules, infer conditions or classify incidents.
+export function healthObservedChains(zones,facts,scope=null){
+  const found=new Map();
+  for(const z of zones){
+    if(scope&&!healthScopeEqual(z.scope,scope))continue;
+    const local=facts.get(z);
+    if(!local)continue;
+    for(const rule of local.rules){
+      if(brainLineRule(z,local.rules,z.scope,rule.id,rule.revision)!==rule)continue;
+      for(const effect of rule.activeEffects??[]){
+        const witness=effect.evidence;
+        if(!witness||effect.program!==rule.program||!rule.refs.includes(effect.target)||
+           !z.input.deviceContent.entity_metadata.includes(effect.target)||
+           rule.samples.get(effect.target)?.state!==witness.state)continue;
+        // The verifier already rejects contradictory claims for this exact
+        // target across zones. Its witness key excludes only zone identity.
+        const prior=found.get(witness.key);
+        if(prior){prior.zones.push(z.title);continue;}
+        found.set(witness.key,{witness,rule:rule.id,target:effect.target.entity_id,zones:[z.title]});
+      }
+    }
+  }
+  return [...found.values()];
+}
 // One passive detail renderer for all four surfaces. No alternate diagnostic
 // algorithm: use only the already bound report kind, time and entity rows.
-export function mountHealthPanel(parent,health,{surface='zone',scope=null,current=()=>true,visit,localMember,configuredLinks}={}){
+export function mountHealthPanel(parent,health,{surface='zone',scope=null,current=()=>true,visit,localMember,configuredLinks,observedChains}={}){
   if(!parent||!health)return null;
   const doc=parent.ownerDocument;
   const el=(host,tag,text='',cls='')=>{
@@ -1286,6 +1370,12 @@ export function mountHealthPanel(parent,health,{surface='zone',scope=null,curren
   let matterRetired=false;
   const matterCurrent=()=>current()&&health.scope_valid&&!health.retired&&health.matterMap===matter;
   if(matterHost)mountMatterMap(matterHost,matter,{current:matterCurrent});
+  // Current positive observation is separate from the dated H01 notices.
+  // Existing Brain witnesses are neither incident IDs nor health scores.
+  const flowFold=typeof observedChains==='function'?el(body,'details','','ps-health-flow'):null;
+  const flowTitle=flowFold&&el(flowFold,'summary','Belegte HA-Wirkungsketten');
+  const flowBody=flowFold&&el(flowFold,'div');
+  let flowSignature=null;
   const list=el(body,'div','','ps-health-list');
   const detail=el(body,'section','','ps-health-detail');detail.hidden=true;
   const issueButtons=new Map();
@@ -1326,6 +1416,32 @@ export function mountHealthPanel(parent,health,{surface='zone',scope=null,curren
     }
     parts.push('Nur logische Zonen-/Entitätszuordnung. Kein Netzscan, keine bestätigte Ursache. Aus ist eine Zustandsmeldung, kein fehlendes Tastensignal.');
     coverage.textContent=parts.join(' ');
+    if(flowBody){
+      const available=health.scope_valid&&health.stream_valid&&!health.retired&&!!t;
+      const chains=available?observedChains(activeScope):[];
+      const visible=chains.slice(0,12);
+      const signature=JSON.stringify([available,chains.length,visible.map(c=>[c.witness.key,c.zones])]);
+      if(signature!==flowSignature){
+        flowSignature=signature;
+        flowTitle.textContent='Belegte HA-Wirkungsketten · '+(available?chains.length+' aktuell gehalten':'Abdeckung offen');
+        flowBody.replaceChildren();
+        el(flowBody,'p','Nur vollständig zugeordnete HA-Ereignisse mit weiterhin bestätigtem Zielzustand; kein physischer Tastendruck, keine Bedienabsicht und kein Fehler aus einer AUS-Meldung oder einer fehlenden Kette ableitbar.');
+        if(!available)el(flowBody,'p','Aktuell keine verlässlich zugeordnete Wirkungsbeobachtung aus diesem Abruf.');
+        else if(!chains.length)el(flowBody,'p','Keine derzeit durchgängig belegte HA-Wirkungskette. Das ist kein Nachweis fehlender Funktion.');
+        for(const {witness:w,rule,target,zones} of visible){
+          const item=el(flowBody,'div','','ps-health-flow-item');
+          el(item,'strong',target+' · '+zones.join(', '));
+          const path=el(item,'ol','','ps-health-evidence');
+          el(path,'li','Eingang · '+w.source_entity_id+' · HA meldete aus → an · '+healthTimeText(w.source_at));
+          el(path,'li','Regel · '+rule+' · zugehöriger HA-Start beobachtet');
+          el(path,'li','Aktion · '+w.operation+' · zugeordneter Einzelziel-Aufruf beobachtet');
+          el(path,'li','Ziel · '+target+' · Zustandswechsel bestätigt: '+w.state+' · '+healthTimeText(w.observed_at)+
+            ' · zuletzt bestätigt '+healthTimeText(w.current_at));
+          el(item,'small','Regelstart und Aufruf sind zugeordnet; deren Einzelzeitpunkte werden in diesem Beleg nicht übertragen. Weitere Zweige und Wirkung außerhalb des Zielzustands bleiben offen.');
+        }
+        if(chains.length>visible.length)el(flowBody,'p','Weitere '+(chains.length-visible.length)+' aktuell belegte Ketten in diesem Ausschnitt.');
+      }
+    }
     if(matterHost&&!matterCurrent()&&!matterRetired){
       const hadFocus=matterFold.contains?.(doc.activeElement);
       matterRetired=true;
@@ -1420,11 +1536,23 @@ export function showZoneControls({deviceSymbol,house,health,host,chooser,scopeCh
   if(!host?.replaceChildren)return;
   host.replaceChildren();host.hidden=false;
   const doc=host.ownerDocument,view=facts.get(zone),allCards=new Map(),badges=new Map();
+  const currentPilotScope=choice=>choice?.zone_id===zone.scope.zone_id&&choice?.tag===zone.scope.tag;
+  // Only an acknowledged exit followed by a fresh native snapshot without
+  // its server marker can retire the local quarantine. No draft restoration.
+  const exitPending=preferences.roomPilotPending;
+  if(currentPilotScope(exitPending)&&exitPending.exitAccepted===true&&
+     exitPending.zone!==zone&&zone.roomPilot!==true){
+    delete preferences.roomPilotPending;preferences.section='house';preferences.module=null;
+  }
+  const pilotActive=roomPilotEnabled(zone,preferences);
+  let roomPilot=null;
   const healthViews=new Set();
   const healthObservers=new Set();
   function healthPanel(parent,surface,scope=null){
     if(!health)return null;
     const controller=mountHealthPanel(parent,health,{surface,scope,current,visit,
+      observedChains:scope=>healthObservedChains(zones.filter(z=>health.zones.has(z.scope.zone_id)&&
+        healthScopeEqual(health.scopeMap.get(z.scope.zone_id)?.scope,z.scope)),facts,scope),
       configuredLinks:incident=>{
         const found=[];
         for(const binding of incident.bindings){
@@ -1563,6 +1691,46 @@ export function showZoneControls({deviceSymbol,house,health,host,chooser,scopeCh
       (stats.conflicts===1?' Licht':' Lichtern'):'';
   }
   showTotals(stats);
+  const oldPilot=missingRoomPilotSelection(zones,preferences);
+  if(oldPilot){
+    const recovery=append(home,'section','ps-z-item ps-room-pilot-recovery');
+    append(recovery,'strong','','Zuvor ausgewählter Lesepilot fehlt im aktuellen Bestand');
+    const note=append(recovery,'p','ps-z-meta','Neue Pilot-Auswahl gesperrt. Den zuvor bewusst ausgewählten Bereich zuerst ausdrücklich beenden, ohne Konfiguration zu ändern.');
+    note.setAttribute('role','status');
+    if(typeof ref==='string'&&ref.trim()===ref&&ref&&reloadZone){
+      const close=make(recovery,'Alten Lesepilot beenden',async origin=>{
+        const pair=missingRoomPilotSelection(zones,preferences);
+        if(!current()||preferences.section!=='house'||!pair||pair.zone_id!==oldPilot.zone_id||pair.tag!==oldPilot.tag)return;
+        const token={...pair,busy:true,kind:'recovery'};
+        preferences.roomPilotPending=token;origin.disabled=true;
+        note.textContent='Explizites Beenden des alten Lesepiloten wird geprüft …';
+        const same=x=>x?.zone_id===pair.zone_id&&x?.tag===pair.tag;
+        try{
+          const result=await serviceRequest('zone-services',{mode:'room-pilot-exit',ref,zone_id:pair.zone_id,label_id:pair.tag},AbortSignal.timeout(30000));
+          if(preferences.roomPilotPending===token&&result?.status==='room-pilot-exited'&&result.mode==='room-pilot-exit'&&
+             result.ref===ref&&result.zone_id===pair.zone_id&&result.label_id===pair.tag&&result.room_pilot_active===false){
+            // Exact previously selected marker exited. Clear only that
+            // local quarantine; never mount or restore an older draft.
+            if(same(preferences.roomPilot))delete preferences.roomPilot;
+            if(same(preferences.roomPilotPending))delete preferences.roomPilotPending;
+            if(same(preferences.roomPilotBinding?.zone?.scope))delete preferences.roomPilotBinding;
+            if(current()&&origin.isConnected){
+              preferences.section='house';preferences.module=null;
+              note.textContent='Alter Lesepilot beendet. Aktuelle Übersicht wird neu gelesen.';
+              void Promise.resolve(reloadZone()).catch(()=>{});
+            }
+            return;
+          }
+        }catch{}
+        if(preferences.roomPilotPending===token)preferences.roomPilotPending={...token,busy:false};
+        if(current()&&origin.isConnected){
+          origin.disabled=false;
+          note.textContent='Beenden nicht bestätigt. Alte Pilot-Sperre bleibt bestehen.';
+        }
+      });
+      close.dataset.roomPilotRecovery='';
+    }
+  }
   healthPanel(home,'house');
   const settings=append(host,'section','ps-house-settings');settings.hidden=true;
   const settingsTitle=append(settings,'h2','','Hauseinstellungen');
@@ -2157,6 +2325,7 @@ export function showZoneControls({deviceSymbol,house,health,host,chooser,scopeCh
     }
     presenceReturn=true;
     section('detail');draw('presence');
+    if(roomPilot)return roomPilot.focus();
     return presenceDiagnostic?.isConnected?visit(presenceDiagnostic):false;
   }
   const detail=append(host,'section','ps-zone-detail');
@@ -2172,7 +2341,7 @@ export function showZoneControls({deviceSymbol,house,health,host,chooser,scopeCh
   // Jump to the existing control, never to a second switch. Re-evaluate
   // eligibility on activation, as a live report may have retired the target.
   let lightJump;
-  if(actions?.openQuick&&view.groups.light.length){
+  if(!pilotActive&&actions?.openQuick&&view.groups.light.length){
     lightJump=make(caption,'Licht & Schalter ↓',()=>{
       for(const domain of switchOrder){
         const entry=view.groups.light.find(e=>e.row.domain===domain&&quickIntent(e));
@@ -2196,6 +2365,92 @@ export function showZoneControls({deviceSymbol,house,health,host,chooser,scopeCh
     lightJump.hidden=!view.groups.light.some(quickIntent);
   }
   make(caption,selected?'Im Brain öffnen':'Brain einrichten',enterBrain,'ps-z-brain');
+  function pausePilotWriters(message){
+    // Retire old mounted forms during the explicit read/exit handoff. The
+    // selected scope is already quarantined; no rule request is made here.
+    panel.replaceChildren();
+    append(panel,'p','ps-z-meta',message);
+    command.replaceChildren();command.hidden=true;command.inert=true;
+    options.replaceChildren();options.hidden=true;options.inert=true;
+    const external=['ps-rules','ps-insights'];
+    for(const id of external){
+      const section=doc.getElementById(id);
+      if(section){section.hidden=true;section.replaceChildren();}
+    }
+  }
+  let dashboardAvailable=false;
+  try{dashboardAvailable=roomPilotReady(zone,preferences)&&roomProjection(zone)?.role_confirmation==='native-dashboard';}catch{}
+  const wantsDashboard=roomPilotOffered(zone)&&(!pilotActive||!dashboardAvailable);
+  if(wantsDashboard&&typeof ref==='string'&&ref&&goZone){
+    const enter=make(caption,pilotActive?'Raumstruktur erneut lesen':'Lesender Raum-Pilot öffnen',async origin=>{
+      const active=preferences.roomPilot,pending=preferences.roomPilotPending;
+      if(!roomPilotOffered(zone)||!current()||!origin.isConnected||
+         active&&!currentPilotScope(active)||pending&&!currentPilotScope(pending)||pending?.busy)return;
+      if(panel?.querySelector('[data-dirty-helper="true"]')||edit?.canLeave?.()===false){
+        origin.title='Offenen Entwurf zuerst abschließen.';return;
+      }
+      const bound={...zone.scope},token={zone_id:bound.zone_id,tag:bound.tag,zone,busy:true,kind:'read'};
+      preferences.roomPilotPending=token;delete preferences.roomPilotBinding;
+      zone.roomDashboard=null;origin.disabled=true;
+      pausePilotWriters('Raumstruktur aus dem nativen Dashboard wird gelesen …');
+      const live=()=>current()&&origin.isConnected&&preferences.roomPilotPending===token&&
+        ['zone_id','tag','anchor','revision','snapshot_id'].every(k=>zone.scope[k]===bound[k]);
+      let accepted=false;
+      try{
+        const result=await serviceRequest('zone-services',{mode:'room-structure',ref,zone_id:bound.zone_id,label_id:bound.tag},
+          AbortSignal.timeout(30000));
+        if(live()&&result?.status==='zone-services'&&result.mode==='room-structure'&&
+           result.room_pilot_active===true&&result.ref===ref&&result.zone_id===bound.zone_id&&result.label_id===bound.tag&&
+           acceptDashboardRoomStructure(zone,result,ref)){
+          preferences.roomPilot=Object.freeze({zone_id:bound.zone_id,tag:bound.tag});
+          preferences.roomPilotBinding=Object.freeze({zone,ref,dashboard:zone.roomDashboard});
+          delete preferences.roomPilotPending;preferences.module='overview';accepted=true;
+        }
+      }catch{}
+      if(preferences.roomPilotPending===token)preferences.roomPilotPending={...token,busy:false};
+      if(!current()||!origin.isConnected)return;
+      if(!accepted)pausePilotWriters('Dashboard-Raumzuordnung offen. Lesender Scope gesperrt; erneut bewusst prüfen.');
+      goZone(zone.scope.zone_id);
+      if(current()&&origin.isConnected){
+        // A failed remount must never revive the older zone-level forms.
+        pausePilotWriters('Raum-Pilot konnte nicht vollständig geöffnet werden. Keine Konfiguration anbieten.');
+      }
+    });
+    enter.dataset.roomPilotEntry='';
+    if(preferences.roomPilot&&!currentPilotScope(preferences.roomPilot)||
+       preferences.roomPilotPending&&(!currentPilotScope(preferences.roomPilotPending)||preferences.roomPilotPending.busy)){
+      enter.disabled=true;enter.title='Nur eine bewusst ausgewählte Pilotzone je laufender Ansicht.';
+    }
+  }
+  if(pilotActive&&typeof ref==='string'&&ref&&reloadZone){
+    const leave=make(caption,'Lesepilot bewusst verlassen',async origin=>{
+      const pending=preferences.roomPilotPending;
+      if(!roomPilotEnabled(zone,preferences)||pending?.busy||!current())return;
+      const bound={...zone.scope},token={zone_id:bound.zone_id,tag:bound.tag,zone,busy:true,kind:'exit'};
+      preferences.roomPilotPending=token;origin.disabled=true;
+      pausePilotWriters('Beenden des lesenden Piloten wird geprüft …');
+      const live=()=>current()&&origin.isConnected&&preferences.roomPilotPending===token&&
+        ['zone_id','tag','anchor','revision','snapshot_id'].every(k=>zone.scope[k]===bound[k]);
+      try{
+        const result=await serviceRequest('zone-services',{mode:'room-pilot-exit',ref,zone_id:bound.zone_id,label_id:bound.tag},AbortSignal.timeout(30000));
+        if(live()&&result?.status==='room-pilot-exited'&&result.mode==='room-pilot-exit'&&result.ref===ref&&
+           result.zone_id===bound.zone_id&&result.label_id===bound.tag&&result.room_pilot_active===false){
+          if(currentPilotScope(preferences.roomPilot))delete preferences.roomPilot;
+          delete preferences.roomPilotBinding;zone.roomDashboard=null;
+          preferences.roomPilotPending={...token,busy:false,exitAccepted:true};
+          preferences.section='house';preferences.module=null;
+          void Promise.resolve(reloadZone()).catch(()=>{});return;
+        }
+      }catch{}
+      if(preferences.roomPilotPending===token)preferences.roomPilotPending={...token,busy:false};
+      if(current()&&origin.isConnected){
+        pausePilotWriters('Beenden nicht bestätigt. Der lesende Scope bleibt gesperrt.');
+        goZone?.(bound.zone_id);
+      }
+    });
+    leave.dataset.roomPilotExit='';
+    if(preferences.roomPilotPending?.busy)leave.disabled=true;
+  }
   // House-wide, as of the snapshot. Use the existing rows and the same
   // detail tools, including the exact zone link for each shared device.
   const warningTitle=attention?.querySelector('summary');
@@ -2214,6 +2469,7 @@ export function showZoneControls({deviceSymbol,house,health,host,chooser,scopeCh
     close.before(append(attention,'small','ps-attention-when','Hausweit · Stand beim Abruf'));
   }
   const readings=append(detail,'div','ps-zone-readings');
+  if(pilotActive)readings.hidden=true;
   readings.setAttribute('aria-label','Aktuelle Meldungen');readings.setAttribute('role','group');
   let lightField,presenceField,presenceModule,luxField;
   const roomFields=[];
@@ -2237,8 +2493,9 @@ export function showZoneControls({deviceSymbol,house,health,host,chooser,scopeCh
     const dock=append(detail,'section','ps-zone-segment');
     dock.hidden=true;dock.setAttribute('aria-label','Brain · '+zone.title);
   }
-  healthPanel(detail,'zone',zone.scope);
+  if(!pilotActive)healthPanel(detail,'zone',zone.scope);
   const command=append(detail,'section','ps-zone-command');
+  if(pilotActive){command.hidden=true;command.inert=true;}
   command.setAttribute('aria-labelledby','ps-zone-command-heading');
   const heading=append(command,'h3','','Zonensteuerung');
   heading.id='ps-zone-command-heading';
@@ -2253,7 +2510,7 @@ export function showZoneControls({deviceSymbol,house,health,host,chooser,scopeCh
   // Borrow the actual module card while open. A member must have only one
   // direct control and one focus/receipt destination in the zone workspace.
   function quickStrip(){
-    if(!actions?.openQuick)return;
+    if(pilotActive||!actions?.openQuick)return;
     const lights=view.groups.light.filter(e=>e.row.domain==='light'&&quickIntent(e));
     const total=lights.find(e=>e.row===zone.totalLight);
     const entries=total?[total]:lights.slice(0,2);
@@ -2306,7 +2563,7 @@ export function showZoneControls({deviceSymbol,house,health,host,chooser,scopeCh
     return expand;
   }
   const quick=quickStrip();
-  if(zone.aggregates?.size){
+  if(!pilotActive&&zone.aggregates?.size){
     const summary=append(detail,'div','ps-z-actions ps-z-aggregate');
     append(summary,'strong','','HA-Sammelwerte');
     const names={lux:'Helligkeit',humidity:'Luftfeuchte',temperature:'Temperatur',presence:'Präsenz'};
@@ -2328,6 +2585,7 @@ export function showZoneControls({deviceSymbol,house,health,host,chooser,scopeCh
   const moduleHeading=append(detail,'h3','ps-z-options-title','Weitere Ansichten');
   moduleHeading.id='ps-modules-title';
   const options=append(detail,'div','ps-z-tabs');
+  if(pilotActive){moduleHeading.hidden=true;options.hidden=true;options.inert=true;}
   options.setAttribute('role','group');options.setAttribute('aria-labelledby',moduleHeading.id);
   options.dataset.group='modules';
   const buttons=new Map(),topicCards=new Map();
@@ -2399,7 +2657,7 @@ export function showZoneControls({deviceSymbol,house,health,host,chooser,scopeCh
     const review=reviewedLightTargets.get(target);
     if(review?.competing||review?.opposing)moduleConflicts.add(rule.program);
   }
-  edit?.onModules?.(plan.lights,view.moduleRoutes,moduleConflicts);
+  if(!pilotActive)edit?.onModules?.(plan.lights,view.moduleRoutes,moduleConflicts);
   const reuseHints=new Map();
   for(const kind of ['presence','lux','temperature','humidity','climate','presence_helper','timer','duration','duration_seconds','threshold','brightness']){
     const status=reuseStatus(zone,view,kind);
@@ -2456,8 +2714,13 @@ export function showZoneControls({deviceSymbol,house,health,host,chooser,scopeCh
     }
   }
   const panel=append(detail,'div','ps-z-panel');
-  panel.id='ps-module-body';panel.setAttribute('role','region');
-  panel.setAttribute('aria-labelledby','ps-module-heading');
+  panel.id='ps-module-body';panel.setAttribute('role','region');panel.setAttribute('aria-labelledby','ps-module-heading');
+  if(pilotActive)roomPilot=mountRoomPilot({panel,zone,view,devices,current,visit,format,project:z=>{
+    if(!roomPilotReady(z,preferences))return null;
+    const p=roomProjection(z);
+    return p?.role_confirmation==='native-dashboard'?p:null;
+  }});
+
   const open=(id,field)=>{
     const target=doc.getElementById(id);
     if(!target||target.hidden)return;
@@ -5243,7 +5506,7 @@ export function showZoneControls({deviceSymbol,house,health,host,chooser,scopeCh
     }
     changed();
   }
-  const climateAlternativeSelection=new Map();
+  const climateAlternativeSelection=new Map(),climateAlternativeReviews=new Map();
   function climateAlternativePreview(parent,kind){
     const comparison=zone.climateAlternatives?.get(kind);
     const native=climateReferences(zone,view,house).get(kind),title=kind==='temperature'?'Zonentemperatur':'Zonenluftfeuchte';
@@ -5292,6 +5555,12 @@ export function showZoneControls({deviceSymbol,house,health,host,chooser,scopeCh
       const next=status(alternative);
       append(readings,'strong','','Entwurf · '+displayName(alternative));
       append(readings,'div','ps-z-meta',next.text+' · '+origin(alternative));
+      const membership=memberTools.climateReferenceMembership(zone,alternative.row);
+      const caption=memberTools.climateReferenceMembershipText(membership);
+      if(caption){
+        const note=append(readings,'div','ps-z-meta',caption+' · Stand beim Einlesen. Keine Bewertung der Unabhängigkeit oder Messgüte.');
+        note.dataset.climateAlternativeMembership=membership;
+      }
       effect.textContent='Nur falls später bewusst die HA-Bereichsreferenz geändert würde: Haus- und Zonenwert würden auf diese einzelne Messstelle zeigen. '+
         (old.kind==='group'?'Der bisherige Sammelquellenvergleich wäre nicht mehr der Verlauf der neuen Referenz. Die alte Sammelentität und ihre Aufzeichnungen blieben erhalten. ':
           'Der Verlauf der anderen Einzelmessstelle bliebe separat; keine rückdatierte oder verschmolzene Kurve. ')+
@@ -5303,20 +5572,68 @@ export function showZoneControls({deviceSymbol,house,health,host,chooser,scopeCh
     const altButton=make(rowActions,'Gewählte Messstelle öffnen',b=>{
       const c=chosen();if(c&&current())show(c.row,b);
     });
+    // The existing hypothetical field consequences above are not duplicated.
+    // On explicit request, add only reference-specific configured evidence
+    // from the already admitted local graph; never perform a further read.
+    const impact=append(box,'div','ps-time-part');impact.dataset.climateAlternativeReview=kind;impact.hidden=true;
+    const clearReview=()=>{impact.replaceChildren();impact.hidden=true;climateAlternativeReviews.delete(kind);};
+    const renderReview=()=>{
+      if(!current()||!box.isConnected)return;
+      const c=chosen(),review=climateReferenceChangeReview(zone,view,kind,c);
+      clearReview();impact.hidden=false;
+      append(impact,'strong','','Lokale Regelbezüge zum geplanten Referenzwechsel');
+      if(!review){append(impact,'div','ps-z-meta','Gültige Auswahl oder Konfigurationsstand fehlt. Kein Änderungsvergleich.');return;}
+      climateAlternativeReviews.set(kind,c.member_id);
+      append(impact,'div','ps-z-meta',review.checked+' von '+review.total+' hier sichtbaren Automationen mit beibehaltener Regelrevision; '+
+        review.partial+' davon ohne vollständigen Pfad. '+(review.total-review.checked)+' sichtbare Regeln ohne bestätigten Revisionsbezug. Nur beim Einlesen belegter Ausschnitt, kein erneuter Abruf.');
+      if(!review.found.length)append(impact,'div','ps-z-meta','Kein wörtlicher Bezug zu diesen beiden Sensoren im sichtbaren Ausschnitt belegt. Andere Verbraucher bleiben offen.');
+      for(const {rule,matches} of review.found.slice(0,12)){
+        const part=append(impact,'div','ps-time-part');
+        append(part,'strong','',name(rule.row)+' ('+rule.id+')');
+        append(part,'div','ps-z-meta',(rule.state==='on'?'Aktiviert':rule.state==='off'?'Deaktiviert':'Status offen')+
+          (rule.partial?' · Ausschnitt':'')+' · Konfiguration, kein Laufbeleg');
+        for(const m of matches.slice(0,6)){
+          append(part,'div','ps-z-meta',m.side+' · '+m.entity_id+' · '+
+            (m.step===null?'Wörtlicher Konfigurationsbezug, genaue Stelle offen':
+              'Schritt '+m.step+' · '+(m.kind==='trigger'?'Auslöser':m.kind==='condition'?'Bedingung':'Aktion')+' · '+stepCaption(m.operation)+
+              (m.direct?' · Direkter Entity-ID-Bezug':' · Bezug genannt, genauer Wirkzusammenhang offen')));
+        }
+        if(matches.length>6)append(part,'div','ps-z-meta','Weitere '+(matches.length-6)+' sichtbare Fundstellen in dieser Regel.');
+        const token='climate-alternative-review:'+kind+':'+c.member_id+':'+rule.id;
+        const button=setupButton(part,'Regelpfad ansehen · '+name(rule.row),'climate',token,origin=>{
+          if(chosen()!==c||brainLineRule(zone,view.rules,zone.scope,rule.id,rule.revision)!==rule)return;
+          draw('rules',true);
+          const target=setupCards.get(rule)?.get(null);
+          if(target?.isConnected)setupBack(target,origin,'climate',token);else goRule(rule.id,origin);
+        });
+        button.dataset.climateAlternativeRule=rule.id;
+      }
+      if(review.found.length>12)append(impact,'div','ps-z-meta','Weitere '+(review.found.length-12)+' sichtbare Regelbezüge nicht einzeln aufgeführt.');
+      append(impact,'div','ps-z-meta','Direkte Entity-ID-Bezüge bleiben bei einer bloßen Bereichsreferenzänderung dieselben. '+
+        'Vorlagen, indirekte Bereichsauswahl, Verzweigungen und Skript-/Szenenaufrufe können anders wirken.');
+      append(impact,'div','ps-z-meta',review.opaque+' geprüfte Regeln mit offenen/indirekten Pfaden; '+
+        review.scripts+' lokale Skripte und '+review.scenes+' Szenen als Inventar sichtbar, nicht als vollständig aufgelöste Verbraucher geprüft. '+
+        'Weitere Zonen, Vorlagen und Integrationen nicht vollständig erfasst. Keine Speicherfreigabe.');
+    };
+    const reviewButton=make(rowActions,'Regelbezüge im eingelesenen Bestand prüfen',renderReview);
+    reviewButton.dataset.climateAlternativeReviewButton=kind;
     const refresh=()=>{
       if(!current()||!box.isConnected)return;
-      altButton.disabled=!chosen();paint();
+      altButton.disabled=reviewButton.disabled=!chosen();paint();
     };
     chooser.onchange=()=>{
       if(!current()||!box.isConnected)return;
-      climateAlternativeSelection.set(kind,chooser.value);refresh();
+      climateAlternativeSelection.set(kind,chooser.value);clearReview();refresh();
     };
     for(const row of new Set([comparison.configured.row,...comparison.candidates.map(c=>c.row)])){
       if(!routeReports.has(row.member_id))routeReports.set(row.member_id,new Set());
       routeReports.get(row.member_id).add(refresh);
     }
-    make(rowActions,'Entwurf zurücksetzen',()=>{if(current()){chooser.value='';climateAlternativeSelection.delete(kind);refresh();}});
+    make(rowActions,'Entwurf zurücksetzen',()=>{if(current()){chooser.value='';climateAlternativeSelection.delete(kind);clearReview();refresh();}});
     refresh();
+    // Returning from a local rule reopens the explicitly requested review
+    // of the very same selection in this mounted snapshot, not a new read.
+    if(chosen()&&climateAlternativeReviews.get(kind)===chosen().member_id)renderReview();
   }
   const climateMeasurementSelection=new Map();
   function climateMeasurementPreview(parent,kind){
@@ -5356,7 +5673,11 @@ export function showZoneControls({deviceSymbol,house,health,host,chooser,scopeCh
       const label=append(picks,'label','ps-z-meta'),check=append(label,'input');check.type='checkbox';
       check.checked=selected.has(c.member_id);check.value=c.member_id;
       check.setAttribute('aria-label',(c.name??c.entity_id)+' · '+c.entity_id+' · Messstelle wählen');
-      append(label,'span','',(c.name??c.entity_id)+' ('+c.entity_id+')'+(c.thermostatPeer?' · Thermostatmessort':''));
+      const membership=memberTools.climateReferenceMembership(zone,c.row);
+      const caption=memberTools.climateReferenceMembershipText(membership);
+      const source=append(label,'span','',(c.name??c.entity_id)+' ('+c.entity_id+')'+(c.thermostatPeer?' · Thermostatmessort':'')+
+        (caption?' · '+caption:''));
+      if(caption)source.dataset.climateMeasurementMembership=membership;
       check.onchange=()=>{
         if(!current()||!check.isConnected)return;
         if(check.checked)selected.add(c.member_id);else selected.delete(c.member_id);
@@ -5707,7 +6028,7 @@ export function showZoneControls({deviceSymbol,house,health,host,chooser,scopeCh
     updateCompact();
     return open=>{labelsOpen=!!open;updateCompact();};
   }
-  if(ref&&reloadZone)edit?.onHelpers?.(helpersOpen);
+  if(!pilotActive&&ref&&reloadZone)edit?.onHelpers?.(helpersOpen);
   function helperEditor(parent,row,rule,surface='rule'){
     const value=view.helpers.get(row),limit=zone.limits?.get(row);
     const details=append(parent,'details','ps-helper');
@@ -6676,6 +6997,15 @@ export function showZoneControls({deviceSymbol,house,health,host,chooser,scopeCh
     visit((detail??setup).querySelector('summary'));
   }
   function draw(id,move=false,connection=null,initialKind=null,carry=null,entry=null){
+    if(roomPilotEnabled(zone,preferences)){
+      // Every legacy module entry, setup deep-link or return path inside
+      // the active pilot resolves to a passive aggregate module. Only the
+      // explicit room navigation may select an area-scoped module.
+      if(move)section('detail');
+      if(roomPilot){roomPilot.showOverall(id,move);preferences.module=panel.dataset.active;}
+      else {panel.replaceChildren();append(panel,'p','ps-z-meta','Raum-Pilot · Zuordnung offen. Keine Konfiguration.');}
+      return;
+    }
     closeRun?.();
     closeRulePath();
     linkedActivity=updateWhy=null;
@@ -6846,7 +7176,7 @@ export function showZoneControls({deviceSymbol,house,health,host,chooser,scopeCh
   timeHome=timeProfile(timeSetting,'plan');
   if(!timeHome)append(timeSetting,'p','','Keine freigegebenen Zeitquellen im aktuellen Abruf. Vorhandene native Zeitpfade bleiben in den Modulen einsehbar.');
   section(preferences.section??'house');
-  draw(preferences.module);
+  draw(pilotActive?(preferences.module??'overview'):preferences.module);
   draft=null;
   if(quick&&preferences.quickZone===key&&preferences.section!=='house')quick(true);
   else preferences.quickZone=null;
@@ -6903,6 +7233,7 @@ export function showZoneControls({deviceSymbol,house,health,host,chooser,scopeCh
     if(totals)showTotals(houseSummary(zones,facts));
     actions?.houseStateChanged?.();
     paintTopics();
+    roomPilot?.refresh();
     if(lightJump&&view.groups.light.some(e=>changes.has(e.row.member_id)))
       lightJump.hidden=!view.groups.light.some(quickIntent);
     const helpersChanged=[...changes.keys()].some(id=>zone.liveReports?.get(id)?.row.domain==='input_number');
@@ -6935,6 +7266,7 @@ export function showZoneControls({deviceSymbol,house,health,host,chooser,scopeCh
   // Expose only the same bindings that the selected rule path can render.
   // The Brain never makes an editor from a caption or a nearby point.
   const boundHelpers=(id,revision)=>{
+    if(roomPilotEnabled(zone,preferences))return [];
     const rule=view.rules.find(r=>r.id===id&&r.revision===revision);
     const graph=rule?.program?.graph;
     if(!current()||!graph)return [];
@@ -6944,6 +7276,7 @@ export function showZoneControls({deviceSymbol,house,health,host,chooser,scopeCh
   refresh.helpers=(id,revision)=>boundHelpers(id,revision).map(row=>({row,label:name(row)}));
   refresh.healthPanel=healthPanel;
   refresh.refreshHealth=refreshHealth;
+  refresh.refreshRoomCoverage=()=>roomPilot?.refresh();
   refresh.brainHealth=brainHealth;
   refresh.watchHealth=listener=>{healthObservers.add(listener);return ()=>healthObservers.delete(listener);};
   refresh.ruleHintLabel=hint=>zone.hints?.includes(hint)?ruleHintLabel(hint):null;
@@ -6951,9 +7284,14 @@ export function showZoneControls({deviceSymbol,house,health,host,chooser,scopeCh
     ruleHintObservers.add(listener);
     return ()=>ruleHintObservers.delete(listener);
   };
-  refresh.openExistingRuleHint=openExistingRuleHint;
+  refresh.openExistingRuleHint=(...args)=>{
+    if(!roomPilotEnabled(zone,preferences))return openExistingRuleHint(...args);
+    if(!roomPilot)return false;
+    section('detail');roomPilot.showOverall('rules',true);return true;
+  };
   refresh.closeRulePath=closeRulePath;
   refresh.openRulePath=(id,revision,origin,edgeId=null)=>{
+    if(roomPilotEnabled(zone,preferences))return false;
     if(!current()||!origin?.isConnected||!panel?.isConnected||!brain?.isConnected||brain.dataset.brainHeld!==undefined||origin.disabled)return false;
     const rule=brainLineRule(zone,view.rules,zone.scope,id,revision,edgeId);
     if(!rule)return false;
@@ -7011,6 +7349,7 @@ export function showZoneControls({deviceSymbol,house,health,host,chooser,scopeCh
     return false;
   };
   refresh.openHelper=(id,revision,row,origin)=>{
+    if(roomPilotEnabled(zone,preferences))return;
     if(!origin.isConnected||!boundHelpers(id,revision).includes(row))return;
     closeRulePath();
     const find=()=>Array.from(panel.querySelectorAll('.ps-z-rule .ps-helper')).find(el=>
@@ -7038,6 +7377,16 @@ export function showZoneControls({deviceSymbol,house,health,host,chooser,scopeCh
     editor.querySelector('summary').after(back);
     editor.open=true;
     presentHere(editor,origin,editor.querySelector('summary'));
+  };
+  refresh.roomPilotActive=()=>roomPilotEnabled(zone,preferences);
+  refresh.openRoomModule=(scope,id,origin)=>{
+    if(!current()||!roomPilot||!origin?.isConnected||origin.ownerDocument!==doc||!roomPilot.qualify(scope))return false;
+    const backSection=preferences.section;
+    section('detail');
+    return roomPilot.openScoped(scope,id,origin,()=>{
+      if(!current()||!origin.isConnected)return false;
+      section(backSection);return visit(origin);
+    });
   };
   refresh.dock=dock;
   refresh.classic=openDetail;

@@ -14,7 +14,7 @@ const rule=(rev,...steps)=>({revision:rev.repeat(64),managed:false,partial:false
 const anchor='binary_sensor.anchor',lamp='light.desk',lux='sensor.sun',scene='scene.late';
 const presence=step('trigger','state',anchor,{from:'on',to:'off',declared:{role:'duration',value:5}});
 const light=step('action','light.turn_off',lamp);
-async function mount({programs={},enabled=[],extra=[],devices=[],areas=[],houseFixture,refreshFixture,sensorGroups=[],incomplete=false,hints=false,helperHints=[],automationHints,lightSets,labelTargets=[],labelTargetsLimited=false,view='rules',sensor='0',lampState='on',anchorState='off',added=[],scope='a',draft,withBrain=false,entityPreview,reuseReview,allowHelperEditor=false,prepareTiles,serviceRequest,ruleRequest}={}){
+async function mount({programs={},enabled=[],extra=[],devices=[],areas=[],houseFixture,refreshFixture,sensorGroups=[],incomplete=false,hints=false,helperHints=[],automationHints,lightSets,labelTargets=[],labelTargetsLimited=false,view='rules',sensor='0',lampState='on',anchorState='off',added=[],scope='a',draft,withBrain=false,entityPreview,reuseReview,allowHelperEditor=false,prepareTiles,serviceRequest,ruleRequest,programTags=['room']}={}){
   const {prepareHaZones,acceptReadings}=await import(web+'ha-zone-data.mjs');
   const {showZoneControls,zoneFacts}=await import(web+'ha-zone-controls.mjs');
   const {bindRules}=await import(web+'ha-rules.mjs');
@@ -29,7 +29,7 @@ async function mount({programs={},enabled=[],extra=[],devices=[],areas=[],houseF
   add(lamp,lampState);add('light.far','on',{},['far']);
   if(sensor!==null)add(lux,sensor,{device_class:'illuminance',unit_of_measurement:'lx'});
   for(const args of extra)add(...args);
-  for(const id of Object.keys(programs))add(id,enabled.includes(id)?'on':'off');
+  for(const id of Object.keys(programs))add(id,enabled.includes(id)?'on':'off',{},programTags);
   for(const args of added)add(...args);
   const air=prepareTiles?.(entities,states);
   const helper_hints=helperHints.map(([role,entity_id,automation])=>({role,entity_id,automation,zone:'ha-zone-'+entities[0].id}));
@@ -94,7 +94,7 @@ async function mount({programs={},enabled=[],extra=[],devices=[],areas=[],houseF
     device_id:null,state,attributes,...(media_info?{media_info}:{}),last_updated:'2027-01-01T10:00:0'+second+'Z'}]));
   const changeAnchor=(state,second=1)=>live.readings(acceptReadings(zones,[{member_id:zone.input.scopeAliasInput.presenceAnchor.alias.member_id,entity_id:anchor,device_id:null,state,attributes:{},last_updated:'2027-01-01T10:00:0'+second+'Z'}]));
   const changeAt=(id,state,stamp,attributes={})=>live.readings(acceptReadings(zones,[{member_id:row(id).member_id,entity_id:id,device_id:null,state,attributes,last_updated:stamp}]));
-  return {zones,health,zone,panel,editor,doc,calls,live,change,changeAnchor,changeAt,edit,brain,host,rules:facts.get(zone).rules,expire:()=>{active=false;},row,open:id=>attr(host,'module',id).onclick()};
+  return {zones,health,zone,facts,panel,editor,doc,calls,live,change,changeAnchor,changeAt,edit,brain,host,rules:facts.get(zone).rules,expire:()=>{active=false;},row,open:id=>attr(host,'module',id).onclick()};
 }
 
 test('Brain und Segment zeigen dieselbe Regelkarte mit Helferentwurf und exaktem Rückweg',async()=>{
@@ -2684,4 +2684,105 @@ test('Health H02: interruption immediately withdraws native map offer; retained 
   assert.match(words(fold),/Matter-Abrufstand nicht mehr bestätigt.*Keine gültige Originalkartenfreigabe/s);
   assert.equal(find(fold,n=>n.tag==='button'),undefined);
   assert.deepEqual(f.calls,[]);
+});
+
+
+// H03 uses the actual verified effect reducer as Brain, never a fabricated
+// incidence or a locally recomputed cause. Both zone labels deliberately
+// refer to the same admitted rule, raw source and target.
+async function mountObservedHealth(lightKind){
+  const {verifiedActiveEffects}=await import(web+'ha-zone-data.mjs'),f=healthFixture(),base=f.prepareTiles;
+  const source='binary_sensor.h03_motion',aid='automation.h03_effect';
+  f.extra[0][1]='off';f.extra.push([source,'off',{device_class:'motion'},['room','far']]);f.programTags=['room','far'];
+  f.programs={[aid]:rule('a',step('trigger','state',source,{from:'off',to:'on'}),step('action','light.turn_on',healthShared))};f.enabled=[aid];
+  f.prepareTiles=rows=>{
+    if(lightKind!==undefined)rows.find(e=>e.entity_id===healthShared).light_kind=lightKind;
+    const {health}=base(rows);health.as_of='2027-01-01T10:00:00Z';health.incidents=[];health.incident_total=0;
+    for(const entry of [health.summary,...health.zones]){
+      entry.counts.reported+=entry.counts.unavailable;entry.counts.unavailable=0;
+      Object.assign(entry,{incident_count:0,functional_notice_count:0,inventory_notice_count:0,detail_count:0,detail_truncated:false});
+    }
+    return {health};
+  };
+  const mounted=await mount(f),member=id=>mounted.row(id).member_id,rev='a'.repeat(64),ts=n=>'2027-01-01T10:00:0'+n+'Z';
+  const events={connected:true,gap:false,signal:rev,structure:rev,revision:rev,snapshot_revision:rev};
+  const claims=mounted.zones.map(z=>({zone_id:z.scope.zone_id,label_id:z.scope.tag,entity_id:aid,
+    revision:rev,source_member_id:member(source),target_member_id:member(healthShared),operation:'light.turn_on',
+    source_at:ts(1),observed_at:ts(2),current_at:ts(2),state:'on'}));
+  const apply=(raw,ev=events)=>{
+    const proven=verifiedActiveEffects(mounted.zones,raw,ev);
+    for(const view of mounted.facts.values())for(const item of view.rules)item.activeEffects=proven.get(item.program)??[];
+    mounted.live.refreshHealth();return proven;
+  };
+  mounted.change(source,'on',1);mounted.change(healthShared,'on',2);
+  return {...mounted,source,aid,claims,apply,events,ts};
+}
+test('Health H03: current shared rule witness, exact trigger/operation/target and local scope; not an incident or physical intent',async()=>{
+  const f=await mountObservedHealth(),house=attr(f.host,'healthSurface','house'),zone=attr(f.host,'healthSurface','zone'),brain=attr(f.brain,'healthSurface','brain');
+  const seg=f.live.healthPanel(f.host,'segment',f.zone.scope);
+  const flow=p=>find(p,n=>n.className==='ps-health-flow'),allFlows=[house,zone,brain,seg.element].map(flow);
+  for(const p of allFlows){assert.ok(p);assert.match(words(p),/Keine derzeit durchgängig belegte HA-Wirkungskette/);}
+  assert.equal(f.health.incident_total,0);
+  assert.equal(f.apply([]).size,0,'equal ON readings are not a witness');
+  const map=f.apply(f.claims);assert.equal(map.size,2);
+  for(const p of allFlows){
+    assert.equal(all(p).filter(n=>n.className==='ps-health-flow-item').length,1,'same shared witness once per view');
+    let text=words(p);
+    assert.match(text,/binary_sensor.h03_motion.*HA meldete aus → an.*automation.h03_effect.*zugehöriger HA-Start beobachtet.*light.turn_on.*Einzelziel-Aufruf beobachtet.*light.health_shared.*Zustandswechsel bestätigt: on/s);
+    assert.match(text,/kein physischer Tastendruck, keine Bedienabsicht und kein Fehler aus einer AUS-Meldung oder einer fehlenden Kette/);
+    assert.match(text,/Einzelzeitpunkte werden in diesem Beleg nicht übertragen/);
+    assert.equal(find(p,n=>n.tag==='button'),undefined,'passive only');
+    assert.equal(find(p,n=>n.dataset.healthIncident!==undefined),undefined);
+  }
+  assert.match(words(allFlows[0]),/room, far|far, room/);
+  const far=f.zones.find(z=>z.scope.tag==='far');f.live.healthPanel(f.host,'segment',far.scope);
+  seg.setScope(far.scope);assert.match(words(flow(seg.element)),/far/);assert.doesNotMatch(words(flow(seg.element)),/room, far|far, room/);
+  assert.deepEqual(f.calls,[]);assert.equal(f.health.incident_total,0);
+});
+test('Health H03: conflicting witness, cutoff, target correction and a later same-valued manual report do not preserve or resurrect a chain',async()=>{
+  const f=await mountObservedHealth(),house=attr(f.host,'healthSurface','house'),flow=find(house,n=>n.className==='ps-health-flow');
+  const n=()=>all(flow).filter(el=>el.className==='ps-health-flow-item').length;
+  f.apply(f.claims);assert.equal(n(),1);
+  f.apply([f.claims[0],{...f.claims[0],source_at:f.ts(0)}]);assert.equal(n(),0);
+  f.apply(f.claims);assert.equal(n(),1);
+  f.apply(f.claims,{...f.events,gap:true});assert.equal(n(),0);
+  f.apply(f.claims);assert.equal(n(),1);
+  f.change(healthShared,'off',3);f.apply(f.claims);assert.equal(n(),0);
+  f.change(healthShared,'on',4);f.apply(f.claims);assert.equal(n(),0);
+  assert.match(words(flow),/kein Nachweis fehlender Funktion/);
+  assert.doesNotMatch(words(flow),/Zustandswechsel bestätigt/);
+  assert.equal(f.health.incident_total,0);assert.deepEqual(f.calls,[]);
+});
+test('Health H03: current owner snapshot retirement removes even a previously shown surviving Brain witness',async()=>{
+  const {ageHealth}=await import(web+'ha-zone-data.mjs'),f=await mountObservedHealth(),house=attr(f.host,'healthSurface','house'),flow=find(house,n=>n.className==='ps-health-flow');
+  f.apply(f.claims);assert.equal(all(flow).filter(el=>el.className==='ps-health-flow-item').length,1);
+  ageHealth(f.health,new Map(),true);f.live.refreshHealth();
+  assert.equal(all(flow).filter(el=>el.className==='ps-health-flow-item').length,0);
+  assert.match(words(flow),/Abdeckung offen.*Aktuell keine verlässlich zugeordnete Wirkungsbeobachtung/s);
+  assert.equal(f.health.incident_total,0);assert.deepEqual(f.calls,[]);
+});
+test('Health H03: a local Health-coverage omission cannot borrow the same Brain witness from the other zone',async()=>{
+  const f=await mountObservedHealth(),house=attr(f.host,'healthSurface','house'),flow=find(house,n=>n.className==='ps-health-flow');
+  const far=f.zones.find(z=>z.scope.tag==='far'),seg=f.live.healthPanel(f.host,'segment',far.scope);
+  f.apply(f.claims);assert.match(words(flow),/room, far|far, room/);
+  f.health.zones.delete(far.scope.zone_id);f.live.refreshHealth();
+  const local=find(seg.element,n=>n.className==='ps-health-flow');
+  assert.match(words(local),/Abdeckung offen/);assert.doesNotMatch(words(local),/Zustandswechsel bestätigt/);
+  assert.match(words(flow),/light.health_shared · room/);assert.doesNotMatch(words(flow),/room, far|far, room/);
+  assert.equal(f.health.incident_total,0);assert.deepEqual(f.calls,[]);
+});
+
+test('Health H03: known native grouped/virtual light never receives a positive shared witness, unknown kind keeps existing native proof contract',async()=>{
+  for(const kind of ['group','virtual','unknown']){
+    const f=await mountObservedHealth(kind);
+    for(const z of f.zones)assert.equal(z.lightKinds.get(f.row(healthShared).member_id),kind);
+    const proven=f.apply(f.claims),flow=find(attr(f.host,'healthSurface','house'),n=>n.className==='ps-health-flow');
+    if(kind==='unknown'){
+      assert.equal(proven.size,2);assert.equal(all(flow).filter(el=>el.className==='ps-health-flow-item').length,1);
+    }else{
+      assert.equal(proven.size,0);assert.doesNotMatch(words(flow),/Zustandswechsel bestätigt/);
+      assert.match(words(flow),/kein Nachweis fehlender Funktion/);
+    }
+    assert.equal(f.health.incident_total,0);assert.deepEqual(f.calls,[]);
+  }
 });

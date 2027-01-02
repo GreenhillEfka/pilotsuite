@@ -6,6 +6,7 @@
 import {forView,corticalHit,volumeMarkers} from './brain-atlas.mjs';
 import {orbitTools,interpolateSide} from './brain-orbit.mjs';
 import {BRAIN_DESIGN_MESH} from './brain-semantic-mesh.mjs';
+import {roomPresenceNotice} from './ha-room-pilot.mjs';
 
 const Z=['zone_id','revision','snapshot_id'];
 const M=[...Z,'module_id'];
@@ -1134,6 +1135,9 @@ export function connectBrainRules(element,show,members,metadata,subscribe,networ
 export function refreshBrainReadings(panel,changes,labelsByRule){
   return activities.get(panel)?.refreshReadings(changes,labelsByRule)??false;
 }
+export function refreshBrainRoomCoverage(panel){
+  return activities.get(panel)?.refreshRoomCoverage()??false;
+}
 
 // The caller owns this short-lived JSON value. No DOM nodes, actions, prior
 // readings or geometry coordinates are carried to a replacement renderer.
@@ -1143,7 +1147,7 @@ export function restoreBrainView(element,saved){return activities.get(element)?.
 
 // Only the positions already present in this region can appear. Neither
 // a free-text label nor a reference in another region introduces a point.
-function pointText(row,display,full=false){
+export function pointText(row,display,full=false){
   const fields=[],labels=row.brainLabels;
   if(display.names)fields.push(row.label||row.entity_id);
   if(display.values){
@@ -1152,6 +1156,11 @@ function pointText(row,display,full=false){
     if(full)fields.push(time?new Date(time).toLocaleString('de-DE'):'Zeit offen');
     else if(time)fields.push(new Date(time).toLocaleTimeString('de-DE'));
   }
+  // Scope-qualified native reference membership is provided by the same
+  // admitted local sensor rows as the climate panel. No graph edge or value.
+  if(full&&['Teil der aktuellen Referenz','Nicht Teil der aktuellen Referenz (Quellenliste vollständig belegt)',
+    'Zugehörigkeit zur aktuellen Referenz offen','Aktuelle Sammelreferenz'].includes(row.brainClimateMembership))
+    fields.push(row.brainClimateMembership+' · Stand beim Einlesen');
   if(display.tags){
     if(full&&labels?.viaName)fields.push('Verbunden über '+labels.viaName);
     for(const [key,name] of [['entity','Entität'],['device','Gerät']]){
@@ -1182,6 +1191,93 @@ export function brainPointFilter(positions,metadata,linked,kind,query,label='',u
     shown.add(id);
   }
   return shown;
+}
+
+// Read-only scene adapter for the already validated room projection. The
+// native member roster stays the sole point/route identity. A room is a
+// display/navigation handle and has no point or service target of its own.
+export function brainRoomChoices(projection,scope,rows,positions){
+  if(projection?.schema!==1||!sameZone(projection.scope,scope)||!id(projection.scope?.label_id)||
+     !(rows instanceof Map)||!arr(positions)||!arr(projection.rooms)||!arr(projection.other_areas)||
+     projection.rooms.length+projection.other_areas.length>128||
+     !projection.rooms.length&&!projection.other_areas.length)return null;
+  const placed=new Set(positions.map(p=>p.member_id)),used=new Set(),areas=new Set(),choices=new Map();
+  const addChoice=(key,title,members,room=null,role=null)=>{
+    if(!arr(members)||!displayText(title)||members.some(k=>!id(k)||used.has(k)||
+       rows.get(k)?.member_id!==k||rows.get(k)?.snapshot_id!==scope.snapshot_id)||
+       new Set(members).size!==members.length)return false;
+    for(const k of members)used.add(k);
+    choices.set(key,{title,count:members.length,ids:new Set(members.filter(k=>placed.has(k))),room,role});
+    return true;
+  };
+  for(const room of projection.rooms){
+    const r=room?.scope,a=r?.area_id;
+    if(!sameZone(r,scope)||r?.label_id!==projection.scope.label_id||!id(a)||areas.has(a)||
+       !addChoice('area:'+a,room.name,room.member_ids,room))return null;
+    areas.add(a);
+  }
+  const other=projection.other_areas;
+  for(const area of other){
+    const r=area?.scope,a=r?.area_id;
+    if(area?.role!=='unconfirmed'||!sameZone(r,scope)||r?.label_id!==projection.scope.label_id||
+       !id(a)||areas.has(a)||!addChoice('open-area:'+a,area.name+' · Raumrolle offen',area.member_ids,null,'unconfirmed'))return null;
+    areas.add(a);
+  }
+  if(!addChoice('shared','Gemeinsam in der Zone',projection.shared_member_ids)||
+     !addChoice('unassigned','Raumzuordnung offen',projection.unassigned_member_ids)||
+     used.size!==rows.size||[...placed].some(k=>!used.has(k)))return null;
+  return {projection,choices};
+}
+const roomNumber=n=>Number.isFinite(n)?new Intl.NumberFormat('de-DE',{maximumFractionDigits:1}).format(n):null;
+export function brainRoomReading(view,key=''){
+  if(!view)return '';
+  const {projection,choices}=view,choice=choices.get(key);
+  if(key&&!choice)return 'Raumfokus nicht mehr bestätigt';
+  if(choice&&!choice.room)return choice.count+' Entitäten · '+(choice.role==='unconfirmed'?'Raumrolle nicht bestätigt':'keine einzelne Raumzuordnung');
+  if(choice){
+    const {presence,temperature,lux,humidity}=choice.room;
+    const state=presence?.state==='on'?'Belegt':presence?.state==='off'?'Frei gemeldet':'Anwesenheit offen';
+    const value=typeof temperature?.unit==='string'&&temperature.status==='reported'&&roomNumber(temperature.value)!==null?
+      roomNumber(temperature.value)+' '+temperature.unit:'Temperatur offen';
+    const light=lux?.status==='reported'&&lux.unit==='lx'&&roomNumber(lux.value)!==null?
+      roomNumber(lux.value)+' lx':'Helligkeit offen';
+    const coverage=temperature?.coverage;
+    const humid=humidity?.status==='reported'&&humidity.unit==='%'&&roomNumber(humidity.value)!==null?
+      roomNumber(humidity.value)+' % Feuchte':'Feuchte offen';
+    return state+' · '+value+(coverage&&coverage.reported<coverage.total?' · '+coverage.reported+'/'+coverage.total+' Messstellen':'')+' · '+humid+' · '+light+
+      (projection.metrics_current===false?' · Nicht neu verifizierte Messwerte':'');
+  }
+  const temp=projection.summary?.temperature,state=projection.summary?.presence?.state;
+  const presence=state==='on'?'Zone belegt':state==='off'?'Zone frei gemeldet':'Zonenanwesenheit offen';
+  if(projection.metrics_current===false)return presence+' (nativer Sammelzustand) · Raumwert-Abdeckung nicht mehr verifiziert'+
+    ' · Letzte HA-Werte · Messzeiten können abweichen'+
+    (roomPresenceNotice(projection)?' · '+roomPresenceNotice(projection):'');
+  const n=roomNumber(temp?.value);
+  const known=temp?.reported,all=temp?.total;
+  const totalsValid=Number.isSafeInteger(known)&&Number.isSafeInteger(all)&&known>=0&&known<=all&&all===projection.rooms.length;
+  const count=totalsValid?all?' · '+known+'/'+all:' · Keine bestätigten Räume':'';
+  const reported=projection.rooms.filter(r=>r.temperature?.status==='reported'&&
+    r.temperature.unit===temp?.unit&&Number.isFinite(r.temperature.value));
+  const usable=totalsValid&&known>0&&reported.length===known&&['°C','°F'].includes(temp?.unit)&&n!==null;
+  // Same full-coverage boundary as the room cards; do not calculate a
+  // second mean, claim simultaneous measurements or infer freshness.
+  const complete=usable&&temp.status==='reported'&&temp.coverage_open===false&&known===all;
+  const partial=usable&&(temp.status==='partial'||temp.status==='reported'&&known===all&&temp.coverage_open!==false);
+  const value=complete||partial?
+    (complete&&all>1?'Ø ':partial?'Teilwert ':'')+n+' '+temp.unit:'Temperatur offen';
+  const origins=partial?reported.map(r=>r.name+(typeof r.temperature.entity_id==='string'&&r.temperature.entity_id?
+    ' ('+r.temperature.entity_id+')':'')):[];
+  const missing=projection.rooms.filter(r=>!reported.includes(r)).map(r=>r.name);
+  const scopeOpen=(projection.other_areas??[]).filter(r=>r.possible_room===true).map(r=>r.name);
+  const partialSources=projection.rooms.filter(r=>r.temperature?.coverage&&r.temperature.coverage.reported<r.temperature.coverage.total)
+    .map(r=>r.name+' '+r.temperature.coverage.reported+'/'+r.temperature.coverage.total+' Messstellen');
+  return presence+' (nativer Sammelzustand) · '+value+count+
+    (missing.length?' · Offen: '+missing.join(', '):'')+
+    (partialSources.length?' · '+partialSources.join(', '):'')+
+    (temp?.coverage_open?' · Raumabdeckung offen'+(scopeOpen.length?': '+scopeOpen.join(', '):''):'')+
+    (origins.length?' · Belegt: '+origins.slice(0,8).join(', ')+(origins.length>8?' · '+(origins.length-8)+' weitere belegte Räume':''):'')+
+    ' · Letzte HA-Werte · Messzeiten können abweichen'+
+    (roomPresenceNotice(projection)?' · '+roomPresenceNotice(projection):'');
 }
 
 /** Detached single-slot renderer. Caller gates intent to the existing current
@@ -1362,7 +1458,7 @@ export function renderBrainScene3D(document,scene,options={}){
     label.hidden=!state;
     if(!state){delete label.dataset.presence;label.textContent='';return;}
     label.dataset.presence=state;
-    label.textContent=presenceText(state);
+    label.textContent=(binding===selection&&roomChoice?'Zone · ':'')+presenceText(state);
   }
   function syncPresence(){
     if(typeof zoneTools?.zonePresence!=='function')return false;
@@ -1453,6 +1549,7 @@ export function renderBrainScene3D(document,scene,options={}){
       const b=memberButtons.get(r.member);
       if(b)markRule(b,r);
     }
+    if(roomChoice)updateTools();
     draw();
   }
   if(anatomy){
@@ -1471,7 +1568,7 @@ export function renderBrainScene3D(document,scene,options={}){
         openCard.parentElement.append(regionHealth);allButtons.add(regionHealth);
         listen(regionHealth,'click',()=>{
           const id=focusedMember?.member_id;
-          if(usable()&&!regionHealth.hidden&&id&&admitted(focused,id))
+          if(usable()&&!regionHealth.hidden&&id&&localAdmitted(focused,id))
             tools.brainHealth.focusMember(id,regionHealth);
         });
         const offHealth=tools.watchHealth?.(syncHealthMarks);
@@ -1587,11 +1684,11 @@ export function renderBrainScene3D(document,scene,options={}){
         }
         flash(pulse);
         if(hadActivity||recent.size||running.size||!element.dataset.networkReady)showStarts();
-        else if(changed)draw();
+        else if(changed){updateTools();draw();}
         element.dataset.networkReady="true";
       };
     };
-    activities.set(element,{connect,capture,restore,refreshReadings,releasedZoom:()=>releasedZoom});
+    activities.set(element,{connect,capture,restore,refreshReadings,refreshRoomCoverage,releasedZoom:()=>releasedZoom});
     cleanups.push(()=>{activities.delete(element);recent.clear();openRule=null;});
     exampleNote=node(document,'p','ps-rule-example');
     exampleNote.hidden=true;surface.append(exampleNote);
@@ -1670,7 +1767,7 @@ export function renderBrainScene3D(document,scene,options={}){
   }
   function syncDevices(){
     const expanded=expandedZone();
-    for(const [jump,id] of pathJumps)jump.hidden=!admitted(selection,id);
+    for(const [jump,id] of pathJumps)jump.hidden=!localAdmitted(selection,id);
     for(const [id,b] of memberButtons){
       const group=focused===selection?deviceByMember.get(id):null;
       b.hidden=!!(visibleIds&&!visibleIds.has(id))||(!expanded&&(group??null)!==focusDevice);
@@ -1790,7 +1887,7 @@ export function renderBrainScene3D(document,scene,options={}){
     if(!inventory.size)return;
     const syncFiltered=()=>{
       valid.clear();
-      for(const key of inventory)if(admitted(selection,key))valid.add(key);
+      for(const key of inventory)if(localAdmitted(selection,key))valid.add(key);
     };
     syncFiltered();
     const reading=id=>valid.has(id)?brainMemberMark(id,memberName(id),detailsById.get(id),selection.scope.snapshot_id).text:null;
@@ -1806,7 +1903,7 @@ export function renderBrainScene3D(document,scene,options={}){
     let device=null,expanded=false;
     const deep=()=>!device&&camera.zoom>=detailZoom;
     const layer=()=>brainDeviceLayer(pointsFor(selection),deviceByMember,device,valid,important,
-      {favorites,expanded,highlights:filtered()?null:highlights,selected:selected()});
+      {favorites,expanded,highlights:filtered()||roomChoice?null:highlights,selected:selected()});
     // The accessible directory also retains diagnostics hidden at zone scale.
     const options=new Map();
     let hinted=null;
@@ -2340,6 +2437,27 @@ export function renderBrainScene3D(document,scene,options={}){
   // Both projections use the same display preferences and the same set
   // of already accepted IDs. A missing inventory is not a count of zero.
   const regionRows=new Map(),masks=new Map(),uncertain=new Map(),panels=[];
+  // Separate from the house-wide kind/label filters and from orbit state.
+  // This is a local viewport preference, never a new zone or native entity.
+  let roomChoice='',roomPointMask=null,roomWithdrawn=false;
+  const roomsFor=b=>{
+    if(!b||!zoneTools?.roomProjection)return null;
+    try{return brainRoomChoices(zoneTools.roomProjection(b.scope),b.scope,regionRows.get(b),b.positions);}
+    catch{return null;}
+  };
+  const roomMask=b=>roomChoice&&b===selection?roomPointMask:null;
+  const chooseRoom=(key,view)=>{
+    roomChoice=key;roomPointMask=key?(view?.choices.get(key)?.ids??new Set()):null;roomWithdrawn=false;
+  };
+  const localMatches=b=>{
+    const base=matches(b),room=roomMask(b);
+    if(!room)return base;
+    return base?new Set([...room].filter(k=>base.has(k))):room;
+  };
+  const localAdmitted=(b,key)=>{
+    const room=roomMask(b);
+    return admitted(b,key)&&(!room||room.has(key));
+  };
   const defaults={kind:'all',query:'',label:'',names:false,values:false,zoneValues:true,tags:false,paths:true,quick:true};
   let display={...defaults};
   // Keep the overview and local zone independently configurable. In a
@@ -2448,12 +2566,71 @@ export function renderBrainScene3D(document,scene,options={}){
     controller?.setScope(focused?.scope??null);
     if(regionHealth){
       const id=focusedMember?.member_id;
-      const incident=id&&focused&&admitted(focused,id)?controller?.memberIncident(id):null;
+      const incident=id&&focused&&localAdmitted(focused,id)?controller?.memberIncident(id):null;
       regionHealth.hidden=!incident;
       regionHealth.textContent=incident?'Health · Hinweis zum Punkt':'';
       regionHealth.dataset.healthPointIncident=incident?.incident_id??'';
     }
     segment?.healthSync?.();
+  }
+  function syncRoomPanel(p,b){
+    const view=b===selection?roomsFor(b):null;
+    if(b===selection&&roomChoice&&!roomWithdrawn){
+      const ids=view?.choices.get(roomChoice)?.ids;
+      if(!ids||ids.size!==roomPointMask?.size||[...ids].some(k=>!roomPointMask.has(k))){
+        // Scope/roster withdrawn: old room choice must never leave points
+        // actionable as though the old partition still applied.
+        roomPointMask=new Set();roomWithdrawn=true;
+        if(focused===selection){visibleIds=roomPointMask;focusedMember=null;focusDevice=null;syncDevices();}
+        segment?.filter();caption();
+      }
+    }
+    if(!view){
+      p.roomPanel.hidden=!(b===selection&&roomChoice);
+      p.roomSelect.disabled=true;p.roomDetails.hidden=true;p.outside.hidden=true;
+      p.roomStatus.textContent='Raumzuordnung aktuell nicht bestätigt. Keine alten Raumpunkte verfügbar.';
+      return;
+    }
+    p.roomPanel.hidden=false;p.roomSelect.disabled=false;
+    const choices=[['','Gesamte Zone · '+view.projection.rooms.length+' Räume']];
+    for(const [key,choice] of view.choices){
+      if(!choice.room&&!choice.count)continue;
+      choices.push([key,choice.title+' · '+choice.count]);
+    }
+    const token=JSON.stringify(choices);
+    if(p.roomOptions!==token){
+      p.roomSelect.replaceChildren();
+      for(const [key,title] of choices){
+        const option=node(document,'option','',title);
+        option.value=key;p.roomSelect.append(option);
+      }
+      p.roomOptions=token;
+    }
+    if(p.roomSelect.value!==roomChoice)p.roomSelect.value=roomChoice;
+    const summary=roomWithdrawn?'Raumzuordnung geändert. Raum erneut auswählen.':brainRoomReading(view,roomChoice)+
+      ' · Native Messwerte gemäß letzter Meldung; Sammelwerte beim Einlesen.';
+    if(p.roomStatus.textContent!==summary)p.roomStatus.textContent=summary;
+    const selected=view.choices.get(roomChoice)?.room;
+    p.roomDetails.hidden=roomWithdrawn||!selected||typeof zoneTools?.openRoomModule!=='function';
+    // No invented edge through an omitted point. Mention only a verified
+    // current effect whose already admitted endpoints straddle the mask.
+    const all=new Set(b.positions.map(x=>x.member_id)),mask=localMatches(b);
+    const outside=new Set();
+    if(roomChoice&&mask)for(const item of linksFor(b)){
+      for(const effect of item.activeEffects??[]){
+        if(effect.program!==item.program||!item.refs.includes(effect.target)||!reportedOn(item,effect.target))continue;
+        const ids=[item.member,effect.target.member_id,effect.source_member_id].filter(k=>all.has(k));
+        if(ids.some(k=>mask.has(k))&&ids.some(k=>!mask.has(k)))outside.add(item.id);
+      }
+    }
+    const text=outside.size?'Belegter Wirkungspfad teilweise außerhalb des Ausschnitts · Alle Räume zeigen ('+outside.size+')':'';
+    p.outside.hidden=!text;
+    if(p.outside.textContent!==text)p.outside.textContent=text;
+  }
+  function refreshRoomCoverage(){
+    if(!usable()||!element.isConnected)return false;
+    for(const p of panels)syncRoomPanel(p,p.part?selection:focused);
+    return true;
   }
   function updateTools(){
     // Textual, independently qualified incident marker only. No colour,
@@ -2463,11 +2640,12 @@ export function renderBrainScene3D(document,scene,options={}){
     for(const p of panels){
       const b=p.part?selection:focused;
       updateReviewPanel(p,b);
+      syncRoomPanel(p,b);
       const open=b?uncertain.get(b):bound.reduce((sum,{binding})=>sum+(uncertain.get(binding)??0),0);
       const group=p.part?segment?.device:focusDevice;
-      const count=group&&b?group.members.filter(m=>admitted(b,m.member_id)).length:0;
+      const count=group&&b?group.members.filter(m=>localAdmitted(b,m.member_id)).length:0;
       const tally=(group&&b?(filtered()?count+' von '+group.members.length:count)+' im Gerät':
-        b?(filtered()?(matches(b)?.size??'–')+' von ':'')+b.positions.length+' Punkte':
+        b?(filtered()||roomChoice&&b===selection?(localMatches(b)?.size??'–')+' von ':'')+b.positions.length+' Punkte':
         (filtered()?bound.filter(({binding})=>matches(binding)?.size).length+' Zonen mit Treffern':'Alle Zonen'))+
         (filtered()&&open?' · '+open+' Zonenpunkte mit offenen Labels':'');
       if(p.count.textContent!==tally)p.count.textContent=tally;
@@ -2501,7 +2679,7 @@ export function renderBrainScene3D(document,scene,options={}){
       leaveRule();
       syncFilter();
     }
-    visibleIds=matches(focused)??(filtered()&&focused?new Set():null);
+    visibleIds=localMatches(focused)??(filtered()&&focused?new Set():null);
     if(visibleIds&&focusDevice&&!focusDevice.members.some(m=>visibleIds.has(m.member_id))){
       focusDevice=null;focusedMember=null;mainAnchor=null;stop();
       pose={...regionPose(focused),rear:facing()};
@@ -2533,6 +2711,32 @@ export function renderBrainScene3D(document,scene,options={}){
     const search=node(document,'input','ps-point-query');
     const label=node(document,'select','ps-brain-label');
     const count=node(document,'output','ps-point-count');
+    const roomPanel=node(document,'div','ps-brain-room ps-point-filter');
+    roomPanel.setAttribute('role','group');roomPanel.setAttribute('aria-label','Raumfokus');
+    roomPanel.setAttribute('style','flex:1 0 100%;min-width:0;margin-top:0');
+    roomPanel.hidden=true;
+    const roomSelect=node(document,'select','ps-brain-room-select');
+    roomSelect.setAttribute('aria-label','Raum im Brain');
+    const roomStatus=node(document,'small','ps-brain-room-status');
+    roomStatus.setAttribute('style','grid-column:1/-1;overflow-wrap:anywhere');
+    const roomDetails=button(document,'Raum-Anwesenheit ansehen');
+    roomDetails.hidden=true;
+    const outside=node(document,'small','ps-brain-room-outside');
+    outside.setAttribute('style','grid-column:1/-1;overflow-wrap:anywhere');
+    outside.hidden=true;
+    roomPanel.append(roomSelect,roomStatus,roomDetails,outside);
+    listen(roomSelect,'change',()=>{
+      if(!usable()||roomPanel.hidden)return;
+      const b=part?selection:focused,room=b===selection?roomsFor(b):null;
+      if(!room||roomSelect.value&&!room.choices.has(roomSelect.value))return;
+      chooseRoom(roomSelect.value,room);applyDisplay();
+    });
+    listen(roomDetails,'click',()=>{
+      if(!usable()||roomWithdrawn||roomDetails.hidden||!roomDetails.isConnected)return;
+      const b=part?selection:focused,view=b===selection?roomsFor(b):null;
+      const room=view?.choices.get(roomChoice)?.room;
+      if(room)zoneTools?.openRoomModule?.(room.scope,'presence',roomDetails);
+    });
     const info=node(document,'small','ps-point-info');
     kind.setAttribute('aria-label','Gerätepunkte in der Region');
     label.setAttribute('aria-label','HA-Label');
@@ -2587,8 +2791,9 @@ export function renderBrainScene3D(document,scene,options={}){
     const reviewBody=node(document,'div','ps-segment-choices');
     review.append(reviewSummary,reviewBody);review.hidden=true;
     listen(review,'toggle',()=>{if(usable())draw();});
-    box.append(choices,more,show,count,info,review);
-    panels.push({part,kind,search,label,count,kinds,ticks,info,review,reviewSummary,reviewBody,reviewBasis:undefined});
+    box.append(choices,roomPanel,more,show,count,info,review);
+    panels.push({part,kind,search,label,count,kinds,ticks,info,review,reviewSummary,reviewBody,reviewBasis:undefined,
+      roomPanel,roomSelect,roomStatus,roomDetails,outside,roomOptions:null});
     return box;
   }
   function mountFilters(tools){
@@ -2609,7 +2814,7 @@ export function renderBrainScene3D(document,scene,options={}){
   }
   function bindPointFilter(){
     if(!anatomy)return;
-    visibleIds=matches(focused)??(filtered()?new Set():null);
+    visibleIds=localMatches(focused)??(filtered()?new Set():null);
     updateTools();
   }
   const regionNames=new Map(bound.map(({shape_id,binding})=>[shape_id,formatZone(binding.scope.zone_id)]));
@@ -3305,7 +3510,7 @@ export function renderBrainScene3D(document,scene,options={}){
           pathJumps.set(jump,id);
           jump.setAttribute('aria-label',jump.textContent+' · '+row.entity_id);
           listen(jump,'click',()=>{
-            if(!usable()||!jump.isConnected||jump.hidden||focused!==selection||!admitted(selection,id))return;
+            if(!usable()||!jump.isConnected||jump.hidden||focused!==selection||!localAdmitted(selection,id))return;
             inspectMember({member_id:id},jump);
             if(focusedMember?.member_id===id){
               openCard?.focus?.();
@@ -3357,13 +3562,13 @@ export function renderBrainScene3D(document,scene,options={}){
     // The first zoom step uses the whole device. Only deeper zoom
     // steers toward a specific child. Both views share this transition.
     const wholeZoom=1.26;
-    if(!group||zoom<=wholeZoom||!key||deviceByMember.get(key)!==group||!admitted(selection,key))return base;
+    if(!group||zoom<=wholeZoom||!key||deviceByMember.get(key)!==group||!localAdmitted(selection,key))return base;
     const p=pointsFor(selection).find(p=>p.member_id===key);
     return p?{...base,target:lerp(base.target,p.position,1-(wholeZoom/zoom)**2)}:base;
   }
   const denseFamily=8;
   function devicePose(group,binding=focused){
-    const members=pointsFor(binding).filter(p=>deviceByMember.get(p.member_id)===group&&admitted(binding,p.member_id));
+    const members=pointsFor(binding).filter(p=>deviceByMember.get(p.member_id)===group&&localAdmitted(binding,p.member_id));
     if(!members.length)return regionPose(binding);
     const target=members[0].deviceCenter??scale(members.reduce((v,p)=>add(v,p.position),[0,0,0]),1/members.length);
     const spread=Math.max(...members.map(p=>length(sub(p.position,target))));
@@ -3396,6 +3601,7 @@ export function renderBrainScene3D(document,scene,options={}){
     return {zone_id:selection.scope.zone_id,shape_id:selection.slot.shape_id,
       ...(Object.keys(defaults).some(key=>display[key]!==defaults[key])?{display:{...display}}:{}),
       orbit:orbit.capture(),segment:segment?.camera.capture()??null,
+      ...(roomChoice?{roomChoice}:{}),
       ...(mainAnchor&&focusDevice?{mainAnchor}:{}),
       ...(segment?.anchor&&segment.device?{segmentAnchor:segment.anchor}:{}),
       segmentDevice:segment?.device?.device_id??deviceByMember.get(segment?.selected())?.device_id??null,
@@ -3450,7 +3656,14 @@ export function renderBrainScene3D(document,scene,options={}){
       syncFilter();
       segment?.filter();
     }
-    if(main.point&&!admitted(selection,member_id)||part.point&&!admitted(selection,segmentMember))return false;
+    const restoredRoom=saved.roomChoice??'';
+    const view=roomsFor(selection);
+    if(restoredRoom&&(!id(restoredRoom)||!view?.choices.has(restoredRoom)))return false;
+    const present=view?.choices.get(restoredRoom)?.ids;
+    if(main.point&&(!admitted(selection,member_id)||present&&!present.has(member_id))||
+       part.point&&(!admitted(selection,segmentMember)||present&&!present.has(segmentMember)))return false;
+    chooseRoom(restoredRoom,view);
+    segment?.filter();
     // No synthetic clicks, outgoing selection intents, scrolling or tweens.
     stop();
     if(hoverJob!==null)win.cancelAnimationFrame(hoverJob);

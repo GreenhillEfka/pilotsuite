@@ -1,7 +1,7 @@
 // Read-only handoff. Use one server-supplied, user-scoped Home Assistant snapshot.
 // Registry data outside the declared group and arbitrary state attributes
 // are deliberately dropped before the presentation is given any input.
-import {cardLabels} from './ha-member.mjs';
+import {cardLabels,climateReferenceMembership,climateReferenceMembershipText} from './ha-member.mjs';
 import {mediaOptions,colorChannels,isDerivedOrigin} from './ha-profile.mjs';
 import {prepareStockScopeAliases} from './stock-scope-aliases.mjs';
 import {validMatterMap} from './ha-network-map.mjs';
@@ -1357,7 +1357,8 @@ export function brainMemberInfo(zone,row){
   const {brainLabels,report}=entry,record=report?.record;
   const time=report?.member_id===row.member_id&&record?.snapshot_id===row.snapshot_id&&
     record.entity?.entity_id===row.entity_id?record.reported_at:null;
-  return {brainLabels,brainTime:metricStamp(time)===null?null:time};
+  const membership=climateReferenceMembershipText(climateReferenceMembership(zone,row));
+  return {brainLabels,brainTime:metricStamp(time)===null?null:time,...(membership?{brainClimateMembership:membership}:{})};
 }
 
 // A literal HA action on this zone label is a configuration fact only.
@@ -1925,6 +1926,21 @@ export function ageHealth(health,changes=null,retire=false){
   return changed;
 }
 
+// A non-streamed snapshot change can include an unavailable measurement
+// without a direct state delta. Retire only the current claim of room
+// measurement coverage, without guessing which sensor or reading changed.
+// The flag belongs to this one snapshot's zone objects and is sticky.
+export function ageRoomCoverage(zones,retire=false){
+  if(retire!==true||!Array.isArray(zones))return false;
+  let changed=false;
+  for(const z of zones){
+    if(z&&(z.roomCandidate===true||z.roomPilot===true||z.roomDashboard)&&z.roomMeasurementRetired!==true){
+      z.roomMeasurementRetired=true;changed=true;
+    }
+  }
+  return changed;
+}
+
 // Matter inventory belongs to this one admitted Health snapshot. No new
 // scope, identities, graph or diagnostic model. Both projections must agree.
 export function checkedHealthMatter(raw,health){
@@ -1939,7 +1955,266 @@ export function checkedHealthMatter(raw,health){
   return Object.freeze({...raw,inventory:frozenCounts(raw.inventory),
     zones:Object.freeze(raw.zones.map(frozenCounts)),map:Object.freeze({...raw.map})});
 }
-export function prepareHaZones({labels,entities,areas,devices,states,programs,music_catalog,brain_label_targets,brain_label_targets_limited,automation_hints,helper_hints,hints_incomplete,hint_limits,hint_diagnostics,anchor_review_available,sensor_groups,light_sets,zone_ends,reuse_review,house_weather,time_sources,native_time_rules,house_context,reference_roles,zone_climate_references,zone_climate_history,zone_climate_alternatives,zone_air,health:healthProjection,matter_map:matterProjection,discovery_areas:relations,incomplete=false},snapshot_id,marker='habitus_zone'){
+// The single intentional Dashboard read is bound by the caller to its
+// already mounted owner snapshot. This admits display roles, never helpers
+// for a write. Any stale or incomplete response is handled in the pilot.
+export function acceptDashboardRoomStructure(zone,result,ref){
+  const scope=zone?.scope;
+  if(zone?.roomCandidate!==true||!text(ref)||result?.status!=='zone-services'||result.mode!=='room-structure'||
+     result.ref!==ref||result.zone_id!==scope?.zone_id||result.label_id!==scope?.tag||
+     result.room_pilot_active!==true||result.effect!=='none'||result.write_supported!==false)return false;
+  const panel=result.room_structure;
+  zone.roomDashboard=null;
+  if(!panel||panel.zone_id!==scope.zone_id||panel.label_id!==scope.tag||
+     !Array.isArray(panel.rooms)||!panel.rooms.length||panel.rooms.length>128||typeof panel.complete!=='boolean')return false;
+  const ids=new Map(zone.input.deviceContent.entity_metadata.map(row=>[row.member_id,row]));
+  const areas=new Set(),orders=new Set(),routes=new Set();
+  const validRoute=x=>typeof x==='string'&&/^\/[a-z0-9_-]{1,128}\/[a-z0-9_-]{1,128}$/.test(x);
+  for(const r of panel.rooms){
+    if(!r||!text(r.area_id)||!text(r.name)||!zone.discovery_areas.includes(r.area_id)||
+       areas.has(r.area_id)||!Number.isSafeInteger(r.order)||r.order<0||orders.has(r.order)||
+       !['internal-roundtrip','external-view','external-unchecked'].includes(r.route_proof))return false;
+    if(r.route_proof==='internal-roundtrip'&&(!validRoute(r.route)||!validRoute(r.back_path)||r.route===r.back_path||
+          r.route.split('/')[1]!==r.back_path.split('/')[1])||
+       r.route_proof==='external-view'&&(!validRoute(r.route)||r.back_path!==null)||
+       r.route_proof==='external-unchecked'&&(r.route!==null||r.back_path!==null))return false;
+    if(r.route!==null){
+      if(routes.has(r.route))return false;
+      routes.add(r.route);
+    }
+    areas.add(r.area_id);orders.add(r.order);
+    const matches=(ref,domain,cls=null)=>{
+      const row=ids.get(ref?.member_id);
+      return row&&row.snapshot_id===scope.snapshot_id&&row.entity_id===ref.entity_id&&row.domain===domain&&
+        zone.parts.get(row)===r.area_id&&(cls===null||row.device_class===cls);
+    };
+    if(r.presence!==null&&(!matches(r.presence,'binary_sensor')||!['occupancy','presence'].includes(ids.get(r.presence.member_id).device_class)))return false;
+    const types={timer:['timer',null],helper:['input_boolean',null],temperature:['sensor','temperature'],
+      humidity:['sensor','humidity'],lux:['sensor','illuminance']};
+    if(!r.references||Object.keys(r.references).length!==5)return false;
+    for(const [role,[domain,cls]] of Object.entries(types)){
+      const list=r.references[role];
+      if(!Array.isArray(list)||list.length>128||new Set(list.map(x=>x?.member_id)).size!==list.length||
+         list.some(x=>!matches(x,domain,cls)))return false;
+    }
+    const measurement=r.native_measurements;
+    if(!measurement||Object.keys(measurement).length!==2)return false;
+    for(const kind of ['temperature','humidity']){
+      const m=measurement[kind];
+      if(!m||Object.keys(m).length!==2||m.reference!==null&&!matches(m.reference,'sensor',kind))return false;
+      const ss=m.sources;
+      if(ss!==null&&(!m.reference||!Array.isArray(ss)||ss.length<2||ss.length>128||
+         new Set(ss.map(x=>x?.member_id)).size!==ss.length||ss.some(x=>x.member_id===m.reference.member_id||!matches(x,'sensor',kind))))return false;
+    }
+  }
+  zone.roomDashboard={scope:{zone_id:scope.zone_id,label_id:scope.tag,revision:scope.revision,snapshot_id:scope.snapshot_id},
+    ref,panel:structuredClone(panel)};
+  return true;
+}
+
+// A room projection never widens the HA member set or introduces a command.
+// All live values below are read from the exact already mounted zone members.
+export function roomProjection(zone){
+  const seed=zone?.roomSeed;
+  const scope=zone?.scope;
+  if(seed?.schema!==1||seed.zone_id!==scope?.zone_id||seed.label_id!==scope?.tag||
+     !Array.isArray(seed.rooms)||seed.rooms.length>128||!Array.isArray(seed.other_areas)||
+     seed.other_areas.length+seed.rooms.length>128||!seed.rooms.length&&!seed.other_areas.length||
+     !Array.isArray(seed.shared_member_ids)||!Array.isArray(seed.unassigned_member_ids))return null;
+  const rows=zone.input?.deviceContent?.entity_metadata??[];
+  const byId=new Map(rows.map(r=>[r.member_id,r]));
+  const links=new Map(zone.input.scopeAliasInput.preparation.registry_member_links.map(l=>[l.member_id,l]));
+  const ids=new Set(),places=new Set(),scopeBase={zone_id:scope.zone_id,label_id:scope.tag,
+    snapshot_id:scope.snapshot_id,revision:scope.revision};
+  const known=id=>byId.get(id)?.snapshot_id===scope.snapshot_id;
+  const value=id=>{
+    const row=byId.get(id),link=links.get(id);
+    return known(id)&&link?.entity_id===row.entity_id?link.stock_member:null;
+  };
+  function add(idsHere){
+    if(!Array.isArray(idsHere)||idsHere.some(id=>!known(id)||ids.has(id)))return false;
+    for(const id of idsHere)ids.add(id);
+    return new Set(idsHere).size===idsHere.length;
+  }
+  function binary(id){
+    const s=value(id)?.state;
+    return ['on','off'].includes(s)?s:'unknown';
+  }
+  const memberRef=(r,local,domain,kind=null)=>{
+    const row=byId.get(r?.member_id);
+    return row&&local.has(row.member_id)&&row.entity_id===r.entity_id&&row.domain===domain&&
+      (kind===null||row.device_class===kind)?row:null;
+  };
+  const blank=()=>({status:'open',member_id:null,entity_id:null,unit:null,value:null,coverage:null,source_ids:null});
+  const metric=(descriptor,local,kind)=>{
+    if(!descriptor)return blank();
+    const row=memberRef(descriptor,local,'sensor',kind);
+    if(!row)return blank();
+    const opts=kind==='temperature'?['°C','°F']:kind==='humidity'?['%']:['lx'];
+    const valid=s=>s&&opts.includes(s.unit)&&Number.isFinite(s.numeric)&&
+      s.numeric>=(s.unit==='°C'?-273.15:s.unit==='°F'?-459.67:0)&&
+      (s.unit!=='%'||s.numeric<=100)&&!['unknown','unavailable'].includes(s.state);
+    const v=value(row.member_id);
+    let coverage=null;
+    const source=descriptor.source_ids;
+    if(Array.isArray(source)&&source.length>=2&&source.length<=128&&new Set(source).size===source.length&&
+        source.every(id=>id!==row.member_id&&local.has(id)&&byId.get(id)?.domain==='sensor'&&
+          byId.get(id)?.device_class===kind))
+      coverage={reported:source.filter(id=>valid(value(id))&&value(id).unit===v?.unit).length,total:source.length};
+    return {status:valid(v)?'reported':'open',member_id:row.member_id,entity_id:row.entity_id,
+      value:valid(v)?v.numeric:null,unit:valid(v)?v.unit:null,coverage,source_ids:coverage?source.slice():null};
+  };
+  const records=[];
+  const dashboard=zone.roomDashboard??null;
+  if(dashboard&&(!Object.keys(scopeBase).every(k=>dashboard.scope?.[k]===scopeBase[k])||
+    !Array.isArray(dashboard.panel?.rooms)))return null;
+  const confirmed=dashboard?null:zone.roomRoleSelection??null;
+  if(confirmed!==null&&(!zone.roomCandidate||
+       Object.keys(confirmed).length!==5||!Object.keys(scopeBase).every(k=>confirmed[k]===scopeBase[k])||
+       !Array.isArray(confirmed.area_ids)||!confirmed.area_ids.length||new Set(confirmed.area_ids).size!==confirmed.area_ids.length||
+       !confirmed.area_ids.every(id=>typeof id==='string')))return null;
+  const offered=[...seed.rooms.map(record=>({record,qualified:true})),...seed.other_areas.map(record=>({record,qualified:false}))];
+  for(const {record,qualified} of offered){
+    const {area_id,name,member_ids}=record??{};
+    if(!text(area_id)||!text(name)||!zone.discovery_areas.includes(area_id)||places.has(area_id)||
+       !add(member_ids)||!Array.isArray(record.programs)||!Array.isArray(record.observed_program_refs)||
+       !qualified&&(record.role!=='unconfirmed'||typeof record.possible_room!=='boolean'))return null;
+    places.add(area_id);
+    const local=new Set(member_ids);
+    for(const id of local){
+      const row=byId.get(id);
+      // A native automation's area is its storage location, not its effect
+      // scope. Its read-only role arrives below with its exact rule revision.
+      if(row.domain!=='automation'&&zone.parts.get(row)!==area_id)return null;
+    }
+    const programs=record.programs.filter(p=>{
+      const row=memberRef(p,local,'automation');
+      return row&&['local','special'].includes(p.kind)&&/^[a-f0-9]{64}$/.test(p.revision)&&
+        zone.programs.some(native=>native.row===row&&native.startRevision===p.revision&&
+          (native.revision===null||native.revision===native.startRevision));
+    });
+    let presence={state:'unknown',member_id:null,source_ids:[],timer_id:null,coverage:'open'};
+    const binding=record.presence;
+    if(binding&&local.has(binding.member_id)&&byId.get(binding.member_id)?.domain==='input_boolean'&&
+       local.has(binding.timer_id)&&byId.get(binding.timer_id)?.domain==='timer'&&Array.isArray(binding.source_ids)&&
+       binding.source_ids.length>0&&new Set(binding.source_ids).size===binding.source_ids.length&&binding.source_ids.every(id=>
+         local.has(id)&&byId.get(id)?.domain==='binary_sensor'&&['motion','occupancy','presence'].includes(byId.get(id)?.device_class))&&
+       Array.isArray(binding.rule_ids)&&binding.rule_ids.length===3&&new Set(binding.rule_ids).size===3&&
+       binding.rule_ids.every(id=>programs.some(p=>p.member_id===id)&&binary(id)==='on')){
+      const report=binary(binding.member_id),source=binding.source_ids.map(binary);
+      const timer=value(binding.timer_id)?.state;
+      const positive=source.includes('on'),clear=source.every(s=>s==='off');
+      // A reported boolean is a native result, but inconsistent or missing
+      // required inputs do not establish local freedom. A running timer is
+      // not a second local delay and is never started by this projection.
+      const state=report==='on'&&(positive||clear&&timer==='active')?'on':
+        report==='off'&&clear&&timer==='idle'?'off':'unknown';
+      presence={state,member_id:binding.member_id,source_ids:binding.source_ids.slice(),
+        timer_id:binding.timer_id,coverage:state!=='unknown'?'reported':'open'};
+    }
+    const observed=record.observed_program_refs.filter(p=>{
+      if(p.kind!=='partial'||!/^[a-f0-9]{64}$/.test(p.revision))return false;
+      const row=byId.get(p.member_id);
+      if(!row||row.entity_id!==p.entity_id||row.domain!=='automation'||!known(p.member_id)||
+         !zone.programs.some(n=>n.row===row&&n.startRevision===p.revision&&(n.revision===null||n.revision===n.startRevision)))return false;
+      return [['input_member_ids','binary_sensor'],['helper_member_ids','input_boolean'],['timer_member_ids','timer'],['light_member_ids','light']].every(([key,domain])=>
+        Array.isArray(p[key])&&p[key].length>0&&new Set(p[key]).size===p[key].length&&
+        p[key].every(id=>local.has(id)&&byId.get(id)?.domain===domain));
+    });
+    const data={scope:{...scopeBase,area_id},name,member_ids:member_ids.slice(),presence,
+      temperature:metric(record.temperature,local,'temperature'),humidity:metric(record.humidity,local,'humidity'),
+      lux:metric(record.lux,local,'illuminance'),
+      programs:programs.map(p=>({...p})),observed_program_refs:observed.map(p=>({...p})),
+      possible_room:qualified||record.possible_room===true,
+      role:qualified?'qualified':'unconfirmed'};
+    records.push(data);
+  }
+  if(!add(seed.shared_member_ids)||!add(seed.unassigned_member_ids)||ids.size!==rows.length)return null;
+  const dashboardByArea=new Map((dashboard?.panel.rooms??[]).map(r=>[r.area_id,r]));
+  const selected=new Set(dashboard?dashboardByArea.keys():confirmed?.area_ids??[]);
+  if(confirmed&&!Array.from(selected).every(a=>places.has(a)))return null;
+  // A dashboard can explicitly establish a room whose only reporter is
+  // currently unavailable. Keep its menu slot with unknown values.
+  if(dashboard)for(const d of dashboard.panel.rooms){
+    if(places.has(d.area_id))continue;
+    if(!zone.discovery_areas.includes(d.area_id)||d.presence!==null||Object.values(d.references).some(list=>list.length))return null;
+    records.push({scope:{...scopeBase,area_id:d.area_id},name:d.name,member_ids:[],
+      presence:{state:'unknown',member_id:null,source_ids:[],timer_id:null,coverage:'open'},
+      temperature:blank(),humidity:blank(),lux:blank(),programs:[],observed_program_refs:[],possible_room:true,role:'unconfirmed'});
+  }
+  const rooms=[],other_areas=[];
+  for(const record of records){
+    const isRoom=dashboard||confirmed?selected.has(record.scope.area_id):record.role==='qualified';
+    if(isRoom&&dashboard){
+      const d=dashboardByArea.get(record.scope.area_id),local=new Set(record.member_ids);
+      // The Dashboard's native presence reference is a reported state, not
+      // an assertion about the actual bool/Timer algorithm or effects.
+      const native=memberRef(d.presence,local,'binary_sensor');
+      const state=native?binary(native.member_id):'unknown';
+      const presence={state,member_id:native?.member_id??null,source_ids:[],timer_id:null,
+        coverage:state==='unknown'?'open':'reported',native_reference:!!native};
+      // The selected native Area measurement is an independent current
+      // proof. An old cached number must not survive role/UID/Area drift.
+      const retain=(kind)=>{
+        const measured=d.native_measurements[kind],value=record[kind],ref=measured.reference;
+        if(!ref||value.member_id!==ref.member_id||value.entity_id!==ref.entity_id)return blank();
+        const ss=measured.sources?.map(r=>r.member_id);
+        return (Array.isArray(ss)&&Array.isArray(value.source_ids)&&ss.length===value.source_ids.length&&
+          ss.every(id=>value.source_ids.includes(id)))?value:{...value,coverage:null,source_ids:null};
+      };
+      let lux=blank();
+      const prior=record.lux;
+      if(prior.member_id!==null&&d.references.lux.some(r=>r.member_id===prior.member_id&&r.entity_id===prior.entity_id))
+        lux={...prior,coverage:null,source_ids:null};
+      else if(prior.member_id===null&&d.references.lux.length===1)
+        lux=metric({...d.references.lux[0],source_ids:null},local,'illuminance');
+      rooms.push({...record,name:d.name,role:'dashboard',presence,lux,temperature:retain('temperature'),humidity:retain('humidity'),order:d.order,
+        dashboard:{route:d.route,back_path:d.back_path,route_proof:d.route_proof,references:d.references}});
+    }else if(isRoom)rooms.push(confirmed?{...record,role:'confirmed-display'}:record);
+    else other_areas.push({...record,role:'unconfirmed'});
+  }
+  if(dashboard)rooms.sort((a,b)=>a.order-b.order);
+  const scopeComplete=dashboard?dashboard.panel.complete===true&&seed.inventory_complete!==false:
+    confirmed?seed.inventory_complete===true:seed.complete===true;
+  const roleCoverageKnown=dashboard?dashboard.panel.complete===true:!!confirmed||!other_areas.some(a=>a.possible_room);
+  const metricCoverageOpen=!roleCoverageKnown||seed.inventory_complete===false;
+  const states=rooms.map(r=>r.presence.state);
+  const localState=states.includes('on')?'on':scopeComplete&&states.length>0&&states.every(s=>s==='off')?'off':'unknown';
+  const native=zone.input.scopeAliasInput.presenceAnchor;
+  const nv=native?.record?.snapshot_id===scope.snapshot_id&&native.record.entity?.entity_id===scope.anchor?
+    native.record.entity.state:null;
+  const native_state=['on','off'].includes(nv)?nv:'unknown';
+  function metricSummary(kind){
+    const reported=rooms.filter(r=>r[kind].status==='reported');
+    const units=new Set(reported.map(r=>r[kind].unit));
+    const representatives=new Set(reported.map(r=>r[kind].member_id));
+    const meanAllowed=reported.length>0&&units.size===1&&representatives.size===reported.length;
+    const mean=meanAllowed?reported.reduce((n,r)=>n+r[kind].value,0)/reported.length:null;
+    return {reported:reported.length,total:rooms.length,unit:meanAllowed?reported[0][kind].unit:null,
+      value:mean,coverage_open:metricCoverageOpen,status:meanAllowed&&Number.isFinite(mean)?
+      reported.length===rooms.length&&roleCoverageKnown?'reported':'partial':'open'};
+  }
+  const retired=zone.roomMeasurementRetired===true;
+  const unverified=()=>({reported:null,total:rooms.length,unit:null,value:null,coverage_open:true,status:'open'});
+  const temperature=retired?unverified():metricSummary('temperature');
+  const humidity=retired?unverified():metricSummary('humidity');
+  if(retired)for(const r of rooms)for(const kind of ['temperature','humidity','lux']){
+    r[kind]={...r[kind],coverage:null,stale:true};
+  }
+  const lights={on:0,off:0,unknown:0,unclassified:0};
+  for(const row of rows.filter(r=>r.domain==='light')){
+    const kind=zone.lightKinds?.get(row.member_id);
+    if(kind==='leaf')lights[binary(row.member_id)]++;
+    else if(kind!=='group'&&kind!=='virtual')lights.unclassified++;
+  }
+  return {schema:1,scope:scopeBase,rooms,other_areas,shared_member_ids:seed.shared_member_ids.slice(),
+    unassigned_member_ids:seed.unassigned_member_ids.slice(),complete:scopeComplete,...(retired?{metrics_current:false}:{}),role_confirmation:dashboard?'native-dashboard':confirmed?'explicit-display':'none',
+    summary:{presence:{state:native_state,native_state,comparison_state:localState,
+      mismatch:native_state!=='unknown'&&localState!=='unknown'&&native_state!==localState},
+      temperature,humidity,lights}};
+}
+
+export function prepareHaZones({labels,entities,areas,devices,states,programs,music_catalog,brain_label_targets,brain_label_targets_limited,automation_hints,helper_hints,hints_incomplete,hint_limits,hint_diagnostics,anchor_review_available,sensor_groups,light_sets,zone_ends,reuse_review,house_weather,time_sources,native_time_rules,house_context,reference_roles,zone_climate_references,zone_climate_history,zone_climate_alternatives,zone_air,health:healthProjection,matter_map:matterProjection,room_projection:roomSeeds,room_pilot_candidates:roomCandidates,room_pilot_zones:roomPilotZones,discovery_areas:relations,incomplete=false},snapshot_id,marker='habitus_zone'){
   if(!text(snapshot_id)||!text(marker))throw new Error('HA_CONTEXT_MISSING');
   const hintLimits=typeof hints_incomplete==='boolean'?checkedHintLimits(hint_limits,hints_incomplete,anchor_review_available===true):null;
   const anchorReview=anchor_review_available===true&&!!hintLimits&&!hintLimits.extended&&!hintLimits.count&&
@@ -2012,7 +2287,7 @@ export function prepareHaZones({labels,entities,areas,devices,states,programs,mu
       {member_id:presenceAnchor.alias.member_id,device_id:a.device_id??null,source:presenceAnchor,
        alias:presenceAnchor.alias,report,stamp:readingStamp(state.last_updated)}:null;
     const liveReports=new Map(),brainMembers=new Map(),via=viaNames(rows,deviceIndex);
-    const records=[],entity_metadata=[],reporter_metadata=[],cardReadings=new Map(),timerFacts=new Map(),platforms=new Map(),lightKinds=new Map(),sounds=new Map(),climateTargets=new Map(),climateHistoryUnits=new Map(),lightColors=new Map();
+    const records=[],entity_metadata=[],reporter_metadata=[],cardReadings=new Map(),timerFacts=new Map(),platforms=new Map(),lightKinds=new Map(),nativeCategories=new Map(),sounds=new Map(),climateTargets=new Map(),climateHistoryUnits=new Map(),lightColors=new Map();
     const area=areaIndex.get(areaOf(a));
     // Keep confirmed configuration metadata separate from measured values.
     const unreportedLux=new Set(),deviceLinks=new Map(),limits=new Map(),idleMinutes=new Map();
@@ -2033,6 +2308,7 @@ export function prepareHaZones({labels,entities,areas,devices,states,programs,mu
       entity_metadata.push({snapshot_id,member_id,entity_id,domain:domain(entity_id),device_class,
         device_id:device?.id??null,device_label:deviceLabel,label,aliases,original_target:null});
       const row=entity_metadata.at(-1);
+      if(['diagnostic','config'].includes(e.entity_category))nativeCategories.set(member_id,e.entity_category);
       const entity=labelsFor(e);
       brainMembers.set(row,{link,brainLabels:{entity,device:labelsFor(device),
         directZone:entity?.some(item=>item.id===tag)??null,
@@ -2140,7 +2416,11 @@ export function prepareHaZones({labels,entities,areas,devices,states,programs,mu
       entity_metadata.find(row=>row.domain==='script'&&row.entity_id===end.entity_id&&row.member_id===end.member_id&&
         registry.get(row.entity_id)?.labels.length===1)??null:null;
     const climateHistory=zoneClimateHistory(zone_climate_history,scope,area,entity_metadata,reporter_metadata,platforms,stateIndex);
-    zones.push({name,scope,input,liveReports,brainMembers,anchorReport,endScript,incomplete,deviceLinks,parts,limits,idleMinutes,aggregates,cardReadings,timerFacts,mediaInfo:new Map(),platforms,lightKinds,sounds,climateTargets,climateHistoryUnits,lightColors,unreportedLux,discovery_areas,
+    const seeds=Array.isArray(roomSeeds)?roomSeeds.filter(s=>s?.zone_id===zone_id||s?.label_id===tag):[];
+    const roomSeed=seeds.length===1&&seeds[0].zone_id===zone_id&&seeds[0].label_id===tag?seeds[0]:null;
+    const roomCandidate=Array.isArray(roomCandidates)&&roomCandidates.some(pair=>pair?.zone_id===zone_id&&pair?.label_id===tag);
+    const roomPilot=Array.isArray(roomPilotZones)&&roomPilotZones.length===1&&roomPilotZones.some(pair=>pair?.zone_id===zone_id&&pair?.label_id===tag);
+    zones.push({name,scope,input,roomCandidate,roomPilot,roomSeed,liveReports,brainMembers,anchorReport,endScript,incomplete,deviceLinks,parts,limits,idleMinutes,aggregates,cardReadings,timerFacts,mediaInfo:new Map(),platforms,lightKinds,nativeCategories,sounds,climateTargets,climateHistoryUnits,lightColors,unreportedLux,discovery_areas,
       lightSets:lightSets(scope,entity_metadata,platforms,light_sets),
       reuseReview:checkedReuse(scope,reuse_review,presenceAnchor.alias,registry,entity_metadata,native),
       hints,helperHints,brainLabelTargets,brainLabelTargetsLimited:brain_label_targets_limited===true,
@@ -2254,13 +2534,22 @@ export function verifiedActiveEffects(zones,rows,events){
     if(!source||!target||!['binary_sensor','input_boolean'].includes(source.row.domain)||
        !p.references.includes(target.row)||
        target.row.domain!==item.operation.split('.')[0]||z.platforms.get(item.target_member_id)==='group'||
+       // Mirror the existing native E13 gate for explicitly known grouped
+       // or virtual lights. Unknown legacy kind is not a new leaf assertion.
+       ['group','virtual'].includes(z.lightKinds.get(item.target_member_id))||
        target.state!==item.state||!['on','off'].includes(source.state)||
        source.row.domain==='input_boolean'&&source.state!=='on'||
        began===null||observed===null||current===null||began>observed||observed>current||
        source.stamp<began||target.stamp!==current)continue;
     const held=proven.get(p)??[];
     held.push(Object.freeze({program:p,target:target.row,source_member_id:item.source_member_id,
-      key:JSON.stringify(effectKeys.map(k=>item[k]))}));
+      key:JSON.stringify(effectKeys.map(k=>item[k])),
+      // One presentation of the existing verified witness, not a second
+      // proof test or native event exposure. Source and confirmation times
+      // are supplied; intermediate start/service timestamps are not.
+      evidence:Object.freeze({key:targetClaims.get(item.target_member_id),
+        source_entity_id:source.row.entity_id,source_at:item.source_at,
+        operation:item.operation,state:item.state,observed_at:item.observed_at,current_at:item.current_at})}));
     proven.set(p,held);
   }
   return proven;
