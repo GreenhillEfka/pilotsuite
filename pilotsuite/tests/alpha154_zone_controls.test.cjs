@@ -8,7 +8,7 @@ async function fixture(withHelpers=false){
   const entities=[],states=[];
   const add=(entity_id,labels,state,attributes={})=>{
     const id=(entities.length+1).toString(16).padStart(32,'0');
-    entities.push({entity_id,id,labels,hidden_by:null,disabled_by:null,area_id:null});
+    entities.push({entity_id,id,labels,hidden_by:null,disabled_by:null,area_id:null,...(entity_id.startsWith('light.')?{light_kind:'leaf'}:{})});
     states.push({entity_id,state,attributes,last_updated:'2026-01-02T03:04:05Z'});
   };
   add('binary_sensor.a',['habitus_zone','a'],'off',{device_class:'occupancy'});
@@ -173,7 +173,7 @@ test('Nicht zugeordnete ausgewählte Region wird beim Namen genannt, ohne fremde
 test('Gegensätzliche Lichtmeldungen sind von fehlenden unterscheidbar, unabhängig von der Zonenreihenfolge',async()=>{
   const {houseSummary}=await fixture();
   for(const states of [['off','on'],['on','unknown'],['unknown','on','off'],['on','on']]){
-    const facts=new Map(states.map((state,i)=>[i,{presence:'off',groups:{light:[{row:{domain:'light',member_id:'l'},value:{state}}]}}]));
+    const facts=new Map(states.map((state,i)=>[{lightKinds:new Map([['l','leaf']])},{presence:'off',groups:{light:[{row:{domain:'light',member_id:'l'},value:{state}}]}}]));
     const all=[...facts.keys()];
     for(const order of [all.slice(),all.reverse()]){
       const summary=houseSummary(order,facts);
@@ -342,11 +342,11 @@ test('Ein Einstieg für Habituszonen, die gewählte Zone öffnet separat ohne zw
   const activity=showZoneControls({host,zones,zone,preferences,chooser,brain,selected:true,current:()=>true,labels:new Map(),
     facts:new Map(zones.map(z=>[z,{...zoneFacts(z),groups:{...zoneFacts(z).groups,presence:[],mood:[]},rules:[]}])),
     visit:node=>{focused=node;return true;},goBrain:()=>true});
-  assert.deepEqual(navItems.filter(b=>b.tag==='button').map(b=>b.textContent),['Habituszonen','Brain','Automationen','Szenen','Lernen & Styx']);
-  assert.deepEqual(current(),['Habituszonen']);
-  assert.equal(navItems[1].children[0],chooser);
-  assert.equal(navItems[1].children[1].getAttribute('aria-label'),'Zone öffnen · '+zone.title);
-  assert.deepEqual(navItems.filter(b=>b.dataset.page).map(b=>b.dataset.page),['house','brain','rules','mood','learn']);
+  assert.deepEqual(navItems.filter(b=>b.tag==='button').map(b=>b.textContent),['Alle Zonen','Hauseinstellungen','Brain','Automationen','Szenen','Lernen & Styx']);
+  assert.deepEqual(current(),['Alle Zonen']);
+  assert.equal(navItems[2].children[0],chooser);
+  assert.equal(navItems[2].children[1].getAttribute('aria-label'),'Zone öffnen · '+zone.title);
+  assert.deepEqual(navItems.filter(b=>b.dataset.page).map(b=>b.dataset.page),['house','settings','brain','rules','mood','learn']);
   const context=navItems.find(b=>b.className==='ps-nav-context');
   assert.equal(context.textContent,'Alle Zonen');
   assert.equal(navItems.find(b=>b.dataset.page==='rules').getAttribute('aria-describedby'),'ps-zone-context');
@@ -362,10 +362,10 @@ test('Ein Einstieg für Habituszonen, die gewählte Zone öffnet separat ohne zw
   const detail=nodes.find(x=>x.className==='ps-zone-detail');
   const back=nodes.find(x=>x.className==='ps-z-back');
   const overview=()=>{
-    assert.deepEqual(current(),['Habituszonen']);
+    assert.deepEqual(current(),['Alle Zonen']);
     assert.equal(summary.hidden,false);
     assert.equal(context.textContent,'Alle Zonen');
-    assert.equal(navItems[1].children[1].hidden,true);
+    assert.equal(navItems[2].children[1].hidden,true);
     assert.equal(grid.children.some(card=>card.children[0].getAttribute('aria-current')==='true'),false);
     assert.equal(grid.hidden,false);
     assert.equal(detail.hidden,true);
@@ -374,11 +374,18 @@ test('Ein Einstieg für Habituszonen, die gewählte Zone öffnet separat ohne zw
     assert.equal(nodes.filter(x=>x.className==='ps-z-grid').length,1);
   };
   overview();
+  click('Hauseinstellungen');
+  const settings=nodes.find(x=>x.className==='ps-house-settings');
+  assert.equal(settings.hidden,false);assert.equal(grid.hidden,true);assert.equal(detail.hidden,true);
+  assert.deepEqual(current(),['Hauseinstellungen']);assert.equal(focused.textContent,'Zeit & Sonne');
+  assert.equal(context.textContent,'Hauseinstellungen');
+  skip.onclick();assert.equal(focused.textContent,'Hauseinstellungen');
+  click('Alle Zonen');overview();assert.equal(settings.hidden,true);
   skip.onclick();assert.equal(focused.textContent,'Habituszonen');
   grid.children[0].children[0].onclick();
-  assert.equal(navItems[1].children[1].hidden,false);
+  assert.equal(navItems[2].children[1].hidden,false);
   assert.equal(context.textContent,zone.title);
-  navItems[1].children[1].onclick();assert.equal(focused.id,'ps-zone-title');
+  navItems[2].children[1].onclick();assert.equal(focused.id,'ps-zone-title');
   back.onclick();overview();
   grid.children[0].children[0].onclick();
   assert.equal(grid.hidden,true);
@@ -386,9 +393,9 @@ test('Ein Einstieg für Habituszonen, die gewählte Zone öffnet separat ohne zw
   assert.equal(detail.hidden,false);
   assert.equal(back.hidden,false);
   assert.equal(focused.id,'ps-zone-title');
-  assert.deepEqual(current(),['Habituszonen']);
+  assert.deepEqual(current(),['Alle Zonen']);
   back.onclick();overview();assert.equal(focused,grid.children[0].children[0]);
-  click('Habituszonen');overview();
+  click('Alle Zonen');overview();
   assert.equal(focused.textContent,'Habituszonen');
   for(const name of ['Szenen','Automationen','Lernen & Styx','Brain']){
     click(name);assert.deepEqual(current(),[name]);assert.ok(grid.hidden);assert.ok(!detail.hidden);
@@ -406,7 +413,7 @@ test('Ein Einstieg für Habituszonen, die gewählte Zone öffnet separat ohne zw
   const panel=nodes.find(x=>x.className==='ps-z-panel'),mounted=panel.children[0];
   activity.classic();
   assert.equal(preferences.section,'detail');
-  assert.deepEqual(current(),['Habituszonen']);
+  assert.deepEqual(current(),['Alle Zonen']);
   assert.equal(focused.id,'ps-zone-title');
   assert.equal(panel.children[0],mounted);
   skip.onclick();assert.equal(focused.id,'ps-zone-title');
@@ -477,4 +484,20 @@ test('keyboard dimmer combines repeats and refuses to cross zones during the qui
    await new Promise(resolve=>setTimeout(resolve,300));
    assert.deepEqual(calls,leave?[]:[['light.zone','light.turn_on',{brightness_pct:48},'on']]);
  }
+});
+
+test('Gruppen, virtuell und unklare native Typen zählen nicht als Einzellicht-Entitäten',async()=>{
+ const {prepareHaZones}=await import(web+'ha-zone-data.mjs');
+ const {zoneFacts,houseSummary}=await import(web+'ha-zone-controls.mjs');
+ const rows=[['binary_sensor.anchor',null],['light.real','leaf'],['light.g','group'],
+             ['light.v','virtual'],['light.u','unknown'],['light.old',null]];
+ const entities=rows.map(([entity_id,kind],i)=>({entity_id,id:String(i+1).repeat(32),
+    labels:i?['r']:['habitus_zone','r'],hidden_by:null,disabled_by:null,...(kind?{light_kind:kind}:{})}));
+ const states=rows.map(([entity_id],i)=>({entity_id,state:'on',attributes:i?{}:{device_class:'occupancy'}}));
+ const {zones}=prepareHaZones({labels:[{label_id:'r',name:'R'},{label_id:'habitus_zone',name:'H'}],entities,states,areas:[],devices:[]},'fixture');
+ const z=zones[0],facts=zoneFacts(z);
+ assert.equal(facts.lights.on,1);assert.equal(facts.lights.groups,1);
+ assert.equal(facts.lights.virtual,1);assert.equal(facts.lights.unclassified,2);assert.equal(facts.lights.incomplete,true);
+ assert.equal(houseSummary(zones,new Map([[z,facts]])).lights,1);
+ assert.equal(facts.groups.light.length,5,'No command/device is removed by semantic count');
 });

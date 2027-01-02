@@ -241,7 +241,7 @@ test('orbit state is local JSON, rejects invalid poses atomically and never repl
 
 // Mount the real segment, inspect its GPU frame and pick its drawn marker.
 // Use the packaged atlas and the inert GL protocol fixture, without a browser.
-async function mount(t,grouped,{snapshot='s',device='dev',reducedMotion=true,status='0 lx',report=snapshot,mixed=false,timer=false,overview=false,shared=null,light=null,pathRules=null,beforeAtlas=null,configure=null,zonePresence=null}={}){
+async function mount(t,grouped,{snapshot='s',device='dev',reducedMotion=true,status='0 lx',report=snapshot,mixed=false,timer=false,overview=false,shared=null,light=null,pathRules=null,beforeAtlas=null,configure=null,zonePresence=null,brainValuePreferences=null}={}){
   const {renderBrainScene3D,connectBrainRules}=await import('../pilotsuite/web/brain-scene-renderer.mjs');
   const {BRAIN_DESIGN_MESH}=await import('../pilotsuite/web/brain-semantic-mesh.mjs');
   const {makeBrainGLProtocolFixture}=await import('./new_domain/brain-scene-renderer.test.mjs');
@@ -338,7 +338,7 @@ async function mount(t,grouped,{snapshot='s',device='dev',reducedMotion=true,sta
         slider.dataset.directPart=part;wrapper.append(slider);parent.append(wrapper);
         return slider;
       }};
-    },{host,devices,zonePresence});
+    },{host,devices,zonePresence,brainValuePreferences});
   beforeAtlas?.(doc,refresh);
   await new Promise(resolve=>out.element.addEventListener('ps-atlas-ready',resolve,{once:true}));
   const mirror=find(host,'ps-segment-view'),select=find(host,'ps-segment-select');
@@ -1080,4 +1080,27 @@ for(const count of [1,13])test('Brain overview retains every configured link and
   walk(element).find(e=>e.attrs['data-shape-id']).emit('click');
   const detail=gl.draws.slice(index).filter(d=>d.mode===gl.LINES);
   assert.ok(detail.length&&detail.every(d=>d.color[3]===1&&!d.blend));
+});
+
+test('Messwerte default to local zone, not overview; deliberate choices survive a new mounted snapshot',async t=>{
+  const preferences={values:false,zoneValues:true};
+  const first=await mount(t,false,{brainValuePreferences:preferences});
+  const tick=(surface,which)=>surface.walk(which).find(el=>el.dataset.display==='values');
+  const main=tick(first,first.element),part=tick(first,first.host);
+  assert.equal(main.checked,false);
+  assert.equal(part.checked,true);
+  first.walk(first.element).find(e=>e.attrs['data-shape-id']).emit('click');
+  assert.equal(main.checked,true,'local brain depth also uses zone choice');
+  main.checked=false;main.emit('change');
+  assert.equal(part.checked,false,'same zone preference on both surfaces');
+  assert.equal(preferences.zoneValues,false);
+  first.find(first.element,'ps-brain-3d__controls').children[0].emit('click');
+  assert.equal(main.checked,false);
+  main.checked=true;main.emit('change');
+  assert.equal(part.checked,false,'overview has independent preference');
+  assert.deepEqual(preferences,{values:true,zoneValues:false});
+  const next=await mount(t,false,{snapshot:'next',brainValuePreferences:preferences});
+  assert.equal(tick(next,next.element).checked,true);
+  assert.equal(tick(next,next.host).checked,false);
+  assert.ok(!first.calls.some(call=>call==='action'),'preferences never perform a command');
 });

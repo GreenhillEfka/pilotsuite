@@ -1,5 +1,6 @@
 // Only stars can cross a direct action refresh or an explicit label review.
 import {cardLabels} from './ha-member.mjs';
+export const colorChannels=Object.freeze({hs:[360,100],xy:[1,1],rgb:[255,255,255],rgbw:[255,255,255,255],rgbww:[255,255,255,255,255]});
 
 const rows=z=>z.input.deviceContent.entity_metadata;
 const ready=new Set(['playing','paused','buffering']);
@@ -312,6 +313,159 @@ export function profilePinKey(view,z,m){
   return JSON.stringify([key,view.draft_scope??null,zone_id,anchor,tag,m.member_id,m.entity_id,m.device_id??null,m.domain]);
 }
 
+// Kelvin starting points from the historical lighting_policy. Only the
+// colour preference is reused, never its brightness/daylight calculator.
+const colorMoods={neutral:['Neutral',3500],focus:['Konzentration',4200],relax:['Ruhe',2700],social:['Gemeinsam',3000],movie:['Film',2400]};
+const colorModeNames={color_temp:'Farbtemperatur (Kelvin)',hs:'HS · Farbton/Sättigung',xy:'XY · Farbkoordinaten',rgb:'RGB',rgbw:'RGBW',rgbww:'RGBWW'};
+const colorFields={hs:['Farbton','Sättigung'],xy:['X','Y'],rgb:['Rot','Grün','Blau'],rgbw:['Rot','Grün','Blau','Weiß'],rgbww:['Rot','Grün','Blau','Kaltweiß','Warmweiß']};
+const moodLabels={neutral:null,focus:['pilotsuite_absicht_arbeit','PilotSuite Absicht Arbeit'],rain:['pilotsuite_atmosphare_regen','PilotSuite Atmosphäre Regen']};
+function uniqueIn(view,z,row){
+  const hits=view.zones.flatMap(zone=>rows(zone).filter(m=>m.member_id===row.member_id||m.entity_id===row.entity_id).map(m=>[zone,m]));
+  return hits.length===1&&hits[0][0]===z&&hits[0][1]===row&&row.snapshot_id===z.scope.snapshot_id;
+}
+function channelValues(mode,raw){
+  const range=colorChannels[mode];
+  if(!range||typeof raw!=='string')return null;
+  const text=raw.split(',').map(t=>t.trim());
+  if(text.length!==range.length||text.some((v,i)=>!/^\d+(?:\.\d+)?$/.test(v)||!Number.isFinite(Number(v))||Number(v)>range[i]||
+       (!['hs','xy'].includes(mode)&&!Number.isSafeInteger(Number(v)))))return null;
+  const n=text.map(Number);return mode.startsWith('rgb')&&!n.some(Boolean)?null:n;
+}
+export function lightMoodPlan(view,z,{enabled,paused,preference,selected,sceneId}){
+  const roster=rows(z),links=z.input.scopeAliasInput.preparation.registry_member_links;
+  const stock=row=>links.find(m=>m.member_id===row.member_id&&m.entity_id===row.entity_id)?.stock_member;
+  const requested=[...selected.entries()],targets=[],invalid=[];
+  for(const [id,draft] of requested){
+    const row=roster.find(r=>r.member_id===id&&r.domain==='light');
+    const capability=z.lightColors?.get(row),value=row&&stock(row);
+    if(!row||!uniqueIn(view,z,row)||!capability?.modes.includes(draft.mode)||!['on','off'].includes(value?.state)){
+      invalid.push(id);continue;
+    }
+    let color=null;
+    if(draft.mode==='color_temp'){
+      const preferred=colorMoods[preference]?.[1];
+      if(Number.isSafeInteger(preferred))color=Math.max(capability.kelvin[0],Math.min(capability.kelvin[1],preferred));
+    }else color=channelValues(draft.mode,draft.value);
+    targets.push({row,mode:draft.mode,color,capability,state:value.state});
+  }
+  const targetSet=new Set(targets.map(t=>t.row));
+  const relevant=Array.isArray(z.programs)?z.programs:[];
+  const scenes=[],outside=[];
+  for(const scene of relevant.filter(p=>p.row.domain==='scene')){
+    const members=scene.references;
+    if(!members?.some(r=>targetSet.has(r)))continue;
+    const complete=scene.partial===false&&members.length>0&&members.every(r=>r.domain==='light'&&targetSet.has(r))&&uniqueIn(view,z,scene.row);
+    (complete?scenes:outside).push(scene);
+  }
+  const weather=view.houseWeather;
+  const age=weather?Date.now()-Date.parse(weather.observed_at):NaN;
+  const rain=Number.isFinite(age)&&age>=0&&age<10800e3&&['rainy','pouring'].includes(weather.condition);
+  const marker=preference==='rain'?(rain?moodLabels.rain:null):moodLabels[preference];
+  const matching=marker?scenes.filter(p=>z.brainMembers?.get(p.row)?.brainLabels?.entity?.some(l=>l.id===marker[0])):[];
+  // A marker or target-list overlap is only a navigation hint. A scene can
+  // switch lamps off, change brightness or start other automations. Explicit
+  // selection means inspect, never adopt or activate.
+  const chosen=sceneId?scenes.find(p=>p.row.member_id===sceneId):null;
+  const sceneRelations=new Set([...scenes,...outside].map(p=>p.row));
+  const affected=relevant.filter(p=>p.row.domain==='automation'&&p.references.some(r=>targetSet.has(r)||sceneRelations.has(r)));
+  const protectedEffect=targets.some(t=>t.capability.effect_active);
+  const blocked=!enabled||paused||invalid.length>0||protectedEffect||sceneId&&!chosen;
+  return {targets,scenes,outside,chosen,affected,invalid,blocked,protectedEffect,rain,marked:matching,ambiguous:matching.length>1};
+}
+function bindColorMood(panel,view,z,state,current,reveal,openOriginal,label){
+  const lights=rows(z).filter(r=>r.domain==='light');if(!lights.length)return null;
+  const box=el(panel,'fieldset','','ps-zone-mood');el(box,'legend','Lichtfarbe & Stimmung');
+  const capable=lights.filter(row=>uniqueIn(view,z,row)&&z.lightColors?.has(row));
+  const original=(r,b)=>current()&&(openOriginal?openOriginal(r.member_id,b):reveal(r.member_id,b));
+  const unknown=lights.filter(r=>!capable.includes(r));
+  if(!capable.length){
+    el(box,'p','Keine eindeutige native Farbfähigkeit belegt. Lichtstimmung ist nicht aktivierbar.');
+    const details=el(box,'details');el(details,'summary','Nicht geeignete Farbziele · '+unknown.length);
+    for(const r of unknown)action(details,label(r)+(openOriginal?' · Original in HA':' · Gerätekarte zum Original'),b=>original(r,b));
+    return {box,refresh(){}};
+  }
+  const cfg=state.color??{enabled:false,paused:false,preference:'neutral',selected:new Map(),sceneId:''};state.color=cfg;
+  const active=el(el(box,'label','Lichtstimmung für diese Zone aktivieren '),'input');active.type='checkbox';active.checked=cfg.enabled;
+  el(box,'small','Nur Vorschau in dieser Sitzung. Auch ausgeschaltete geeignete Einzellichter können ausgewählt werden. Kein Einschalten, kein Dimmen, kein Speichern oder Musikstart.');
+  const inner=el(box,'div');inner.hidden=!cfg.enabled;
+  const mood=el(el(inner,'label','Gewünschte Lichtstimmung'),'select');
+  for(const [key,[title]] of Object.entries(colorMoods))el(mood,'option',title).value=key;
+  if(lightMoodPlan(view,z,cfg).rain)el(mood,'option','Regen-Atmosphäre (vorhandene Szene prüfen)').value='rain';
+  mood.value=cfg.preference;
+  const weather=view.houseWeather;
+  el(inner,'p',weather?'Wetterreferenz beim Laden · '+weather.entity_id+' · '+weather.condition+' · '+weather.observed_at+' · höchstens 3 Stunden für einen Wettervorschlag verwendbar.':
+    'Keine bestätigte Wetterreferenz. Kein Wettervorschlag; neutrale oder ausdrücklich gewählte Farbvorwahl bleibt möglich.');
+  el(inner,'p','Helligkeit, Anwesenheit, Tageszeit und Sonderregeln bleiben eigenständig. Kein Luxsensor ist für eine reine Farbvorwahl erforderlich.');
+  const pause=el(el(inner,'label','Vorschlag pausieren · manuelle Bedienung / Szene hat Vorrang '),'input');pause.type='checkbox';pause.checked=cfg.paused;
+  const selections=el(inner,'div'),report=el(inner,'div');report.setAttribute('role','status');
+  // Scene selector is deliberately separate from activation. A match never
+  // invokes the existing scene, and its actual target colour is not assumed.
+  const scene=el(el(inner,'label','Vorhandene passende Szene (nur ansehen)'),'select');
+  const draftFields=new Map();
+  for(const row of capable){
+    const card=el(selections,'div','','ps-z-meta');el(card,'strong',label(row)+' · '+row.entity_id);
+    const choose=el(el(card,'label','Farbmodus für '+label(row)),'select');
+    el(choose,'option','Nicht auswählen').value='';
+    for(const mode of z.lightColors.get(row).modes)el(choose,'option',colorModeNames[mode]).value=mode;
+    choose.value=cfg.selected.get(row.member_id)?.mode??'';
+    const data=el(card,'div');draftFields.set(row,{choose,data});
+    function drawValue(){
+      data.replaceChildren();const draft=cfg.selected.get(row.member_id),mode=draft?.mode;
+      if(!mode||mode==='color_temp')return;
+      const input=el(el(data,'label',colorFields[mode].map((name,i)=>name+' (0–'+colorChannels[mode][i]+')').join(', ')),'input');
+      input.type='text';input.value=draft.value??'';input.oninput=()=>{if(current()){draft.value=input.value;paint();}};
+    }
+    choose.onchange=()=>{
+      if(!current())return;const mode=choose.value;
+      if(mode&&z.lightColors.get(row)?.modes.includes(mode))cfg.selected.set(row.member_id,{mode,value:''});
+      else cfg.selected.delete(row.member_id);
+      cfg.sceneId='';drawValue();paint();
+    };drawValue();
+  }
+  if(unknown.length){
+    const details=el(inner,'details');el(details,'summary','Nicht eindeutige / nicht geeignete Farbziele · '+unknown.length);
+    for(const r of unknown)action(details,label(r)+(openOriginal?' · Original in HA':' · Gerätekarte zum Original'),b=>original(r,b));
+  }
+  function paint(){
+    if(!current())return;
+    const plan=lightMoodPlan(view,z,cfg);scene.replaceChildren();el(scene,'option','Szene nur ansehen (freiwillig)').value='';
+    for(const p of plan.scenes)el(scene,'option',label(p.row)+' · '+p.references.length+' von '+plan.targets.length+' Lichtzielen').value=p.row.member_id;
+    scene.value=cfg.sceneId;
+    report.replaceChildren();pause.checked=cfg.paused;
+    for(const [row,g] of draftFields){g.choose.disabled=!z.lightColors?.has(row);}
+    if(!cfg.enabled)return;
+    if(!cfg.selected.size){el(report,'p','Wähle mindestens eine passende einzelne Leuchte und ihren Farbmodus.');return;}
+    if(plan.outside.length)el(report,'p',plan.outside.length+' Szene(n) mit nicht gewählten oder unklaren Zielen bleiben ausgeschlossen.');
+    if(plan.invalid.length)el(report,'p','Farbfähigkeit oder Zustand geändert. Bitte aktualisieren; keine Ersatzzuordnung.');
+    if(plan.protectedEffect)el(report,'p','Ein Effekt ist aktiv. Farbvorwahl pausiert, bis der Originalzustand geklärt ist.');
+    if(plan.marked.length)el(report,'p','Labelhinweis · '+plan.marked.map(p=>label(p.row)).join(' · ')+' · Nur zum Vergleichen; Sollwerte und Folgeaktionen nicht geprüft.');
+    if(plan.affected.length)el(report,'p','Mögliche direkte oder indirekte Regelbezüge · '+plan.affected.map(p=>label(p.row)).join(' · ')+' · unverändert; Wirkung offen.');
+    if(cfg.paused)el(report,'p','Pausiert. Eine gemeldete Änderung oder deine manuelle Auswahl hat Vorrang. Keine automatische Wiederaufnahme.');
+    if(plan.blocked)return;
+    if(plan.chosen){
+      el(report,'p','Szene prüfen · '+label(plan.chosen.row)+' · '+plan.chosen.references.length+' von '+plan.targets.length+' gewählten Lichtzielen. Konkrete Sollwerte und Folgeaktionen nicht belegt; keine Aktivierung.');
+      action(report,'Szene ansehen',b=>original(plan.chosen.row,b));return;
+    }
+    const list=el(report,'ul');
+    for(const t of plan.targets){
+      const actual=t.state==='off'?'Aus · keine aktuelle Farbe':t.capability.current?`Gemeldet ${colorModeNames[t.capability.current.mode]} ${t.capability.current.value}`:'Aktuelle Farbe nicht belegt';
+      const target=t.color==null?'Kein Farbentwurf':t.mode==='color_temp'?t.color+' K · echte Grenzen '+t.capability.kelvin.join('–')+' K':colorModeNames[t.mode]+' '+t.color.join(', ');
+      const li=el(list,'li',label(t.row)+' · '+actual+' · Vorwahl '+target+' · nur Vorschlag');
+      action(li,openOriginal?'Original in HA':'Gerätekarte zum Original',b=>original(t.row,b));
+    }
+  }
+  active.onchange=()=>{if(current()){cfg.enabled=active.checked;inner.hidden=!cfg.enabled;paint();}};
+  mood.onchange=()=>{if(current()){cfg.preference=mood.value;cfg.sceneId='';paint();}};
+  pause.onchange=()=>{if(current()){cfg.paused=pause.checked;paint();}};
+  scene.onchange=()=>{if(current()){cfg.sceneId=scene.value;paint();}};
+  paint();return {box,refresh(changes){
+    if(!current())return;
+    // Any newer observed change at a selected output could be a manual scene
+    // or a native rule; do not infer origin and do not resume automatically.
+    if([...changes.keys()].some(id=>cfg.selected.has(id))){cfg.paused=true;paint();}
+  }};
+}
+
 export function profileFor(view,previousPins=null){
   const index=memberIndex(view.zones),saved=new Map();
   // Rebind all previously pinned zones immediately. An absent member must
@@ -333,7 +487,7 @@ export function profileFor(view,previousPins=null){
     }
     return result;
   }
-  return {index,pinSelection,bind(root,z,current,reveal,actions,format){
+  return {index,pinSelection,bind(root,z,current,reveal,actions,format,openOriginal){
     const panel=root.ownerDocument.getElementById?.('ps-profile');
     if(!panel||!root.querySelectorAll)return;
     panel.hidden=true;panel.open=false;panel.replaceChildren();
@@ -433,7 +587,8 @@ export function profileFor(view,previousPins=null){
       player.onchange=mood.onchange=update;update();
       el(field,'small','Diese Auswahl startet keine Wiedergabe und verändert keine Szene oder Regel.');
     }
-    panel.hidden=!controls.size;
+    const colorMood=bindColorMood(panel,view,z,state,current,reveal,openOriginal,text);
+    panel.hidden=!controls.size&&!colorMood;
     draw();
     return {pin,watchPins(listener){
       onPins=listener;
@@ -443,12 +598,15 @@ export function profileFor(view,previousPins=null){
       if(!current())return;
       for(const id of changes.keys())mediaUpdates.get(id)?.();
       if(state.mood&&changes.has(state.mood.player.member_id))paintMood?.();
+      colorMood?.refresh(changes);
       for(const [id,field] of pinnedValues){
         const change=changes.get(id);
         if(change&&field.isConnected)field.textContent=change.text;
       }
-    },mood:moodBox?{
-      place(host=panel){if(current()&&moodBox.parentElement!==host)host.append(moodBox);},
+    },mood:moodBox||colorMood?{
+      place(host=panel){if(current())for(const item of [moodBox,colorMood?.box])if(item&&item.parentElement!==host)host.append(item);},
+      placeColor(host=panel){const item=colorMood?.box;if(current()&&item&&item.parentElement!==host)host.append(item);},
+      placeMusic(host=panel){if(current()&&moodBox&&moodBox.parentElement!==host)host.append(moodBox);},
       watch(fn){notify=fn;if(current())notify(state.mood);}
     }:null};
   }};

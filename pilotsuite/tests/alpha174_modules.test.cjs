@@ -14,7 +14,7 @@ const rule=(rev,...steps)=>({revision:rev.repeat(64),managed:false,partial:false
 const anchor='binary_sensor.anchor',lamp='light.desk',lux='sensor.sun',scene='scene.late';
 const presence=step('trigger','state',anchor,{from:'on',to:'off',declared:{role:'duration',value:5}});
 const light=step('action','light.turn_off',lamp);
-async function mount({programs={},enabled=[],extra=[],devices=[],sensorGroups=[],incomplete=false,hints=false,helperHints=[],automationHints,lightSets,labelTargets=[],labelTargetsLimited=false,view='rules',sensor='0',lampState='on',added=[],scope='a',draft,withBrain=false}={}){
+async function mount({programs={},enabled=[],extra=[],devices=[],sensorGroups=[],incomplete=false,hints=false,helperHints=[],automationHints,lightSets,labelTargets=[],labelTargetsLimited=false,view='rules',sensor='0',lampState='on',added=[],scope='a',draft,withBrain=false,entityPreview,reuseReview,allowHelperEditor=false,prepareTiles,serviceRequest}={}){
   const {prepareHaZones,acceptReadings}=await import(web+'ha-zone-data.mjs');
   const {showZoneControls,zoneFacts}=await import(web+'ha-zone-controls.mjs');
   const {bindRules}=await import(web+'ha-rules.mjs');
@@ -31,13 +31,14 @@ async function mount({programs={},enabled=[],extra=[],devices=[],sensorGroups=[]
   for(const args of extra)add(...args);
   for(const id of Object.keys(programs))add(id,enabled.includes(id)?'on':'off');
   for(const args of added)add(...args);
+  const air=prepareTiles?.(entities,states);
   const helper_hints=helperHints.map(([role,entity_id,automation])=>({role,entity_id,automation,zone:'ha-zone-'+entities[0].id}));
-  const {zones}=prepareHaZones({labels,entities,areas:[],devices,states,programs,incomplete,hints_incomplete:hints,brain_label_targets:labelTargets,brain_label_targets_limited:labelTargetsLimited,
+  const {zones}=prepareHaZones({...air,labels,entities,areas:[],devices,states,programs,incomplete,hints_incomplete:hints,brain_label_targets:labelTargets,brain_label_targets_limited:labelTargetsLimited,
     sensor_groups:sensorGroups.map(([entity,reported=2,label_id='room'])=>{
       const row=entities.find(e=>e.entity_id===entity);
       row.value_origin='group';
       return {zone_id:'ha-zone-'+entities[0].id,label_id,member_id:'registry:'+row.id,kind:'presence',total:2,reported};
-    }),helper_hints,automation_hints:automationHints?.(entities),light_sets:lightSets?.(entities)},'snapshot');
+    }),helper_hints,automation_hints:automationHints?.(entities),light_sets:lightSets?.(entities),reuse_review:reuseReview?.(entities)},'snapshot');
   const zone=zones.find(z=>z.scope.anchor===anchor),facts=new Map(zones.map(z=>[z,zoneFacts(z)]));
   const doc={getElementById:id=>id==='ps-rules'?editor:null,createElement:tag=>({
     tag,dataset:{},children:[],ownerDocument:doc,attributes:{},setAttribute(k,v){this.attributes[k]=v;},
@@ -85,8 +86,8 @@ async function mount({programs={},enabled=[],extra=[],devices=[],sensorGroups=[]
   const live=showZoneControls({host,zones,zone,facts,index:memberIndex(zones),labels:new Map(),current,edit,visit,ref:'scope',refresh,draft,
     selected:withBrain,brain,goBrain:()=>true,
     showMember:id=>calls.push(['member',id]),goRule:id=>calls.push(['rule',id]),
-    format:v=>v.state,actions:{openQuick:(row,_,b,action)=>calls.push(action),openEntity:()=>assert.fail()},
-    preferences:{section:'detail',module:view,defaults:new Map()}});
+    format:v=>v.state,actions:{openQuick:(row,_,b,action)=>calls.push(action),openEntity:entityPreview??(()=>assert.fail())},
+    preferences:{section:'detail',module:view,defaults:new Map()},...(serviceRequest?{serviceRequest}:{}),...(allowHelperEditor?{refresh:()=>assert.fail('kein HA-Aufruf')}: {})});
   const panel=find(host,n=>n.className==='ps-z-panel');
   const row=id=>zone.input.deviceContent.entity_metadata.find(r=>r.entity_id===id);
   const change=(id,state,second=1,attributes={},media_info)=>live.readings(acceptReadings(zones,[{member_id:row(id).member_id,entity_id:id,
@@ -1395,4 +1396,510 @@ test('Keine exakte Wahl aus fremden, doppelten, unbekannten oder unvollständige
     }});
     assert.ok(!find(panel,n=>n.dataset.lightMatch||n.dataset.lightChoice));
   }
+});
+
+test('Modulplan zeigt mehrere alternative Quellen, exakten Helfer und getrennte Licht-EIN/AUS-Zweige',async()=>{
+  const motion='binary_sensor.pir',other='binary_sensor.second',door='binary_sensor.door',helper='input_boolean.ready',
+    peer='light.peer',permit='input_boolean.permit',far='input_boolean.other',from='automation.source',to='automation.lamp',different='automation.unrelated';
+  const source=(id,from,to)=>step('trigger','state',id,{state_transition:{from,to}});
+  const choose=step('action','choose',null);
+  const select=(nodes,branch)=>step('condition','trigger',null,{trigger_nodes:nodes,branch:[branch]});
+  const writer=rule('a',source(motion,'off','on'),source(other,null,'on'),source(door,'on','off'),choose,
+    select([0,1],'Variante 1'),step('action','input_boolean.turn_on',helper,{branch:['Variante 1']}),
+    select([2],'Variante 2'),step('action','input_boolean.turn_off',helper,{branch:['Variante 2']}));
+  writer.edges=[[0,3],[1,3],[2,3],[3,4],[4,5],[3,6],[6,7]];writer.partial=true;
+  const reader=rule('b',source(helper,'off','on'),source(helper,'on','off'),choose,
+    select([0],'Variante 1'),step('condition','numeric_state',lux,{branch:['Variante 1'],declared:{role:'threshold',value:42}}),
+    step('condition','state',permit,{branch:['Variante 1']}),step('action','light.turn_on',lamp,{branch:['Variante 1']}),
+    select([1],'Variante 2'),step('action','light.turn_off',peer,{branch:['Variante 2','Parallel 1']}));
+  reader.edges=[[0,2],[1,2],[2,3],[3,4],[4,5],[5,6],[2,7],[7,8]];reader.partial=true;
+  const closed=rule('c',step('trigger','state',far),step('action','light.turn_off',lamp));
+  const f=await mount({view:'presence',enabled:[from,to],extra:[[motion,'off',{device_class:'motion'}],[other,'on',{device_class:'motion'}],
+    [door,'off',{device_class:'motion'}],[helper],[peer],[permit],[far]],programs:{[from]:writer,[to]:reader,[different]:closed}});
+  button(f.panel,'Modulplan ansehen').onclick();
+  const first=attr(f.panel,'moduleRule',from),second=attr(f.panel,'moduleRule',to),otherRule=attr(f.panel,'moduleRule',different);
+  const inPath=(card,node)=>words(attr(card,'moduleActionStep',node));
+  assert.match(inPath(first,'n5'),/Schalthelfer einschalten.*Variante 1.*binary_sensor\.pir.*binary_sensor\.second.*input_boolean\.ready/);
+  assert.match(inPath(first,'n5'),/Auslöser 1.*Aus → Ein.*binary_sensor\.pir.*Auslöser 2.*Zielzustand Ein.*binary_sensor\.second/);
+  assert.doesNotMatch(inPath(first,'n5'),/binary_sensor\.door/);
+  assert.match(inPath(first,'n7'),/Schalthelfer ausschalten.*Variante 2.*binary_sensor\.door.*input_boolean\.ready/);
+  assert.doesNotMatch(inPath(first,'n7'),/binary_sensor\.pir|binary_sensor\.second/);
+  assert.match(inPath(second,'n6'),/Licht einschalten.*Variante 1.*input_boolean\.ready.*light\.desk.*Auslöser 1.*Aus → Ein.*Bedingungen: sensor\.sun, input_boolean\.permit/);
+  assert.doesNotMatch(inPath(second,'n6'),/light\.peer/);
+  assert.match(inPath(second,'n8'),/Licht ausschalten.*Variante 2 › Parallel 1.*input_boolean\.ready.*light\.peer.*Auslöser 2.*Ein → Aus/);
+  assert.doesNotMatch(inPath(second,'n8'),/light\.desk|sensor\.sun|input_boolean\.permit/);
+  assert.match(inPath(otherRule,'n1'),/Richtung offen.*input_boolean\.other/);
+  const jump=attr(first,'nextRule',to);
+  assert.match(words(jump.parentElement),/Schreibt.*Schritt 6.*Schalthelfer einschalten.*Schritt 8.*Schalthelfer ausschalten.*Liest.*Auslöser 1.*Aus → Ein.*Auslöser 2.*Ein → Aus/);
+  assert.doesNotMatch(words(first),/automation\.unrelated/);
+  jump.onclick();assert.equal(f.doc.focus,second.querySelector('summary'));
+  button(f.panel,'Zurück zu Anwesenheit').onclick();assert.equal(f.panel.dataset.active,'presence');
+  assert.deepEqual(f.calls,[]);assert.ok(!f.editor.open);
+});
+
+test('Modulkonfiguration verwendet die exakt gebundenen Live-Werte und denselben Helferentwurf je Zweig',async()=>{
+  const wait='input_number.wait_here',later='input_number.wait_other',limit='input_number.lux_here',level='input_number.light_here',
+    unrelated='input_number.unrelated',peer='light.peer',id='automation.two_paths';
+  const delay=(helper,from,to)=>step('trigger','state',anchor,{from,to,declared:{role:'duration',helper},references:[anchor,helper]});
+  const threshold=step('condition','numeric_state',lux,{declared:{role:'threshold',helper:limit},references:[lux,limit],branch:['Variante 1']});
+  const on=step('action','light.turn_on',lamp,{declared:{role:'brightness',helper:level},references:[lamp,level],branch:['Variante 1']});
+  const off=step('action','light.turn_off',peer,{branch:['Variante 2']});
+  const select=(nodes,b)=>step('condition','trigger',null,{trigger_nodes:nodes,branch:[b]});
+  const config=rule('a',delay(wait,'off','on'),delay(later,'on','off'),step('action','choose',null),select([0],'Variante 1'),threshold,on,select([1],'Variante 2'),off);
+  config.partial=true;config.edges=[[0,2],[1,2],[2,3],[3,4],[4,5],[2,6],[6,7]];
+  const range=unit=>({unit_of_measurement:unit,min:0,max:100,step:1});
+  const previews=[];
+  const f=await mount({programs:{[id]:config},enabled:[id],lampState:'off',sensor:'0',extra:[[peer,'on'],
+    [wait,'7',range('min')],[later,'9',range('min')],[limit,'42',range('lx')],[level,'35',range('%')],[unrelated,'80',range('%')]],
+    entityPreview:(row,current,origin,action,data)=>previews.push({row,current,origin,action,data})});
+  const entry=attr(f.panel,'moduleRule',id),a=attr(entry,'moduleActionStep','n5'),b=attr(entry,'moduleActionStep','n7');
+  const settings=route=>find(route,n=>n.dataset.moduleConfig!==undefined);
+  const text=route=>words(settings(route));
+  assert.match(text(a),/Präsenzquelle.*binary_sensor\.anchor.*Aus.*Zielmeldung.*light\.desk.*Aus.*Helligkeitsmessung.*sensor\.sun.*0 lx/);
+  assert.match(text(a),/Dauer.*input_number\.wait_here.*7 min.*Luxgrenze.*input_number\.lux_here.*42 lx.*Dimmvorgabe.*input_number\.light_here.*35 %/);
+  assert.doesNotMatch(text(a),/wait_other|light\.peer|unrelated/);
+  assert.match(text(b),/Zielmeldung.*light\.peer.*Ein.*Dauer.*input_number\.wait_other.*9 min/);
+  assert.doesNotMatch(text(b),/wait_here|light_here|lux_here|sensor\.sun|light\.desk/);
+  f.change(limit,'51',1,range('lx'));f.change(lamp,'on',1,{brightness:128});
+  assert.match(text(a),/Zielmeldung.*Ein · Dimmwert 50 %.*51 lx/);assert.doesNotMatch(text(b),/51 lx|50 %/);
+  f.change(limit,'unavailable',2);assert.match(text(a),/input_number\.lux_here.*Nicht verfügbar/);assert.doesNotMatch(text(a),/51 lx/);
+  const jump=attr(settings(a),'moduleHelper',level),ruleCard=attr(f.panel,'rule',id),actual=attr(ruleCard,'ruleHelperId',level);
+  assert.ok(jump&&actual);jump.onclick();assert.equal(f.doc.focus,actual.querySelector('summary'));
+  assert.equal(actual.open,true);const input=find(actual,n=>n.type==='number');assert.equal(input.value,'35');
+  input.value='45';input.oninput();button(actual,'Helferwert prüfen').onclick();
+  assert.equal(previews.length,1);const proof=previews[0];assert.equal(proof.row,f.row(level));
+  assert.deepEqual([proof.action,proof.data],['input_number.set_value',{value:45}]);assert.equal(proof.current(),true);
+  button(ruleCard,'Zurück zu „Module verbinden“').onclick();assert.equal(f.doc.focus,jump);
+  jump.onclick();assert.equal(find(actual,n=>n.type==='number'),input);assert.equal(input.value,'45');
+  assert.equal(all(ruleCard).filter(n=>n.dataset.ruleHelperId===level).length,1);
+  f.expire();assert.equal(proof.current(),false);jump.onclick();assert.equal(previews.length,1);assert.deepEqual(f.calls,[]);
+});
+
+test('Exakt eigener AUS-Pfad übernimmt vorhandenen dynamischen Nachlauf in den bestehenden Entwurf; Fremd- und deaktivierte Regeln nicht',async()=>{
+  const helper='input_number.delay_to_keep',id='automation.known';
+  const source=step('trigger','state',anchor,{from:'on',to:'off',helper,references:[anchor,helper]});
+  const p={...rule('a',source,light),managed:true};
+  const extra=[[helper,'7',{unit_of_measurement:'min',min:0,max:60,step:1}]];
+  const f=await mount({programs:{[id]:p},enabled:[id],extra});
+  const entry=attr(f.panel,'moduleRule',id),route=attr(entry,'moduleActionStep','n1');
+  const helperJump=attr(route,'moduleHelper',helper),mounted=attr(attr(f.panel,'rule',id),'ruleHelperId',helper);
+  assert.ok(helperJump&&mounted);helperJump.onclick();
+  assert.match(words(mounted),/Vorabsimulation · Ist 7 min/);
+  assert.ok(button(mounted,'+2 min → 9 min'));
+  button(mounted,'+2 min → 9 min').onclick();
+  assert.equal(find(mounted,n=>n.type==='number').value,'9');
+  button(mounted,'Entwurf verwerfen').onclick();
+  assert.equal(find(mounted,n=>n.type==='number').value,'7');
+  const edit=attr(route,'moduleEditRule',id);assert.ok(edit);edit.onclick();
+  assert.ok(f.editor.open);assert.equal(attr(f.editor,'ruleHelper','duration').value,helper);
+  assert.ok(all(f.editor).some(n=>n.tag==='select'&&n.value==='left'));
+  assert.ok(all(f.editor).some(n=>n.tag==='input'&&String(n.value)==='7'));
+  assert.deepEqual(f.calls,[]);
+  for(const [enabled,program] of [[[],p],[[id],{...p,managed:false}],[[id],{...p,partial:true}]]){
+    const other=await mount({programs:{[id]:program},enabled,extra});
+    assert.ok(!attr(other.panel,'moduleEditRule',id));assert.deepEqual(other.calls,[]);
+  }
+});
+
+test('Native Blueprint-Sonderlogik behält echte gebundene Helfer mit Istwert, ohne einen Zweig zu erfinden',async()=>{
+  const id='automation.native',timer='timer.after',max='input_number.maximum',gate='input_boolean.gate';
+  const snapshot={revision:'a'.repeat(64),partial:true,managed:false,blueprint_inputs:[lamp,timer,max,gate],
+    blueprint_roles:[{role:'nachlauf',entity_id:timer},{role:'maximalnachlauf',entity_id:max},{role:'erlauben',entity_id:gate}]};
+  const f=await mount({programs:{[id]:snapshot},extra:[[timer,'idle',{duration:'00:05:00'}],
+    [max,'8',{unit_of_measurement:'min',min:0,max:60,step:1}],[gate,'off']]});
+  const entry=attr(f.panel,'moduleRule',id),card=attr(f.panel,'rule',id),bound=attr(entry,'moduleBlueprintInput',max);
+  assert.ok(bound);assert.match(words(entry),/Maximaler Nachlauf · input_number\.maximum.*Istmeldung · 8 min · Zweig offen/);
+  assert.match(words(entry),/Freigabe · input_boolean\.gate.*Istmeldung · Aus · Zweig offen/);
+  assert.ok(!find(entry,n=>n.dataset.moduleConfig!==undefined));
+  const editor=attr(card,'ruleHelperId',max);bound.onclick();assert.equal(f.doc.focus,editor.querySelector('summary'));
+  const input=find(editor,n=>n.type==='number');assert.equal(input.value,'8');
+  input.value='9';input.oninput();button(card,'Zurück zu „Module verbinden“').onclick();
+  assert.equal(f.doc.focus,bound);assert.ok(!f.editor.open);assert.deepEqual(f.calls,[]);
+});
+
+
+// The current registry projection and existing configuration editor own the
+// new shared module review; no rule, helper or membership is written on open.
+function reuseFixture(specs){
+  return entities=>{
+    const zone_id='ha-zone-'+entities[0].id,label_id='room';
+    return [{zone_id,label_id,complete:true,anchorSources:null,candidates:specs.map(({id,kind,local=true,...fields})=>{
+      const entity=entities.find(e=>e.entity_id===id);
+      assert.ok(entity,id);
+      return {zone_id,label_id,member_id:'registry:'+entity.id,entity_id:id,kind,name:id,
+        basis:local?'member':'area',group:false,shared:false,direct:local,roleCertain:true,reported:true,
+        local,rules:[],sources:null,suggestedName:null,...fields};
+    })}];
+  };
+}
+test('gemeinsame Modulprüfung · stärkste Präsenzquelle zuerst, Gleichstand offen, dieselben Quellen',async()=>{
+  const first='binary_sensor.pir',second='binary_sensor.second',helper='input_boolean.presence',
+    id='automation.presence';
+  const extra=[[first,'on',{device_class:'motion'}],[second,'off',{device_class:'motion'}],[helper,'off']];
+  const programs={[id]:rule('a',step('trigger','state',first,{from:'off',to:'on'}),step('action','input_boolean.turn_on',helper))};
+  const specs=[{id:first,kind:'presence'},{id:second,kind:'presence'},{id:helper,kind:'presence_helper',roleCertain:false}];
+  const f=await mount({view:'presence',extra,programs,reuseReview:entities=>{
+    const reviews=reuseFixture(specs)(entities);
+    reviews[0].anchorSources=[{entity_id:first,member_id:'registry:'+entities.find(e=>e.entity_id===first).id}];
+    return reviews;
+  }});
+  const matrix=attr(f.panel,'moduleSetup','presence'),top=attr(matrix,'setupRole','presence');
+  assert.ok(top.open);assert.ok(words(top).includes('Vorschlag · '+first));
+  assert.match(words(top),/Native Ankerquelle/);
+  const bool=attr(matrix,'setupRole','presence_helper');
+  assert.match(words(bool),/Optional.*Rolle prüfen/);
+  assert.ok(!words(bool).includes('Vorschlag · '+helper));
+  const b=attr(top,'moduleReuse',first);b.onclick();
+  assert.deepEqual(f.calls,[['member',f.row(first).member_id]]);
+  const tied=await mount({view:'presence',extra,reuseReview:reuseFixture(specs)});
+  const choice=attr(tied.panel,'setupRole','presence');
+  assert.match(words(choice),/Gleichrangige Quellen · Bitte auswählen/);
+  assert.ok(!words(choice).includes('Vorschlag · '+first));
+  assert.deepEqual(tied.calls,[]);
+  attr(choice,'moduleReuse',second).onclick();
+  assert.deepEqual(tied.calls,[['member',tied.row(second).member_id]]);
+});
+test('gemeinsame Modulprüfung · exakter nichtlokaler Vorschlag führt in vorhandene Zuordnungsprüfung und zurück',async()=>{
+  const id='binary_sensor.extra';
+  const f=await mount({view:'presence',extra:[[id,'on',{device_class:'motion'},[]]],
+    reuseReview:reuseFixture([{id,kind:'presence',local:false}])});
+  const b=attr(f.panel,'moduleReuse',id);assert.ok(b);b.onclick();
+  assert.equal(f.panel.dataset.active,'manage');
+  const back=button(f.panel,'Zurück zur Modulkonfiguration');assert.ok(back);
+  assert.match(words(back.parentElement),/binary_sensor\.extra/);
+  back.onclick();assert.equal(f.panel.dataset.active,'presence');
+  assert.equal(f.doc.focus,attr(f.panel,'moduleReuse',id));assert.deepEqual(f.calls,[]);
+});
+test('gemeinsame Modulprüfung · Licht, Lux, Dimmvorgabe, Musik und gemeinsame Helfer bleiben getrennt',async()=>{
+  const helper='input_number.shared',a='automation.off',b='automation.again';
+  const trigger=step('trigger','state',anchor,{from:'on',to:'off',declared:{role:'duration',helper},references:[anchor,helper]});
+  const f=await mount({view:'lux',extra:[[helper,'7',{min:0,max:60,step:1,unit_of_measurement:'min'}]],
+    programs:{[a]:rule('a',trigger,light),[b]:rule('b',trigger,light)},
+    reuseReview:reuseFixture([{id:helper,kind:'duration',roleCertain:false}])});
+  const luxSetup=attr(f.panel,'moduleSetup','lux');
+  assert.match(words(luxSetup),/Lux-Schaltgrenze \(lx\)/);assert.match(words(luxSetup),/Dimmvorgabe \(%\)/);
+  assert.match(words(luxSetup),/Raumausleuchtung/);
+  assert.equal(attr(luxSetup,'setupRole','soundcloud'),undefined);
+  f.open('rules');const planSetup=attr(f.panel,'moduleSetup','plan');
+  assert.equal(all(planSetup).filter(n=>n.dataset.moduleSetupMember===f.row(helper).member_id).length,1);
+  const review=attr(planSetup,'moduleSetupMember',f.row(helper).member_id);
+  review.onclick();assert.ok(button(f.panel,'Zurück zur Modulkonfiguration'));
+  assert.deepEqual(f.calls,[]);
+  button(f.panel,'Zurück zur Modulkonfiguration').onclick();assert.equal(f.doc.focus,review);
+  f.open('mood');const mood=attr(f.panel,'moduleSetup','mood');
+  assert.match(words(mood),/Unabhängige Präsenzmusik benötigt einen eigenen belegten Musikpfad/);
+  assert.match(words(mood),/an deren Wartezeit und Bedingungen gekoppelt/);assert.equal(attr(mood,'setupRole','threshold'),undefined);
+  assert.deepEqual(f.calls,[]);
+});
+
+
+test('gemeinsame Modulprüfung · Grundlicht ohne Lux, belegte Luxbedingung bei Ausfall nicht umgehen',async()=>{
+  const basic=await mount({view:'light',sensor:null});
+  const box=attr(basic.panel,'moduleSetup','light');
+  assert.match(words(box),/auch ohne Helligkeitssensor möglich/);
+  assert.match(words(attr(box,'setupLuxRequirement','')),/Kein lokaler Luxsensor belegt/);
+  basic.open('rules');assert.ok(button(basic.panel,'Lichtregel bei Präsenz vorbereiten'));
+  assert.deepEqual(basic.calls,[]);
+  const a='automation.with_lux', gate=step('condition','numeric_state',lux,{declared:{role:'threshold',value:42}});
+  const configured=await mount({view:'light',sensor:'unavailable',programs:{[a]:rule('a',presence,gate,light)},enabled:[a]});
+  const requirement=attr(configured.panel,'setupLuxRequirement','');
+  assert.match(words(requirement),/Konfigurierte Helligkeitsbedingung · Messung derzeit offen: sensor.sun/);
+  assert.match(words(requirement),/vorhandene Bedingung nicht überspringen/);
+  assert.deepEqual(configured.calls,[]);
+});
+
+
+test('gemeinsame Lichtregel · alle Funktionsmodule verweisen auf eine ID und Revision; Konflikte und alte Revision ohne Entwurf',async()=>{
+  const a='automation.same_rule',b='automation.overlap',h='input_number.dim',
+    start=step('trigger','state',anchor,{from:'off',to:'on',minutes:7}),
+    condition=step('condition','numeric_state',lux,{below:40}),
+    action=step('action','light.turn_on',lamp,{helper:h,references:[lamp,h]});
+  const p={...rule('a',start,condition,action),managed:true};
+  const extra=[[h,'35',{unit_of_measurement:'%',min:1,max:100,step:1}]];
+  const f=await mount({view:'presence',programs:{[a]:p},enabled:[a],extra});
+  for(const id of ['presence','light','lux','time','mood']){
+    f.open(id);
+    const item=attr(f.panel,'unifiedRule',a),link=attr(item,'unifiedRuleEdit',a);
+    assert.equal(item.dataset.unifiedRevision,'a'.repeat(64));assert.ok(link,id);
+    link.onclick();assert.ok(f.editor.open);assert.ok(all(f.editor).some(n=>n.dataset.ruleChangeReview!==undefined));
+    assert.deepEqual(f.calls,[]);
+  }
+  const old=attr(f.panel,'unifiedRuleEdit',a);f.editor.open=false;f.rules[0].revision='b'.repeat(64);
+  old.onclick();assert.ok(!f.editor.open);
+  const overlap=await mount({view:'light',programs:{[a]:p,[b]:{...p,revision:'c'.repeat(64)}},enabled:[a,b],extra});
+  for(const id of [a,b]){
+    const item=attr(overlap.panel,'unifiedRule',id);assert.ok(item);
+    assert.ok(!attr(item,'unifiedRuleEdit',id));assert.match(words(item),/Mehrfachsteuerung/);
+    assert.equal(overlap.edit.canEdit(overlap.rules.find(r=>r.id===id).program),false);
+  }
+  assert.deepEqual(overlap.calls,[]);
+});
+
+test('Kompakter Einrichtungseinstieg ist geschlossen; Geräte bleiben im Hauptmodul; Luxwarnung bleibt sichtbar',async()=>{
+  const a='automation.with_lux', gate=step('condition','numeric_state',lux,{declared:{role:'threshold',value:42}});
+  const f=await mount({view:'light',sensor:'unavailable',programs:{[a]:rule('a',presence,gate,light)},enabled:[a]});
+  const entry=attr(f.panel,'moduleSetupEntry','light'),summary=attr(f.panel,'setupSummary','light');
+  assert.equal(entry.tag,'details');assert.notEqual(entry.open,true);
+  assert.equal(summary.parentElement,entry);
+  assert.match(summary.textContent,/Einrichtung · Luxmessung offen/);
+  assert.match(summary.title,/nicht überspringen/);
+  assert.ok(attr(entry,'setupLuxRequirement',''));
+  assert.ok(find(f.panel,n=>n.className?.includes?.('ps-z-list')&&!all(entry).includes(n)));
+  assert.equal(all(f.panel).filter(n=>n.dataset.moduleSetup==='light').length,1);
+  entry.open=true;entry.open=false;assert.deepEqual(f.calls,[]);
+  f.change(lux,'20',1,{device_class:'illuminance',unit_of_measurement:'lx'});
+  assert.doesNotMatch(summary.textContent,/Luxmessung offen/);assert.notEqual(entry.open,true);
+  f.change(lux,'unavailable',2,{device_class:'illuminance',unit_of_measurement:'lx'});
+  assert.match(summary.textContent,/Luxmessung offen/);assert.notEqual(entry.open,true);
+  f.open('lux');
+  assert.notEqual(attr(f.panel,'moduleSetupEntry','lux').open,true);
+  assert.match(attr(f.panel,'setupSummary','lux').textContent,/Luxmessung offen/);
+  assert.deepEqual(f.calls,[]);
+  const basic=await mount({view:'light',sensor:null});
+  const cue=attr(basic.panel,'setupSummary','light');
+  assert.doesNotMatch(cue.textContent,/Luxmessung offen/);
+  assert.deepEqual(basic.calls,[]);
+});
+
+test('Vier fachliche Haupteinstiege · alte Geräte-/Detailansichten bleiben · lokale Lichtvertiefung',async()=>{
+  const f=await mount({view:'light'});
+  assert.deepEqual(all(f.host).filter(n=>n.dataset.configTopic).map(n=>n.dataset.configTopic),['presence','light','mood','climate']);
+  for(const id of ['lux','time','climate','more','manage','rules','homekit','communication'])
+    assert.ok(attr(f.host,'module',id),id);
+  const entry=attr(f.panel,'moduleSetupEntry','light');entry.open=true;
+  const before=attr(f.panel,'moduleSetup','light');
+  for(const key of ['lux','illumination','time']){
+    const b=attr(before,'configAspect',key),target=attr(before,'setupRole',key);
+    assert.ok(b&&target);
+    b.onclick();assert.equal(f.panel.dataset.active,'light');assert.equal(target.open,true);
+    assert.equal(f.doc.focus,target.querySelector('summary'));
+    const back=attr(target,'localSetupBack','');assert.ok(back);back.onclick();
+    assert.equal(f.doc.focus,b);assert.equal(back.hidden,true);
+    assert.equal(attr(f.panel,'moduleSetup','light'),before);
+  }
+  assert.deepEqual(f.calls,[]);
+});
+
+test('Modulkacheln: eindeutige Lampen, Musikfreigabe, Raumbezug und Fokus ohne Schaltbefehl',async()=>{
+  const player='media_player.local',gate='input_boolean.gate',music='automation.music';
+  const f=await mount({extra:[['light.hue','on'],['light.virtual','on'],[gate,'off'],[player,'playing'],
+    ['climate.a','heat',{current_temperature:26,temperature:19,temperature_unit:'°C'}],
+    ['climate.b','heat',{current_temperature:20,temperature:16.5,temperature_unit:'°C'}]],
+    programs:{[music]:rule('a',step('trigger','state',anchor),step('action','script',null,
+      {media_source:'SoundCloud',media_via:'controller',media_intent:'ein',references:[anchor,gate]}))},
+    enabled:[music],prepareTiles:entities=>{
+      for(const row of entities)if(row.entity_id.startsWith('light.'))
+        row.light_kind=row.entity_id===lamp?'leaf':row.entity_id==='light.hue'?'group':'virtual';
+    }});
+  const tile=id=>attr(f.host,'configTopic',id);
+  for(const id of ['presence','light','mood','climate']){
+    const b=tile(id);
+    assert.equal(b.type,'button');
+    assert.equal(b.attributes['aria-controls'],'ps-module-body');
+    b.onclick();assert.equal(f.panel.dataset.active,id);
+    assert.equal(f.doc.focus.id,'ps-module-heading');
+    attr(f.panel,'topicReturn',id).onclick();assert.equal(f.doc.focus,b);
+  }
+  assert.match(words(tile('light')),/Mind. 1 an.*0 lx.*1\sGruppe.*1\svirtuell/);
+  assert.match(words(tile('mood')),/Spielt.*SoundCloud-Start: aus/);
+  assert.match(words(tile('climate')),/Temp. offen.*Feuchte offen.*19\s°C.*16.5\s°C/);
+  assert.doesNotMatch(words(tile('climate')),/26|20\s°C/);
+  assert.match(words(tile('climate')),/Kein Lüftungshinweis/);
+  const old=tile('mood');
+  f.change(gate,'on');f.change(player,'playing',1,{},{title:'Nur im Test'});
+  assert.match(words(old),/Spielt.*Nur im Test.*SoundCloud-Start: an/);
+  f.change(player,'playing',2);
+  assert.doesNotMatch(words(old),/Nur im Test/);
+  f.change(player,'unavailable',3);f.change(gate,'unavailable',3);
+  assert.match(words(old),/Status offen.*SoundCloud-Start: offen/);
+  f.change(lamp,'off',1);
+  assert.match(words(tile('light')),/Anzahl offen/);
+  assert.equal(old,tile('mood'));assert.deepEqual(f.calls,[]);
+  f.expire();old.onclick();assert.equal(f.panel.dataset.active,'climate');
+});
+
+test('Nur ein eindeutig verknüpfter aktiver Helfertimer liefert Restzeit, nie die Anwesenheit selbst',async()=>{
+  const timer='timer.local',helper='input_boolean.here',set='automation.set',start='automation.start',finish='automation.end';
+  const active={finishes_at:new Date(Date.now()+390000).toISOString()};
+  const programs={
+    [set]:rule('a',step('trigger','state',anchor,{to:'on'}),step('action','input_boolean.turn_on',helper)),
+    [start]:rule('b',step('trigger','state',anchor,{to:'off'}),step('action','timer.start',timer)),
+    [finish]:rule('c',step('trigger','timer.finished',timer),step('action','input_boolean.turn_off',helper))
+  };
+  const make=async (patch={},native=true,shared=false)=>mount({programs:{...programs,...patch},
+    enabled:[set,start,finish,...Object.keys(patch)],
+    extra:[['binary_sensor.far','off',{device_class:'occupancy'},['far','habitus_zone']],
+      [helper,'on'],[timer,'active',active,shared?['room','far']:['room']],['timer.music','active',active]],
+    prepareTiles:(entities,states)=>{
+      states[0].state='on';
+      if(native)for(const e of entities)if(e.entity_id.startsWith('timer.'))e.value_origin='timer';
+    }});
+  const read=f=>words(attr(f.host,'configTopic','presence'));
+  const f=await make();
+  assert.match(read(f),/Belegt.*Helfertimer: ca. 7\smin/);
+  f.change(timer,'paused',1,{remaining:'0:00:20'});
+  assert.match(read(f),/Belegt.*Timer pausiert/);
+  f.change(timer,'active',2,{finishes_at:'2025-01-01T10:00:00Z'});
+  assert.match(read(f),/Belegt.*Frist verstrichen/);
+  f.change(timer,'active',3,{finishes_at:'2027-02-31T10:00:00Z'});
+  assert.match(read(f),/Frist verstrichen/);
+  f.change(timer,'idle',4);assert.match(read(f),/Timer inaktiv/);
+  f.change(timer,'active',5,active);
+  f.change(helper,'off',6);assert.match(read(f),/Belegt.*Timer offen/);
+  assert.deepEqual(f.calls,[]);
+  for(const [which,other] of [await make({},false),await make({},true,true),
+    await make({[start]:{...programs[start],partial:true}}),
+    await make({[finish]:rule('c',step('trigger','timer.finished','timer.music'),step('action','input_boolean.turn_off',helper))}),
+    await make({'automation.conflict':rule('d',step('trigger','state',anchor,{to:'on'}),step('action','timer.start',timer))})].entries()){
+    assert.match(read(other),/Belegt.*Timer offen/,'case '+which);assert.deepEqual(other.calls,[]);
+  }
+});
+
+test('Klimakachel und Detail benötigen dasselbe unzweideutige, junge HA-Urteil, keine Lüftungsaktion',async()=>{
+  const eid='sensor.air',now=Date.now()-2000,stamp=delta=>new Date(now+delta).toISOString();
+  const extra=[[eid,'Außenluft wäre trockener']];
+  const make=mutate=>mount({extra,view:'climate',prepareTiles:(entities,states)=>{
+    const row=entities.find(e=>e.entity_id===eid);
+    row.value_origin='template';
+    states.find(e=>e.entity_id===eid).last_reported=stamp(0);
+    const u={status:'unbound',basis:'native_label'};
+    const house_context={schema:1,read_at:stamp(0),sources:{temperature:u,humidity:u}};
+    const zone_air=[{zone_id:'ha-zone-'+entities[0].id,label_id:'room',member_id:'registry:'+row.id,
+      effect:'trockener',difference_pp:12.45,observed_at:stamp(0),expires_at:stamp(120000),source_at:stamp(-10000)}];
+    mutate?.(zone_air,house_context);
+    return {house_context,zone_air};
+  }});
+  const f=await make();
+  const tile=x=>words(attr(x.host,'configTopic','climate'));
+  const detail=x=>words(attr(x.panel,'airComparison',''));
+  assert.match(tile(f),/Außenluft wäre trockener \(Abruf\)/);
+  assert.match(detail(f),/12,45 Prozentpunkte trockener.*Älteste Quellenmeldung.*Kein Urteil über Kühlung/);
+  f.zone.air.expiry=Date.now();
+  f.change(lamp,'off');
+  assert.match(tile(f),/Kein Lüftungshinweis/);
+  assert.doesNotMatch(detail(f),/12,45/);
+  for(const twist of [
+    rows=>rows.push({...rows[0]}),rows=>{rows[0].member_id='registry:'+'b'.repeat(32);},
+    rows=>{rows[0].observed_at=stamp(-1);},rows=>{rows[0].difference_pp=-2;},
+    rows=>{rows[0].source_at=stamp(-10801000);},rows=>{rows[0].effect='Lüften';},
+    rows=>{rows[0].label_id='elsewhere';},(_,h)=>{h.sources.humidity={basis:'native_label',status:'ambiguous'};}
+  ]){
+    const bad=await make(twist);
+    assert.match(tile(bad),/Kein Lüftungshinweis/);
+    assert.doesNotMatch(detail(bad),/Prozentpunkte/);
+    assert.deepEqual(bad.calls,[]);
+  }
+  assert.deepEqual(f.calls,[]);
+});
+
+test('Präsenz-Mehrfachwahl · Ankerbestand, Quellen, native Regel und gebundenen Wert direkt prüfen',async()=>{
+  const first='binary_sensor.pir',second='binary_sensor.moving',unknown='binary_sensor.unknown',shared='binary_sensor.shared',group='binary_sensor.group',
+    conditionOnly='binary_sensor.condition',helper='input_boolean.presence',timer='timer.presence',duration='input_number.minutes',
+    a='automation.a',b='automation.b',c='automation.c';
+  const trigger=step('trigger','state',second,{from:'on',to:'off',declared:{role:'duration',helper:duration},references:[second,duration]});
+  const programs={
+    [a]:rule('a',step('trigger','state',first,{from:'off',to:'on'}),step('action','input_boolean.turn_on',helper)),
+    [b]:rule('b',trigger,step('action','timer.start',timer)),
+    [c]:rule('c',step('trigger','state',anchor),step('condition','state',conditionOnly),step('action','input_boolean.turn_off',helper))
+  };
+  const sensed=(id,state)=>[id,state,{device_class:'motion'}],ref=(id,rev,relation)=>({entity_id:id,revision:rev.repeat(64),relation});
+  const f=await mount({view:'presence',enabled:[a,b,c],programs,extra:[
+    sensed(first,'on'),sensed(second,'off'),sensed(unknown,'unavailable'),sensed(shared,'on'),sensed(group,'on'),sensed(conditionOnly,'on'),
+    [helper,'off'],[timer,'idle'],[duration,'7',{unit_of_measurement:'min',min:1,max:90,step:1}]],
+    reuseReview:entities=>{
+      const reviews=reuseFixture([
+        {id:first,kind:'presence',basis:'trigger',rules:[ref(a,'a','trigger')]},
+        {id:second,kind:'presence',basis:'trigger',rules:[ref(b,'b','trigger')]},
+        {id:unknown,kind:'presence',reported:false},{id:shared,kind:'presence',shared:true},
+        {id:group,kind:'presence',group:true,sources:[{entity_id:first,member_id:'registry:'+entities.find(x=>x.entity_id===first).id}]},
+        {id:conditionOnly,kind:'presence',roleCertain:false,basis:'rule',rules:[ref(c,'c','reference')]}
+      ])(entities);
+      reviews[0].anchorSources=[{entity_id:first,member_id:'registry:'+entities.find(x=>x.entity_id===first).id}];return reviews;
+    }
+  });
+  const pick=()=>attr(f.panel,'presenceSourceDraft','');
+  const source=id=>attr(pick(),'presenceSourceDetail',id);
+  const check=id=>attr(pick(),'presenceSourceChoice',f.row(id).member_id);
+  const select=(id,v)=>{check(id).checked=v;check(id).onchange();};
+  assert.ok(pick());assert.ok(check(first).checked);
+  assert.equal(check(shared),undefined);assert.equal(check(group),undefined);assert.equal(check(conditionOnly),undefined);
+  assert.match(words(pick()),/Native Ankerquellen beim Abruf · binary_sensor.pir/);
+  assert.match(words(source(first)),/automation.a · Auslöser.*Schalthelferaktion · input_boolean.presence/);
+  assert.ok(!source(second));
+  select(second,true);select(unknown,true);
+  assert.match(words(pick()),/3 Melder im Entwurf · 2 zusätzlich/);
+  assert.match(words(source(unknown)),/Nicht verfügbar|Unbekannt/);
+  assert.ok(!attr(source(unknown),'presenceSourcePath',a));
+  f.change(unknown,'on',1);assert.match(words(source(unknown)),/Einzelmeldung · Ein/);
+  assert.ok(attr(source(second),'presenceSourceTarget',timer));
+  const param=attr(source(second),'presenceSourceHelper',duration);
+  assert.ok(param);param.onclick();
+  assert.equal(f.panel.dataset.active,'rules');
+  const returned=button(f.panel,'Zurück zur Modulkonfiguration');
+  assert.ok(returned);assert.equal(returned.parentElement.dataset.ruleHelperId,duration);
+  assert.equal(find(returned.parentElement,n=>n.type==='number').value,'7');
+  returned.onclick();assert.equal(f.panel.dataset.active,'presence');
+  assert.equal(f.doc.focus,attr(source(second),'presenceSourceHelper',duration));
+  assert.ok(check(first).checked&&check(second).checked&&check(unknown).checked);
+  const read=attr(source(first),'presenceSourceTarget',helper);read.onclick();
+  assert.deepEqual(f.calls,[['member',f.row(helper).member_id]]);
+  select(first,false);assert.ok(source(first).hidden);
+  assert.match(words(pick()),/1 bisherige abgewählt.*Native Referenz und Regeln unverändert/);
+  const reset=button(pick(),'Nur Anwesenheits-Entwurf zurücksetzen');reset.onclick();
+  assert.ok(check(first).checked&&!check(second).checked&&!check(unknown).checked);
+  assert.ok(!source(first).hidden&&source(second).hidden);
+  assert.match(words(pick()),/1 Melder im Entwurf/);
+  const old=attr(source(first),'presenceSourcePath',a);
+  f.rules.find(r=>r.id===a).revision='d'.repeat(64);old.onclick();assert.equal(f.panel.dataset.active,'presence');
+  f.expire();old.onclick();assert.deepEqual(f.calls,[['member',f.row(helper).member_id]]);
+});
+
+test('Ankerquellenvergleich revalidiert Referenz und Auswahl, zeigt nur bedingte Beispiele und verwirft veraltete Antwort',async()=>{
+  const existing='binary_sensor.pir',other='binary_sensor.more',ruleId='automation.a',helper='input_boolean.presence';
+  const extra=[[existing,'on',{device_class:'motion'}],[other,'off',{device_class:'motion'}],[helper,'off']];
+  const programs={[ruleId]:rule('a',step('trigger','state',anchor,{from:'off',to:'on'}),step('action','input_boolean.turn_on',helper))};
+  const calls=[],rref=r=>({entity_id:r.entity_id,member_id:r.member_id,revision:r.revision});
+  let reply,resolve;
+  const f=await mount({view:'presence',programs,extra,
+    prepareTiles:entities=>{
+      const pick=id=>({entity_id:id,member_id:'registry:'+entities.find(e=>e.entity_id===id).id,revision:'a'.repeat(64)});
+      const configured_reference={...pick(anchor),source_ids:[pick(existing)],group:true};
+      const zone_id='ha-zone-'+entities[0].id,label_id='room';
+      return {reference_roles:[{zone_id,label_id,role:'zone-presence',configured_reference,candidates:[configured_reference,pick(existing),pick(other)],complete:true}]};
+    },
+    reuseReview:entities=>{
+      const review=reuseFixture([{id:existing,kind:'presence'},{id:other,kind:'presence'}])(entities);
+      review[0].anchorSources=[{entity_id:existing,member_id:'registry:'+entities.find(r=>r.entity_id===existing).id}];return review;
+    },serviceRequest:(path,body)=>{
+      calls.push({path,body});return new Promise(r=>resolve=r);
+    }
+  });
+  const control=()=>attr(f.panel,'presenceSourceDraft',''),output=()=>attr(control(),'presenceAnchorReview','');
+  const box=()=>attr(control(),'presenceAnchorCheck','');
+  const choose=(id,value)=>{const b=attr(control(),'presenceSourceChoice',f.row(id).member_id);b.checked=value;b.onchange();};
+  choose(other,true);box().onclick();
+  const inputs=calls.at(-1),selected=inputs.body.selection,refA=inputs.body.anchor;
+  assert.equal(inputs.path,'zone-services');assert.equal(inputs.body.mode,'presence-source-review');
+  assert.equal(refA.entity_id,anchor);assert.deepEqual(selected.map(r=>r.entity_id).sort(),[other,existing].sort());
+  assert.equal(inputs.body.zone_id,f.zone.scope.zone_id);
+  const old=selected.find(r=>r.entity_id===existing);
+  const newRows=selected.map(r=>({...r,local:true,state:r.entity_id===existing?'on':'off'}));
+  reply={status:'presence_source_review',zone_id:inputs.body.zone_id,label_id:'room',effect:'none',write_supported:false,
+    all_consumers_proven:false,configured_group_operator:null,mode:'draft',native_group:true,anchor:{...refA,local:true,state:'off'},
+    selection:newRows,existing:[{...old,local:true,state:'on'}],
+    examples:{existing:{any:'on',all:'on'},selection:{any:'on',all:'off'}},
+    consumers:[{entity_id:ruleId,revision:'a'.repeat(64),references:[anchor],helpers:[helper]}],external_count:1,consumer_status:'literal-read'};
+  resolve(reply);await Promise.resolve();await Promise.resolve();
+  assert.match(words(output()),/Native Ankerquellen bisher.*Gewählte Quellen im Entwurf/);
+  assert.match(words(output()),/Entwurf · Wenn ODER: Ein · Wenn UND: Aus.*tatsächliche Gruppeneinstellung/);
+  assert.match(words(output()),/automation.a.*Weitere genannte Helfer.*input_boolean.presence/);
+  assert.match(words(output()),/keine freigegebene Änderung/i);
+  assert.deepEqual(f.calls,[]);
+  f.change(other,'unavailable');assert.equal(words(output()).trim(),'');
+  box().onclick();choose(other,false);resolve(reply);await Promise.resolve();await Promise.resolve();
+  assert.equal(words(output()).trim(),'');
+  assert.ok(!box().disabled);
+  choose(other,true);box().onclick();resolve({...reply,entity_id:'foreign',anchor:{...refA,revision:'b'.repeat(64),state:'off',local:true}});await Promise.resolve();await Promise.resolve();
+  assert.equal(words(output()).trim(),'');
+  assert.deepEqual(f.calls,[]);
 });

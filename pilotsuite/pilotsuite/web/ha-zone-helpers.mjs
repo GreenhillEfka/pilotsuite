@@ -5,6 +5,7 @@ import {isDerivedOrigin} from './ha-profile.mjs';
 
 const kinds={
   presence:{title:'Sammelsensor · Präsenz',domain:'binary_sensor',unit:null},
+  presence_helper:{title:'Anwesenheitshelfer',domain:'input_boolean',unit:null},
   lux:{title:'Sammelsensor · Helligkeit',domain:'sensor',unit:'lx',device:'illuminance'},
   temperature:{title:'Sammelsensor · Temperatur',domain:'sensor',device:'temperature'},
   humidity:{title:'Sammelsensor · Luftfeuchte',domain:'sensor',unit:'%',device:'humidity'},
@@ -129,6 +130,72 @@ function reference(zone,local,key){
 // HA identifies derivations, not the IDs of all their inputs. Never count a
 // derivation alongside a possible input by default. Keep manual review available.
 const derivedReading=(zone,row)=>row.domain==='sensor'&&isDerivedOrigin(zone.platforms?.get(row.member_id));
+// One shared proposal census for all module roles. Ranking uses existing
+// HA identity and configured paths, never similar names or a guessed run.
+export function reuseStatus(zone,view,kind){
+  const review=zone.reuseReview,local=members(zone,view);
+  const metric=kinds[kind];
+  const anchorKeys=new Set(kind==='presence'?(review?.anchorSources??[]).map(r=>r.member_id+'|'+r.entity_id):[]);
+  const metadata=new Map((review?.candidates??[]).filter(r=>r.kind===kind).map(r=>[r.member_id,r]));
+  const all=[];
+  for(const [row,value] of local){
+    const c=metadata.get(row.member_id);
+    if(c&&c.entity_id!==row.entity_id)continue;
+    if(!c){
+      // Older snapshot: existing local rows remain visible but the review
+      // is incomplete and must not justify creation or a new binding.
+      const unit={duration:'min',duration_seconds:'s',threshold:'lx',brightness:'%'}[kind];
+      if(!(metric&&suitable(metric,row,value)||
+        kind==='presence_helper'&&row.domain==='input_boolean'||
+        kind==='timer'&&row.domain==='timer'||
+        kind==='climate'&&row.domain==='climate'&&zone.climateTargets?.has(row.member_id)||
+        unit&&row.domain==='input_number'&&value.unit===unit))continue;
+    }
+    const anchorSource=anchorKeys.has(row.member_id+'|'+row.entity_id);
+    const known=kind==='presence'||kind==='presence_helper'?['on','off'].includes(value.state):
+      !['unknown','unavailable',''].includes(value.state)&&!!value.state;
+    const direct=c?.direct===true;
+    // No proven anchor -> input_boolean binding is available from the
+    // current native census. Remain a visible reuse candidate, not an
+    // automatically recommended or already-bound presence helper.
+    const certain=kind!=='presence_helper'&&(anchorSource||c?.roleCertain===true);
+    const rank=anchorSource&&certain?4:c?.basis==='trigger'&&certain?3:direct&&certain?2:1;
+    all.push({...c,row,value,entity_id:row.entity_id,member_id:row.member_id,kind,local:true,
+      group:c?.group??grouped(zone,row),shared:c?.shared??true,direct,roleCertain:certain,
+      reported:known,rank,reason:rank===4?'Native Ankerquelle · bestehende Zonenpräsenz':
+        rank===3?'Belegter Präsenz-Auslöser':
+        rank===2?'Direktes Zonenlabel und passende Klasse/Einheit':'Vorhandene Entität · Rolle prüfen',
+      rules:c?.rules??[],roles:[],name:c?.name??row.label??row.entity_id,
+      sources:c?.sources??null});
+  }
+  for(const candidate of metadata.values()){
+    if(candidate.local||all.some(r=>r.member_id===candidate.member_id||r.entity_id===candidate.entity_id))continue;
+    const roleCertain=kind!=='presence_helper'&&candidate.roleCertain;
+    const rank=candidate.basis==='trigger'&&roleCertain?3:1;
+    const reason=rank===3?'Belegter Präsenz-Auslöser':candidate.basis==='rule'?
+      'In vorhandener Regel genannt · kein Auslösebeleg':candidate.basis==='area'?
+      'Passende Klasse im HA-Bereich · Zonenbindung prüfen':'Gleiches Gerät · Zonenbindung prüfen';
+    all.push({...candidate,roleCertain,rank,reason,roles:[]});
+  }
+  all.sort((a,b)=>b.rank-a.rank||Number(b.reported)-Number(a.reported)||a.entity_id.localeCompare(b.entity_id));
+  const eligible=all.filter(r=>r.roleCertain&&!r.shared&&r.reported&&
+    (r.rank>=2||['area','device'].includes(r.basis)));
+  const top=eligible.filter(r=>r.rank===eligible[0]?.rank);
+  const ties=top.length>1?top:[];
+  let anchor=null;
+  if(kind==='presence'){
+    const a=zone.input.scopeAliasInput.presenceAnchor;
+    const alias=a?.alias;
+    anchor={alias,state:a?.record?.entity?.state??null,sources:review?.anchorSources??null,caption:reference(zone,local,kind).caption};
+  }
+  return {complete:review?.complete===true,existing:all.filter(r=>r.local),candidates:all.filter(r=>!r.local),
+    uncertain:all.filter(r=>r.shared||!r.roleCertain||r.rank<2||!r.reported),anchor,
+    recommended:top.length===1?top[0]:null,ties};
+}
+// A qualified native group elsewhere in the reuse review takes precedence
+// over a fresh automatic aggregate proposal. A separate deliberate template
+// remains available in the existing editor after the user checks the group.
+const knownAggregate=(zone,key)=>(zone.reuseReview?.candidates??[]).some(c=>c.kind===key&&c.group===true);
 function proposals(zone,local,key){
   const spec=kinds[key],sets=new Map();
   if(key==='scene'){
@@ -140,7 +207,7 @@ function proposals(zone,local,key){
     if(lamps.length&&lamps.length<=32&&lamps.every(row=>available(local.get(row))))sets.set(null,lamps);
     return sets;
   }
-  if(reference(zone,local,key).hold||[...(zone.aggregates?.values()??[])].some(a=>a.kind===key))return sets;
+  if(zone.incomplete!==false||knownAggregate(zone,key)||reference(zone,local,key).hold||[...(zone.aggregates?.values()??[])].some(a=>a.kind===key))return sets;
   for(const [row,value] of local){
     if(!matches(spec,row))continue;
     if(grouped(zone,row))return new Map();
@@ -153,10 +220,33 @@ function proposals(zone,local,key){
   return sets;
 }
 
+// The presence anchor is already a qualified current zone member. A toggle
+// is a different kind of helper, not a sensor and not an occupied-state claim.
+// Never offer a new one when a native reuse candidate or incomplete review exists.
+function presenceHelperRows(zone,local){
+  const review=zone.reuseReview;
+  if(zone.incomplete!==false||zone.hintsIncomplete||zone.anchorReview||review?.complete!==true||
+     !Array.isArray(review.candidates)||review.candidates.some(r=>r?.kind==='presence_helper')||
+     [...local.keys()].some(r=>r.domain==='input_boolean')||
+     zone.input.deviceContent.entity_metadata.some(r=>r.domain==='input_boolean'))return null;
+  const {preparation:p,presenceAnchor:a}=zone.input.scopeAliasInput;
+  if(p?.status!=='prepared'||reference(zone,local,'presence').unresolved||
+     !['anchor','tag','zone_id','revision','snapshot_id'].every(k=>p.scope?.[k]===zone.scope[k])||
+     a.record?.snapshot_id!==zone.scope.snapshot_id||a.record.entity?.entity_id!==zone.scope.anchor||
+     !['on','off'].includes(a.record.entity.state))return null;
+  const rows=[...local].filter(([r,v])=>!grouped(zone,r)&&suitable(kinds.presence,r,v)&&available(v))
+    .map(([r])=>r);
+  return rows.length<=128?rows:null;
+}
+export function presenceHelperOffer(zone,view){
+  const rows=presenceHelperRows(zone,members(zone,view));
+  return rows===null?null:{kind:'presence_helper',unit:null,rows,caption:'Anwesenheitshelfer erstellen'};
+}
+
 // Keep the module shortcut and the editor on exactly the same set of local
 // rows. The room reference is context, never an extra source.
 export function moduleProposals(zone,view,module){
-  const keys={presence:['presence'],lux:['lux'],climate:['temperature','humidity'],
+  const keys={presence:['presence'],lux:['lux'],light:['lux'],climate:['temperature','humidity'],mood:['scene'],
     plan:['presence','lux','temperature','humidity','scene']}[module];
   if(!keys)return [];
   const local=members(zone,view),result=[];
@@ -166,6 +256,7 @@ export function moduleProposals(zone,view,module){
       zone.hintsIncomplete||zone.hints?.length||zone.helperHints?.length?lamps+' für Szenenvorlage auswählen':'Lichtszene aus '+lamps+' vorbereiten';
     result.push({kind,unit,rows,caption});
   }
+  if(module==='presence'||module==='plan'){const offer=presenceHelperOffer(zone,view);if(offer)result.push(offer);}
   return result;
 }
 
@@ -187,8 +278,8 @@ export function presenceLightDraft(zone,view,target=null){
   return {target:light.entity_id,action:'light.turn_on',when:'entered',minutes:0,lux:lux.entity_id,below:''};
 }
 function sameProposal(zone,local,{kind,unit,rows}){
-  const now=proposals(zone,local,kind).get(unit);
-  return now?.length===rows.length&&rows.every(row=>now.includes(row));
+  const now=kind==='presence_helper'&&unit===null?presenceHelperRows(zone,local):proposals(zone,local,kind).get(unit);
+  return Array.isArray(now)&&now.length===rows.length&&rows.every(row=>now.includes(row));
 }
 
 // A scene is a manual handoff only. The fresh preview may differ from the
@@ -274,11 +365,12 @@ export function bindZoneHelpers({panel,zone,view,ref,current,refresh,visit,initi
       body.value=n;
     }else{
       const picked=sources.filter(s=>s.el.checked);
-      const scene=spec===kinds.scene;
-      if(picked.length<(scene?1:2)||picked.length>(scene?32:128)||method&&!Object.hasOwn(methods,method.value))return null;
-      const unit=picked[0].unit;
+      const scene=spec===kinds.scene,presenceHelper=spec===kinds.presence_helper;
+      if(picked.length<(presenceHelper?0:scene?1:2)||picked.length>(scene?32:128)||method&&!Object.hasOwn(methods,method.value))return null;
+      if(presenceHelper&&presenceHelperRows(zone,members(zone,view))===null)return null;
+      const unit=picked[0]?.unit??null;
       if(picked.some(s=>s.el.disabled||s.unit!==unit))return null;
-      if(!scene)body.method=method?method.value:'any';
+      if(!scene&&!presenceHelper)body.method=method?method.value:'any';
       body.sources=picked.map(s=>s.id);
     }
     return body;
@@ -291,7 +383,7 @@ export function bindZoneHelpers({panel,zone,view,ref,current,refresh,visit,initi
     for(const {el,row,id,unit} of sources){
       if(!el.checked)continue;
       const value=now.get(row);
-      if(!value||row.entity_id!==id||value!==local.get(row)||grouped(zone,row)||!available(value)||!suitable(spec,row,value)||
+      if(!value||row.entity_id!==id||value!==local.get(row)||grouped(zone,row)||!available(value)||!suitable(spec===kinds.presence_helper?kinds.presence:spec,row,value)||
         (method&&unit!==value.unit))return null;
     }
     return data;
@@ -310,7 +402,7 @@ export function bindZoneHelpers({panel,zone,view,ref,current,refresh,visit,initi
     const selected=proposal?.rows??[];
     number=method=null;sources=[];options.textContent='';
     spec=Object.hasOwn(kinds,kind.value)?kinds[kind.value]:null;
-    const scene=spec===kinds.scene;
+    const scene=spec===kinds.scene,presenceHelper=spec===kinds.presence_helper;
     suggestions.hidden=create.hidden=scene;
     if(!spec)return reset();
     if(spec.min!=null){
@@ -320,18 +412,28 @@ export function bindZoneHelpers({panel,zone,view,ref,current,refresh,visit,initi
       number.oninput=number.onchange=reset;
       if(spec.domain==='input_number')add(options,'p','Nach einem HA-Neustart gilt wieder der gewählte Anfangswert.','ps-z-meta');
     }else{
-      if(!scene&&kind.value!=='presence'){
+      if(!scene&&!presenceHelper&&kind.value!=='presence'){
         method=select(options,'method','Auswertung',methods);method.onchange=reset;
       }
-      add(options,'p',scene?'Wähle 1 bis 32 Lampen. Die Vorschau liest ihre aktuellen Zustände für eine Vorlage im HA-Szeneneditor. Keine Lampe wird geschaltet.':
+      if(presenceHelper){
+        const eligible=presenceHelperRows(zone,local);
+        add(options,'p','Zonenanker · '+zone.scope.anchor+' · bestätigte Quelle. Der neue Schalthelfer beginnt aus; dies ist keine Aussage über Anwesenheit. Die Quellen werden noch nicht mit einer Automation verbunden.','ps-z-meta');
+        if(eligible===null){
+          add(options,'p','Bestand oder Zonenquelle nicht eindeutig vollständig geprüft. Keine neue Anlage.','ps-z-meta');
+          reset();return;
+        }
+      }
+      add(options,'p',presenceHelper?'Wähle weitere bestätigte Melder für die Vorschau. Die tatsächliche Regelbindung bleibt ein eigener Schritt.':scene?'Wähle 1 bis 32 Lampen. Die Vorschau liest ihre aktuellen Zustände für eine Vorlage im HA-Szeneneditor. Keine Lampe wird geschaltet.':
         method?'Wähle 2 bis 128 Quellen mit derselben Einheit.':
         'Wähle 2 bis 128 Melder. Mindestens ein aktiver Melder genügt für Präsenz.','ps-z-meta');
+      if(!scene&&!presenceHelper&&knownAggregate(zone,kind.value))
+        add(options,'p','Ein vorhandener nativer Sammelsensor wurde in der Bestandsprüfung gefunden. Prüfe zuerst seine Zuordnung und Quellen unter Verwalten. Eine hier ausdrücklich gewählte neue Quelle ist keine Übernahme des bestehenden Helfers.','ps-z-meta');
       if(scene&&(zone.hintsIncomplete||zone.incomplete||zone.hints?.length||zone.helperHints?.length))
         add(options,'p','Weitere Szenen sind möglich. Prüfe vor dem Speichern die vorhandenen Szenen in HA.','ps-z-meta');
       if(scene&&[...local.keys()].some(row=>row.domain==='light'&&grouped(zone,row)))
         add(options,'small','Lichtgruppen sind für die Vorlage ausgenommen. Wähle die einzelnen Lampen.');
       for(const [row,value] of local){
-        if(grouped(zone,row)||!suitable(spec,row,value))continue;
+        if(grouped(zone,row)||!suitable(presenceHelper?kinds.presence:spec,row,value))continue;
         const label=add(add(options,'div','','ps-z-actions'),'label');
         const el=add(label,'input');el.name='sources';el.type='checkbox';el.value=row.entity_id;
         el.disabled=!available(value);el.checked=!el.disabled&&selected.includes(row);
@@ -340,7 +442,7 @@ export function bindZoneHelpers({panel,zone,view,ref,current,refresh,visit,initi
       }
       if(sources.some(s=>derivedReading(zone,s.row)))
         add(options,'p','Abgeleitete Werte sind nicht vorausgewählt. Prüfe, ob zwei Quellen dieselbe Messung verwenden.','ps-z-meta');
-      if(sources.filter(s=>!s.el.disabled).length<(scene?1:2))
+      if(!presenceHelper&&sources.filter(s=>!s.el.disabled).length<(scene?1:2))
         add(options,'p',scene?'Keine geeigneten Einzellampen mit Ein- oder Aus-Meldung in dieser Zone.':'Weniger als zwei geeignete Quellen gemeldet.');
     }
     reset();
@@ -434,7 +536,7 @@ export function bindZoneHelpers({panel,zone,view,ref,current,refresh,visit,initi
       add(summary,'p',zone.title+' · HA-Label '+reply.label_id+' · '+spec.title+' · '+reply.domain);
       if(number)add(summary,'p',data.value+' '+unit);
       else{
-        add(summary,'p',method?methods[data.method]+' · '+unit:'Präsenz bei mindestens einem aktiven Melder');
+        add(summary,'p',spec===kinds.presence_helper?'Anwesenheitshelfer · Startwert Aus, auch nach HA-Neustart. Noch nicht mit Regeln verbunden. Das ist keine Abwesenheitsmeldung. Zonenanker '+zone.scope.anchor:method?methods[data.method]+' · '+unit:'Präsenz bei mindestens einem aktiven Melder');
         const list=add(summary,'ul');
         for(const s of sources)if(s.el.checked)add(list,'li',report(zone,s.row,local.get(s.row)));
       }
@@ -462,7 +564,8 @@ export function bindZoneHelpers({panel,zone,view,ref,current,refresh,visit,initi
     const id=result?.entity_id;
     if(result?.status==='helper_created'&&result.kind===kind.value&&typeof id==='string'&&
        /^[a-z0-9_]+\.[a-z0-9_]+$/.test(id)&&id.startsWith(spec.domain+'.')&&
-       !zone.input.deviceContent.entity_metadata.some(r=>r.entity_id===id)&&id!==zone.scope.anchor){
+       !zone.input.deviceContent.entity_metadata.some(r=>r.entity_id===id)&&id!==zone.scope.anchor&&
+       (spec!==kinds.presence_helper||/^registry:[a-f0-9]{32}$/.test(result.member_id??''))){
       note.textContent='In Home Assistant angelegt · '+id;refresh(result);return;
     }
     note.textContent='Anlage nicht bestätigt. Bitte zuerst die Helfer in Home Assistant prüfen. Keine automatische Wiederholung.';

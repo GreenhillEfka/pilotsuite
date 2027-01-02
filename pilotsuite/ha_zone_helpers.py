@@ -16,6 +16,8 @@ from ha_rules import signature
 from ha_user_data import Problem, narrow, read_view
 from member_view import candidates, reading
 
+PRESENCE_HELPER = 'presence_helper'
+
 GROUPS = {
     "presence": ("Präsenz", ("motion", "occupancy", "presence"), (None,)),
     "lux": ("Helligkeitsmessung", ("illuminance",), ("lx",)),
@@ -35,6 +37,211 @@ ERRORS = (OSError, HTTPException, WebSocketException, ValueError, TypeError, Key
 def _require(ok, reason="helper_unavailable"):
     if not ok:
         raise Problem(reason)
+
+
+def reuse_inventory(raw, view, marker, rule_claims=None):
+    """Reuse review, not membership or authority. Same native inventory as the snapshot.
+
+    Complete means the bounded registry review was conclusive, not that every
+    template or physical room association is known. Unknown roles remain candidates.
+    """
+    zones = valid_anchors(view, marker)
+    result = {pair: dict(complete=view.get("incomplete") is False,
+                         candidates=[], anchorSources=None) for pair in zones}
+    zone_tags = {tag for _, tag in zones}
+    paired = {tag: pair for pair in zones for _, tag in (pair,)}
+    local = candidates(view, marker)
+    local_by_id, peer_tags = {}, {}
+    for (z, tag, rid, eid), (device, platform, unit) in local.items():
+        local_by_id.setdefault(eid, {})[tag] = (rid, device, platform, unit)
+        if device:
+            peer_tags.setdefault(device, set()).add(tag)
+    entities = {r["entity_id"]: r for r in raw["entities"]}
+    states = {r["entity_id"]: r for r in raw["states"]}
+    devices = {r["id"]: r for r in raw["devices"]}
+    areas = {r["area_id"]: r for r in raw["areas"]}
+    claims = rule_claims or {}
+
+    def tags_of(row):
+        tags = row.get("labels")
+        if (not isinstance(tags, list) or not all(isinstance(t, str) for t in tags)
+                or len(tags) != len(set(tags))):
+            return None
+        return set(tags) & zone_tags
+
+    def classify(row, attrs):
+        eid = row["entity_id"]
+        dom = eid.partition(".")[0]
+        cls = attrs.get("device_class") or row.get("device_class") or row.get("original_device_class")
+        unit = attrs.get("unit_of_measurement")
+        if dom == "binary_sensor" and (cls in GROUPS["presence"][1]
+                                         or cls is None and row.get("platform")=="group"):
+            return "presence", cls in GROUPS["presence"][1] and unit is None
+        if dom == "sensor":
+            for key, (_, classes, units) in GROUPS.items():
+                if key != "presence" and cls in classes:
+                    return key, unit in units
+        if dom == "climate":
+            # A native thermal setpoint, not every climate.* device or a
+            # temperature-like name/feature bit, qualifies for this chooser.
+            unit=attrs.get("temperature_unit")
+            modes=attrs.get("hvac_modes")
+            def temp(value):
+                return type(value) in (float,int) and isfinite(value) and value>=(-273.15 if unit=="°C" else -459.67)
+            if (unit in ("°C","°F") and isinstance(modes,list) and "heat" in modes
+                    and temp(attrs.get("current_temperature"))
+                    and (temp(attrs.get("temperature")) or
+                         temp(attrs.get("target_temp_low")) and temp(attrs.get("target_temp_high"))
+                         and attrs["target_temp_low"]<=attrs["target_temp_high"])):
+                return "climate",True
+        if dom in ("timer", "input_boolean") and row.get("platform") == dom:
+            return ("timer", True) if dom == "timer" else ("presence_helper", False)
+        if dom == "input_number" and row.get("platform") == dom:
+            key = {"min":"duration", "s":"duration_seconds", "lx":"threshold", "%":"brightness"}.get(unit) if isinstance(unit,str) else None
+            if key:
+                # A unit alone does not establish a configured helper role.
+                return key, False
+        return None, False
+
+    identities = Counter((eid.partition(".")[0], row.get("platform"), row.get("unique_id"))
+                         for eid, row in entities.items()
+                         if all(isinstance(row.get(k), str) and row[k] for k in ("platform", "unique_id")))
+    typed = {}
+    for eid, row in entities.items():
+        state = states.get(eid, {})
+        attrs = state.get("attributes") or {}
+        if not isinstance(attrs, dict):
+            attrs = {}
+        kind, certain = classify(row, attrs)
+        if kind is None:
+            continue
+        direct = tags_of(row)
+        device = devices.get(row.get("device_id"), {})
+        area = areas.get(row.get("area_id") or device.get("area_id"), {})
+        dtags = tags_of(device) if device else set()
+        atags = tags_of(area) if area else set()
+        peers = peer_tags.get(row.get("device_id"), set())
+        rules = claims.get(eid, {})
+        evidence = set(local_by_id.get(eid, {})) | peers | (direct or set()) | (dtags or set()) | (atags or set()) | rules.keys()
+        if not evidence:
+            # Unknown unassigned entity is not a demonstrated room source.
+            continue
+        key = (eid.partition(".")[0], row.get("platform"), row.get("unique_id"))
+        valid = (re.fullmatch(r"[a-z0-9_]{1,48}\.[a-z0-9_]{1,192}", eid)
+                 and isinstance(row.get("id"),str) and re.fullmatch(r"[a-f0-9]{32}", row["id"])
+                 and all(isinstance(v,str) and v for v in key)
+                 and identities[key] == 1 and direct is not None
+                 and row.get("hidden_by", True) is None and row.get("disabled_by", True) is None
+                 and (not device or device.get("disabled_by") is None and device.get("hidden_by") is None)
+                 and eid in states)
+        if not valid:
+            for tag in evidence & zone_tags:
+                result[paired[tag]]["complete"] = False
+            continue
+        uncertain_links = dtags is None or atags is None
+        if uncertain_links:
+            for tag in evidence & zone_tags:
+                result[paired[tag]]["complete"] = False
+        if marker in row["labels"]:
+            continue
+        status = state.get("state")
+        reported = (isinstance(status,str) and status not in ("unknown","unavailable","")
+                    and all(attrs.get(k,False) is False for k in ("restored","assumed_state")))
+        if kind in GROUPS:
+            if kind == "presence":
+                reported = reported and status in ("on","off")
+            else:
+                try:
+                    reported = reported and isfinite(float(status))
+                except (ValueError,TypeError):
+                    reported = False
+        name = next((v for v in (attrs.get("friendly_name"),row.get("name"),row.get("original_name"))
+                     if isinstance(v,str) and 0 < len(v) <= 160 and v == v.strip() and v.isprintable()), eid)
+        typed[eid] = (kind, certain, attrs, row)
+        for tag in sorted(evidence & zone_tags):
+            pair = paired[tag]
+            refs = rules.get(tag, [])
+            trigger = any(r.get("relation") == "trigger" for r in refs)
+            if len(result[pair]["candidates"]) >= 256:
+                result[pair]["complete"] = False
+                continue
+            basis = ("trigger" if trigger else "member" if tag in local_by_id.get(eid,{})
+                     else "rule" if refs else "area" if tag in (atags or set()) else "device")
+            result[pair]["candidates"].append(dict(
+                zone_id=pair[0], label_id=tag, member_id="registry:"+row["id"], entity_id=eid,
+                kind=kind, basis=basis, group=row.get("platform") in ("group","min_max"),
+                shared=len(evidence & zone_tags)>1 or uncertain_links, direct=tag in direct,
+                roleCertain=certain,
+                reported=bool(reported), local=tag in local_by_id.get(eid,{}),
+                rules=refs, name=name, sources=None))
+
+    # Group membership is shown only when every literal native input is
+    # already an admitted local source with the same class and unit.
+    def sources(pair, row, kind):
+        if row.get("platform") != "group":
+            return None
+        attrs = states.get(row["entity_id"],{}).get("attributes")
+        ids = attrs.get("entity_id") if isinstance(attrs,dict) else None
+        if (not isinstance(ids,list) or not 1<=len(ids)<=128
+                or not all(isinstance(e,str) for e in ids) or len(set(ids))!=len(ids)):
+            return None
+        out = []
+        for eid in ids:
+            item = typed.get(eid)
+            member = local_by_id.get(eid,{}).get(pair[1])
+            if (not item or not member or item[0]!=kind or not item[1]
+                    or item[3].get("platform") in ("group","min_max")
+                    or item[2].get("unit_of_measurement")!=attrs.get("unit_of_measurement")):
+                return None
+            out.append(dict(member_id=member[0], entity_id=eid))
+        return sorted(out,key=lambda r:r["entity_id"])
+
+    labels = {row["label_id"]:row.get("name") for row in view["labels"]}
+    for pair, review in result.items():
+        root = next((r for r in view["entities"] if "ha-zone-"+str(r.get("id"))==pair[0]),None)
+        if root:
+            review["anchorSources"] = sources(pair, entities[root["entity_id"]], "presence")
+        for item in review["candidates"]:
+            kind = item["kind"]
+            if item["group"] and kind in GROUPS:
+                item["sources"] = sources(pair, entities[item["entity_id"]],kind)
+            label = labels.get(pair[1])
+            title = (GROUPS[kind][0] if kind in GROUPS else
+                     VALUES[kind][0] if kind in VALUES else
+                     "Anwesenheit" if kind=="presence_helper" else "Nachlauf (s)")
+            # A name suggestion is distinct from a native tag proposal. Use
+            # the existing zone-role-suffix nomenclature with stable identity,
+            # never another entity ID or a name match as a binding.
+            item["suggestedName"] = None
+            if kind=="climate":
+                # Device naming is not evidence that the thermostat is meant
+                # for a room; do not propose an automatic rename.
+                peer=entities[item["entity_id"]].get("device_id")
+                if peer in devices and isinstance(peer,str) and re.fullmatch(r"[a-f0-9]{32}",peer):
+                    item["climateDeviceId"]=peer
+                continue
+            if (item["roleCertain"] and not item["shared"]
+                and (kind!="presence" or item["basis"]!="rule") and
+                isinstance(label,str) and 0<len(label)<=100 and label.isprintable()):
+                ids = [r["entity_id"] for r in item["sources"]] if item["sources"] else [item["entity_id"]]
+                proposed = f"PilotSuite · {label.strip()} · {title} · {signature([pair[0],kind,sorted(ids)])[:10]}"
+                if item["name"]!=proposed:
+                    item["suggestedName"] = proposed
+        review["candidates"].sort(key=lambda r:r["entity_id"])
+        thermos=[item for item in review["candidates"] if item.get("climateDeviceId")]
+        for item in review["candidates"]:
+            if item["kind"] not in ("temperature","humidity") or not item["roleCertain"]:
+                continue
+            row=entities[item["entity_id"]]
+            dev=row.get("device_id")
+            matches=[t for t in thermos if t["climateDeviceId"]==dev
+                     and entities[t["entity_id"]].get("platform")==row.get("platform")
+                     and entities[t["entity_id"]].get("config_entry_id")==row.get("config_entry_id")]
+            if len(matches)==1 and row.get("platform") not in ("group","min_max","template","statistics",
+                "integration","utility_meter","filter","derivative","trend","average"):
+                t=matches[0]
+                item["thermostatPeer"]={k:t[k] for k in ("entity_id","member_id","climateDeviceId")}
+    return result
 
 
 def light_sets(raw, members):
@@ -181,6 +388,12 @@ def _fields(data):
         _require(value is None and method is None and 1 <= len(sources) <= 32
                  and all(isinstance(e, str) and re.fullmatch(r"light\.[a-z0-9_]{1,192}", e)
                          for e in sources) and len(set(sources)) == len(sources), "invalid_request")
+    elif kind == PRESENCE_HELPER:
+        # The existing zone anchor is implicit. Additional current binary
+        # reporters are optional evidence, not an automation template.
+        _require(value is None and method is None and len(sources) <= 128
+                 and all(isinstance(e, str) and re.fullmatch(r"binary_sensor\.[a-z0-9_]{1,192}", e)
+                         for e in sources) and len(set(sources)) == len(sources), "invalid_request")
     elif kind in GROUPS:
         domain = "binary_sensor" if kind == "presence" else "sensor"
         methods = ("any",) if kind == "presence" else ("min", "max", "mean", "median")
@@ -227,6 +440,10 @@ def _context(app, layout, link, fields):
     identities = []
     lights = {}
     unit = None
+    if kind == PRESENCE_HELPER:
+        _require(anchor not in fields["sources"], "invalid_request")
+        _require(states[anchor]["state"] in ("on", "off"), "selection_expired")
+    source_kind = "presence" if kind == PRESENCE_HELPER else kind
     for eid in [anchor, *fields["sources"]]:
         _require(eid in local, "selection_expired")
         r, s = entities[eid], states[eid]
@@ -248,11 +465,11 @@ def _context(app, layout, link, fields):
         if kind == "scene":
             lights[eid] = _scene_light(s["state"], attrs)
             continue
-        _require(cls in GROUPS[kind][1], "selection_expired")
+        _require(cls in GROUPS[source_kind][1], "selection_expired")
         current = attrs.get("unit_of_measurement")
-        _require(current in GROUPS[kind][2] and (unit is None or unit == current))
+        _require(current in GROUPS[source_kind][2] and (unit is None or unit == current))
         unit = current
-        if kind == "presence":
+        if source_kind == "presence":
             _require(s["state"] in ("on", "off"))
         else:
             _require(isinstance(s["state"], str))
@@ -261,6 +478,8 @@ def _context(app, layout, link, fields):
                      and (kind != "humidity" or number <= 100))
     if kind == "scene":
         domain, title = "scene", "Lichtszene"
+    elif kind == PRESENCE_HELPER:
+        domain, title = "input_boolean", "Anwesenheit"
     elif kind in GROUPS:
         domain = "binary_sensor" if kind == "presence" else "sensor"
         title = GROUPS[kind][0]
@@ -268,7 +487,10 @@ def _context(app, layout, link, fields):
         domain = "timer" if kind == "timer" else "input_number"
         title, _, _, unit = VALUES[kind]
     # Stable suffix distinguishes subgroups. The displayed name never grants identity.
-    suffix = signature([zone, kind, lights or sorted(i[1] for i in identities[1:])])[:10]
+    # Exactly one proposed presence toggle per zone. The source selection
+    # changes the preview proof, not its name or duplicate-check identity.
+    selected_ids = [] if kind == PRESENCE_HELPER else (lights or sorted(i[1] for i in identities[1:]))
+    suffix = signature([zone, kind, selected_ids])[:10]
     name = f"PilotSuite · {label.strip()} · {title} · {suffix}"
     draft = {k: v for k, v in fields.items() if k != "ref"}
     draft.update(name=name, domain=domain, unit=unit, sources=list(fields["sources"]))
@@ -278,7 +500,7 @@ def _context(app, layout, link, fields):
 
 
 def _inventory(link, draft):
-    group = bool(draft["sources"])
+    group = draft["kind"] in GROUPS
     rows = (link.ask("config_entries/get", domain="group") if group
             else link.ask(draft["domain"] + "/list"))
     key = "entry_id" if group else "id"
@@ -354,7 +576,11 @@ def _group_form(key, domain):
 def _payload(draft):
     kind, value = draft["kind"], draft["value"]
     body = {"name": draft["name"]}
-    if kind in GROUPS:
+    if kind == PRESENCE_HELPER:
+        # False is just the helper's initial switch value; no measured presence
+        # or automatic binding is inferred.
+        body.update(initial=False)
+    elif kind in GROUPS:
         body.update(entities=draft["sources"], hide_members=False)
         body.update({"all": False} if kind == "presence" else {"type": draft["method"]})
     elif kind == "timer":
@@ -386,7 +612,7 @@ def _create(key, link, draft, flow_id):
 
 
 def _new_entity(link, draft, uid, before, raw, started):
-    domain, group = draft["domain"], bool(draft["sources"])
+    domain, group = draft["domain"], draft["kind"] in GROUPS
     platform = "group" if group else domain
     old_ids = {r.get("id") for r in before["entities"]}
     old_eids = {r["entity_id"] for records in ("states", "entities") for r in before[records]}
@@ -418,6 +644,8 @@ def _new_entity(link, draft, uid, before, raw, started):
                      and isfinite(float(state["state"])))
         else:
             _require(state["state"] in ("on", "off"))
+    elif domain == "input_boolean":
+        _require(state["state"] == "off")
     elif domain == "timer":
         _require(state["state"] == "idle" and attrs["duration"] == expected["duration"])
     else:
@@ -457,6 +685,30 @@ class ZoneHelpers:
             def prepare():
                 draft, stamp, raw = _context(app, layout, link, fields)
                 items = {} if draft["kind"] == "scene" else _inventory(link, draft)
+                if draft["kind"] == PRESENCE_HELPER:
+                    pair = (fields["zone_id"], fields["label_id"])
+                    prior = getattr(layout, "reuse_review", {}).get(pair)
+                    # Older/incomplete snapshots cannot authorize a missing-helper
+                    # proposal. Use the same candidate producer as the snapshot
+                    # and check fresh native data again before each write.
+                    classifier = globals().get("reuse_inventory")
+                    _require(callable(classifier) and isinstance(prior, dict)
+                             and prior.get("complete") is True
+                             and isinstance(prior.get("candidates"), list), "selection_expired")
+                    fresh = classifier(raw, narrow(raw, app.marker), app.marker).get(pair)
+                    _require(isinstance(fresh, dict) and fresh.get("complete") is True
+                             and isinstance(fresh.get("candidates"), list), "selection_expired")
+                    _require(all(isinstance(row, dict) and row.get("kind") != PRESENCE_HELPER
+                                 for review in (prior, fresh) for row in review["candidates"]), "helper_exists")
+                    # A storage-only or state-only toggle may be an unreviewed
+                    # existing helper. Keep that ambiguity out of a create flow.
+                    native_rows = [r for r in raw["entities"]
+                                   if r["entity_id"].startswith("input_boolean.")]
+                    _require(all(sum(r.get("platform") == "input_boolean" and r.get("unique_id") == uid
+                                     for r in native_rows) == 1 for uid in items), "selection_expired")
+                    known = {r["entity_id"] for r in native_rows}
+                    _require(all(not row["entity_id"].startswith("input_boolean.") or row["entity_id"] in known
+                                 for row in raw["states"]), "selection_expired")
                 _available(draft, raw, items)
                 _require(link.human(user, owner=True) is True, "owner_required")
                 current()
@@ -475,7 +727,7 @@ class ZoneHelpers:
                     return dict(status="helper_preview", ticket=ticket, **draft)
                 _require(proof == stamp, "expired")
                 flow_id = None
-                if draft["sources"]:
+                if draft["kind"] in GROUPS:
                     flow_id = _group_form(app.key, draft["domain"])
                     draft, stamp, before, existing = prepare()
                     _require(proof == stamp, "expired")
@@ -492,6 +744,17 @@ class ZoneHelpers:
                 _require(proof == stamp)
                 fresh = _new_entity(link, draft, uid, before, raw, started)
                 eid = fresh["entity_id"]
+                if draft["kind"] == PRESENCE_HELPER:
+                    # If another candidate appears during possible native
+                    # creation, do not claim, relabel or automatically retry.
+                    pair = (fields["zone_id"], fields["label_id"])
+                    review = reuse_inventory(raw, narrow(raw, app.marker), app.marker).get(pair)
+                    _require(isinstance(review, dict) and review.get("complete") is True
+                             and isinstance(review.get("candidates"), list)
+                             and all(isinstance(row, dict) and (row.get("kind") != PRESENCE_HELPER
+                                 or row.get("member_id") == "registry:" + fresh["id"]
+                                 and row.get("entity_id") == eid) for row in review["candidates"]))
+
                 _require(link.human(user, owner=True) is True, "owner_required")
                 _require(_matches(link.ask("config/entity_registry/get", entity_id=eid), fresh))
                 current(created=True)
@@ -501,8 +764,7 @@ class ZoneHelpers:
                 _require(_matches(link.ask("config/entity_registry/get", entity_id=eid), labelled))
                 _require(link.human(user, owner=True) is True, "owner_required")
                 receipt = dict(status="helper_created", entity_id=eid, kind=fields["kind"])
-                if draft["domain"] == "input_number":
-                    receipt["member_id"] = "registry:" + fresh["id"]
+                receipt["member_id"] = "registry:" + fresh["id"]
                 return receipt
             except (Problem, *ERRORS):
                 # No automatic retry, adoption, rollback or deletion after a possible write.

@@ -1,8 +1,62 @@
 # PilotSuite für Home Assistant
 
-> Dokumentation für PilotSuite 0.1.0-alpha.200.
+> Dokumentation für PilotSuite 0.1.0-alpha.201.
 
-- Release: `0.1.0-alpha.200`
+- Release: `0.1.0-alpha.201`
+
+## Alpha 201: ein Modulplan pro Zone
+
+Diese Anleitung beschreibt Alpha 201. Prüfe vor dem Update die angezeigte App-Version und erstelle eine Sicherung der vorhandenen App. Bei Problemen kannst du die zuvor gesicherte App über Home Assistant wiederherstellen. Änderungen an nativen Regeln, Labels oder Helfern gehören nicht zur App-Sicherung und müssen getrennt in HA zurückgenommen werden. Bedienung und Pflege bleiben bei deiner tatsächlich geladenen PilotSuite-Version und deinen HA-Rechten. Bestand zuerst: PilotSuite führt keine zweite Uhren-, Geräte-, Label- oder Automationsverwaltung.
+
+### 1 · Hauseinstellungen
+
+In **Alle Zonen** führt **Hauseinstellungen** zu **Zeit & Sonne** und **Wetter & Außenwerte**. Prüfe, welche nativen Zeitphasen, Sonnenmeldungen, Helligkeits- und Wetterquellen wirklich vorhanden sind. Wert, Herkunft, Gültigkeit und Quellenidentität sind getrennt. Nicht verfügbare, mehrdeutige oder veraltete Quellen bleiben offen.
+
+Bei **Außenhelligkeit · Referenz und Messstellen** unterscheide:
+- die bestehende HA-Referenz und ihre beim Abruf belegten einzelnen Quellen;
+- einen vorhandenen zeitlich geglätteten Sensor;
+- **Vorschlag A**, eine vorhandene Referenz zur Prüfung zu wählen;
+- **Vorschlag B**, mögliche Einzelmessorte anzukreuzen.
+
+Ein Entwurf ändert keine native Gruppenmitgliedschaft, erstellt keinen Helfer und beschriftet keine Entität. Öffne bei passender Berechtigung das Original. Prüfe die verwendenden Regeln, bevor du Quellen änderst. Eine Entität kann richtige Messwerte melden, während ihre Rolle oder Quellenliste unklar bleibt.
+
+Nur wenn die native Haus-Lux-Rolle noch frei, das bestehende Hausrollenlabel vorhanden und genau eine konkrete, aktuell belegte einzelne Wetter-Lux-Messstelle ausdrücklich gewählt ist, kann **Erstzuordnung in HA prüfen** erscheinen. Prüfe den Zielbezug und die Warnung über möglicherweise weitere Verbraucher in Skripten und Vorlagen. **Genau dieses Hauslabel hinzufügen** ist eine separate bestätigte native Labelaktion, keine Neuanlage oder Sammelgruppenbearbeitung. Eine bestehende Rolle wird nicht ersetzt. Erfolg verlangt das Rücklesen derselben nativen Identität als eindeutige nutzbare Hausquelle. Bei unklarer Rückmeldung neu einlesen und das Original prüfen, keinen automatischen Wiederholungsversuch auslösen.
+
+Unter **Tageszeiten · Hausvorgabe** bearbeitest du die Vorschau. Die Module können denselben Hausstandard als Ausgangspunkt nutzen, aber etwa Licht früher und Musik später verschieben. Wähle Vergleich und Zielmodul; prüfe die wirksamen Fenster und ihre Herkunft. Eine Lücke bedeutet keine Schaltfreigabe. Ein fest konfigurierter Sonnenuntergangsversatz wird durch diese Entwurfsverschiebung nicht nochmals verschoben. HA-Ortszeit, Mitternacht und Sommerzeit-Grenzen werden getrennt behandelt. Diese Vorschau verändert weder native Phasen noch Regeln, auch kein Ruhezeitfenster.
+
+Begrenzte native Übernahme im Regeleditor: Für eine unterstützte eigene einfache Licht-Einschaltregel kann `Zeithelfer aus dem Hausentwurf anzeigen` eine Phase zur Auswahl anbieten, wenn sie auf zwei verschiedenen nachgewiesenen, zeit-only HA-Uhrzeithelfern beruht, ihr Entwurf unverändert ist und Licht davon ohne eigenen Versatz erbt. Die Regel referenziert dann diese beiden Originalhelfer, nicht zwei kopierte Uhrzeiten. Deren spätere Änderung wirkt erst bei der nächsten nativen Bedingungsprüfung; keine rückwirkende Schaltung oder Helferänderung. Keine gleichzeitige Farb-/Musikoption in dieser begrenzten Variante. Feste Uhrzeiten und bestehende Sonnen-/TOD-Bezüge bleiben getrennt.
+
+Aus einem gebundenen Uhrzeithelferpaar kannst du über die eigene Vorschau wieder zu festen Uhrzeiten wechseln. PilotSuite übernimmt nur die zwei aktuellen, erneut geprüften Zeiten in dieselbe unterstützte Lichtregel. Die Helfer werden nicht geändert. Die Regel folgt späteren Änderungen der Helfer dann nicht mehr.
+
+#### Wann PilotSuite eine Verbindung anzeigen kann
+
+Eine vorhandene Automation funktioniert in Home Assistant auch dann weiter, wenn PilotSuite ihren Aufbau nicht kennt. **Eigene Bestandsmakros ohne passenden öffentlichen Vertrag werden nicht vollständig erkannt.** Öffne in diesem Fall die Originalregel. Ändere weder deren Namen noch ihre Imports allein für die Anzeige.
+
+- Ein konfigurierter Lichtauftrag wird nur bei einem einzelnen direkt mit der nativen Label-ID `pilotsuite_light_request_v1` gekennzeichneten Skript erkannt. Der Aufruf muss direkt auf dieses Skript verweisen, ohne Zielumleitung, mit den beiden wörtlichen Datenfeldern `typ: start` und `zone` (Label-ID der Regelzone). Die Zuordnung wird vor und nach dem Lesen geprüft. Ein Auftrag ist kein Beleg dafür, dass eine bestimmte Lampe eingeschaltet wurde.
+- Die Version 1 der Makroerkennung erkennt nur die engen Deklarationsformen aus `pilotsuite_presence_v1.jinja` (Nachlauf), `pilotsuite_light_request_v1.jinja` (Frist oder Auftragsphase) und `pilotsuite_daylight_v1.jinja` (Tageslichtplan). Ein passender Dateiname allein reicht nicht. Die App führt keine Vorlage aus, installiert keine Datei und vergibt dieses Label nicht. Diese Deklarationen sind kein Nachweis der internen Berechnung oder der realen Wirkung.
+
+### 2 · In der Zone einrichten
+
+Wähle die Zone. Die vier Hauptbereiche sind **Anwesenheit**, **Licht**, **Musik** und **Klima**. Die Kacheln zeigen kurze Bestandsinformationen; die Geräte bleiben direkt bedienbar. Unter **Einrichtung · Bestand prüfen** findest du Vorschläge und **Module verbinden**. Öffne das Original am betreffenden Pfad oder Helfer. Bedingungen, eigentliche Aktionen, gemeldete Zustände und belegte Wirkung sind vier verschiedene Dinge.
+
+| Modul | Prüfen und konfigurieren | Grenze |
+| --- | --- | --- |
+| Anwesenheit | Melder einzeln wählen, nativen Zonenanker und tatsächlich gebundene Regeln ansehen. Bei einem vorhandenen adaptiven Nachlauf Basis, Maximum und native Timer-Meldung getrennt prüfen. Ein passender bestehender Schalthelfer gehört vor einer Neuanlage geprüft. | Quellenauswahl ist zunächst ein Entwurf. Die ausdrücklich bestätigte Anlage eines zulässigen Schalthelfers ist noch keine Sensorverknüpfung oder Abwesenheitsmessung. Mit **Auswirkungen am bestehenden Anker prüfen** kannst du mehrere Melder im Entwurf dem belegten Gruppenbestand gegenüberstellen und bei vollständigen Meldungen UND-/ODER-Beispiele lesen. Diese Berechnung belegt weder die tatsächliche Gruppeneinstellung noch eine Nachlaufwirkung. Timer, Schalthelfer und Vorlagen mit unvollständiger nativer Quellenliste am Original prüfen. Zeitabhängige Präsenzdauer und neue adaptive Regel sind nicht allgemein speicherbar. |
+| Licht | Lichtziel, Schaltschwellen für Ein/Aus, Nachlauf, Dimmvorgabe und Raumausleuchtung am belegten Pfad prüfen. Unter **Lichtfarbe & Stimmung · Vorschau** bestehende Farb- und Wetterbezüge ansehen. Der begrenzte Entwurf eigener Regeln erlaubt bei qualifizierten Lichtzielen feste Kelvin-Vorgabe oder Tagesverlauf mit HA-Ortszeit, nach Vorschau und Bestätigung. | Luxschwelle, Prozent-Ausleuchtung, Dimmerwert und Kelvin sind verschieden. Ohne passenden Sensor keine adaptive Helligkeitsmessung. Eine Farbkurve ist keine zweite automatisch schaltende Regel. Beliebige Alt-, Blueprint-, Szenen- oder dynamische Lichtregeln nicht automatisch umschreiben. |
+| Musik | Native Start-/Abgangsregel, Musikfreigabe und Nachlauf lesen; einen Player oder bestehenden Plan prüfen und gleichnamige Favoriten getrennt auswählen. **Dauerhafte Vorauswahl in HA prüfen** öffnet nach nativer Speicherpfad-Prüfung die bewusst ausgewählte HA-Originalentität. Lies anschließend aktuelle Auswahl und Speicherwert getrennt zurück. | Eine nicht belegte native Raum- oder Makrobindung bleibt offen. Zentrale Vorauswahl kann mehrere Zonen betreffen. Nur im HA-Original bewusst ändern; die App startet dabei keine Musik und garantiert nicht, dass die nächste Wiedergabe die Auswahl nutzt. |
+| Klima | Thermostat und Messort einzeln wählen; Sollwert, tatsächliche Meldung, Feuchte und Geräteverlauf prüfen. Bei qualifiziertem Einzelthermostat öffnet die bestätigbare Sollwertaktion in nativer Einheit und Schrittweite. **Luftvergleich · Feuchte innen und außen** zeigt nur belegte frische Quellen und den Vergleich bei gleicher Raumtemperatur. | Messortwahl ändert keine Regeltemperatur im Gerät. Mehrere Sollwerte nicht zu einem Raumwert zusammenfassen. Kein automatischer Lüftungs- oder Heizbefehl aus diesem Vergleich; keine pauschale Schimmelentwarnung. |
+
+Erkennst du eine fehlende Funktion, öffne zuerst die vorgeschlagene vorhandene Entität und ihre native Verwendung. Ein fehlendes Label allein beweist weder das Fehlen eines Helfers noch die Notwendigkeit einer neuen Regel. Bestehende unmarkierte Blueprint-Regelhinweise findest du sowohl in der Zonen-Einrichtung als auch unter **Bestehende Regelhinweise** im Brain. Öffne dieselbe native Labelprüfung; die bloße Anzeige begründet keine neue Brain-Verbindung. **Bewusst belassen** kennzeichnet den Hinweis für die aktuelle Ansicht, **Erneut prüfen** hält den Zugang offen. Das ist keine dauerhafte Änderung oder Freigabe. Gruppenziele, gemeinsame Helfer und Szenen können andere Zonen betreffen. Zeigt die App einen Ausschnitt oder ein unlesbares Skript, prüfe die Originalregel; ändere nichts allein aufgrund eines unvollständigen Vorschlags.
+
+### 3 · Vergleich und Rücklesen
+
+Die Graphen für qualifizierte Quellen vergleichen die aktuell ausgewählte Messstellenliste, nicht eine historisch bewiesene Gruppenmitgliedschaft. Pro fünf Minuten zählt je Quelle die letzte tatsächliche Meldung. Mittelwert und Min–Max-Band erscheinen nur, wenn alle ausgewählten Messstellen in derselben Einheit ohne gemeldete Lücke und mit maximal zwei Minuten Messzeitabstand vergleichbar sind. Einzelpunkte ohne vollständigen Vergleich bleiben sichtbar. Wähle mit dem Regler oder per Berührung ein Fenster, um seine Werte und Quellen zu lesen. Der separat aufgezeichnete native HA-Sammelwert ist kein nachträglich berechneter Mittelwert.
+
+Das Brain unterscheidet den Startimpuls (Gold), einen laut HA laufenden/gegebenenfalls wartenden Regellauf (blauer Punkt/Ring ohne Wirkungsbeleg), mögliche Pfade (hellblau gestrichelt), aktives Gerät (Grün, auch manuell) und kräftig blau durchgezogene, belegte Wirkung. Nach manueller Übernahme oder Ereignislücke gilt der alte Wirkungsbeleg nicht fort. Gerät betätigen, vorhandene Regel ansehen und Wirkungsverlauf prüfen sind getrennte Schritte.
+
+Für die gezielte Einzelplayer-Bedienung im Brain und Gerätekontext gilt: **Vorheriger Titel** beziehungsweise **Nächster Titel** nur, wenn das tatsächlich gewählte unterstützte Einzelgerät, seine gemeldete Track-Fähigkeit und sein Zustand passen. Bestehende bestätigte Sonos-Gruppenaktionen bleiben getrennt am Koordinator; Alexa ist keine Sonos-Kopie. **Gemeldete Playlist** und **Gemeldete Quellen (nur ansehen)** sind zwei verschiedene Angaben, keine automatische Wiedergabeauswahl.
+
+Änderung nur nach bewusster Vorschau oder eindeutig gewählter erlaubter Einzelaktion. Der Entwurf muss zur aktuellen Regel, Entität und Zuordnung passen. Prüfe die Rückmeldung und das Original; bei unklarer Rückmeldung nicht erneut auslösen. Native Regelwirkung im Haus und Wiederanlauf nach einem HA-Neustart bleiben separat abzunehmen.
 
 ### Beim erneuten Öffnen
 

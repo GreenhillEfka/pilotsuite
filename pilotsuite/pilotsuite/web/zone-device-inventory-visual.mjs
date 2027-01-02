@@ -6,7 +6,7 @@
  * The exact existing House membership relation may add a local shared badge.
  */
 import {validateCameraPreviewMetadata} from './zone-device-inventory.mjs';
-import {currentReport} from './measurement-history-projection.mjs';
+import {currentReport,projectSourceComparison,projectThermostatHistory} from './measurement-history-projection.mjs';
 
 const SCOPE=['zone_id','revision','snapshot_id'];
 const ROLE={presence:'Anwesenheit',light:'Licht',lux:'Helligkeit'};
@@ -690,4 +690,158 @@ export function renderZoneDeviceInventory(document,projection,expectedScope,{sto
       referenceList(document,projection.unassigned_role_member_ids,rows));
   content.append(roles);
   return outer;
+}
+
+// The regular history renderer remains unchanged. This optional comparison
+// uses the same SVG/time/number helpers and only the validated comparison DTO.
+export function renderSourceComparison(document,reply,candidate){
+  const r=projectSourceComparison(reply,candidate);
+  const pref='ps-device-inventory__history';
+  const fig=create(document,'figure',pref+' ps-source-comparison',undefined,
+    'margin:.55rem 0 0;display:grid;gap:.45rem;min-width:0;max-width:100%;overflow-wrap:anywhere');
+  fig.dataset.sourceComparison='';
+  const num=v=>typeof v==='number'?Number(v.toPrecision(8)).toLocaleString('de-DE')+' '+r.unit:'–';
+  const clock=us=>us===null?'Keine Meldung':timeText(us);
+  fig.append(create(document,'figcaption',pref+'-title','Vergleich der heute gewählten Quellen',STYLE.title),
+    itemText(document,pref+'-window',clock(r.window.start_us)+' – '+clock(r.window.end_us)),
+    itemText(document,pref+'-limit','Je 5 Minuten die letzte tatsächliche Meldung pro Quelle. Gleichgewichteter Mittelwert und Min–Max nur bei allen Quellen, höchstens zwei Minuten Messzeitabstand und ohne gemeldete Lücke im Fenster. Kein Zeitmittel, keine früher belegte Gruppenmitgliedschaft.'));
+  const all=r.bins.flatMap(b=>b.values.filter(v=>v.status==='recorded').map(v=>v.value))
+    .concat(r.native.points.filter(v=>v.status==='recorded').map(v=>v.value));
+  const scale=Math.max(1,...all.map(Math.abs)),low=all.length?Math.min(...all)/scale:0,high=all.length?Math.max(...all)/scale:1;
+  const x=us=>12+296*(us-r.window.start_us)/(r.window.end_us-r.window.start_us);
+  const y=v=>low===high?54:12+84*(1-(v/scale-low)/(high-low));
+  const svg=(label)=>svgNode(document,'svg',pref+'-plot',{viewBox:'0 0 320 108',role:'img',focusable:'false','aria-label':label,
+    style:'display:block;width:100%;height:auto;max-height:12rem;min-width:0;overflow:visible'});
+  const graph=svg('Mittelwert und Min–Max je Vergleichsfenster. Einzelwerte bei fehlender Vergleichbarkeit.');
+  const colors={stroke:'var(--primary-color,#1489b8)',fill:'var(--primary-color,#1489b8)'};
+  const mark=(kind,attrs)=>graph.append(svgNode(document,kind,pref+'-comparison-'+kind,attrs));
+  const n=r.bins.length,w=296/n;
+  const finalMean=r.bins.findLastIndex(b=>b.comparable);
+  let previous=null;
+  for(const [i,b] of r.bins.entries()){
+    const mid=x((b.start_us+b.end_us)/2);
+    if(b.comparable){
+      mark('rect',{x:mid-w/2+.5,width:w-1,y:y(b.max),height:Math.max(1,y(b.min)-y(b.max)),fill:colors.fill,opacity:'.20','data-comparison-band':i});
+      if(previous)mark('line',{x1:previous.x,y1:previous.y,x2:mid,y2:y(b.mean),stroke:colors.stroke,'stroke-width':'1.8','data-mean-line':''});
+      mark('circle',{cx:mid,cy:y(b.mean),r:i===finalMean?4:2.5,fill:colors.fill,
+        ...(i===finalMean?{'data-latest-comparison':'true',stroke:'var(--card-background-color,#fff)','stroke-width':'1.2'}:{}),'data-comparison-mean':i});
+      previous={x:mid,y:y(b.mean)};
+    }else{
+      previous=null;
+      for(const v of b.values.filter(v=>v.status==='recorded'))
+        mark('circle',{cx:x(v.timestamp_us),cy:y(v.value),r:2,fill:'none',stroke:'currentColor','data-single-measurement':i});
+    }
+    // A generous transparent target makes the bin selectable with touch.
+    mark('rect',{x:mid-w/2,width:w,y:0,height:108,fill:'transparent','data-bin-select':i});
+  }
+  fig.append(graph,itemText(document,pref+'-legend','Linie = Mittel der ausgewählten Quellen · Band = Min–Max · leere Kreise = Einzelmeldungen ohne Vergleich'));
+  const reported=r.bins.filter(b=>b.comparable).at(-1);
+  if(reported)fig.append(create(document,'p',pref+'-latest-value',
+    'Letzter vergleichbarer Mittelwert: '+num(reported.mean)+' · '+clock(reported.start_us)+' – '+clock(reported.end_us),
+    STYLE.value+';color:var(--primary-color,#1489b8)'));
+  else fig.append(itemText(document,pref+'-gap-note','Kein vollständiger Vergleich belegt.'));
+  const selector=create(document,'input',pref+'-selector');selector.type='range';selector.min='0';selector.max=String(n-1);selector.step='1';
+  selector.setAttribute('aria-label','Vergleichsfenster auswählen');selector.style.width='100%';
+  const detail=create(document,'div',pref+'-selection');
+  const currentLabel=create(document,'p',pref+'-selection-line');
+  currentLabel.setAttribute('role','status');
+  const values=create(document,'ul',pref+'-selection-values',undefined,'margin:.2rem 0;padding-inline-start:1.2rem');
+  const set=(i)=>{
+    const b=r.bins[i];if(!b)return;
+    selector.value=String(i);
+    const spread=b.spread_us===null?'': ' · Meldespanne '+(b.spread_us/1000000).toFixed(1)+' s';
+    currentLabel.textContent=clock(b.start_us)+' – '+clock(b.end_us)+' · '+b.count+'/'+r.expected+' Quellen'+spread+
+      (b.comparable?' · Mittel '+num(b.mean)+' · Min '+num(b.min)+' · Max '+num(b.max):' · Kein vergleichbares Band');
+    selector.setAttribute('aria-valuetext',currentLabel.textContent);
+    values.replaceChildren();
+    for(const v of b.values){
+      values.append(create(document,'li','',v.name+' ('+v.entity_id+') · '+(v.status==='recorded'?num(v.value):v.status==='missing'?'Kein Wert':v.status==='unknown'?'Unbekannt':'Nicht verfügbar')+
+        ' · '+clock(v.timestamp_us)+(v.gap?' · Meldelücke im Fenster':'')));
+    }
+  };
+  selector.addEventListener('input',()=>set(Number(selector.value)));
+  graph.addEventListener('click',event=>{const i=event.target?.getAttribute?.('data-bin-select');if(i!==null&&i!==undefined)set(Number(i));});
+  detail.append(currentLabel,values);
+  fig.append(selector,detail);
+  const initial=Math.max(0,r.bins.findLastIndex(b=>b.count>0));set(initial);
+  fig.append(create(document,'strong',pref+'-title','HA-Aggregat · Originalaufzeichnung',STYLE.title));
+  if(!r.native.points.some(v=>v.status==='recorded')){
+    fig.append(itemText(document,pref+'-gap-note','Keine Originalmesspunkte geliefert.'));
+  }else{
+    const original=svg('Separat aufgezeichnete HA-Aggregatwerte; kein nachträglich berechneter Mittelwert.');
+    for(const p of r.native.points.filter(p=>p.status==='recorded')){
+      original.append(svgNode(document,'circle',pref+'-native-point',{cx:x(p.timestamp_us),cy:y(p.value),r:'1.7',fill:'currentColor'}));
+    }
+    const last=r.native.points.filter(p=>p.status==='recorded').at(-1);
+    original.append(svgNode(document,'circle',pref+'-latest',{cx:x(last.timestamp_us),cy:y(last.value),r:'3.2',fill:colors.fill}));
+    fig.append(original,itemText(document,pref+'-latest-time','Letzter aufgezeichneter Originalwert: '+num(last.value)+' · '+clock(last.timestamp_us)+
+      (r.native.points.some(p=>p.timestamp_us>last.timestamp_us)?' · danach Meldelücke':'')));
+  }
+  fig.append(itemText(document,pref+'-limit','Zeitabdeckung des Recorders nicht bestätigt. Keine Werte vor- oder fortgeschrieben. Zeitliche Glättung (z. B. ein 15-Minuten-Statistiksensor) bleibt eine getrennte Quelle.'));
+  return fig;
+}
+
+// Native thermostat attribute history; shares the neutral existing chart
+// helpers and never substitutes the area mean for the selected device.
+export function renderThermostatHistory(document,reply,member){
+  const r=projectThermostatHistory(reply,member),pref='ps-device-inventory__history';
+  const fig=create(document,'figure',pref+' ps-thermostat-history',undefined,'margin:.55rem 0 0;display:grid;gap:.45rem;min-width:0;max-width:100%;overflow-wrap:anywhere');
+  fig.dataset.thermostatHistory='';
+  const actual='var(--ps-accent,#075f71)',target='var(--ps-learn,#5d3985)';
+  const series=[['actual','Ist am Thermostat',actual],['target','Sollwert',target],
+    ['target_low','Sollbereich unten',target],['target_high','Sollbereich oben',target]];
+  const modes={heat:'Heizen',cool:'Kühlen',heat_cool:'Heizen/Kühlen',auto:'Automatik',dry:'Entfeuchten',fan_only:'Lüften',off:'Aus'};
+  const num=v=>typeof v==='number'?Number(v.toPrecision(8)).toLocaleString('de-DE')+' '+r.unit:'–';
+  fig.append(create(document,'figcaption',pref+'-title','Thermostat · Soll/Ist-Verlauf (aufgezeichnet)',STYLE.title),
+    itemText(document,pref+'-window',timeText(r.window.start_us)+' – '+timeText(r.window.end_us)),
+    itemText(document,pref+'-limit','Messwerte am Gerät, nicht der Raumdurchschnitt. Der Modus allein belegt keinen Heizvorgang.'));
+  const vals=r.points.flatMap(p=>series.map(([k])=>p[k]).filter(v=>v!==null));
+  if(!vals.length){fig.append(itemText(document,pref+'-gap-note','Keine belegten Temperaturwerte in diesem Zeitraum.'));return fig;}
+  const scale=Math.max(1,...vals.map(Math.abs)),lo=Math.min(...vals)/scale,hi=Math.max(...vals)/scale;
+  const x=us=>12+296*(us-r.window.start_us)/(r.window.end_us-r.window.start_us),y=v=>lo===hi?54:12+84*(1-(v/scale-lo)/(hi-lo));
+  const graph=svgNode(document,'svg',pref+'-plot',{viewBox:'0 0 320 108',role:'img',focusable:'false','aria-label':'Gemeldete Gerätewerte, Ist und Soll getrennt',
+    style:'display:block;width:100%;height:auto;max-height:12rem;min-width:0'});
+  for(const [key,title,color] of series){
+    let before=null;
+    for(const [i,p] of r.points.entries()){
+      if(p[key]===null){before=null;continue;}
+      // Only a visual guide between close reports. Never synthesize a
+      // sample or extend a step beyond its next recorded endpoint.
+      if(before&&p.timestamp_us-before.timestamp_us<=900000000){
+        const path='M'+x(before.timestamp_us)+' '+y(before[key])+(key==='actual'?
+          ' L'+x(p.timestamp_us)+' '+y(p[key]):' H'+x(p.timestamp_us)+' V'+y(p[key]));
+        graph.append(svgNode(document,'path',pref+'-thermostat-segment',{d:path,stroke:color,fill:'none',
+          'stroke-width':'1.4',...(key==='actual'?{}:{'stroke-dasharray':'4 3'}),'data-climate-line':key}));
+      }
+      graph.append(svgNode(document,'circle',pref+'-thermostat-point',{cx:x(p.timestamp_us),cy:y(p[key]),r:2,fill:color,'data-climate-point':key,'data-point-index':i}));
+      before=p;
+    }
+    const last=r.points.findLast(p=>p[key]!==null);
+    if(last){
+      graph.append(svgNode(document,'circle',pref+'-thermostat-latest',{cx:x(last.timestamp_us),cy:y(last[key]),r:'3.4',fill:color,
+        'data-point-index':r.points.indexOf(last),stroke:'var(--card-background-color,#fff)','stroke-width':'1'}));
+      const latest=itemText(document,pref+'-latest-value',title+' · zuletzt '+num(last[key])+' · '+timeText(last.timestamp_us)+
+        (last!==r.points.at(-1)?' · danach kein Wert belegt':''));
+      latest.style.borderInlineStart='4px '+(key==='actual'?'solid ':'dashed ')+color;
+      fig.append(latest);
+    }
+  }
+  fig.append(graph,itemText(document,pref+'-legend','Ist: durchgezogen. Soll: gestrichelte Stufen. Linien dienen nur zur Orientierung zwischen Meldungen mit höchstens 15 Minuten Abstand. Lücken sind möglich.'));
+  const slider=create(document,'input',pref+'-selector');slider.type='range';slider.min='0';slider.max=String(r.points.length-1);slider.step='1';
+  slider.style.width='100%';slider.style.margin='0';slider.style.minWidth='0';
+  slider.setAttribute('aria-label','Aufgezeichnete Thermostatmeldung auswählen');
+  const details=create(document,'p',pref+'-selection');details.setAttribute('role','status');
+  const select=i=>{
+    const p=r.points[i];if(!p)return;
+    slider.value=String(i);
+    const entries=series.filter(([key])=>key==='actual'||(p.target_low===null?key==='target':key!=='target'))
+      .map(([key,title])=>title+' '+num(p[key]));
+    details.textContent=timeText(p.timestamp_us)+' · '+(p.mode?'Modus '+modes[p.mode]+' · '+entries.join(' · '):
+      'Meldung '+(p.status==='unavailable'?'nicht verfügbar':p.status==='unknown'?'unbekannt':'offen'));
+    slider.setAttribute('aria-valuetext',details.textContent);
+  };
+  slider.addEventListener('input',()=>select(Number(slider.value)));
+  graph.addEventListener('click',e=>{const i=e.target?.getAttribute?.('data-point-index');if(i!==null&&i!==undefined)select(Number(i));});
+  fig.append(slider,details);select(r.points.length-1);
+  return fig;
 }

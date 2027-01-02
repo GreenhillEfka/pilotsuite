@@ -482,3 +482,129 @@ test('qualified reader or group retirement reports a refresh and does not issue 
     assert.deepEqual(confirm.calls.map(([r])=>r),['catalog','preview','execute']);
   }
 });
+
+function numberGuideFixture({baselineChange={},outcomeState='9',refreshed='9'}={}){
+  const row={entity_id:'input_number.test',member_id:'registry:helper',domain:'input_number'};
+  const h={ref:'snapshot-ref',zone_id:'z',tag:'zone',anchor:'binary_sensor.anchor',rule_id:'automation.test',revision:'a'.repeat(64),
+    member_id:row.member_id,entity_id:row.entity_id,before:7,desired:9,unit:'min',min:0,max:60,step:1};
+  const observed={entity_id:row.entity_id,member:row.member_id,state:'7',unit:'min',updated:'2027-01-02T10:00:00Z'};
+  let valid=true,bound=true,reads=0,returns=0;
+  const f=fixture((path,args)=>{
+    if(path==='catalog')return {status:'catalog',entities:{[row.entity_id]:{...observed,name:'Helfer'}},can_execute:true,actions:{'input_number.set_value':{fields:['value']}}};
+    if(path==='preview'){
+      assert.deepEqual(args.module_helper,{ref:h.ref,zone_id:h.zone_id,label_id:h.tag,member_id:h.member_id,entity_id:h.entity_id,
+        rule_id:h.rule_id,revision:h.revision});
+      return {status:'preview',ticket:'number-ticket',action:args.action,module_helper:args.module_helper,
+        helper_baseline:{...observed,min:0,max:60,step:1,...baselineChange}};
+    }
+    if(path==='execute')return {status:'completed',observed:{...observed,state:outcomeState,updated:'2027-01-02T10:00:01Z'}};
+  });
+  f.app.membership(()=>null,(member,house,helper)=>{
+    assert.equal(house,null);assert.deepEqual(helper,h);assert.equal(member.member_id,row.member_id);
+    if(!bound)return null;
+    return {key:'exact',shape:null,reading:()=>({state:refreshed,unit:'min'}),visit:()=>returns++,refreshHelper:async()=>{reads++;return true;}};
+  });
+  const origin=f.el('helper');
+  f.app.openEntity(row,()=>valid,origin,'input_number.set_value',{value:9},{name:'Helfer',title:'Helfer 7 → 9 min',state:'7',bound:()=>bound,helper:h});
+  return {...f,origin,retire:()=>{valid=false;},detach:()=>{bound=false;},reads:()=>reads,returns:()=>returns};
+}
+
+test('Qualified numeric helper uses exact ticket baseline, current draft, one confirmation, and fresh readback',async()=>{
+  for(const [baselineChange,accepted] of [[{},true],[{state:'8'},false],[{member:'foreign'},false],[{unit:'lx'},false],[{max:61},false]]){
+    const f=numberGuideFixture({baselineChange});await new Promise(r=>setTimeout(r,0));
+    assert.equal(f.el('confirm').hidden,!accepted);
+    await f.el('confirm').onclick();await new Promise(r=>setTimeout(r,0));
+    assert.equal(f.calls.filter(c=>c[0]==='execute').length,Number(accepted));
+    if(accepted){
+      assert.match(f.el('notice').textContent,/Neu eingelesen · Gemeldet 9 min · Soll 9 min · Wertübereinstimmung/);
+      assert.equal(f.reads(),1);await f.el('confirm').onclick();assert.equal(f.calls.filter(c=>c[0]==='execute').length,1);
+      f.el('return').onclick();assert.equal(f.returns(),1);
+    }
+  }
+  const stale=numberGuideFixture();await new Promise(r=>setTimeout(r,0));stale.retire();stale.app.houseStateChanged();
+  assert.equal(stale.el('confirm').hidden,true);await stale.el('confirm').onclick();assert.equal(stale.calls.filter(c=>c[0]==='execute').length,0);
+  const mismatch=numberGuideFixture({outcomeState:'8',refreshed:'10'});await new Promise(r=>setTimeout(r,0));
+  await mismatch.el('confirm').onclick();await new Promise(r=>setTimeout(r,0));
+  assert.match(mismatch.el('notice').textContent,/Bei der Bestätigung · Gemeldet 8 min · Soll 9 min · Abweichung.*Neu eingelesen · Gemeldet 10 min · Soll 9 min · Abweichung/);
+  assert.equal(mismatch.calls.filter(c=>c[0]==='execute').length,1);
+});
+
+function thermostatFixture({receipt=19.5,stale=false,replace=false,step=0.5,source}={}){
+  const row={entity_id:'climate.test',domain:'climate',member_id:'registry:b'};
+  const selection={ref:'snapshot',zone_id:'z',label_id:'zone',entity_id:row.entity_id,member_id:row.member_id};
+  const thermostat={mode:'heat',unit:'°C',min:5,max:30,step,target:19,...(source?{step_source:source}:{})};
+  const reading={member:row.member_id,state:'heat',updated:'2027-01-02T10:00:00Z',device_id:'d',thermostat};
+  const f=fixture((path,args)=>{
+    if(path==='catalog')return {status:'catalog',entities:{[row.entity_id]:reading},can_execute:true,
+      actions:{'climate.set_temperature':{target:true,fields:['temperature']}}};
+    if(path==='preview')return {status:'preview',action:args.action,ticket:'one',module_climate:selection,thermostat};
+    if(path==='execute')return {status:'completed',observed:{...reading,entity_id:row.entity_id,
+      member:replace?'other':row.member_id,updated:stale?reading.updated:'2027-01-02T10:01:00Z',
+      thermostat:{...thermostat,target:receipt}}};
+  });
+  const create=f.doc.createElement;
+  let box,field;
+  f.doc.createElement=tag=>{
+    const node=Object.assign(create(tag),{dataset:{},isConnected:true,remove(){this.isConnected=false;}});
+    if(tag==='input')field=Object.assign(node,{checkValidity:()=>true,valueAsNumber:19});
+    return node;
+  };
+  f.el('preview').parentElement={insertBefore:x=>{box=x;}};
+  const located={key:'exact',selection,thermostat:{...thermostat,device_id:'d'}};
+  f.app.membership(()=>null,()=>located);
+  return {...f,selection,located,launch:()=>f.app.openEntity(row,()=>true,f.el('origin'),
+    'climate.set_temperature',{temperature:19}),box:()=>box,
+    edit:v=>{field.valueAsNumber=v;field.oninput();}};
+}
+
+test('climate guide never falls back to general controls or confirms a changed selection',async()=>{
+  const unsupported=thermostatFixture({step:null});await unsupported.launch();
+  assert.equal(unsupported.box(),undefined);
+  assert.match(unsupported.el('info').textContent,/nicht mehr eindeutig/);
+  const f=thermostatFixture();await f.launch();
+  for(const temp of [19,19.1,30.5,NaN]){
+    f.edit(temp);await f.el('check').onclick();
+    assert.equal(f.el('confirm').hidden,true);
+  }
+  assert.equal(f.calls.length,1);
+  f.edit(19.5);await f.el('check').onclick();
+  assert.equal(f.el('confirm').hidden,false);
+  assert.deepEqual(f.calls[1][1].module_climate,f.selection);
+  f.edit(20);assert.equal(f.el('confirm').hidden,true);
+  await f.el('check').onclick();
+  f.located.thermostat.target=18;f.app.houseStateChanged();
+  assert.equal(f.el('confirm').hidden,true);assert.equal(f.box().disabled,true);
+  await f.el('confirm').onclick();
+  assert.deepEqual(f.calls.map(c=>c[0]),['catalog','preview','preview']);
+});
+
+test('one exact climate setpoint; distinguish matching, stale, replaced and divergent reports',async()=>{
+  for(const [opts,message] of [[{},/stimmt überein/],[{receipt:18},/abweichend/],
+    [{stale:true},/kein neuer Sollwert/],[{replace:true},/kein neuer Sollwert/]]){
+    const f=thermostatFixture(opts);await f.launch();f.edit(19.5);
+    await f.el('check').onclick();
+    assert.match(f.el('preview').textContent,/climate.test.*19 °C → 19,5 °C/);
+    await Promise.all([f.el('confirm').onclick(),f.el('confirm').onclick()]);
+    assert.deepEqual(f.calls.map(c=>c[0]),['catalog','preview','execute']);
+    assert.deepEqual(f.calls.at(-1)[1],{ticket:'one',action:{action:'climate.set_temperature',
+      target:{entity_id:'climate.test'},data:{temperature:19.5}}});
+    assert.match(f.el('notice').textContent,message);
+  }
+});
+
+test('HA display convention is explicit and a different native report never triggers rounding or repetition',async()=>{
+  for(const [source,step] of [['invented',0.5],['ha_ui',1]]){
+    const stale=thermostatFixture({source,step});await stale.launch();
+    assert.equal(stale.box(),undefined);
+    assert.deepEqual(stale.calls.map(c=>c[0]),['catalog']);
+  }
+  const f=thermostatFixture({receipt:19.2,source:'ha_ui'});
+  await f.launch();
+  assert.deepEqual(f.calls[0],['catalog',{module_climate:f.selection}]);
+  assert.match(f.box().children.at(-1).textContent,/HA-Bedienschritt 0,5 °C.*kein Geräteschritt/);
+  f.edit(19.5);await f.el('check').onclick();
+  assert.match(f.el('preview').textContent,/Geräteauflösung unbekannt/);
+  await f.el('confirm').onclick();await f.el('confirm').onclick();
+  assert.match(f.el('notice').textContent,/19,2 °C .*abweichend/);
+  assert.deepEqual(f.calls.map(c=>c[0]),['catalog','preview','execute']);
+});

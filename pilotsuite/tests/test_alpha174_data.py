@@ -134,3 +134,25 @@ class ConfiguredBranches(unittest.TestCase):
                 result=gateway.configured_flow({"condition":{"condition":"sun","after":"sunrise",**bad}}, self.local)
                 self.assertTrue(result["partial"])
                 self.assertEqual(result["steps"], [dict(kind="condition",label="sun",references=[],entity=None)])
+
+    def test_literal_state_transition_is_display_metadata_without_new_rule_eligibility(self):
+        local = self.local | {"input_boolean.master", "binary_sensor.other", "light.second"}
+        trigger = lambda **value: dict(trigger="state", entity_id="binary_sensor.motion", **value)
+        triggers = [trigger(**{"from":"off", "to":"on"}), trigger(to="on"),
+                    dict(trigger="state", entity_id=["binary_sensor.motion", "binary_sensor.other"], to="off"),
+                    dict(trigger="state", entity_id="input_boolean.master", **{"from":"on", "to":"off"})]
+        flow = gateway.configured_flow(dict(id="old", triggers=triggers,
+            actions=[dict(action="light.turn_off", entity_id="light.second")]), local)
+        self.assertEqual([s["state_transition"] for s in flow["steps"][:4]], [
+            {"from":"off", "to":"on"}, {"from":None, "to":"on"},
+            {"from":None, "to":"off"}, {"from":"on", "to":"off"}])
+        self.assertTrue(all("from" not in s and "to" not in s for s in flow["steps"][:4]))
+        self.assertIsNone(gateway._direct_light_change(dict(id="old", triggers=triggers, actions=[]), flow["steps"]))
+        for bad in [trigger(to="on", attribute="private"), trigger(to="private"), trigger(to=["on"]),
+                    trigger(**{"from":"on", "to":"on"}), trigger(to="on", not_from="off"),
+                    dict(trigger="state", entity_id=["binary_sensor.motion", "binary_sensor.foreign"], to="on"),
+                    dict(trigger="state", entity_id="sensor.other", to="on"),
+                    dict(trigger="state", entity_id="binary_sensor.motion", target={"entity_id":"binary_sensor.other"}, to="on")]:
+            with self.subTest(bad=bad):
+                result = gateway.configured_flow(dict(id="old", triggers=[bad]), local)
+                self.assertNotIn("state_transition", result["steps"][0])

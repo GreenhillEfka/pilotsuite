@@ -124,3 +124,121 @@ def series(data, eid, unit, window):
     samples = [dict(timestamp_us=t,status=status,value=value,unit=unit if status=="recorded" else None)
                for t,(status,value) in sorted(stamps.items())]
     return dict(status="history",entity_id=eid,unit=unit,window=window,samples=samples)
+
+
+# A house comparison is a deliberately selected aggregate in the owner's
+# short-lived read layout. The leaves are derived on the server, not from
+# arbitrary submitted entity IDs. This is a comparison of TODAY's selection.
+def comparison_binding(context, request):
+    if (not isinstance(request, dict) or set(request) != {"entity_id","member_id","revision"}
+            or not all(isinstance(v,str) for v in request.values())
+            or not isinstance(context, dict) or context.get("schema") != 1):
+        return None
+    pool = context.get("lux_candidates")
+    if not isinstance(pool,list) or len(pool)>96:
+        return None
+    by_id={r.get("entity_id"):r for r in pool if isinstance(r,dict)}
+    if len(by_id)!=len(pool):
+        return None
+    group=by_id.get(request["entity_id"],{})
+    keys=("entity_id","member_id","revision")
+    def valid(row):
+        return (isinstance(row,dict)
+                and isinstance(row.get("entity_id"),str) and re.fullmatch(r"sensor\.[a-z0-9_]{1,192}",row["entity_id"])
+                and isinstance(row.get("member_id"),str) and re.fullmatch(r"registry:[a-f0-9]{32}",row["member_id"])
+                and isinstance(row.get("revision"),str) and re.fullmatch(r"[a-f0-9]{64}",row["revision"]))
+    if (not valid(group) or any(group[k]!=request[k] for k in keys)
+            or group.get("kind")!="aggregate" or group.get("sources_complete") is not True):
+        return None
+    refs=group.get("source_ids")
+    if (not isinstance(refs,list) or not 2<=len(refs)<=8 or not all(isinstance(x,str) for x in refs)
+            or len(set(refs))!=len(refs) or request["entity_id"] in refs):
+        return None
+    leaves=[by_id.get(eid,{}) for eid in sorted(refs)]
+    if not all(valid(row) and row.get("kind")=="sensor" for row in leaves):
+        return None
+    rows=[group,*leaves]
+    if len({r["member_id"] for r in rows})!=len(rows):
+        return None
+    return tuple(tuple(r[k] for k in keys) for r in rows)
+
+
+def comparison_series(raw, binding, window, context):
+    ids=[row[0] for row in binding]
+    if not isinstance(raw,dict) or not raw.keys() <= set(ids):
+        raise ValueError
+    readings={}
+    pool={row["entity_id"]:row for row in context["lux_candidates"]}
+    for eid in ids:
+        result=series({eid:raw.get(eid,[])},eid,"lx",window)
+        # Disallow impossible negative lux on any individual recorded row.
+        for point in result["samples"]:
+            if point["status"]=="recorded" and point["value"]<0:
+                point.update(status="missing",value=None,unit=None)
+        readings[eid]=dict(entity_id=eid,name=pool[eid]["name"],samples=result["samples"])
+    return dict(status="history_comparison",unit="lx",window=window,
+                basis="today_sources",aggregate=dict(zip(("entity_id","member_id","revision"),binding[0])),
+                native=readings[ids[0]],sources=[readings[eid] for eid in ids[1:]])
+
+
+# A climate record's State is its HVAC mode, never a temperature. Both
+# native attributes must come from the selected recorder row and its unit.
+def climate_unit(rows,eid):
+    if not eid.startswith("climate."):
+        return None
+    matching=[r for r in rows["states"] if r.get("entity_id")==eid]
+    if len(matching)!=1:
+        return None
+    a=matching[0].get("attributes")
+    if not isinstance(a,dict):
+        return None
+    unit=a.get("temperature_unit")
+    return unit if unit in ("°C","°F") and a.get("unit_of_measurement",unit)==unit else None
+
+
+def climate_series(data,eid,unit,window):
+    if unit not in ("°C","°F") or not isinstance(data,dict) or not data.keys() <= {eid}:
+        raise ValueError
+    rows=data.get(eid,[])
+    if not isinstance(rows,list) or len(rows)>1500:
+        raise ValueError
+    def number(x):
+        return x if type(x) in (int,float) and (-273.15 if unit=="°C" else -459.67)<=x<=1e6 and math.isfinite(x) else None
+    def empty(status="missing"):
+        return dict(status=status,mode=None,actual=None,target=None,target_low=None,target_high=None)
+    def values(row):
+        mode=row.get("s")
+        if mode in ("unknown","unavailable"):
+            return empty(mode)
+        a=row.get("a")
+        if (mode not in ("heat","cool","auto","off","dry","fan_only","heat_cool")
+                or not isinstance(a,dict) or a.get("temperature_unit")!=unit or
+                a.get("unit_of_measurement",unit)!=unit or any(a.get(k,False) is not False for k in ("restored","assumed_state"))):
+            return empty()
+        actual=number(a.get("current_temperature"))
+        target=number(a.get("temperature"))
+        low=high=None
+        if a.get("target_temp_low") is not None or a.get("target_temp_high") is not None:
+            target=None
+            lo,hi=number(a.get("target_temp_low")),number(a.get("target_temp_high"))
+            if lo is not None and hi is not None and lo<=hi:
+                low,high=lo,hi
+        if all(v is None for v in (actual,target,low,high)):
+            return empty()
+        return dict(status="recorded",mode=mode,actual=actual,target=target,target_low=low,target_high=high)
+    stamps={}
+    for row in rows:
+        if not isinstance(row,dict):
+            raise ValueError
+        lu=row.get("lu")
+        if (type(lu) not in (int,float) or not 0<=lu<=9007199254 or row.get("entity_id",eid)!=eid):
+            raise ValueError
+        stamp=int(round(Decimal(str(lu))*1000000))
+        if not window["start_us"]<=stamp<=window["end_us"]:
+            raise ValueError
+        point=values(row)
+        if stamp in stamps and stamps[stamp]!=point:
+            point=empty()
+        stamps[stamp]=point
+    return dict(status="history_climate",entity_id=eid,unit=unit,window=window,
+                samples=[dict(timestamp_us=t,**point) for t,point in sorted(stamps.items())])

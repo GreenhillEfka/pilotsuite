@@ -92,7 +92,33 @@ class IngressReference(unittest.TestCase):
 
     def test_qualified_house_preview_no_broad_action_or_countless_reply(self):
         preview=self.paths["/preview"]["post"]
-        ordinary, house=preview["requestBody"]["content"]["application/json"]["schema"]["oneOf"]
+        ordinary, reference, house, helper, climate=preview["requestBody"]["content"]["application/json"]["schema"]["oneOf"]
+        self.assertFalse(reference["additionalProperties"])
+        self.assertEqual(set(reference["required"]), {"house_reference","action"})
+        action=reference["properties"]["action"]
+        self.assertEqual(action["properties"]["action"], {"const":"reference.bind_house_lux"})
+        self.assertFalse(action["properties"]["target"]["additionalProperties"])
+        self.assertFalse(action["properties"]["data"]["additionalProperties"])
+        ref=self.doc["components"]["schemas"]["HouseReferenceSelection"]
+        self.assertFalse(ref["additionalProperties"])
+        self.assertEqual(set(ref["required"]), {"ref","zone_id","label_id","selection"})
+        self.assertFalse(climate["additionalProperties"])
+        self.assertEqual(set(climate["required"]), {"module_climate","action"})
+        self.assertEqual(climate["properties"]["module_climate"], {"$ref":"#/components/schemas/Member"})
+        control=climate["properties"]["action"]
+        self.assertFalse(control["additionalProperties"])
+        self.assertEqual(set(control["required"]), {"action","target","data"})
+        self.assertEqual(control["properties"]["action"], {"const":"climate.set_temperature"})
+        self.assertFalse(control["properties"]["target"]["additionalProperties"])
+        self.assertEqual(control["properties"]["target"]["required"], ["entity_id"])
+        self.assertEqual(control["properties"]["target"]["properties"]["entity_id"]["pattern"], r"^climate\.[a-z0-9_]+$")
+        self.assertFalse(control["properties"]["data"]["additionalProperties"])
+        self.assertEqual(control["properties"]["data"]["required"], ["temperature"])
+        self.assertEqual(set(helper["required"]),{"module_helper","action"})
+        self.assertFalse(helper["additionalProperties"])
+        selection=self.doc["components"]["schemas"]["ModuleHelperSelection"]
+        self.assertEqual(set(selection["required"]),{"ref","zone_id","label_id","member_id","entity_id","rule_id","revision"})
+        self.assertFalse(selection["additionalProperties"])
         self.assertEqual(ordinary,{"$ref":"#/components/schemas/Action"})
         self.assertFalse(house["additionalProperties"])
         self.assertEqual(set(house["required"]),{"house","action"})
@@ -109,6 +135,9 @@ class IngressReference(unittest.TestCase):
         self.assertFalse(target["additionalProperties"])
         self.assertFalse(action["properties"]["data"]["additionalProperties"])
         ordinary_reply, house_reply=preview["responses"]["200"]["content"]["application/json"]["schema"]["oneOf"]
+        self.assertEqual(ordinary_reply["properties"]["module_climate"], climate["properties"]["module_climate"])
+        self.assertEqual(set(ordinary_reply["properties"]["thermostat"]["required"]),
+                         {"mode", "target", "unit", "min", "max", "step"})
         self.assertNotIn("house_light_count",ordinary_reply["properties"])
         self.assertEqual(ordinary_reply["not"],{"required":["house_light_count"]})
         self.assertNotIn("additionalProperties",ordinary_reply)
@@ -137,8 +166,14 @@ class IngressReference(unittest.TestCase):
                 kinds.add("application/x-www-form-urlencoded")
             self.assertEqual(kinds, set(op["requestBody"]["content"]))
         original = self.paths["/original"]["post"]
-        for media in original["requestBody"]["content"].values():
-            self.assertEqual({"$ref": "#/components/schemas/Member"}, media["schema"])
+        content=original["requestBody"]["content"]
+        self.assertEqual({"$ref":"#/components/schemas/Member"},content["application/x-www-form-urlencoded"]["schema"])
+        member,music=content["application/json"]["schema"]["oneOf"]
+        self.assertEqual({"$ref":"#/components/schemas/Member"},member)
+        self.assertEqual(set(music["required"]),{"ref","member_id","entity_id","music_helper"})
+        self.assertEqual(music["properties"]["music_helper"]["properties"]["mode"],{"const":"music-helpers"})
+        self.assertFalse(music["additionalProperties"])
+        self.assertFalse(music["properties"]["music_helper"]["additionalProperties"])
         self.assertEqual({"ref", "zone_id", "label_id", "member_id", "entity_id"},
                          set(self.doc["components"]["schemas"]["Member"]["required"]))
         self.assertIn("Location", original["responses"]["303"]["headers"])

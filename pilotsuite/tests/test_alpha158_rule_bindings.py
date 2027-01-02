@@ -237,6 +237,21 @@ class ExistingDeclarations(unittest.TestCase):
             self.assertNotIn("declared", restricted["steps"][1])
             self.assertNotIn("input_number.limit", str(restricted))
 
+    def test_exact_legacy_brightness_helper_template_remains_display_binding_only(self):
+        from ha_rules import _helper_template
+        helper = "input_number.legacy_dim"
+        eid = self.action.get("target", {}).get("entity_id") or self.action.get("entity_id")
+        template = _helper_template("brightness",helper)
+        for value,local,expected in [(template,self.local|{helper},True),
+                (template+" ",self.local|{helper},False),(template,self.local,False),
+                ("{{ states('input_number.legacy_dim') }}",self.local|{helper},False)]:
+            action=dict(action="light.turn_on",target=dict(entity_id=eid),data=dict(brightness_pct=value))
+            rule=ha_gateway.configured_flow(dict(id="old",action=action),local)
+            step,=rule["steps"]
+            self.assertEqual(step.get("declared"),{"role":"brightness","helper":helper} if expected else None)
+            self.assertTrue(rule["partial"])
+            self.assertNotIn("helper",step)
+
     def test_alias_branch_and_legacy_syntax_do_not_move_values_to_another_step(self):
         self.trigger["platform"] = self.trigger.pop("trigger")
         self.action["service"] = self.action.pop("action")

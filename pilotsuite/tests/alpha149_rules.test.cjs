@@ -236,7 +236,7 @@ async function draft({fresh=false,scope='a',alter=()=>{},revision='d',owned=fals
     f.editor.offerDraft(host,data);
     return host.children.find(c=>c.text==='Entwurf fortsetzen');
   };
-  return {...f,music,pick,go,after,before,choose,helper,offer,when:find('Auslöser'),lux:find('Helligkeit')};
+  return {...f,item,music,pick,go,after,before,choose,helper,offer,when:find('Auslöser'),lux:find('Helligkeit')};
 }
 test('An → Aus → An erhält nur die eigenen sichtbaren Bindungen und lässt Abwahl gelten',async()=>{
   const f=await draft({owned:true,fresh:true});f.go();
@@ -361,4 +361,55 @@ test('Das explizite Abschlussskript bleibt vom gleichnamigen Musikskript untersc
   for(const select of other.all('select'))
     assert.ok(select.children.every(o=>!o.textContent.includes('Zonenabschluss')));
   assert.deepEqual(other.calls,[]);
+});
+
+
+test('gemeinsamer Regelentwurf · Module behalten unveränderte Parameter und exakte alte Revision',async()=>{
+  const f=await draft({owned:true,fresh:true});
+  const expected=f.item.revision;
+  f.go(); // duration, lux, time, dim and additional script stay in the one draft
+  assert.ok(f.editor.openModule(f.item,null,'lux'));
+  assert.ok(f.editor.openModule(f.item,null,'light'));
+  assert.equal(f.minutes.value,8);assert.equal(f.after.value,'22:00');
+  assert.equal(f.pick('brightness').value,'input_number.bright');
+  const summary=f.all('details').find(n=>n.dataset.ruleChangeReview!==undefined);
+  const text=n=>[n.textContent??'',...n.children.map(text)].join(' ');
+  assert.match(text(summary),new RegExp(expected));assert.match(text(summary),/Änderung · 7 min fest → 8 min fest/);
+  assert.match(text(summary),/Unverändert · sensor.lux · unter 35 lx fest/);
+  assert.match(text(summary),/Unverändert · Helfer input_number.bright/);
+  assert.match(text(summary),/Unverändert · script.music/);
+  await f.check.onclick();
+  assert.equal(f.calls.length,1);
+  assert.deepEqual(f.calls[0][1].edit,{entity_id:'automation.evening',revision:expected});
+  assert.deepEqual(f.calls[0][1].time_window,{after:'22:00',before:'06:00'});
+  assert.equal(f.calls[0][1].lux,'sensor.lux');assert.equal(f.calls[0][1].music_script,'script.music');
+  assert.equal(f.calls[0][1].helpers.brightness,'input_number.bright');
+  assert.ok(!f.save.hidden);
+  f.item.revision='e'.repeat(64);await f.confirm();
+  assert.equal(f.calls.length,1,'no execution of stale draft');
+  assert.ok(f.save.hidden&&!f.accept.checked);assert.match(f.note.textContent,/abgelaufen/);
+  assert.equal(f.editor.openModule(f.item,null,'time'),false);
+});
+
+test('Skriptstart ist kein Nachweis aller Ziele: Hinweis im Beispiel und vor Bestätigung',async()=>{
+  for(const branch of ['primary','parallel','none']){
+    const f=await form(null,{parallelRefs:[]});
+    const extra=f.all('select').find(s=>s.parentElement.text==='Parallel zum Einschalten des Lichts');
+    f.all('select')[0].value='entered';
+    f.target.value=branch==='primary'?f.target.children.find(o=>o.textContent.includes('script.music')).value:'0';
+    f.fields.oninput();
+    if(branch==='parallel')extra.value='script.music';
+    f.fields.oninput();
+    f.all('button').find(n=>n.text==='Beispiel durchspielen').onclick();
+    const example=f.all('output')[0].textContent;
+    await f.check.onclick();
+    assert.deepEqual(f.calls.map(([path])=>path),['rule-preview']);
+    const request=f.calls[0][1];
+    assert.equal(request.action==='script.turn_on',branch==='primary');
+    assert.equal(request.music_script==='script.music',branch==='parallel');
+    for(const text of [f.note.textContent,example]){
+      assert.equal(/Skript kann auch andere Zonen steuern/.test(text),branch!=='none');
+    }
+    assert.equal(f.accept.checked,false);
+  }
 });

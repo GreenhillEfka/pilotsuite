@@ -343,3 +343,74 @@ test('Brain rule buttons distinguish visible aliases, with one label per rule',a
   assert.equal(titles.get(second),'Licht  abends · '+second);
   assert.equal(titles.get(third),'Einzelregel');
 });
+
+test('Current HA effect evidence is bound to the exact source, literal action, observed transition and latest native target; never inferred from ON',async()=>{
+  const {prepareHaZones,acceptReadings,verifiedActiveEffects}=await import('../pilotsuite/web/ha-zone-data.mjs');
+  const {zoneFacts}=await import('../pilotsuite/web/ha-zone-controls.mjs');
+  const {brainRuleNetwork}=await import('../pilotsuite/web/brain-scene-renderer.mjs');
+  const ts=n=>'2027-01-02T08:30:0'+n+'.000000Z',labels=['habitus_zone','a','b'].map(label_id=>({label_id,name:label_id}));
+  const entities=[],states=[],programs={};
+  const add=(eid,tag,state,attrs={},more={})=>{
+    const row={entity_id:eid,id:String(entities.length+1).padStart(32,'0'),
+      labels:Array.isArray(tag)?tag:[tag],hidden_by:null,disabled_by:null,...more};
+    entities.push(row);states.push({entity_id:eid,state,attributes:attrs,last_updated:ts(0)});return 'registry:'+row.id;
+  };
+  const names={};
+  for(const z of ['a','b']){
+    const source='binary_sensor.motion_'+z,target='light.target_'+z,aid='automation.trigger_'+z;
+    add('binary_sensor.anchor_'+z,['habitus_zone',z],'off',{device_class:'occupancy'});
+    const src=add(source,z,'off',{device_class:'motion'}),dst=add(target,z,'off'),
+      other=add('light.peer_'+z,z,'off'),cond=add('input_boolean.condition_'+z,z,'on'),a=add(aid,z,'on');
+    names[z]={source,target,aid,src,dst,other,cond,a};
+    const step=(kind,label,entity)=>({kind,label,entity,references:[entity]});
+    programs[aid]={revision,managed:false,partial:false,
+      steps:[{...step('trigger','state',source),from:'off',to:'on'},
+        step('condition','state','input_boolean.condition_'+z),step('action','light.turn_on',target),
+        step('action','light.turn_on','light.peer_'+z)],edges:[[0,1],[1,2],[2,3]]};
+  }
+  const {zones}=prepareHaZones({labels,entities,states,areas:[],devices:[],programs},'current');
+  const [za,zb]=['a','b'].map(tag=>zones.find(z=>z.scope.tag===tag));
+  const [ra,rb]=[za,zb].map(z=>zoneFacts(z).rules[0]),pick=(r)=>[r.row,...r.refs].map(({member_id},i)=>({descriptor:{member_id},position:[i,0,0]}));
+  const events={connected:true,gap:false,signal:revision,structure:revision,revision,snapshot_revision:revision};
+  const sample=(entity_id,member_id,state,n,attributes={})=>({entity_id,member_id,state,device_id:null,attributes,last_updated:ts(n)});
+  const apply=(data,ev=events)=>{
+    const map=verifiedActiveEffects(zones,data,ev);
+    ra.activeEffects=map.get(ra.program)??[];rb.activeEffects=map.get(rb.program)??[];
+    return [ra,rb].map(r=>brainRuleNetwork([r],pick(r),new Map()).runLinks);
+  };
+  const [a,b]=['a','b'].map(z=>names[z]);
+  const proof={zone_id:za.scope.zone_id,label_id:'a',entity_id:a.aid,revision,source_member_id:a.src,target_member_id:a.dst,
+    operation:'light.turn_on',source_at:ts(1),observed_at:ts(2),current_at:ts(2),state:'on'};
+  assert.deepEqual(apply([proof]),[[],[]],'declared proof cannot invent current ON before its report');
+  const motion=sample(a.source,a.src,'on',1),lamp=sample(a.target,a.dst,'on',2),peer=sample('light.peer_a',a.other,'on',2);
+  assert.equal(acceptReadings(zones,[motion,lamp,peer]).size,3);
+  assert.deepEqual(apply([]),[[],[]],'matching live ONs still do not identify their cause');
+  let [paths,foreign]=apply([proof]);assert.equal(paths.length,4);assert.deepEqual(foreign,[]);
+  const points=pick(ra);const end=id=>points.find(p=>p.descriptor.member_id===id).position;
+  assert.deepEqual(paths,[end(a.a),end(a.dst),end(a.a),end(a.src)]);
+  assert.ok(!paths.includes(end(a.cond))&&!paths.includes(end(a.other)),'only the actual source and proven action, never a condition or another action');
+  for(const wrong of [{zone_id:zb.scope.zone_id},{label_id:'b'},{entity_id:b.aid},{revision:'f'.repeat(64)},{source_member_id:b.src},{source_member_id:a.cond},{target_member_id:b.dst},
+      {target_member_id:a.cond},{operation:'light.turn_off'},{current_at:ts(1)},{current_at:ts(3)},{observed_at:ts(3)},{source_at:ts(3)},{state:'off'}])
+    assert.deepEqual(apply([{...proof,...wrong}]),[[],[]],JSON.stringify(wrong));
+  assert.deepEqual(apply([proof,proof]),[[],[]],'duplicate target proof is ambiguous');
+  assert.deepEqual(apply([proof,{...proof,source_at:ts(0)}]),[[],[]],'competing evidence cannot win by array order');
+  assert.deepEqual(apply([proof],{...events,gap:true}),[[],[]]);
+  const rebound={...events,gap:true,effect_epoch:events.structure};
+  assert.deepEqual(apply([proof],rebound),[paths,[]],"complete chain in a newly bound stream");
+  for(const delta of [{connected:false},{structure:'e'.repeat(64)},{effect_epoch:42},
+      {effect_epoch:null},{effect_epoch:'x'.repeat(64)},{effect_epoch:'e'.repeat(64)},
+      {gap:false,effect_epoch:'e'.repeat(64)},{gap:undefined}])
+    assert.deepEqual(apply([proof],{...rebound,...delta}),[[],[]],"invalid post-reconnect scope");
+  assert.deepEqual(apply([proof],{...events,connected:false}),[[],[]]);
+  assert.deepEqual(apply(undefined),[[],[]]);
+  assert.equal(acceptReadings(zones,[sample(a.target,a.dst,'on',3,{brightness:155})]).size,1);
+  assert.deepEqual(apply([proof]),[[],[]],'stale proof cannot reattach to a later state');
+  const current={...proof,current_at:ts(3)};
+  assert.equal(apply([current])[0].length,4,'same confirmed transition can retain its new exact current state');
+  assert.equal(acceptReadings(zones,[sample(a.source,a.src,'off',4)]).size,1);
+  assert.equal(apply([current])[0].length,4,'ordinary motion may cease while the confirmed light remains on');
+  assert.equal(acceptReadings(zones,[sample(a.target,a.dst,'off',5)]).size,1);
+  assert.deepEqual(apply([current]),[[],[]]);
+  assert.equal(acceptReadings(zones,[sample(a.target,a.dst,'on',6)]).size,1);
+  assert.deepEqual(apply([current]),[[],[]],'manual ON after automatic OFF cannot revive the old cause');
+});

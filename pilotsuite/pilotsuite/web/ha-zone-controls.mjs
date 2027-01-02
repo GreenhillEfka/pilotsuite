@@ -1,10 +1,11 @@
+import * as memberTools from './ha-member.mjs';
 // A view over the same admitted rows used by the device cards and Brain.
 // No registry requests, inferred membership or independent state cache.
 import {catalogMatch,communicationDesk,isDerivedOrigin} from './ha-profile.mjs';
 import {homeKitModule} from './ha-member.mjs';
-import {brainMemberInfo,liveMetric,standardReview,zoneDeviceGroups,zoneModuleLinks} from './ha-zone-data.mjs';
+import {brainMemberInfo,helperRoles,liveMetric,standardReview,zoneDeviceGroups,zoneModuleLinks} from './ha-zone-data.mjs';
 import {exchange} from './ha-actions.mjs';
-import {bindZoneHelpers,moduleProposals,presenceLightDraft,zoneSections} from './ha-zone-helpers.mjs';
+import {bindZoneHelpers,moduleProposals,presenceLightDraft,reuseStatus,zoneSections} from './ha-zone-helpers.mjs';
 import {ruleHelperChoices,helperAvailability} from './ha-rules.mjs';
 
 export function sharedZoneText(row,index){
@@ -59,6 +60,37 @@ export function brainLineRule(zone,rules,scope,id,revision,edgeId=null){
   if(graph&&(!same(graph.scope)||graph.rule_id!==id||graph.rule_revision!==revision))return null;
   if(edgeId!==null&&(!graph||graph.edges.filter(e=>e.edge_id===edgeId).length!==1))return null;
   return rule;
+}
+
+// A controller's input selectors prove a configured start permission, not a
+// speaker or a running automation. Reuse the exact local graph/program rows,
+// including the read-only presence anchor, even when other steps are partial.
+export function soundCloudInputs(zone,view){
+  const groups=new Map(),anchor=zone.input.scopeAliasInput.presenceAnchor?.alias;
+  for(const rule of view.rules){
+    if(!rule.program.moduleRoles?.includes('soundcloud')||
+       brainLineRule(zone,view.rules,zone.scope,rule.id,rule.revision)!==rule)continue;
+    const candidates=[...(rule.anchor&&anchor?[anchor]:[]),...rule.refs];
+    const byId=new Map(candidates.map(row=>[row.member_id,row]));
+    if(byId.size!==candidates.length)continue;
+    for(const step of rule.program.moduleSteps??[]){
+      if(step.mediaIntent!=='ein'||step.operation!=='script'||step.controllerIds?.length!==2||
+         new Set(step.controllerIds).size!==2)continue;
+      const rows=step.controllerIds.map(id=>byId.get(id));
+      if(rows.some(row=>!row))continue;
+      const source=rows.find(row=>row===anchor||row.domain==='binary_sensor');
+      const gate=rows.find(row=>row.domain==='input_boolean');
+      if(!source||!gate||!rule.samples.has(gate)||source!==anchor&&!rule.samples.has(source))continue;
+      if(!groups.has(gate))groups.set(gate,[]);
+      const entries=groups.get(gate);
+      if(entries.some(entry=>entry.rule===rule&&entry.source===source))continue;
+      const afterrun=rule.program.mediaAfterrun;
+      entries.push({rule,source,afterrun:afterrun?.source===source&&afterrun.gate===gate&&
+        rule.refs.includes(afterrun.timer)&&rule.refs.includes(afterrun.helper)&&
+        view.helpers.has(afterrun.timer)&&view.helpers.has(afterrun.helper)?afterrun:null});
+    }
+  }
+  return groups;
 }
 
 // Compare literal HA wall-clock intervals, including a span crossing
@@ -178,16 +210,21 @@ export function zoneFacts(zone){
   const presence=anchorState(zone);
   const source=new Map(preparation.registry_member_links.map(link=>[link.member_id,link]));
   const groups=groupsOf(),rules=[],local=new Map();
+  // A declared estimate/candidate is a diagnostic role, never automatically
+  // a physical Lux source or ordinary presence input.
+  const contextOnly=new Set(zone.programs.flatMap(p=>['estimate','candidate'].map(k=>p.lightBindings?.plan?.roles[k]?.row).filter(Boolean)));
   for(const row of input.deviceContent.entity_metadata){
     const link=source.get(row.member_id);
     if(row.snapshot_id!==scope.snapshot_id||link?.entity_id!==row.entity_id)continue;
     const value=link.stock_member;
     const entry={row,value,options:zone.sounds?.get(row.member_id),climateTarget:zone.climateTargets?.get(row.member_id)};
-    if(row.domain==='media_player')entry.speaker=()=>zone.liveReports?.get(row.member_id)?.speaker?
-      zone.mediaInfo.get(row.member_id)??{}:null;
+    if(row.domain==='media_player'){
+      entry.mediaReport=()=>zone.mediaInfo.get(row.member_id)??null;
+      entry.speaker=()=>zone.liveReports?.get(row.member_id)?.speaker?entry.mediaReport()??{}:null;
+    }
     local.set(row,entry);
     if(row.domain==='automation')continue;
-    const category=zone.aggregates?.get(row)?.kind==='presence'?'presence':group(row);
+    const category=contextOnly.has(row)?'more':zone.aggregates?.get(row)?.kind==='presence'?'presence':group(row);
     groups[category].push(entry);
   }
   for(const p of zone.programs){
@@ -196,7 +233,7 @@ export function zoneFacts(zone){
     // the display entry, never in the rule's own targets or Brain graph.
     if(entry&&p.row.domain==='scene'){
       const members=p.references.filter(r=>local.has(r)&&r!==p.row);
-      entry.scene={row:p.row,members,partial:p.partial||members.length!==p.references.length,rules:[]};
+      entry.scene={row:p.row,members,partial:p.partial||members.length!==p.references.length,rules:[],callers:[],listeners:[]};
       for(const row of members)if(row.domain==='light')
         (local.get(row).scenes??=[]).push(entry.scene);
       continue;
@@ -254,8 +291,14 @@ export function zoneFacts(zone){
     if(graph&&graph.rule_id===rule.id&&graph.rule_revision===rule.revision&&
        rule.program.startRevision===rule.revision&&
        ['zone_id','revision','snapshot_id'].every(k=>graph.scope?.[k]===scope[k])&&
-       graph.nodes.some(n=>n.member_id===row.member_id||n.member_ids?.includes(row.member_id)))
+       graph.nodes.some(n=>n.member_id===row.member_id||n.member_ids?.includes(row.member_id))){
       scene.rules.push(rule.row);
+      const steps=rule.program.moduleSteps??[];
+      if(steps.some(s=>s.kind==='action'&&s.operation==='scene.turn_on'&&
+          (s.primary===row.member_id||s.ids?.includes(row.member_id))))scene.callers.push(rule.row);
+      if(graph.nodes.some(n=>n.kind==='trigger'&&(n.member_id===row.member_id||n.member_ids?.includes(row.member_id))))
+        scene.listeners.push(rule.row);
+    }
   }
   return {presence,lights:lightCounts([{zone,entries:groups.light}]),lux,groups,rules,helpers,moduleRoutes,junctions,timerReadings:zone.cardReadings};
 }
@@ -366,6 +409,7 @@ export function playerPressMatches(button,intent){
 // A secondary speaker retains its own volume but cannot redirect transport.
 function playerIntent(entry,operation){
   const speaker=entry.speaker?.(),id=entry.row.member_id;
+  if((entry.mediaReport?.()??speaker)?.transportBlocked===true)return null;
   const group=speaker?.group?.members;
   if(speaker&&(!group||group[0]!==id||speaker.group.coordinator!==id))return null;
   const collective=group?.length>1;
@@ -396,28 +440,40 @@ export function climateIntent(entry){
     parameters:{temperature:entry.climateTarget.target}};
 }
 export function volumeAvailable(entry){
-  return entry?.row?.domain==='media_player'&&['playing','paused','buffering'].includes(entry.value?.state)&&
+  return entry?.row?.domain==='media_player'&&(entry.mediaReport?.()??entry.speaker?.())?.transportBlocked!==true&&['playing','paused','buffering'].includes(entry.value?.state)&&
     Number.isFinite(entry.options?.level)&&entry.options.level>=0&&entry.options.level<=1;
+}
+// Use the very same capability report on a non-Sonos entity. The Sonos
+// coordinator guard is still applied by playerIntent. An alias/name, idle
+// flag, or another player's features never authorises a local operation.
+function trackIntent(entry,key,operation){
+  if(!['paused','playing'].includes(entry.value?.state))return null;
+  const report=entry.mediaReport?.()??entry.speaker?.();
+  return report?.[key]===true?playerIntent(entry,operation):null;
+}
+export function playerControlsAvailable(entry){
+  if(entry?.row?.domain!=='media_player')return false;
+  const report=entry.mediaReport?.()??entry.speaker?.();
+  return !!(entry.speaker?.()||volumeAvailable(entry)||report?.playlist||report?.sources?.length||
+    trackIntent(entry,'previous','media_previous_track')||trackIntent(entry,'next','media_next_track'));
 }
 // A single transport and volume strip for detail, zone and both zoom levels.
 // It owns no player state. A changed group must be seen before activation.
 export function attachPlayerControls(host,entry,actions,current,name,part='volume'){
   if(entry?.row.domain!=='media_player'||!actions?.openQuick)return null;
-  if(!entry.speaker?.())return attachVolume(host,entry,actions,current,name,part);
   const doc=host.ownerDocument,box=doc.createElement('div'),bar=doc.createElement('div');
   box.className='ps-player-controls';bar.className='ps-tools';
   const groupNote=doc.createElement('small');
   groupNote.className='ps-z-meta';
   box.append(bar,groupNote);host.append(box);
-  let volume=null;
+  let volume=null,metadata=null,sourcesFold=null,sourcesList=null,lastSources='';
   const {row,value}=entry;
   const track=(key,operation)=>{
     const button=doc.createElement('button');
     button.type='button';button.dataset.directPart=part+'-'+key;
     bar.append(button);
     let drawn=null;
-    const intent=()=>['paused','playing'].includes(value.state)&&entry.speaker?.()?.[key]===true?
-      playerIntent(entry,operation):null;
+    const intent=()=>trackIntent(entry,key,operation);
     button.onclick=()=>{
       const next=intent();
       if(!playerPressMatches(button,next)||!current()||!button.isConnected||button.hidden||
@@ -438,12 +494,38 @@ export function attachPlayerControls(host,entry,actions,current,name,part='volum
   const refresh=()=>{
     const before=prev(),after=next(),group=entry.speaker?.()?.group;
     bar.hidden=!before&&!after;
-    groupNote.textContent=!group?'Gruppe offen · Transport nicht verfügbar':
-      group.coordinator!==row.member_id?'Wiedergabe am Gruppenkoordinator steuern':'';
+    groupNote.textContent=entry.speaker?.()?(!group?'Gruppe offen · Transport nicht verfügbar':
+      group.coordinator!==row.member_id?'Wiedergabe am Gruppenkoordinator steuern':''):'';
     groupNote.hidden=!groupNote.textContent;
     if(!volume&&volumeAvailable(entry))volume=attachVolume(box,entry,actions,current,name,part);
     else volume?.refresh();
-    box.hidden=bar.hidden&&groupNote.hidden&&(!volume||volume.box.hidden);
+    const report=entry.mediaReport?.()??entry.speaker?.();
+    if(report?.playlist&&!metadata){
+      metadata=doc.createElement('small');metadata.className='ps-z-meta';metadata.dataset.playerPlaylist='';box.append(metadata);
+    }
+    if(metadata){
+      metadata.textContent=report?.playlist?'Gemeldete Playlist · '+report.playlist:'';
+      metadata.hidden=!metadata.textContent;
+    }
+    const offered=report?.sources??[],serial=JSON.stringify([offered,report?.sourcesLimited===true]);
+    if(offered.length&&!sourcesFold){
+      sourcesFold=doc.createElement('details');sourcesList=doc.createElement('ul');
+      sourcesFold.className='ps-entity-information';sourcesFold.dataset.playerSources='';
+      const summary=doc.createElement('summary');summary.textContent='Gemeldete Quellen (nur ansehen)';
+      sourcesFold.append(summary,sourcesList);box.append(sourcesFold);
+    }
+    if(sourcesFold){
+      sourcesFold.hidden=!offered.length;
+      if(serial!==lastSources){
+        sourcesList.replaceChildren();
+        for(const label of offered){
+          const li=doc.createElement('li');li.textContent=label;sourcesList.append(li);
+        }
+        if(report?.sourcesLimited){const li=doc.createElement('li');li.textContent='Weitere gemeldete Quellen nicht dargestellt.';sourcesList.append(li);}
+        lastSources=serial;
+      }
+    }
+    box.hidden=bar.hidden&&groupNote.hidden&&(!volume||volume.box.hidden)&&(!metadata||metadata.hidden)&&(!sourcesFold||sourcesFold.hidden);
   };
   refresh();
   return {box,refresh};
@@ -524,10 +606,11 @@ function lightCounts(views){
     for(const {row,value} of entries){
       if(row.domain!=='light')continue;
       const id=row.member_id;
-      const report=reports.get(id)??{states:new Set(),group:false,unresolved:false};
+      const report=reports.get(id)??{states:new Set(),kinds:new Set(),unresolved:false};
       report.states.add(binary(value.state));
-      if(zone.platforms?.get(id)==='group'){
-        report.group=true;
+      const kind=zone.platforms?.get(id)==='group'?'group':zone.lightKinds?.get(id)??'unknown';
+      report.kinds.add(['leaf','group','virtual','unknown'].includes(kind)?kind:'unknown');
+      if(kind==='group'){
         // The existing set is only a comparison at the time of the read.
         const members=zone.lightSets?.get(row)?.members;
         if(!Array.isArray(members)||!members.length)report.unresolved=true;
@@ -538,11 +621,18 @@ function lightCounts(views){
   const counts={on:0,off:0,unknown:0,groups:0,groupMissing:0,unresolvedGroups:0,incomplete,conflicts:0};
   for(const report of reports.values()){
     const state=report.states.size===1?[...report.states][0]:null;
-    if(report.group){
+    const kind=report.kinds.size===1?[...report.kinds][0]:'unknown';
+    if(kind==='group'){
       counts.groups++;
       if(state===null)counts.groupMissing++;
       if(report.unresolved)counts.unresolvedGroups++;
       continue;
+    }
+    if(kind==='virtual'){
+      counts.virtual=(counts.virtual??0)+1;continue;
+    }
+    if(kind!=='leaf'){
+      counts.unclassified=(counts.unclassified??0)+1;counts.incomplete=true;continue;
     }
     counts[state??'unknown']++;
     if(report.states.has('on')&&report.states.has('off'))counts.conflicts++;
@@ -559,6 +649,7 @@ export function houseSummary(zones,facts){
   const c=lightCounts(zones.map(zone=>({zone,entries:facts.get(zone).groups.light})));
   return {present,unknown,lights:c.on,off:c.off,missing:c.unknown,groups:c.groups,
     groupMissing:c.groupMissing,unresolvedGroups:c.unresolvedGroups,incomplete:c.incomplete,
+    ...(c.virtual?{virtual:c.virtual}:{}),...(c.unclassified?{unclassified:c.unclassified}:{}),
     ...(c.conflicts?{conflicts:c.conflicts}:{})};
 }
 // A confirmed read-time light set is a comparison, not a zone-wide command
@@ -606,9 +697,107 @@ export function housePreviewIntent(zone,view,zones,row,role){
   }
   return null;
 }
-export function roomSummary(zone,house){
+function airSummary(zone){
+  const r=zone.air,now=Date.now();
+  if(!r||now<r.read||now>=r.expiry)return {caption:'Kein Lüftungshinweis',
+    detail:'Kein aktueller, eindeutig zugeordneter HA-Luftvergleich. Das sagt nichts über den Lüftungsbedarf aus.'};
+  const clock=t=>new Date(t).toISOString().slice(11,19)+' UTC';
+  const difference=r.pp.toLocaleString('de-DE',{maximumFractionDigits:2});
+  return {caption:'Außenluft wäre '+r.effect+' (Abruf)',refreshIn:r.expiry-now,
+    detail:'HA-Luftvergleich um '+clock(r.observed)+': Bei gleicher Raumtemperatur wäre die Außenluft um '+
+      difference+' Prozentpunkte '+r.effect+'. Eigene Messstellen, nicht der Zonenmittelwert. '+
+      'Älteste Quellenmeldung: '+clock(r.source)+'. Kein Urteil über Kühlung oder Lüftungsbedarf.'};
+}
+
+// Compact navigation uses observations already admitted by the same module.
+// It neither enables a controller nor infers a room value from thermostats.
+function topicSummaries(zone,view,house,timer,air){
+  const c=view.lights,n=c.on+c.off+c.unknown,uncertain=c.unknown||c.unclassified||c.incomplete||c.unresolvedGroups;
+  const light=uncertain?(c.on?'Mind. '+c.on+' an':'Anzahl offen'):
+    n?c.on+' von '+n+' an':'Kein Einzellicht';
+  const caveats=[c.groups?c.groups+(c.groups===1?' Gruppe':' Gruppen'):'',
+    c.virtual?c.virtual+' virtuell':''].filter(Boolean).join(' · ');
+  const room=areaReadings(zone,house);
+  const local=(kind,missing)=>{
+    const a=room.find(x=>x.kind===kind);
+    return a?.available?a.text:missing;
+  };
+  const media=view.groups.mood.filter(e=>e.row.domain==='media_player');
+  const playing=media.filter(e=>e.value.state==='playing');
+  const source=playing.length===1?zone.mediaInfo?.get(playing[0].row.member_id):null;
+  const playback=playing.length?playing.length===1?'Spielt':playing.length+' spielen':
+    !media.length?'Kein Player':media.some(e=>e.value.state==='buffering')?'Lädt':
+    !media.every(e=>['on','off','paused','idle','standby'].includes(e.value.state))?'Status offen':
+    media.some(e=>e.value.state==='paused')?'Pausiert':'Keine Wiedergabe';
+  const gates=[...soundCloudInputs(zone,view)].map(([row,entries])=>{
+    const states=new Set(entries.map(e=>binary(e.rule.samples.get(row)?.state)));
+    return states.size===1?[...states][0]:null;
+  });
+  const permission=gates.length?(gates.every(x=>x==='on')?'an':gates.every(x=>x==='off')?'aus':
+    gates.some(x=>x==null)?'offen':'gemischt'):null;
+  const thermostats=view.groups.climate.filter(e=>e.row.domain==='climate');
+  const targets=thermostats.filter(climateIntent);
+  const values=targets.slice(0,2).map(e=>e.climateTarget.target+' '+e.climateTarget.unit);
+  const more=targets.length>2?' +'+(targets.length-2):'';
+  const targetText=targets.length?'Soll (Abruf): '+values.join(' / ')+more+
+    (thermostats.length>targets.length?' · weitere offen':''):'Sollwert offen';
+  return new Map([
+    ['presence',[view.presence==='on'?'Belegt':view.presence==='off'?'Frei gemeldet':'Präsenz offen',timer]],
+    ['light',[light,view.lux??'Raumlux offen',caveats?'Separat: '+caveats:'']],
+    ['mood',[playback,source?.title??source?.source??'',permission?'SoundCloud-Start: '+permission:'']],
+    ['climate',[local('temperature','Temp. offen')+' · '+local('humidity','Feuchte offen'),targetText,air]]
+  ]);
+}
+
+// Bind the timer to a specific presence-driven helper, not to the first
+// running timer in the zone. This proves a configured relationship only;
+// neither the timer nor its deadline ever controls the occupancy indication.
+function topicTimer(zone,view,zones){
+  if(zone.incomplete)return null;
+  const routes=view.moduleRoutes,anchor=zone.input.scopeAliasInput.presenceAnchor?.alias;
+  const direct=r=>r.enabled===true&&!r.partial&&r.targets.length===1&&r.sources.length===1&&
+    r.triggerSteps?.length===1&&r.triggerSteps[0].sources.length===1&&
+    r.triggerSteps[0].sources[0]===r.sources[0];
+  const presence=r=>direct(r)&&r.from==='presence'&&r.triggerSteps[0].operation==='state'&&
+    (r.sources[0]===anchor||zone.reuseReview?.anchorSources?.some(s=>
+      s.member_id===r.sources[0].member_id&&s.entity_id===r.sources[0].entity_id));
+  const starts=routes.filter(r=>presence(r)&&r.operation==='timer.start'&&r.triggerSteps[0].transition?.to);
+  const sets=routes.filter(r=>presence(r)&&r.operation==='input_boolean.turn_on'&&r.triggerSteps[0].transition?.to==='on');
+  if(!starts.length||!sets.length)return null;
+  const gates=soundCloudInputs(zone,view);
+  const pairs=[];
+  for(const end of routes){
+    if(!direct(end)||end.from!=='timer'||end.operation!=='input_boolean.turn_off'||
+       end.triggerSteps[0].operation!=='timer.finished')continue;
+    const timer=end.sources[0],helper=end.targets[0];
+    const start=starts.filter(s=>s.targets[0]===timer);
+    if(start.length!==1||!sets.some(s=>s.targets[0]===helper&&s.sources[0]===start[0].sources[0]))continue;
+    if(gates.has(helper)||zones.some(z=>z!==zone&&z.input.deviceContent.entity_metadata.some(r=>
+         r.member_id===timer.member_id||r.member_id===helper.member_id))||
+       routes.some(r=>r!==start[0]&&r.operation==='timer.start'&&r.targets.includes(timer))||
+       view.rules.some(r=>r.program.mediaAfterrun?.timer===timer||r.controllerInputs.has(helper)))continue;
+    pairs.push({timer,helper});
+  }
+  return pairs.length===1?pairs[0]:null;
+}
+function timerSummary(zone,view,binding){
+  if(view.presence!=='on')return {};
+  const fact=binding&&view.groups.light.find(e=>e.row===binding.helper)?.value.state==='on'&&
+    zone.timerFacts?.get(binding.timer);
+  if(!fact)return {text:'Timer offen'};
+  if(fact.state==='paused')return {text:'Timer pausiert'};
+  if(fact.state==='idle')return {text:'Timer inaktiv'};
+  const ms=fact.deadline-Date.now();
+  if(!(ms>0))return {text:'Frist verstrichen'};
+  return {text:'Helfertimer: ca. '+Math.ceil(ms/60000)+' min',refreshIn:(ms-1)%60000+1};
+}
+
+// The zone header and the climate setup use the same validated HA area
+// readings. Neither a unit, a device class nor a thermostat selects a sensor.
+function areaReadings(zone,house){
   const area=house?.zones.find(z=>z.zone_id===zone.scope.zone_id&&z.revision===zone.scope.revision)?.area_measurements;
-  if(!area||house.snapshot_id!==zone.scope.snapshot_id)return [];
+  if(!area||house.snapshot_id!==zone.scope.snapshot_id||
+     !['zone_id','revision','snapshot_id'].every(k=>area.scope?.[k]===zone.scope[k]))return [];
   const values=[];
   for(const [type,unit] of [['temperature','°C'],['relative_humidity','%']]){
     const b=area.bindings[type];
@@ -620,12 +809,27 @@ export function roomSummary(zone,house){
     const value=current ? (current.row.entity_id===b.entity_id&&
       current.metric===(type==='temperature'?'temperature':'humidity')?current.link.stock_member:null)
       : b.report_status==='reported'?initial:null;
-    if(status==='consistent_supplied'&&initial?.snapshot_id===house.snapshot_id&&initial.id===b.report_member_id&&
-       (value?.unit===unit||type==='temperature'&&value?.unit==='°F'))
-      values.push(value.state+' '+value.unit);
-    else values.push(type==='temperature'?'Temperatur offen':'Feuchte offen');
+    const available=status==='consistent_supplied'&&initial?.snapshot_id===house.snapshot_id&&
+      initial.id===b.report_member_id&&(value?.unit===unit||type==='temperature'&&value?.unit==='°F');
+    values.push({kind:type==='temperature'?'temperature':'humidity',binding:b,available,
+      text:available?value.state+' '+value.unit:type==='temperature'?'Temperatur offen':'Feuchte offen'});
   }
   return values;
+}
+export function roomSummary(zone,house){
+  return areaReadings(zone,house).map(r=>r.text);
+}
+function climateReferences(zone,view,house){
+  const refs=new Map();
+  for(const item of areaReadings(zone,house)){
+    const {kind,binding:b}=item;
+    const matches=view.groups.climate.filter(({row:r})=>r.entity_id===b.entity_id||r.member_id===b.report_member_id);
+    const row=matches[0]?.row;
+    if(matches.length===1&&row.domain==='sensor'&&row.snapshot_id===zone.scope.snapshot_id&&
+       row.device_class===kind&&row.entity_id===b.entity_id&&row.member_id===b.report_member_id&&
+       row.member_id==='registry:'+b.reporter_metadata?.registry_id)refs.set(kind,{row,...item});
+  }
+  return refs;
 }
 const stepTitles=new Map([['state','Zustand'],['numeric_state','Zahlenwert'],['time','Uhrzeit'],
   ['delay','Wartezeit'],['wait_template','Auf Bedingung warten'],['wait_for_trigger','Auf Auslöser warten'],
@@ -872,9 +1076,11 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
   const groupCaption=c=>c.groups?c.groups+(c.groups===1?' Gruppe separat':' Gruppen separat'):'';
   const lightCaveats=c=>[c.groupMissing?'Gruppenstatus offen bei '+c.groupMissing:'',
     c.unresolvedGroups?'Gruppenziele beim Abruf offen bei '+c.unresolvedGroups:'',
+    c.virtual?c.virtual+' virtuelle Licht-Entitäten separat':'',
+    c.unclassified?c.unclassified+' Typzuordnungen offen':'',
     c.incomplete?'Lichtdaten unvollständig':''].filter(Boolean);
-  const lightReportText=c=>[c.on+c.off+c.unknown?'Einzellichter · '+lightsText(c):
-    c.groups||c.incomplete?'Keine Einzellichtmeldung':'Kein Licht zugeordnet',groupCaption(c),...lightCaveats(c)].filter(Boolean).join(' · ');
+  const lightReportText=c=>[c.on+c.off+c.unknown?'Einzellichter · '+lightsText(c)+' (HA-Entitäten, keine Gerätezahl)':
+    c.groups||c.virtual||c.unclassified||c.incomplete?'Keine Einzellichtmeldung':'Kein Licht zugeordnet',groupCaption(c),...lightCaveats(c)].filter(Boolean).join(' · ');
   const name=row=>labels.get(row.member_id)??row.label;
   const recent=new Map();
   const groupReadings=new Map();
@@ -922,7 +1128,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
     updateWhy?.();
   }
   const time=ts=>new Date(ts).toLocaleTimeString('de-DE');
-  const cardsLive=new WeakMap(),quickLive=new Map(),liveLabels=new WeakMap();
+  const cardsLive=new WeakMap(),quickLive=new Map(),liveLabels=new WeakMap(),routeReports=new Map();
   const trackCaption=(el,node,tag)=>{
     if(node)liveLabels.set(el,()=>{
       el.textContent=stepCaption(node.label);
@@ -937,7 +1143,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
   function showTotals(stats){
     totalLabel.textContent=stats.present+' von '+zones.length+
       (zones.length===1?' Zone':' Zonen')+' belegt · '+[stats.lights+stats.off+stats.missing?
-        stats.lights+(stats.lights===1?' Einzellicht an':' Einzellichter an'):'Keine Einzellichtmeldung',groupCaption(stats)].filter(Boolean).join(' · ');
+        stats.lights+(stats.lights===1?' Einzellicht an':' Einzellichter an')+' (HA-Entitäten)':'Keine Einzellichtmeldung',groupCaption(stats)].filter(Boolean).join(' · ');
     const gaps=[stats.unknown?'Präsenz offen in '+stats.unknown+(stats.unknown===1?' Zone':' Zonen'):'',
       stats.missing?'Einzellichtzustand offen bei '+stats.missing:'',...lightCaveats(stats)].filter(Boolean);
     uncertain.hidden=!gaps.length;
@@ -947,6 +1153,274 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
       (stats.conflicts===1?' Licht':' Lichtern'):'';
   }
   showTotals(stats);
+  const settings=append(host,'section','ps-house-settings');settings.hidden=true;
+  const settingsTitle=append(settings,'h2','','Hauseinstellungen');
+  const settingsReturn=make(settings,'Zurück zum Modul',()=>{
+    const resume=settingsResume;settingsResume=null;
+    settingsReturn.hidden=true;if(resume&&current())resume();
+  },'ps-hint-back');
+  settingsReturn.hidden=true;settingsReturn.dataset.settingsReturn='';
+  const settingsNav=append(settings,'div','ps-z-tabs');
+  settingsNav.setAttribute('role','group');settingsNav.setAttribute('aria-label','Hauseinstellungen');
+  const settingButtons=new Map();
+  for(const [id,label] of [['time','Zeit & Sonne'],['weather','Wetter & Außenwerte']]){
+    const b=make(settingsNav,label,()=>showSettingsPage(id,true));b.dataset.houseSetting=id;settingButtons.set(id,b);
+  }
+  const timeSetting=append(settings,'section','ps-house-setting');timeSetting.dataset.houseSettingBody='time';
+  const weatherSetting=append(settings,'section','ps-house-setting');weatherSetting.dataset.houseSettingBody='weather';
+  const timeTitle=append(timeSetting,'h3','','Zeit & Sonne'),weatherTitle=append(weatherSetting,'h3','','Wetter & Außenwerte');
+  const sunPanel=append(timeSetting,'div','ps-house-context');sunPanel.dataset.houseContext='sun';
+  const weatherPanel=append(weatherSetting,'div','ps-house-context');weatherPanel.dataset.houseContext='weather';
+  let settingsTab='time',settingsResume=null,contextTimer=null;
+  function showSettingsPage(id,focus=false){
+    settingsTab=id==='weather'?'weather':'time';
+    timeSetting.hidden=settingsTab!=='time';weatherSetting.hidden=settingsTab!=='weather';
+    for(const [key,b] of settingButtons)b.setAttribute('aria-pressed',String(key===settingsTab));
+    if(settingsTab==='time')timeHome?.refresh();
+    renderHouseContext();
+    if(focus)visit(settingsTab==='time'?timeTitle:weatherTitle);
+  }
+  function showHouseSettings(id,origin,resume){
+    if(!current())return;
+    settingsTab=id==='weather'?'weather':'time';
+    section('settings');
+    settingsResume=origin?.isConnected?()=>{
+      if(!origin.isConnected||!current())return;
+      section('detail');resume?.();visit(origin);
+    }:null;
+    settingsReturn.hidden=!settingsResume;
+    visit(settingsTab==='weather'?weatherTitle:timeTitle);
+  }
+  function renderHouseContext(){
+    if(contextTimer!==null){clearTimeout(contextTimer);contextTimer=null;}
+    if(settings.hidden||!current())return;
+    const ctx=zone.houseContext;
+    const active=doc.activeElement,focusKey=active&&weatherPanel.contains?.(active)?
+      ['luxCandidate','luxReference','luxMeanReference','referenceRoleCheck','luxReset'].find(k=>active.dataset&&Object.hasOwn(active.dataset,k)):null;
+    const previousFocus=focusKey?active.dataset[focusKey]:null;
+    sunPanel.replaceChildren();weatherPanel.replaceChildren();
+    const names={sun:'Sonnenstand · native HA-Quelle',weather:'Wetterlage · ausdrücklich markierte Quelle',lux:'Außenhelligkeit · Messwert',
+      lux_mean:'Außenhelligkeit · gedämpfter Mittelwert',rain:'Niederschlag · native Mengenmeldung',temperature:'Außentemperatur',humidity:'Außenluftfeuchte'};
+    const states={unbound:'Keine eindeutige Referenz eingerichtet',ambiguous:'Mehrere mögliche Quellen · Auswahl offen',
+      unavailable:'Quelle nicht verfügbar',stale:'Messung veraltet · aktuell offen',invalid:'Meldung nicht eindeutig verwertbar'};
+    const weatherNames={'clear-night':'Klar (Nacht)',cloudy:'Bewölkt',exceptional:'Außergewöhnlich',fog:'Nebel',hail:'Hagel',
+      lightning:'Gewitter','lightning-rainy':'Gewitter und Regen',partlycloudy:'Teilweise bewölkt',pouring:'Starkregen',rainy:'Regen',
+      snowy:'Schnee','snowy-rainy':'Schneeregen',sunny:'Sonnig',windy:'Windig','windy-variant':'Windig, wechselnd'};
+    const num=value=>new Intl.NumberFormat('de-DE',{maximumFractionDigits:2}).format(value);
+    function rows(host,keys){
+      if(!ctx){append(host,'p','','Keine freigegebenen Hausquellen in diesem Abruf. Keine Ersatzquelle angenommen.');return;}
+      append(host,'small','ps-z-meta','Stand des Hausabrufs (UTC) · '+ctx.read_at);
+      for(const key of keys){
+        const item=ctx.sources[key],card=append(host,'article','ps-house-source');
+        card.dataset.houseSource=key;append(card,'strong','',names[key]);
+        const expires=item?.status==='observed'?Date.parse(item.expires_at):NaN;
+        const status=item?.status==='observed'&&!(expires>Date.now())?'stale':item?.status??'invalid';
+        card.dataset.sourceStatus=status;
+        if(item?.entity_id)append(card,'small','ps-z-meta','Quelle · '+item.entity_id);
+        if(status!=='observed'){append(card,'p','ps-z-meta',states[status]??'Zustand offen');continue;}
+        append(card,'small','ps-z-meta','Gemeldet (UTC) · '+item.observed_at+' · verwendbar bis '+item.expires_at);
+        const v=item.values;
+        if(key==='sun'){
+          append(card,'p','','Sonne '+(v.horizon==='above_horizon'?'über':'unter')+' dem Horizont');
+          for(const [prop,label] of [['next_rising','Nächster Aufgang'],['next_setting','Nächster Untergang'],['next_dawn','Nächste Morgendämmerung'],['next_dusk','Nächste Abenddämmerung']])
+            if(v[prop])append(card,'div','ps-z-meta',label+' (UTC) · '+v[prop]);
+          if(Number.isFinite(v.elevation))append(card,'div','ps-z-meta','Sonnenhöhe · '+num(v.elevation)+'°');
+          if(Number.isFinite(v.azimuth))append(card,'div','ps-z-meta','Azimut · '+num(v.azimuth)+'°');
+          append(card,'small','ps-z-meta','Native Sonnenbeobachtung. Modulverschiebungen der Tagesphasen werden nicht auf diese Zeitpunkte addiert.');
+        }else if(key==='weather'){
+          append(card,'p','',weatherNames[v.condition]??'Wetterlage offen');
+          if(Number.isFinite(v.cloud_coverage))append(card,'small','ps-z-meta','Wolkenbedeckung · '+num(v.cloud_coverage)+' %');
+          append(card,'small','ps-z-meta','Gemeldete Wetterlage, keine eigene Prognose.');
+        }else{
+          append(card,'p','',num(v.value)+' '+v.unit);
+          if(key==='lux_mean'&&Number.isFinite(v.age_coverage_ratio))append(card,'small','ps-z-meta','Pufferspanne · '+num(100*v.age_coverage_ratio)+' % des Zeitfensters · Messlücken unbekannt');
+          if(key==='rain')append(card,'small','ps-z-meta','Mengenwert allein belegt weder aktuell Regen noch Trockenheit.');
+          if(key==='lux'||key==='lux_mean')append(card,'small','ps-z-meta','Gemessener oder nativer gemittelter Außenwert; keine Wetterprognose.');
+        }
+      }
+    }
+    rows(sunPanel,['sun']);rows(weatherPanel,['weather','lux','lux_mean','rain','temperature','humidity']);
+    if(ctx)outerLuxDraft(weatherPanel,ctx);
+    if(focusKey){
+      const replacement=[...weatherPanel.querySelectorAll('input,select,button')].find(e=>e.dataset?.[focusKey]===previousFocus);
+      if(replacement?.isConnected)replacement.focus({preventScroll:true});
+    }
+    if(ctx){
+      const next=Math.min(...Object.values(ctx.sources).map(r=>r.status==='observed'?Date.parse(r.expires_at):NaN).filter(t=>t>Date.now()));
+      if(Number.isFinite(next))contextTimer=setTimeout(()=>{if(current()&&settings.isConnected&&!settings.hidden)renderHouseContext();},Math.min(2147483647,Math.max(1,next-Date.now()+10)));
+    }
+  }
+  function referenceDraftCheck(parent,role,choice){
+    if(!ref)return;
+    const status=append(parent,'div','ps-z-meta');status.setAttribute('role','status');
+    let serial=0;
+    const asRef=r=>r?{entity_id:r.entity_id,member_id:r.member_id,revision:r.revision}:null;
+    const button=make(parent,'Referenzentwurf unverbindlich prüfen',async b=>{
+      const selection=asRef(choice()),token=++serial,key=JSON.stringify(selection);
+      const live=()=>current()&&parent.isConnected&&b.isConnected&&token===serial&&JSON.stringify(asRef(choice()))===key;
+      b.disabled=true;status.textContent='Aktuelle Identität wird geprüft …';
+      try{
+        const result=await serviceRequest('zone-services',{mode:'reference-role',role,selection,ref,zone_id:zone.scope.zone_id,label_id:zone.scope.tag},AbortSignal.timeout(30000));
+        if(!live())return;
+        if(result?.status!=='reference_role'||result.role!==role||result.effect!=='none'||result.write_supported!==false||
+           result.configured_runtime_change!==false||result.zone_id!==zone.scope.zone_id||result.label_id!==zone.scope.tag){
+          status.textContent='Referenz im aktuellen Abruf nicht erneut bestätigt. Keine HA-Änderung.';return;
+        }
+        const checks={native_reference_binding:'Native Referenzbindung prüfen',affected_rules:'Betroffene Regeln erneut prüfen',
+          anchor_semantics_review:'Anker-/Teilzonenlogik prüfen',anchor_aggregate_replacement:'Vorhandenen Sammelanker nicht ersetzen',
+          zone_label:'Zonenlabel prüfen',group_members:'Gruppenmitglieder prüfen'};
+        const pending=Array.isArray(result.runtime_review_required)?result.runtime_review_required.map(k=>checks[k]??'Weitere Bezüge prüfen'):[];
+        status.textContent='Neutraler Entwurf · '+(result.configured_reference?.entity_id??'native Referenz offen')+' → '+(result.display_reference?.entity_id??'Entwurfsreferenz offen')+
+          (pending.length?' · '+pending.join('; '):'')+' · Keine native Laufzeitänderung.';
+      }catch{if(live())status.textContent='Referenzprüfung nicht verfügbar. Keine HA-Änderung.';}
+      finally{if(b.isConnected)b.disabled=false;}
+    });button.dataset.referenceRoleCheck=role;
+    return ()=>{serial++;status.textContent='Entwurf geändert · neu prüfen.';};
+  }
+
+  function firstLuxBinding(parent,ctx,choice){
+    if(!ref||!reloadZone||ctx.sources.lux?.status!=='unbound')return;
+    const say=append(parent,'p','ps-z-meta','Nur wenn die native Hausreferenz noch frei ist, kann einer vorhandenen, eindeutig zugeordneten Wetter-Lux-Messstelle das vorhandene Hauslabel ergänzt werden.');
+    say.setAttribute('role','status');
+    let serial=0,pending=null,busy=false;
+    const candidate=()=>choice();
+    const eligible=r=>r?.firstBindingEligible===true&&r.kind==='sensor'&&r.status==='observed'&&r.role===null&&Date.parse(r.expires_at)>Date.now();
+    const active=(token,key)=>current()&&parent.isConnected&&!settings.hidden&&settingsTab==='weather'&&
+      token===serial&&candidate()?.member_id===key;
+    const preview=make(parent,'Erstzuordnung in HA prüfen',async b=>{
+      const r=candidate(),token=++serial;if(!eligible(r)||busy)return;
+      pending=null;confirm.hidden=true;busy=true;b.disabled=true;
+      const selection={ref,zone_id:zone.scope.zone_id,label_id:zone.scope.tag,
+        selection:{entity_id:r.entity_id,member_id:r.member_id,revision:r.revision}};
+      const action={action:'reference.bind_house_lux',target:{entity_id:r.entity_id},data:{}};
+      say.textContent='Aktuelle Wetterzuordnung und Regelbezüge prüfen …';
+      try{
+        const result=await serviceRequest('preview',{house_reference:selection,action},AbortSignal.timeout(30000));
+        if(!active(token,r.member_id))return;
+        if(result?.status!=='preview'||typeof result.ticket!=='string'||
+           result.added_label!=='pilotsuite_aussenhelligkeit'||result.other_consumers_unknown!==true||
+           JSON.stringify(result.house_reference)!==JSON.stringify(selection)||JSON.stringify(result.action)!==JSON.stringify(action)){
+          say.textContent='Erstzuordnung nicht bestätigt. Bestehende Referenz und Regeln bleiben unangetastet.';return;
+        }
+        pending={ticket:result.ticket,action,key:r.member_id,token,until:Date.now()+45000};
+        say.textContent=r.name+' ('+r.entity_id+') · Vorhandenes Label „PilotSuite Außenhelligkeit“ ergänzen. Andere Labels bleiben erhalten. Keine Änderung der Regeldefinitionen oder der Sensormessung. Nicht vollständig auflösbare Skripte und Vorlagen können künftig dieses Label verwenden.';
+        confirm.hidden=false;confirm.disabled=false;
+      }catch{if(active(token,r.member_id))say.textContent='Erstzuordnung nicht möglich. Vorhandene Zuordnung oder Wetterquelle bitte über Home Assistant prüfen.';}
+      finally{busy=false;if(b.isConnected)b.disabled=!eligible(candidate());}
+    });preview.dataset.firstLuxPreview='';
+    const confirm=make(parent,'Genau dieses Hauslabel hinzufügen',async b=>{
+      const p=pending;if(!p||busy||!active(p.token,p.key))return;
+      if(Date.now()>=p.until){changed();say.textContent='Vorschau abgelaufen. Bitte erneut prüfen.';return;}
+      pending=null;busy=true;preview.disabled=true;b.disabled=true;cancel.disabled=true;
+      say.textContent='Bestätigte Zuordnung wird einmal an Home Assistant übergeben …';
+      try{
+        const result=await serviceRequest('execute',{ticket:p.ticket,action:p.action},AbortSignal.timeout(55000));
+        if(!active(p.token,p.key))return;
+        if(result?.status==='completed'&&result.rule_definition_changed===false&&
+           result.reference_saved?.entity_id===p.action.target.entity_id&&result.reference_saved?.member_id===p.key){
+          say.textContent='Native Referenz gespeichert und zurückgelesen. Regelwirkung nicht geprüft. Aktualisierung läuft …';
+          await reloadZone();return;
+        }
+        say.textContent='Zuordnung nicht eindeutig bestätigt. Neu einlesen und Original prüfen. Kein automatischer Neuversuch.';
+      }catch{if(active(p.token,p.key))say.textContent='Antwort unklar. Neu einlesen und Original prüfen; kein erneuter Labelauftrag.';}
+      finally{busy=false;if(cancel.isConnected)cancel.disabled=false;}
+    });confirm.dataset.firstLuxConfirm='';confirm.hidden=true;
+    const changed=()=>{
+      serial++;pending=null;confirm.hidden=true;preview.disabled=busy||!eligible(candidate());
+      say.textContent='Erstzuordnung für die ausgewählte Wetterquelle nur nach Prüfung. Bereits gebundene Referenzen werden nicht ersetzt.';
+    };
+    const cancel=make(parent,'Zuordnung abbrechen',()=>changed());cancel.dataset.firstLuxCancel='';
+    changed();return changed;
+  }
+  function outerLuxDraft(parent,ctx){
+    if(!Array.isArray(ctx.luxCandidates))return;
+    const candidates=ctx.luxCandidates,model=ctx.luxSelection;
+    if(!model)return;
+    const box=append(parent,'section','ps-house-source ps-house-lux-draft');box.dataset.outerLuxDraft='';
+    append(box,'strong','','Außenhelligkeit · Referenz und Messstellen');
+    append(box,'small','ps-z-meta','Mehrere Messorte und ein Zeitmittel sind verschiedene Dinge. Auswahl ist ein Vorschlag; kein automatisches Taggen, keine neue Berechnung und kein HA-Schreibvorgang.');
+    if(!ctx.luxCandidatesComplete)append(box,'p','ps-z-meta','Kandidatenbestand möglicherweise unvollständig. Fehlendes nicht automatisch neu anlegen.');
+    if(!candidates.length){append(box,'p','','Keine qualifizierte Messstellenliste im Abruf. Vorhandene Quellmeldungen oben bleiben erhalten.');return;}
+    const kinds={sensor:'Einzelne Lux-Messstelle',aggregate:'Zusammenfassung mehrerer Werte · Methode offen',statistics:'Zeitstatistik · Zeitfenster nicht belegt',derived:'Abgeleiteter Wert · Berechnung offen'};
+    for(const role of ['lux','lux_mean']){
+      const matching=candidates.filter(r=>r.role===role),part=append(box,'section','ps-time-part');
+      append(part,'strong','',role==='lux'?'Hinterlegte Außenreferenz':'Getrenntes Zeitmittel');
+      if(matching.length!==1){append(part,'p','',matching.length?'Mehrere Referenzen · Zuordnung offen':'Kein eindeutiger Referenzbezug gemeldet.');continue;}
+      const r=matching[0];append(part,'div','ps-z-meta',r.name+' · '+r.entity_id+' · '+kinds[r.kind]);
+      const rows=zone.input.deviceContent.entity_metadata.filter(m=>m.entity_id===r.entity_id&&m.member_id===r.member_id&&m.snapshot_id===zone.scope.snapshot_id);
+      if(rows.length===1&&typeof openOriginal==='function')make(part,'Original in HA öffnen',b=>openOriginal(r.member_id,b));
+      else append(part,'small','ps-z-meta','Direkte Originalkarte nur bei vorhandener, verifizierter Zonenberechtigung.');
+      if(r.source_ids.length)for(const id of r.source_ids)append(part,'small','ps-z-meta','Verwendete Quelle · '+id);
+      if(!r.sources_complete)append(part,'small','ps-z-meta','Quellenliste und Abdeckung nicht vollständig belegt.');
+      else if(r.source_ids.length){const count=r.source_ids.filter(id=>candidates.some(m=>m.entity_id===id&&m.status==='observed'&&Date.parse(m.expires_at)>Date.now())).length;
+        append(part,'small','ps-z-meta',count+' von '+r.source_ids.length+' aktuell gemeldet. Mitgliedschaft belegt; Teilausfall möglich, historische Zeitdeckung offen.');}
+      if(r.consumers.length)for(const consumer of r.consumers)append(part,'small','ps-z-meta','Konfigurationsbezug · '+consumer.entity_id+' · '+consumer.revision.slice(0,8));
+      append(part,'small','ps-z-meta','Weitere Verwendungen möglich; die Liste belegt keine vollständige Ausführung oder Wirkung.');
+    }
+    const historySlot=append(box,'div','ps-lux-history');historySlot.dataset.luxHistory='';
+    const proposed=append(box,'details','ps-time-part');append(proposed,'summary','','Vorschlag A · vorhandene Referenz prüfen/zuordnen');proposed.open=model.openReference===true;proposed.ontoggle=()=>{model.openReference=proposed.open;};
+    append(proposed,'small','ps-z-meta','Nur bestehende Identität für einen späteren Zuordnungsvorschlag wählen; Regelverhalten und Berechnung bleiben unverändert.');
+    const reference=append(append(proposed,'label','','Referenz für den Entwurf'),'select');reference.dataset.luxReference='';
+    append(reference,'option','','Keine Entwurfsreferenz').value='';
+    for(const r of candidates){
+      const option=append(reference,'option','',r.name+' · '+r.entity_id+' · '+kinds[r.kind]);option.value=r.member_id;
+    }
+    reference.value=model.reference;
+    const clearReference=referenceDraftCheck(proposed,'house-lux',()=>candidates.find(r=>r.member_id===model.reference));
+    const clearFirstLux=firstLuxBinding(proposed,ctx,()=>candidates.find(r=>r.member_id===model.reference));
+    const means=append(box,'details','ps-time-part');append(means,'summary','','Vorhandene Zeitmittelreferenz separat prüfen');
+    const meanSelect=append(append(means,'label','','Zeitmittelreferenz im Entwurf'),'select');meanSelect.dataset.luxMeanReference='';
+    append(meanSelect,'option','','Keine Entwurfsreferenz').value='';
+    for(const r of candidates.filter(r=>r.kind==='statistics'))append(meanSelect,'option','',r.name+' · '+r.entity_id).value=r.member_id;
+    meanSelect.value=model.meanReference;
+    const clearMean=referenceDraftCheck(means,'house-lux-mean',()=>candidates.find(r=>r.member_id===model.meanReference));
+    meanSelect.onchange=()=>{model.meanReference=meanSelect.value;clearMean?.();};
+
+    const group=append(box,'details','ps-time-part');append(group,'summary','','Vorschlag B · Messstellen einer möglichen Zusammenfassung');group.open=model.openSources===true;group.ontoggle=()=>{model.openSources=group.open;};
+    append(group,'small','ps-z-meta','Nur einzelne qualifizierte Lux-Messstellen. Prüfe den tatsächlichen Außenbezug; Zeitstatistik und abgeleitete Werte sind keine Rohquellen. Keine rechnerische Zusammenfassung im Entwurf.');
+    const inputs=[];
+    for(const r of candidates.filter(r=>r.kind==='sensor')){
+      const label=append(group,'label','ps-lux-choice');
+      const input=append(label,'input');input.type='checkbox';input.dataset.luxCandidate=r.member_id;
+      input.checked=model.sources.has(r.member_id);inputs.push([input,r]);
+      const text=append(label,'span','',r.name+' · '+r.entity_id);
+      const old=model.baseline.has(r.member_id);
+      const currentValue=r.status==='observed'&&Date.parse(r.expires_at)>Date.now()?r.value:null;
+      append(text,'small','ps-z-meta',(old?'Belegte bisherige Quelle · ':'')+(currentValue===null?'Aktueller Wert offen':currentValue+' lx'));
+      input.onchange=()=>{if(current()&&input.isConnected){if(input.checked)model.sources.add(r.member_id);else model.sources.delete(r.member_id);update();}};
+    }
+    const report=append(box,'div','ps-z-meta');report.setAttribute('role','status');
+    function update(){
+      const additions=[...model.sources].filter(id=>!model.baseline.has(id));
+      const removals=[...model.baseline].filter(id=>!model.sources.has(id));
+      const label=id=>candidates.find(r=>r.member_id===id)?.entity_id??'Quelle offen';
+      report.textContent=(model.reference===model.originalReference?'Referenzentwurf unverändert.':'Andere vorhandene Referenz nur vorgeschlagen.')+
+        ' '+model.sources.size+' Messstellen im Entwurf. '+(model.baselineKnown?'Ergänzungen: '+(additions.map(label).join(', ')||'keine')+' · Entnahmen: '+(removals.map(label).join(', ')||'keine'):
+        'Bisherige Quellenliste nicht vollständig belegt; keine zuverlässige Vorher/nachher-Zählung.')+' Keine HA-Änderung.';
+    }
+    let shownHistory=null;
+    function selectedHistory(){
+      if(shownHistory===model.reference)return;
+      historySlot.replaceChildren();shownHistory=model.reference;
+      const chosen=candidates.find(r=>r.member_id===model.reference);
+      if(!chosen||chosen.kind!=='aggregate'||!chosen.sources_complete||chosen.source_ids.length<2||chosen.source_ids.length>8)return;
+      const live=()=>current()&&settings.isConnected&&!settings.hidden&&settingsTab==='weather'&&historySlot.isConnected&&
+        zone.houseContext===ctx&&model.reference===chosen.member_id;
+      if(typeof memberTools.mountHistoryComparison==='function'){
+        append(historySlot,'small','ps-z-meta','Verlauf der ausgewählten vorhandenen Zusammenfassung · keine neue Berechnung aus der freien Messstellenwahl.');
+        const mounted=memberTools.mountHistoryComparison(historySlot,chosen.record,ref,live);
+        if(mounted)make(historySlot,'Quellenvergleich zurücksetzen',()=>{
+          shownHistory=null;selectedHistory();const opener=historySlot.querySelector('[data-house-comparison] button');if(opener?.isConnected)visit(opener);
+        }).dataset.historyReset='';
+      }
+    }
+    reference.onchange=()=>{if(current()){model.reference=reference.value;clearReference?.();clearFirstLux?.();update();selectedHistory();}};
+    make(box,'Nur Außenhelligkeits-Entwurf zurücksetzen',()=>{
+      model.reference=model.originalReference;model.meanReference=model.originalMeanReference;model.sources=new Set(model.baseline);reference.value=model.reference;meanSelect.value=model.meanReference;clearReference?.();clearFirstLux?.();clearMean?.();
+      for(const [input,r] of inputs)input.checked=model.sources.has(r.member_id);update();selectedHistory();
+    }).dataset.luxReset='';
+    selectedHistory();update();
+  }
   const top=append(host,'div','ps-zone-heading');
   const back=make(top,'‹ Alle Habituszonen · '+zones.length,overview,'ps-z-back');
   back.setAttribute('aria-controls','ps-zone-grid');
@@ -1101,22 +1575,25 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
     }
   }
   const links=new Map();
-  let openChosen,navContext;
+  let openChosen,navContext,timeHome;
   function section(id){
     if(id!==preferences.section)closeRun?.();
     if(preferences.section==='house'&&id!=='house')actions?.releaseHouse?.();
-    const atHome=id==='house';
-    if(atHome)quick?.(false);
+    const atHome=id==='house',atSettings=id==='settings',globalPage=atHome||atSettings;
+    if(globalPage)quick?.(false);
     if(id!=='brain')dock(false);
     preferences.section=id;
-    if(openChosen)openChosen.hidden=atHome;
-    if(navContext)navContext.textContent=navContext.title=atHome?'Alle Zonen':zone.title;
-    scopeChanged?.(atHome);
+    if(openChosen)openChosen.hidden=globalPage;
+    if(navContext)navContext.textContent=navContext.title=atSettings?'Hauseinstellungen':atHome?'Alle Zonen':zone.title;
+    scopeChanged?.(globalPage);
     // The full camera belongs to Brain only. Keep the existing zone controls
     // mounted (including drafts); the segment is shown only in zone detail.
     host.hidden=id==='brain'&&!!brain&&!brain.contains?.(host);
     home.hidden=grid.hidden=!atHome;
-    top.hidden=detail.hidden=back.hidden=atHome;
+    settings.hidden=!atSettings;
+    if(atSettings)showSettingsPage(settingsTab);
+    else{settingsResume=null;settingsReturn.hidden=true;if(contextTimer!==null){clearTimeout(contextTimer);contextTimer=null;}}
+    top.hidden=detail.hidden=back.hidden=globalPage;
     if(brain){
       brain.hidden=id!=='brain';
       const surface=id==='detail'?'segment':id==='brain'?'full':'none';
@@ -1126,7 +1603,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
       }
     }
     back.setAttribute('aria-expanded',String(atHome));
-    if(atHome)live.hidden=true;
+    if(globalPage)live.hidden=true;
     else if(recent.size||runs.size)paint();
     for(const [key,link] of links){
       if(key===id||(key==='house'&&id==='detail'))link.setAttribute('aria-current','page');
@@ -1225,6 +1702,10 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
   const heading=append(command,'h3','','Zonensteuerung');
   heading.id='ps-zone-command-heading';
   const primary=append(command,'div','ps-z-tabs');
+  primary.dataset.group='config-topics';
+  primary.setAttribute('role','group');primary.setAttribute('aria-label','Anwesenheit, Licht, Musik und Klima');
+  const directControls=append(command,'div','ps-z-tabs');
+  directControls.setAttribute('role','group');directControls.setAttribute('aria-label','Geräte und bestehende Verwaltung');
   // Explicit local switch helpers retain their HA identity. A switch is
   // never treated as a master for the zone or for matching names.
   const switches=view.groups.light.filter(e=>e.row.domain==='input_boolean');
@@ -1303,24 +1784,34 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
       b.dataset.aggregate=a.kind;
     }
   }
-  const moduleHeading=append(detail,'h3','ps-z-options-title','Weitere Module');
+  const moduleHeading=append(detail,'h3','ps-z-options-title','Weitere Ansichten');
   moduleHeading.id='ps-modules-title';
   const options=append(detail,'div','ps-z-tabs');
   options.setAttribute('role','group');options.setAttribute('aria-labelledby',moduleHeading.id);
   options.dataset.group='modules';
-  const buttons=new Map();
+  const buttons=new Map(),topicCards=new Map();
   const names=zoneModuleNames(!!ref,switches.length>0);
-  const primaryLabels=new Map([['light','Licht & Schalter'],['switches','Schalthelfer'],['more','Geräte'],
-    ['rules','Automationen'],['manage','Verwalten']]);
+  const topics=new Map([['presence','Anwesenheit'],['light','Licht'],['mood','Musik'],['climate','Klima']]);
+  const primaryLabels=new Map([['switches','Schalthelfer'],['more','Geräte'],['rules','Automationen'],['manage','Verwalten']]);
   const counts={more:devices.length,rules:view.rules.length,switches:switches.length};
   const defaultTab=()=>{
     const saved=storage.get(key);
     return buttons.has(saved)?saved:view.groups.light.length?'light':view.rules.length?'rules':'presence';
   };
-  for(const id of new Set([...primaryLabels.keys(),...Object.keys(names)])){
+  for(const id of new Set([...topics.keys(),...primaryLabels.keys(),...Object.keys(names)])){
     if(!names[id])continue;
-    const label=primaryLabels.get(id)??names[id];
-    const b=make(primaryLabels.has(id)?primary:options,label,()=>draw(id,true));
+    const label=topics.get(id)??primaryLabels.get(id)??names[id];
+    const b=make(topics.has(id)?primary:primaryLabels.has(id)?directControls:options,label,()=>draw(id,true));
+    if(topics.has(id)){
+      b.dataset.configTopic=id;
+      b.textContent='';
+      const title=append(b,'span','ps-topic-title',label);
+      deviceSymbol?.(title,icon[id]);
+      const rows=Array.from({length:3},()=>append(b,'span','ps-topic-reading'));
+      topicCards.set(id,{button:b,rows});
+    }
+    if(['lux','time'].includes(id))b.dataset.configAlias='light';
+    if(id==='switches')b.dataset.configAlias='presence';
     if(Object.hasOwn(counts,id)){
       b.dataset.count=String(counts[id]);
       append(b,'span','ps-z-quantity',String(counts[id]));
@@ -1329,18 +1820,63 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
     if(id==='manage')b.title='Zuordnungen, Sammelsensoren und Helfer verwalten';
     b.dataset.module=id;buttons.set(id,b);
     b.setAttribute('aria-controls','ps-module-body');
-    deviceSymbol?.(b,icon[id]);
+    if(!topics.has(id))deviceSymbol?.(b,icon[id]);
   }
+  const timerBinding=topicTimer(zone,view,zones);
+  let captionTick,airDetail;
+  function paintTopics(){
+    const timer=timerSummary(zone,view,timerBinding);
+    const air=airSummary(zone);
+    if(airDetail&&airDetail.textContent!==air.detail)airDetail.textContent=air.detail;
+    const summaries=topicSummaries(zone,view,house,timer.text,air.caption);
+    for(const [id,{button,rows}] of topicCards){
+      const values=summaries.get(id);
+      button.setAttribute('aria-label',[topics.get(id),...values].filter(Boolean).join(' · '));
+      rows.forEach((row,i)=>{
+        const value=values[i]??'';
+        row.hidden=!value;
+        if(row.textContent!==value)row.textContent=value;
+      });
+    }
+    // Only the next visible timer change or native comparison expiry.
+    // No polling, no progression to "free" and no detached refresh.
+    const tick=Math.min(timer.refreshIn||Infinity,air.refreshIn||Infinity);
+    if(captionTick!==undefined)doc.defaultView.clearTimeout?.(captionTick);
+    captionTick=Number.isFinite(tick)?doc.defaultView?.setTimeout?.(()=>{
+      if(current()&&primary.isConnected)paintTopics();
+    },tick):undefined;
+  }
+  paintTopics();
   const plan=modulePlan(zone,view);
-  edit?.onModules?.(plan.lights,view.moduleRoutes);
-  const openTags=new Set([...(zone.hints??[]),...(zone.helperHints??[])].map(h=>h.entity_id)).size;
+  const moduleConflicts=new Set(),reviewedLightTargets=new Map();
+  for(const rule of plan.lightRules){
+    const recipe=rule.program.recipe;
+    if(!rule.managed||!recipe||!['light.turn_on','light.turn_off'].includes(recipe.action))continue;
+    const target=plan.lights.find(e=>e.row.entity_id===recipe.target)?.row;
+    if(!target)continue;
+    if(!reviewedLightTargets.has(target))reviewedLightTargets.set(target,lightTargetReview(zone,view,target,zones));
+    const review=reviewedLightTargets.get(target);
+    if(review?.competing||review?.opposing)moduleConflicts.add(rule.program);
+  }
+  edit?.onModules?.(plan.lights,view.moduleRoutes,moduleConflicts);
+  const reuseHints=new Map();
+  for(const kind of ['presence','lux','temperature','humidity','climate','presence_helper','timer','duration','duration_seconds','threshold','brightness']){
+    const status=reuseStatus(zone,view,kind);
+    for(const c of [...status.existing,...status.candidates]){
+      if(c.basis===undefined)continue; // No approved census in an older view.
+      const rename=c===status.recommended&&c.suggestedName&&c.rank>=2&&!c.shared;
+      if(c.direct&&c.local&&!rename)continue;
+      reuseHints.set(c.entity_id,{...c,rename:rename?c.suggestedName:null});
+    }
+  }
+  const openTags=new Set([...(zone.hints??[]),...(zone.helperHints??[]),...reuseHints.values()].map(h=>h.entity_id)).size;
   // A partial house-wide read is not evidence of a missing local rule.
   // A jump into the existing review is navigation only. Never request a
   // second snapshot implicitly or discard a mounted management form here.
   let labelReport,reviewButton,tagJump;
   if(openTags||zone.hintsIncomplete||zone.anchorReview){
     const title=openTags?'Zuordnung prüfen · '+openTags:'Labelprüfung im Haus offen';
-    const jump=make(primary,title,()=>{
+    const jump=make(directControls,title,()=>{
       if(ruleFilter||!['rules','manage'].includes(panel.dataset.active))draw('rules',true);
       if(openTags&&planView?.box.isConnected){
         planView.box.open=true;
@@ -1363,7 +1899,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
     const end=zone.endScript;
     const known=scripts.includes(end);
     if(known){
-      const b=make(primary,'Zonenabschluss ansehen',origin=>show(end,origin));
+      const b=make(directControls,'Zonenabschluss ansehen',origin=>show(end,origin));
       b.dataset.zoneEndMember=end.member_id;
       b.title=captionFor(end);
       b.setAttribute('aria-label',b.textContent+' · '+b.title);
@@ -1485,7 +2021,8 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
         make(group,'Über Szene · '+captionFor(scene.row),b=>show(scene.row,b));
         for(const rule of scene.rules){
           const alsoDirect=links.some(link=>link.row===rule);
-          make(group,'Regel mit Szenenbezug · '+(alsoDirect?'auch direkt · ':'')+captionFor(rule),b=>show(rule,b));
+          const relation=scene.callers?.includes(rule)?' · Ruft Szene auf':scene.listeners?.includes(rule)?' · Kann auf Szene reagieren':'';
+          make(group,'Regel mit Szenenbezug · '+(alsoDirect?'auch direkt · ':'')+captionFor(rule)+relation,b=>show(rule,b));
         }
       }
     }
@@ -1504,7 +2041,9 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
   const hintTargets=new Map();
   const helperLabels={nachlauf:'Nachlauftimer',lux_grenze_entitaet:'Luxgrenze',lux:'Helligkeitssensor',
     erlauben:'Freigabe',sperre:'Sperre',maximalnachlauf:'Maximaler Nachlauf',
-    buch:'Automatikbesitz',impulsbuch:'Impulsbuch für den gestuften Nachlauf'};
+    buch:'Automatikbesitz',impulsbuch:'Impulsbuch für den gestuften Nachlauf',
+    tageslicht_schaetzer:'Tageslichtschätzung · kein physischer Lux-Sensor',tageslicht_kandidat:'Tageslicht-Abschaltkandidat',
+    basisnachlauf:'Basis des Nachlaufmakros',adaptives_maximum:'Maximum-Parameter des Nachlaufmakros'};
   // A loaded blueprint input is a role, not a step or an executed action.
   // Do not infer the role from the entity's name or unit.
   function blueprintBindings(rule){
@@ -1578,13 +2117,91 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
   }
   // A decision here applies to a single zone-label target on this mounted
   // view. Keep all references and coverage checks even when a hint is folded.
-  const retainedHints=new Set();
+  const retainedHints=new Set(),ruleHintObservers=new Set();
+  const ruleHintLabel=hint=>hint.entity_id+(retainedHints.has(hint.entity_id)?
+    ' · Bewusst belassen · Erneut prüfen':' · Zonenlabel prüfen');
   function addHintTarget(role,id,target){
     if(!hintTargets.has(role))hintTargets.set(role,new Map());
     hintTargets.get(role).set(id,target);
   }
   // Resolve at click time. A decision may have changed since the plan was
   // drawn. Once everything is retained the first entry still offers review.
+  function adaptiveBindings(rule){
+    const p=rule.program;
+    if(!p.adaptiveParameters?.length||!rule.revision||p.startRevision!==rule.revision||
+       !zone.programs.includes(p)||p.row!==rule.row||rule.row.snapshot_id!==zone.scope.snapshot_id||
+       p.graph&&(p.graph.rule_id!==rule.id||p.graph.rule_revision!==rule.revision||
+       !['zone_id','revision','snapshot_id'].every(k=>p.graph.scope?.[k]===zone.scope[k])))return [];
+    return p.adaptiveParameters.filter(({row,timer})=>row.snapshot_id===zone.scope.snapshot_id&&
+      timer.snapshot_id===zone.scope.snapshot_id&&zone.input.deviceContent.entity_metadata.includes(row)&&
+      zone.input.deviceContent.entity_metadata.includes(timer));
+  }
+
+  function lightContext(rule){
+    const p=rule.program,c=p.lightBindings;
+    if(!c||!zone.programs.includes(p)||p.row!==rule.row||rule.row.snapshot_id!==zone.scope.snapshot_id||
+       rule.revision!==p.startRevision||p.graph?.rule_revision!==rule.revision||
+       p.graph?.rule_id!==rule.id||!['zone_id','revision','snapshot_id'].every(k=>p.graph.scope?.[k]===zone.scope[k]))return null;
+    return c;
+  }
+  function contextValue(item){
+    if(!item)return null;
+    const {row}=item;
+    if(row.snapshot_id!==zone.scope.snapshot_id||!zone.input.deviceContent.entity_metadata.includes(row))return null;
+    return zone.input.scopeAliasInput.preparation.registry_member_links.find(l=>
+      l.member_id===row.member_id&&l.entity_id===row.entity_id)?.stock_member??null;
+  }
+  function showLightContext(box,rule){
+    const c=lightContext(rule);
+    if(!c)return;
+    const line=append(box,'div','ps-z-meta');
+    line.dataset.lightContext=rule.id;
+    function report(item){
+      const value=contextValue(item);
+      if(!item)return 'Zuordnung offen';
+      if(!value||!known(value.state))return value?format(value):'Unbekannt';
+      if(Number.isFinite(value.numeric))return value.numeric+' '+(item.unit??'Einheit fehlt');
+      return format(value);
+    }
+    function bind(parent,read,id){
+      const el=append(parent,'small','ps-z-meta',read());el.dataset.liveCaption=id??'';
+      liveLabels.set(el,()=>{el.textContent=read();});
+    }
+    for(const comp of c.comparisons){
+      const effect=comp.effect==='light.turn_on'?'Einschaltgrenze':comp.effect==='light.turn_off'?'Ausschaltgrenze':'Startanfrage · Wirkung nicht belegt';
+      append(line,'strong','',(comp.kind==='lux_gate'?'Lux-Schaltschwelle':'Prozent-Messvergleich · keine Dimmleistung')+' · '+effect);
+      bind(line,()=>name(comp.source.row)+' · HA-Meldung '+report(comp.source)+
+        (comp.direction==='below'?' < ':' > ')+name(comp.goal.row)+' · Ziel '+report(comp.goal)+
+        ' · '+(comp.origin==='trigger'?'Schwellendurchgang · Auslöser':'Bedingung')+' · Kein Laufbeleg');
+      if(!comp.editable)append(line,'small','ps-z-meta',comp.effect==='request'?
+        'Native Startanfrage · Nur Originalregel; keine direkte Schaltwirkung belegt.':
+        'Einheit prüfen · Ziel nur lesend; keine Umdeutung.');
+    }
+    if(c.plan){
+      const {roles,others,otherTotal}=c.plan;
+      append(line,'strong','','Deklarierte dynamische Zielwertregelung · HA führt aus');
+      bind(line,()=>[
+        'Innenmessung '+report(roles.raw),'Raumreferenz '+report(roles.ref),'Zieldeckung '+report(roles.goal),
+        'Außenbezug '+report(roles.outside),'Tageslichtschätzung '+report(roles.estimate),
+        'Abschaltkandidat '+report(roles.candidate),
+        'Leuchten-Dimmwert '+(Number.isFinite(contextValue(roles.main)?.brightnessPct)?
+          contextValue(roles.main).brightnessPct+' %':'Unbekannt')
+      ].join(' · '));
+      bind(line,()=>{
+        const samples=others.map(contextValue),active=samples.filter(v=>v?.state==='on').length;
+        if(active)return 'Erwartete Pause · Weitere Lichtquellen melden EIN ('+active+' von '+otherTotal+
+          '). Tageslichtanteil ist nicht getrennt belegbar; kein Sensorfehler nachgewiesen.';
+        if(others.length!==otherTotal||samples.some(v=>!['on','off'].includes(v?.state)))
+          return 'Nebenleuchten nicht vollständig zugeordnet oder gemeldet · Zuordnung prüfen; keine Wirkung behauptet.';
+        if(contextValue(roles.enable)?.state==='off')return 'Erwartete Pause · Dimmfreigabe AUS gemeldet.';
+        if(contextValue(roles.manual)?.state==='on')return 'Erwartete Pause · Manuelle Sperre EIN gemeldet.';
+        if(!roles.estimate)return 'Tageslichtschätzung nicht lokal zugeordnet · Bestehenden Labelhinweis und HA-Quelle prüfen.';
+        if(!known(contextValue(roles.estimate)?.state))return 'Tageslichtschätzung fehlt · Native Verfügbarkeit, Messfrische und Quellen prüfen; kein Defekt nachgewiesen.';
+        return 'Konfigurierte Eingänge gemeldet · tatsächlicher Regelschritt und Wirkung bleiben offen.';
+      });
+      append(line,'small','ps-z-meta','Schätzung, Innenlux, Zieldeckung und Dimmwert sind unterschiedliche Größen. Kein nachgebauter Regler.');
+    }
+  }
   function firstHint(role){
     let first;
     for(const [key,targets] of hintTargets){
@@ -1612,6 +2229,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
       if(retainedHints.has(id))retainedHints.delete(id);else retainedHints.add(id);
       updateHintCounts();
       update();
+      if(zone.hints?.some(h=>h.entity_id===id))for(const listener of ruleHintObservers)listener();
     });
     button.dataset.keepHint=id;
     function update(){
@@ -1806,6 +2424,10 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
       if(!roles.has(hint.role))roles.set(hint.role,new Set());
       roles.get(hint.role).add(hint.automation);
     }
+    for(const [id,c] of reuseHints){
+      if(filter&&filter.entity_id!==id&&!c.rules.some(r=>r.entity_id===filter.entity_id))continue;
+      if(!bySource.has(id))bySource.set(id,new Map());
+    }
     if(bySource.size){
       const card=append(panel,'article','ps-z-item ps-helper-hint');
       append(card,'strong','','Vorhandene Quellen · Zonenlabel');
@@ -1818,7 +2440,26 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
           addHintTarget(role,id,caption);
           append(li,'small','ps-z-meta','Genannt in '+[...rules].join(', '));
         }
+        const candidate=reuseHints.get(id);
+        if(candidate){
+          addHintTarget('reuse',id,li);
+          append(li,'strong','',candidate.name===id?id:candidate.name+' · '+id);
+          append(li,'small','ps-z-meta',candidate.reason+' · '+(candidate.shared?
+            'Mehrere Zonenbezüge · keine Änderung vorgeschlagen':candidate.reported?'Meldung im Bestand':'Meldung offen'));
+          if(candidate.rules.length)append(li,'small','ps-z-meta',
+            'Konfigurierte Regeln: '+candidate.rules.map(r=>r.entity_id).join(', ')+'. Kein Laufbeleg.');
+          if(candidate.sources?.length)append(li,'small','ps-z-meta','Native Quellen: '+candidate.sources.map(r=>r.entity_id).join(', '));
+        }
         const review=hintReview(li,id);
+        if(candidate){
+          if(!candidate.direct)append(review,'small','ps-z-meta',
+            candidate.shared||!candidate.roleCertain?'Zonenlabel-Zuordnung offen, bitte nur bewusst prüfen.':
+            'Separater Vorschlag: natives Label „'+zone.title+'“ prüfen. Andere Zonenbezüge bleiben bestehen.');
+          if(candidate.rename)append(review,'small','ps-z-meta',
+            'Optionale separate Benennung: '+candidate.rename+' · Entitäts-ID bleibt '+id+'.');
+          if(zone.brainLabelTargets?.length&&!candidate.direct)append(review,'small','ps-z-meta',
+            'Betroffene mögliche Label-Aktionen: '+[...new Set(zone.brainLabelTargets.map(r=>r.automation))].join(', ')+' · Empfängermenge nicht geprüft.');
+        }
         if(id.startsWith('input_text.'))
           append(li,'small','ps-z-meta','Interner Helfer der Regel · Nur die Zuordnung prüfen. Der Inhalt bleibt privat.');
         else labelLink(review,id);
@@ -1829,7 +2470,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
   // The existing snapshot already qualifies these label suggestions. A
   // referenced timer can occur in two rules but needs only one zone label.
   const ruleHint=['rule','Präsenz und Licht',new Set((zone.hints??[]).map(h=>h.entity_id))];
-  const roleHint=role=>[role,helperLabels[role],new Set((zone.helperHints??[]).filter(h=>h.role===role).map(h=>h.entity_id))];
+  const roleHint=role=>role==='reuse'?[role,'Vorhandene Quellen',new Set(reuseHints.keys())]:[role,helperLabels[role],new Set((zone.helperHints??[]).filter(h=>h.role===role).map(h=>h.entity_id))];
   const luxHint=roleHint('lux'),suggestedLux=luxHint[2].size;
   function hintCaption([role,title,ids],withUnit=false){
     const kept=[...ids].filter(id=>retainedHints.has(id)).length;
@@ -1838,16 +2479,45 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
   }
   const gates=['erlauben','sperre'].map(roleHint);
   const moduleHints={
-    light:[ruleHint,roleHint('buch'),...gates],
+    light:[ruleHint,roleHint('buch'),roleHint('tageslicht_schaetzer'),roleHint('tageslicht_kandidat'),...gates],
     switches:gates,
-    presence:[ruleHint,roleHint('nachlauf'),roleHint('maximalnachlauf'),roleHint('impulsbuch'),...gates],
-    lux:[luxHint,roleHint('lux_grenze_entitaet')]
+    presence:[ruleHint,roleHint('nachlauf'),roleHint('maximalnachlauf'),roleHint('basisnachlauf'),roleHint('adaptives_maximum'),roleHint('impulsbuch'),...gates],
+    lux:[luxHint,roleHint('lux_grenze_entitaet'),roleHint('tageslicht_schaetzer'),roleHint('tageslicht_kandidat')]
   };
   const hintOrigins=new Map();
-  function showModuleHints(id){
+  // Navigation to the existing native-label review, not a new rule or
+  // a direct call to Home Assistant. The snapshot owns the exact receipt.
+  function openExistingRuleHint(hint,origin){
+    if(!current()||!origin?.isConnected||origin.disabled||!zone.hints?.includes(hint)||
+       hint.zone_id!==zone.scope.zone_id||hint.label_id!==zone.scope.tag||
+       zone.hints.some(other=>other!==hint&&(other.entity_id===hint.entity_id||other.member_id===hint.member_id)))return false;
+    if(panel.querySelector('[data-dirty-helper="true"]')||edit?.canLeave?.()===false){
+      if(!origin.nextElementSibling?.classList?.contains('ps-helper-busy'))
+        append(origin.parentElement,'small','ps-helper-busy','Offenen Entwurf zuerst abschließen.');
+      return false;
+    }
+    const from=preferences.section,module=panel.dataset.active;
+    if(module!=='rules'||ruleFilter)draw('rules',true);
+    else if(from!=='rules')section('rules');
+    const card=hintTargets.get('rule')?.get(hint.entity_id);
+    if(!card?.isConnected)return false;
+    card.querySelector('[data-rule-hint-return]')?.remove();
+    const back=make(card,from==='brain'?'Zurück zum Brain':'Zurück zur Konfiguration',button=>{
+      if(!current())return;
+      if(from==='brain')section('brain');
+      else if(module!=='rules')draw(module,true);
+      const local=hintOrigins.get('rule:'+hint.entity_id);
+      const target=from==='brain'||origin.dataset.brainRuleHint?origin:local??origin;
+      if(target?.isConnected)visit(target);
+      if(button.isConnected)button.remove();
+    },'ps-hint-back');
+    back.dataset.ruleHintReturn='';
+    return visit(card);
+  }
+  function showModuleHints(id,parent=panel){
     const candidates=moduleHints[id]?.filter(([,,ids])=>ids.size);
     if(!candidates?.length)return;
-    const notice=append(panel,'div','ps-module-hints');
+    const notice=append(parent,'div','ps-module-hints');
     const hasOpen=([,,ids])=>[...ids].some(key=>!retainedHints.has(key));
     const heading=open=>open?'Zonenlabel prüfen':'Zuordnungen';
     append(notice,'strong','',heading(candidates.some(hasOpen)));
@@ -1867,10 +2537,20 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
       origin.setAttribute('aria-label',heading(hasOpen(hint))+' · '+caption);
       hintOrigins.set(role,origin);
     }
+    if(candidates.includes(ruleHint)){
+      const detail=append(notice,'details','ps-helper-set');
+      append(detail,'summary','','Bestehende Regeln einzeln prüfen');
+      for(const hint of zone.hints??[]){
+        const b=make(detail,ruleHintLabel(hint),origin=>openExistingRuleHint(hint,origin));
+        b.dataset.existingRuleHint=hint.entity_id;
+        hintOrigins.set('rule:'+hint.entity_id,b);
+      }
+    }
+    return candidates.some(hasOpen);
   }
   let planView,planOrigin;
-  function planShortcut(id){
-    planOrigin=make(panel,'Modulplan ansehen',()=>{
+  function planShortcut(id,parent=panel){
+    planOrigin=make(parent,'Modulplan ansehen',()=>{
       draw('rules',true);
       if(!planView?.box.isConnected)return;
       planView.box.open=true;
@@ -2314,17 +2994,8 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
         });
       }
     }
-    if(reloadZone&&ref){
-      const offers=moduleProposals(zone,view,'plan');
-      for(const proposal of offers){
-        const {kind,unit,caption}=proposal;
-        fromModule(bar,kind==='scene'?caption:'Sammelsensor · '+caption,kind,
-          JSON.stringify(['plan',kind,unit]),{proposal,path:box});
-      }
-      make(bar,'Quellen & Helfer verwalten',()=>draw('manage',true));
-      if(plan.lights.length&&!offers.some(x=>x.kind==='scene'))
-        fromModule(bar,'Lichtszene vorbereiten','scene','manual-scene',{path:box});
-    }
+    moduleHelpers('plan',box);
+    if(reloadZone&&ref)make(bar,'Quellen & Helfer verwalten',()=>draw('manage',true));
     paths.reviewSlot=append(box,'div');
     paths.search=append(box,'div');
     paths.root=append(box,'div');
@@ -2407,9 +3078,121 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
     }
     return bar===localBar;
   }
+  // The projected trigger indices and action step belong to the same
+  // native revision. These captions explain configuration, not execution.
+  const stepNumber=id=>Number(id.slice(1))+1;
+  const binaryCaption=s=>s==='on'?'Ein':'Aus';
+  function triggerCaption(t){
+    const title='Auslöser '+stepNumber(t.node)+(t.position?' (HA-Auslöser '+t.position+')':'');
+    if(t.operation!=='state')return title+' · '+stepCaption(t.operation);
+    const {from,to}=t.transition??{};
+    return title+' · '+(from&&to?binaryCaption(from)+' → '+binaryCaption(to):
+      to?'Zielzustand '+binaryCaption(to)+' (Ausgang offen)':from?'Ausgangszustand '+binaryCaption(from)+' (Ziel offen)':'Zustandswechsel · Richtung offen');
+  }
+  const actionCaption=route=>'Schritt '+stepNumber(route.node)+' · '+stepCaption(route.operation)+
+    (route.branch?' · '+route.branch:'');
+  // One set of mounted reports per visible module, fed by the existing
+  // accepted stock rows. No independent read, polling or draft owner.
+  function configReport(box,rows,read){
+    const line=append(box,'div','ps-z-meta');
+    const update=()=>{if(current()&&line.isConnected){const text=read();if(line.textContent!==text)line.textContent=text;}};
+    for(const row of new Set(rows)){
+      if(!routeReports.has(row.member_id))routeReports.set(row.member_id,new Set());
+      routeReports.get(row.member_id).add(update);
+    }
+    update();
+    return line;
+  }
+  function configReading(row,value,expected=null){
+    if(row===zone.input.scopeAliasInput.presenceAnchor.alias){
+      const record=zone.input.scopeAliasInput.presenceAnchor.record;
+      value=record?.entity?.entity_id===row.entity_id&&record.snapshot_id===zone.scope.snapshot_id?record.entity:null;
+    }
+    if(value?.state==='unavailable')return 'Nicht verfügbar';
+    if(!known(value?.state))return 'Unbekannt';
+    if(row.domain==='timer')return timerReport(view,row,value,format);
+    if(expected&&value.unit!==expected)return 'Einheit offen';
+    if(Number.isFinite(value.numeric)&&value.unit)return value.numeric+' '+value.unit;
+    if(expected)return 'Wert offen';
+    if(value.state==='on')return 'Ein'+(row.domain==='light'&&value.brightnessPct!=null?' · Dimmwert '+value.brightnessPct+' %':'');
+    return value.state==='off'?'Aus':format(value);
+  }
+  function moduleSettings(r,route){
+    if(route.program!==r.program||!view.moduleRoutes.includes(route)||
+       brainLineRule(zone,view.rules,zone.scope,r.id,r.revision)!==r)return [];
+    const {graph,parameters}=r.program;
+    const result=[];
+    for(const field of route.parameters){
+      if(!parameters.includes(field)||!Object.hasOwn(helperRoles,field.role))continue;
+      const [unit,min,max]=helperRoles[field.role],node=graph.nodes.find(n=>n.node_id===field.node);
+      if(field.unit!==unit||!node)continue;
+      const expected=field.role==='duration'?route.triggerSteps.find(t=>t.node===field.node)?.sources:
+        field.role==='threshold'&&route.conditionSteps.includes(field.node)?route.gateRows:
+        field.role==='brightness'&&route.node===field.node&&route.operation==='light.turn_on'?route.targets:null;
+      const source=expected?.find(row=>row.entity_id===field.entity);
+      const ids=node.member_ids??(node.member_id?[node.member_id]:[]);
+      if(!source||!ids.includes(source.member_id)||node.kind!==({duration:'trigger',threshold:'condition',brightness:'action'})[field.role])continue;
+      if(Object.hasOwn(field,'helper')){
+        const refs=stepLinks(zone,r,field.node);
+        const helper=refs.find(row=>row.domain==='input_number'&&row.entity_id===field.helper);
+        if(!helper||ids.length!==2||!ids.includes(helper.member_id)||helper===source||
+           !view.helpers.has(helper)||r.samples.get(helper)!==view.helpers.get(helper)||Object.hasOwn(field,'value'))continue;
+        result.push({field,source,helper});
+      }else if(ids.length===1&&Number.isSafeInteger(field.value)&&field.value>=min&&field.value<=max)
+        result.push({field,source,helper:null});
+    }
+    return result;
+  }
+  function editableModuleRoute(r,route){
+    const p=r.program,recipe=p.recipe;
+    if(!recipe||!edit?.canEdit?.(p)||!r.managed||r.state!=='on'||r.partial||route.partial||
+       route.from!=='presence'||route.to!=='light'||route.sources.length!==1||route.targets.length!==1||
+       route.triggerSteps.length!==1||route.operation!==recipe.action||route.targets[0].entity_id!==recipe.target||
+       route.sources[0].entity_id!==(recipe.presence_source??zone.scope.anchor)||
+       brainLineRule(zone,view.rules,zone.scope,r.id,r.revision)!==r)return false;
+    const i=p.graph.nodes.findIndex(n=>n.node_id===route.triggerSteps[0].node);
+    if(p.moduleSteps[i]?.change!==recipe.when)return false;
+    // The existing standard-EIN shortcut already opens this same editor.
+    if(recipe.when==='entered'&&!recipe.presence_source&&recipe.action==='light.turn_on')return false;
+    const chosen=ruleHelperChoices(zone);
+    return Object.entries(recipe.helpers??{}).every(([role,id])=>chosen[role]?.has(id));
+  }
+  function moduleConfiguration(line,r,route,helpers,jump){
+    if(route.to!=='light'&&!(route.from==='presence'&&['helper','timer'].includes(route.to)))return;
+    const settings=append(line,'div','ps-z-meta');settings.dataset.moduleConfig='';
+    append(settings,'strong','','Zugeordnete Konfiguration · Istmeldungen');
+    const reading=(role,row,value,expected)=>configReport(settings,[row],()=>role+' · '+row.entity_id+' · '+configReading(row,value,expected));
+    const sample=row=>r.samples.get(row);
+    for(const row of route.sources)reading(route.from==='presence'?'Präsenzquelle':'Auslöserquelle',row,sample(row));
+    for(const row of route.targets)reading('Zielmeldung',row,sample(row));
+    for(const row of route.gateRows){
+      if(row.domain==='sensor'&&row.device_class==='illuminance')reading('Helligkeitsmessung',row,sample(row),'lx');
+      else reading('Bedingung · Meldung',row,sample(row));
+    }
+    for(const {field,helper} of moduleSettings(r,route)){
+      const title=field.role==='brightness'?'Dimmvorgabe':field.role==='duration'&&field.when==='left'?'Nachlauf · Dauer':field.title;
+      if(!helper){append(settings,'div','ps-z-meta',title+' · '+field.value+' '+field.unit+' fest · Schritt '+stepNumber(field.node));continue;}
+      configReport(settings,[helper],()=>title+' · '+helper.entity_id+' · '+configReading(helper,sample(helper),field.unit)+' · Schritt '+stepNumber(field.node));
+      const b=make(settings,'Zugeordneten Helfer prüfen · '+title,origin=>{
+        if(!moduleSettings(r,route).some(b=>b.field===field&&b.helper===helper))return;
+        const existing=helpers.get(helper);
+        if(!existing?.isConnected)return;
+        existing.open=true;jump(origin,existing.querySelector('summary'));
+      });
+      b.dataset.moduleHelper=helper.entity_id;
+      b.setAttribute('aria-label',b.textContent+' · '+helper.entity_id+' · Schritt '+stepNumber(field.node));
+    }
+    if(editableModuleRoute(r,route)){
+      const b=make(settings,'Bestehende Regel mit diesen Einstellungen prüfen',origin=>{
+        if(editableModuleRoute(r,route))edit.open(r.program,origin);
+      });
+      b.dataset.moduleEditRule=r.id;
+    }
+    append(settings,'small','ps-z-meta','Istmeldungen sind keine Laufbelege. Der vorhandene Helferentwurf oder Regeleditor prüft Änderungen separat.');
+  }
   // One local rule can cover several modules. Link the mounted path directly:
   // opening a managed rule through goRule would open its editor instead.
-  function moduleRow(paths,r,path,summary,roles,state){
+  function moduleRow(paths,r,path,summary,roles,state,helpers){
     const {graph,parameters,startRevision}=r.program;
     const routes=paths?.transitions.get(r.program)??[];
     const assigned=blueprintBindings(r);
@@ -2427,17 +3210,35 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
     if(assigned.length){
       append(entry,'strong','','Zugeordnete Blueprint-Eingänge');
       const inputs=append(entry,'ul');
-      for(const {role,row} of assigned)append(inputs,'li','',helperLabels[role]+' · '+row.entity_id);
+      for(const {role,row} of assigned){
+        const line=append(inputs,'li','',helperLabels[role]+' · '+row.entity_id);
+        if(['input_number','timer','input_boolean','sensor'].includes(row.domain)&&r.samples.has(row)){
+          configReport(line,[row],()=> 'Istmeldung · '+configReading(row,r.samples.get(row))+' · Zweig offen');
+          const b=make(line,'Gebundenen Eingang prüfen',origin=>{
+            if(!blueprintBindings(r).some(input=>input.role===role&&input.row===row))return;
+            const existing=helpers.get(row);
+            if(existing?.isConnected){existing.open=true;jump(origin,existing.querySelector('summary'));}
+            else show(row,origin);
+          });
+          b.dataset.moduleBlueprintInput=row.entity_id;
+          b.setAttribute('aria-label',b.textContent+' · '+row.entity_id);
+        }
+      }
     }
     for(const route of routes){
       const {from,to,gates,sources,targets,gateRows}=route;
-      const line=append(entry,'p','ps-z-meta');
-      append(line,'strong','',[from,...gates,to].map(k=>facets[k]).join(' → '));
+      const line=append(entry,'div','ps-z-meta');
+      line.dataset.moduleActionStep=route.node;
+      append(line,'strong','',[from,...gates,to].map(k=>facets[k]).join(' → ')+' · '+actionCaption(route));
       const ids=rows=>rows.map(r=>r.entity_id).join(', ');
       const target=route.mediaVia==='controller'?'Zentrale Steuerung · '+route.mediaIntent:ids(targets);
-      append(line,'span','',' · '+ids(sources)+' → '+target);
+      append(line,'div','',' · '+ids(sources)+' → '+target);
+      if(route.triggerSteps.length>1)append(line,'small','','Alternative Auslöser');
+      for(const t of route.triggerSteps)append(line,'div','',triggerCaption(t)+' · '+ids(t.sources));
       if(gateRows.length)append(line,'span','',' · Bedingungen: '+ids(gateRows));
+      if(route.conditionSteps.length)append(line,'span','',' · Bedingungsschritte: '+route.conditionSteps.map(stepNumber).join(', '));
       if(route.controllerRows?.length)append(line,'span','',' · Eingänge: '+ids(route.controllerRows));
+      moduleConfiguration(line,r,route,helpers,(origin,target)=>jump(origin,target));
     }
     // Reuse the qualified captions, including explicit helper bindings and
     // missing reports. A role or a matching unit alone supplies no parameter.
@@ -2453,18 +3254,18 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
       for(const node of steps){
         const branch=node.kind==='condition'&&!node.member_id&&!node.member_ids?.length&&incoming.get(node.node_id);
         const line=append(list,'li');
-        if(branch)append(line,'span','',branch+' · ');
-        const caption=branch?append(line,'span'):line;
+        append(line,'span','','Schritt '+stepNumber(node.node_id)+' · '+(branch?branch+' · ':''));
+        const caption=append(line,'span');
         caption.textContent=stepCaption(node.label);
         trackCaption(caption,node);
       }
     }
     let wasOpen,origin;
-    const jump=button=>{
+    const jump=(button,target=summary)=>{
       if(!path.isConnected)return;
       if(back.hidden)wasOpen=!!path.open;
       origin=button;
-      path.open=true;back.hidden=false;visit(summary);
+      path.open=true;back.hidden=false;visit(target);
     };
     const localBar=tools(entry);
     const back=make(path,'Zurück zu „Module verbinden“',()=>{
@@ -2506,6 +3307,16 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
         });
         link.dataset[direction+'Rule']=related.row.entity_id;
         link.dataset.handoverMember=junction.member.entity_id;
+        // Show each actual writer step and reader trigger once. A shared
+        // entity proves a configuration handover, not that any branch ran.
+        const incoming=paths.transitions.get(junction.reader)??[];
+        const outgoing=paths.transitions.get(junction.writer)??[];
+        const writing=new Map(outgoing.filter(route=>route.targets.includes(junction.member)).map(route=>[route.node,actionCaption(route)]));
+        const triggers=new Map();
+        for(const route of incoming)for(const t of route.triggerSteps)
+          if(t.sources.includes(junction.member))triggers.set(t.node,triggerCaption(t));
+        if(writing.size&&triggers.size)append(entry,'small','ps-z-meta','Schreibt: '+[...writing.values()].join('; ')+
+          ' · Liest: '+[...triggers.values()].join('; ')+' · Nur Konfigurationsbezug.');
       }
     }
   }
@@ -2520,6 +3331,15 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
       const fixed=rule?.program.parameters.filter(p=>p.role===kind);
       helpersOpen(kind,rule?edit?.fixedHandoff?.(rule,kind):null,{
         proposal,rule:rule?{id:rule.id,value:fixed.length===1?fixed[0].value:null}:null,
+        createdReturn:!rule&&proposal?created=>{
+          // Preserve the module of origin, not the old snapshot. The receipt
+          // is consumed only after a new successful live-view join.
+          preferences.module=from;
+          preferences.section=links.has(from)?from:'detail';
+          return {helperReturn:{zone_id:zone.scope.zone_id,tag:zone.scope.tag,
+            anchor:zone.scope.anchor,module:from,kind:created.kind,
+            member_id:created.member_id,entity_id:created.entity_id}};
+        }:null,
         backLabel:rule?'Zurück zum Regelpfad':'Zurück zu '+names[from],
         back:()=>{
           draw(from,true,filter);
@@ -2527,32 +3347,1047 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
           const origin=helperOrigins.get(token);
           if(!origin?.button.isConnected)return;
           if(origin.path)origin.path.open=true;
+          for(let el=origin.button;el&&el!==panel;el=el.parentElement)if(el.tagName==='DETAILS'||el.tag==='details')el.open=true;
           visit(origin.button);
         }
       });
     });
     helperOrigins.set(token,{button,path});
   }
-  function moduleHelpers(id){
-    const offered=moduleProposals(zone,view,id);
-    if(offered.length){
-      const box=append(panel,'div','ps-module-hints ps-group-hints');
-      append(box,'strong','','Sammelsensor vorbereiten');
-      for(const proposal of offered){
-        const {caption,kind,unit}=proposal;
-        fromModule(box,caption,kind,JSON.stringify([kind,unit]),{proposal});
+  // One review over the admitted members, exact rule routes and the existing
+  // helper proposals. Role requirements are product design, not new HA facts.
+  const setupRoles={
+    presence:[['presence','Anwesenheitsquellen',true],['anchor','Zonenpräsenz',true],
+      ['presence_helper','Präsenzhelfer',false],['timer','Timer',false],['adaptive_basis','Dynamischer Basisnachlauf',false],
+      ['adaptive_max','Dynamisches Nachlauflimit',false],['duration','Feste Auslöserverzögerung / Nachlauf in Minuten',false]],
+    light:[['light','Lichtziele',true],['light_path','Ein-/Aus-Regelpfade',true],
+      ['lux','Helligkeitssensor (lx)',false],['threshold','Lux-Schaltgrenze (lx)',false],
+      ['brightness','Dimmvorgabe (%)',false],['illumination','Raumausleuchtung · Innen-/Außenbezug und Sollwert',false],
+      ['time','Zeitfenster oder Sonnenstand',false],['duration','Nachlauf in Minuten',false]],
+    lux:[['lux','Helligkeitssensor (lx)',true],['threshold','Lux-Schaltgrenze (lx)',false],
+      ['light_path','Lichtregelpfade',false],['brightness','Dimmvorgabe (%)',false],['illumination','Raumausleuchtung · Innen-/Außenbezug und Sollwert',false]],
+    time:[['time','Zeitfenster oder Sonnenstand',true]],
+    switches:[['switches','Schalter und Schalthelfer',true],['presence_helper','Präsenzhelfer',false]],
+    mood:[['media','Mediengeräte',false],['soundcloud','Musikregelpfade',false],
+      ['music_gate','Präsenzstart-Freigabe',false],['duration_seconds','Musiknachlauf in Sekunden',false],
+      ['timer','Timer',false],['scene','Szenen',false]],
+    climate:[['temperature','Raumtemperatur',false],['humidity','Luftfeuchte',false],['climate','Klimageräte',false]]
+  };
+  const setupOrder=Object.keys(setupRoles);
+  const reuseKinds=new Set(['presence','presence_helper','timer','duration','duration_seconds','lux',
+    'threshold','brightness','temperature','humidity']);
+  const setupOrigins=new Map();
+  const setupReturns=new Map();
+  const setupCards=new Map();
+  const setupMember=(row,rule)=>row&&row.snapshot_id===zone.scope.snapshot_id&&
+    (row===zone.input.scopeAliasInput.presenceAnchor.alias||zone.input.deviceContent.entity_metadata.includes(row))&&
+    (!rule||brainLineRule(zone,view.rules,zone.scope,rule.id,rule.revision)===rule&&
+      (rule.refs.includes(row)||row===zone.input.scopeAliasInput.presenceAnchor.alias&&rule.anchor));
+  function setupEvidence(){
+    const bound=new Map(),routeRoles=new Map(),fixed=new Map(),add=(role,row,rule)=>{
+      if(!setupMember(row,rule))return;
+      if(!bound.has(role))bound.set(role,new Map());
+      const entries=bound.get(role);
+      if(!entries.has(row))entries.set(row,new Set());
+      if(rule)entries.get(row).add(rule);
+    },link=(kind,r)=>{
+      if(!routeRoles.has(kind))routeRoles.set(kind,new Set());routeRoles.get(kind).add(r);
+    };
+    for(const route of view.moduleRoutes){
+      const r=view.rules.find(r=>r.program===route.program);
+      if(!r||brainLineRule(zone,view.rules,zone.scope,r.id,r.revision)!==r)continue;
+      if(route.to==='light'){
+        link('light_path',r);for(const row of route.targets)add('light',row,r);
+      }
+      if(route.to==='soundcloud')link('soundcloud',r);
+      if(route.gates.includes('time'))link('time',r);
+      for(const row of route.gateRows)if(row.domain==='sensor'&&row.device_class==='illuminance')add('lux',row,r);
+      for(const row of route.sources){
+        if(route.from==='presence'&&row.domain==='binary_sensor')add('presence',row,r);
+      }
+      for(const row of route.targets){
+        if(row.domain==='timer')add('timer',row,r);
+        // Writing a toggle from a motion sensor does not establish that
+        // toggle as the native zone anchor. Keep rule references available
+        // through the original rule paths, not as confirmed helper bindings.
+      }
+      for(const {field,helper} of moduleSettings(r,route)){
+        if(helper)add(field.role,helper,r);
+        else{if(!fixed.has(field.role))fixed.set(field.role,new Map());fixed.get(field.role).set(r.id+'|'+field.node,{rule:r,field});}
       }
     }
-    fromModule(panel,'Sammelsensoren & Helfer',['presence','lux'].includes(id)?id:null,'helpers');
+    for(const r of view.rules){
+      if(brainLineRule(zone,view.rules,zone.scope,r.id,r.revision)!==r)continue;
+      for(const {role,row} of blueprintBindings(r)){
+        if(role==='lux')add('lux',row,r);
+        if(role==='lux_grenze_entitaet')add('threshold',row,r);
+        if(role==='nachlauf'&&row.domain==='timer')add('timer',row,r);
+        if(role==='maximalnachlauf'&&row.domain==='input_number')add('adaptive_max',row,r);
+      }
+      const lighting=lightContext(r);
+      if(lighting?.plan)link('illumination',r);
+      for(const comp of lighting?.comparisons??[])if(comp.kind==='lux_gate'){
+        add('lux',comp.source.row,r);if(comp.editable)add('threshold',comp.goal.row,r);
+      }
+      for(const p of adaptiveBindings(r))add(p.role==='basisnachlauf'?'adaptive_basis':'adaptive_max',p.row,r);
+    }
+    for(const [gate,entries] of soundCloudInputs(zone,view))for(const {rule,source,afterrun} of entries){
+      add('music_gate',gate,rule);if(source.domain==='binary_sensor')add('presence',source,rule);
+      if(afterrun){add('duration_seconds',afterrun.helper,rule);add('timer',afterrun.timer,rule);}
+      link('soundcloud',rule);
+    }
+    return {bound,routeRoles,fixed};
+  }
+  function setupBack(destination,origin,id,token){
+    if(!destination?.isConnected)return;
+    if(!setupReturns.has(destination))setupReturns.set(destination,make(destination,'Zurück zur Modulkonfiguration',b=>{
+      const saved=b.setupOrigin;if(!current()||!saved)return;
+      if(panel.dataset.active!==(saved.id==='plan'?'rules':saved.id))draw(saved.id==='plan'?'rules':saved.id,true);
+      if(saved.id==='plan'&&planView)planView.box.open=true;
+      const target=setupOrigins.get(saved.token);
+      if(target?.isConnected){for(let el=target;el&&el!==panel;el=el.parentElement)if(el.tagName==='DETAILS'||el.tag==='details')el.open=true;visit(target);}
+      b.hidden=true;
+    },'ps-hint-back'));
+    const back=setupReturns.get(destination);back.setupOrigin={id,token};back.hidden=false;
+    for(let el=destination;el&&el!==panel;el=el.parentElement)if(el.tagName==='DETAILS'||el.tag==='details')el.open=true;
+    visit(back);
+  }
+  function setupButton(parent,label,id,token,open){
+    const button=make(parent,label,b=>{if(current()&&b.isConnected)open(b);});
+    setupOrigins.set(token,button);return button;
+  }
+  function reviewReuse(parent,candidate,id,kind,label,surface=''){
+    const token=surface+'reuse:'+candidate.member_id;
+    const b=setupButton(parent,label,id,token,origin=>{
+      const status=reuseStatus(zone,view,kind);
+      const fresh=[...(status.existing??[]),...(status.candidates??[])].find(c=>c.member_id===candidate.member_id&&c.entity_id===candidate.entity_id);
+      if(!fresh)return;
+      if(fresh.row&&setupMember(fresh.row)&&!(surface.startsWith('climate-')&&!fresh.direct&&reuseHints.has(fresh.entity_id))){show(fresh.row,origin);return;}
+      if(panel.dataset.active!=='manage'&&!(panel.dataset.active==='rules'&&!ruleFilter))draw('manage',true);
+      const target=hintTargets.get('reuse')?.get(fresh.entity_id);
+      if(target)setupBack(target,origin,id,token);
+      else if(labelReport)setupBack(labelReport,origin,id,token);
+    });
+    b.dataset.moduleReuse=candidate.entity_id;
+    b.setAttribute('aria-label',label+' · '+candidate.entity_id);
+  }
+  // Every participating tab links to the same existing automation and
+  // editor. A rule branch is not a request to create a parallel automation.
+  function unifiedRuleReview(parent,id){
+    if(!['presence','light','lux','time','mood','plan'].includes(id))return;
+    const records=plan.lightRules.filter(r=>brainLineRule(zone,view.rules,zone.scope,r.id,r.revision)===r);
+    if(!records.length)return;
+    const box=append(parent,'details','ps-helper-set');box.dataset.unifiedLightRules='';
+    append(box,'summary','','Gemeinsame Lichtregel-Konfiguration · '+records.length);
+    append(box,'small','ps-z-meta','Die Module sind Schritte derselben HA-Regel: Quelle, Bedingungen und Aktion. Vorhandene EIN-/AUS- und Sonderregeln bleiben eigenständig. Keine neue Regel je Einstellung.');
+    box.open=id==='light';
+    for(const r of records){
+      const p=r.program,revision=r.revision,rows=view.moduleRoutes.filter(route=>route.program===p&&route.to==='light');
+      const entry=append(box,'details','ps-entity-information');entry.dataset.unifiedRule=r.id;entry.dataset.unifiedRevision=revision;
+      append(entry,'summary','',name(r.row)+' · '+r.id+' · '+(r.state==='on'?'Aktiviert':r.state==='off'?'Deaktiviert':'Status offen'));
+      const identity=append(entry,'small','ps-z-meta','Regel-ID '+r.id+' · Revision '+revision);identity.title=revision;
+      entry.open=records.length===1;
+      for(const route of rows){
+        append(entry,'strong','',actionCaption(route)+(route.partial?' · Ausschnitt':''));
+        for(const t of route.triggerSteps)append(entry,'small','ps-z-meta',triggerCaption(t)+' · '+t.sources.map(row=>row.entity_id).join(', '));
+        append(entry,'small','ps-z-meta','Lichtaktion · '+route.targets.map(row=>row.entity_id).join(', '));
+        append(entry,'small','ps-z-meta',route.gates.length?'Bedingungen in diesem Zweig · '+route.gates.map(g=>facets[g]??g).join(', '):
+          route.partial?'Bedingungen nicht vollständig belegt':'Keine zusätzliche Bedingung im belegten Zweig');
+        for(const {field,helper} of moduleSettings(r,route)){
+          const caption=(field.role==='brightness'?'Dimmvorgabe (%)':field.role==='threshold'?'Luxgrenze (lx)':field.title)+' · Schritt '+stepNumber(field.node)+' · ';
+          if(helper)configReport(entry,[helper],()=>caption+helper.entity_id+' · '+configReading(helper,r.samples.get(helper),field.unit));
+          else append(entry,'small','ps-z-meta',caption+field.value+' '+field.unit+' fest');
+        }
+      }
+      if(!rows.length)append(entry,'small','ps-z-meta','Bezug zur Leuchte vorhanden; konkrete Zweige sind offen. Nur Originalregel prüfen.');
+      if(p.recipe?.music_script)append(entry,'small','ps-z-meta','Gekoppeltes Zusatzskript · '+p.recipe.music_script+
+        ' · gemeinsame Auslösewartezeit, Lux- und Zeitbedingungen; kein unabhängiger Präsenzmusikstart.');
+      const media=view.moduleRoutes.filter(path=>path.program===p&&['soundcloud','media_player'].includes(path.to));
+      for(const path of media){
+        const shared=rows.some(light=>path.conditionSteps.some(n=>light.conditionSteps.includes(n)));
+        const label=path.partial?'Musikpfad nur ausschnittsweise belegt':shared?
+          'Musikpfad · gemeinsame belegte Bedingungen mit Licht':'Musikpfad · keine gemeinsame Bedingung im belegten Ausschnitt';
+        append(entry,'small','ps-z-meta',label+' · '+(path.gates.length?path.gates.map(g=>facets[g]??g).join(', '):'keine zusätzliche belegte Bedingung')+
+          ' · Skriptinterne Abhängigkeiten und beobachtete Wirkung separat prüfen.');
+      }
+      append(entry,'small','ps-z-meta','Lichtfarbe / weitere Aktionen: Nur soweit im Original nachgewiesen. Nicht unterstützte Konfiguration bleibt unangetastet.');
+      const ready=()=>{
+        const recipe=p.recipe;
+        if(brainLineRule(zone,view.rules,zone.scope,r.id,revision)!==r||r.state!=='on'||!r.managed||r.partial||!recipe||!edit?.canEdit?.(p)||
+          rows.length!==1||rows[0].partial||rows[0].from!=='presence'||rows[0].sources.length!==1||rows[0].triggerSteps.length!==1||
+          rows[0].targets.length!==1||rows[0].targets[0].entity_id!==recipe.target||rows[0].operation!==recipe.action||
+          rows[0].sources[0].entity_id!==(recipe.presence_source??zone.scope.anchor))return false;
+        const start=p.graph.nodes.findIndex(n=>n.node_id===rows[0].triggerSteps[0].node);
+        if(p.moduleSteps[start]?.change!==recipe.when)return false;
+        const targetReview=lightTargetReview(zone,view,rows[0].targets[0],zones);
+        return !!targetReview&&!targetReview.competing&&!targetReview.opposing;
+      };
+      if(ready()){
+        const b=make(entry,'Zusammenhängenden Entwurf öffnen',origin=>{
+          if(ready())edit.openModule?.(p,origin,id);
+        });
+        b.dataset.unifiedRuleEdit=r.id;b.dataset.unifiedRevision=revision;
+      }else append(entry,'small','ps-z-meta','Kein gemeinsamer Änderungsentwurf freigegeben: Bestands-/Sonderregel, deaktivierter oder unklarer Pfad, mögliche Mehrfachsteuerung oder fehlende Editierbarkeit. Vorhandene Definition nicht ersetzen.');
+      make(entry,'Originalregel / Regelpfad ansehen',b=>{
+        if(brainLineRule(zone,view.rules,zone.scope,r.id,revision)===r)goRule(r.id,b);
+      });
+    }
+  }
+  const localReturns=new WeakMap();
+  function localSetup(origin,target){
+    if(!current()||!origin?.isConnected||!target?.isConnected)return false;
+    let record=localReturns.get(target);
+    if(!record){
+      record={};
+      const back=make(target,'Zurück zur Lichtkonfiguration',b=>{
+        if(!current()||!record.origin?.isConnected||!target.isConnected)return;
+        target.open=record.wasOpen;b.hidden=true;visit(record.origin);
+      },'ps-hint-back');
+      back.dataset.localSetupBack='';
+      record.back=back;localReturns.set(target,record);
+    }
+    record.wasOpen=target.open;record.origin=origin;record.back.hidden=false;
+    target.open=true;
+    visit(target.querySelector('summary'));return true;
+  }
+  function timeProfile(parent,id){
+    const model=zone.timeDraft,houseMode=id==='plan';
+    if(!ref||!model||!['presence','light','mood','climate','plan'].includes(id))return;
+    if(!model.zones.has(zone.scope.zone_id))model.zones.set(zone.scope.zone_id,{modules:new Map()});
+    const local=model.zones.get(zone.scope.zone_id);
+    if(!local.modules.has(id))local.modules.set(id,{mode:'inherit',base:'house'});
+    const phases=['morgen','vormittag','mittag','nachmittag','tag','abend','nacht'];
+    const phaseName=p=>p[0].toUpperCase()+p.slice(1);
+    const originNames={house:'Hausvorgabe',zone:'Zonenabweichung',module:'Modulausnahme'};
+    const labelSource=key=>{const r=model.sources.get(key);return r?r.name+' · '+r.entity_id:'Quelle nicht mehr im Abruf';};
+    const usable=(r,kind)=>r.kind===kind&&(kind==='tod'?typeof r.after==='string'&&typeof r.before==='string':typeof r.value==='string');
+    const box=append(parent,'details','ps-helper-set ps-time-profile');
+    box.dataset.timeProfile=id;
+    const headline=append(box,'summary','',houseMode?'Tageszeiten · Hausvorgabe':'Gemeinsamer Zeitbezug · Entwurf');
+    append(box,'small','ps-z-meta','HA bleibt die einzige Uhr. Eine übergreifende Hauszuordnung ist noch nicht bestätigt. Diese Auswahl gilt nur im Entwurf dieses Abrufs, nicht in laufenden Regeln.');
+    const controller={box,refresh(){output.replaceChildren();say.textContent='Entwurf in diesem Abruf · bitte Vorschau neu prüfen.';render();}};
+    if(!houseMode){
+      const jump=make(box,'Hauseinstellungen → Zeit & Sonne',origin=>{
+        const generation=model.revision;
+        showHouseSettings('time',origin,()=>{
+          if(generation!==model.revision){output.replaceChildren();say.textContent='Gemeinsame Hausvorgabe im Entwurf geändert · neu prüfen.';render();}
+        });
+      });
+      jump.dataset.timeHouseJump='';
+    }
+    const evidence=append(box,'details','ps-helper-set');evidence.hidden=houseMode;
+    append(evidence,'summary','','Zeitpfade vorhandener Originalregeln · '+zone.timeRules.length);
+    append(evidence,'small','ps-z-meta','Zeitpfade aus dem letzten Abruf, bei dieser Vorschau nicht erneut gelesen. Kein Beleg für aktuelle Ausführung oder gemeinsame Hausgrenzen.');
+    for(const r of zone.timeRules){
+      const rule=append(evidence,'details','ps-entity-information');
+      append(rule,'summary','',r.rule_id+' · Stand beim Abruf'+(r.partial?' · teilweise geprüft':''));
+      for(const path of r.paths){
+        if(!path||!['time-condition','time-trigger','tod-condition','tod-trigger','solar'].includes(path.kind)||typeof path.path!=='string')continue;
+        let caption=path.kind==='solar'?'Sonnenstand · keine feste Uhrgrenze':path.kind==='time-condition'?'Zeitbedingung':path.kind==='time-trigger'?'Uhrzeit-Auslöser':
+          (path.kind==='tod-condition'?'Zeit-Sensor-Bedingung':'Zeit-Sensor-Auslöser')+' · '+String(path.entity_id??'')+' · '+String(path.state??'');
+        if(path.kind==='time-trigger')caption+=' · '+(Array.isArray(path.times)?path.times.map(v=>String(v.clock??v.entity_id??'offen')).join(', '):'nicht vollständig geprüft');
+        if(path.kind==='solar'){
+          const solarNames={sunrise:'Aufgang',sunset:'Untergang'};
+          if(path.solar_kind==='condition'&&path.solar_bounds)for(const edge of ['after','before']){
+            const value=path.solar_bounds[edge],event=solarNames[value?.event];
+            if(event)caption+=' · '+(edge==='after'?'nach ':'vor ')+event+(typeof value.offset==='string'?' '+value.offset:'')+' (eigener nativer Bezug)';
+          }
+          if(path.solar_kind==='trigger'&&solarNames[path.solar_event])
+            caption+=' · Auslöser '+solarNames[path.solar_event]+(typeof path.solar_offset==='string'?' '+path.solar_offset:'')+' (eigener nativer Bezug)';
+          if(!path.solar_kind&&typeof path.native_trigger==='string')caption+=' · '+path.native_trigger+' (nicht vollständig geprüft)';
+        }
+        if(path.for_present)caption+=' · zusätzliche Dauer';
+        if(path.weekdays_restricted)caption+=' · Wochentage beachten';
+        if(Array.isArray(path.logic)&&path.logic.length){
+          const names={not:'NICHT',or:'ODER',and:'UND'};
+          const ancestry=path.logic.map(r=>names[r?.operator]).filter(Boolean);
+          if(ancestry.length)caption+=' · Originalzweig '+ancestry.join(' → ')+' (keine Auswertung)';
+        }
+        const bounds=path.bounds;
+        if(bounds&&typeof bounds==='object')for(const [key,title] of [['after','ab'],['before','bis']]){
+          const v=bounds[key];if(v)caption+=' · '+title+' '+String(v.clock??v.entity_id??'offen');
+        }
+        append(rule,'div','ps-z-meta',caption+' · Pfad '+path.path);
+      }
+    }
+    const content=append(box,'div','ps-time-form');
+    const say=append(box,'div','ps-z-meta');say.setAttribute('role','status');
+    const output=append(box,'div','ps-time-results');
+    if(!model.sources.size){append(content,'p','','Kein geprüfter nativer Zeitkandidat im Abruf. Vorhandene Regelpfade bleiben nutzbar.');controller.refresh=()=>{};return controller;}
+    let requestNo=0,comparison={zone_id:zone.scope.zone_id,module:'plan'};
+    const change=()=>{model.revision++;requestNo++;output.replaceChildren();say.textContent='Entwurf geändert · noch nicht geprüft.';};
+    function select(parent,label,options,value=''){
+      const l=append(parent,'label','',label),el=append(l,'select');
+      for(const [key,text] of options){const o=append(el,'option','',text);o.value=key;}
+      el.value=value;return el;
+    }
+    function field(parent,label,type,value=''){
+      const l=append(parent,'label','',label),el=append(l,'input');el.type=type;el.value=String(value);return el;
+    }
+    function render(focus){
+      content.replaceChildren();
+      const house=append(content,'section','ps-time-part');append(house,'strong','','Hausvorgabe · gemeinsamer Sitzungsentwurf');
+      if(!model.house.size)append(house,'p','','Noch keine Phase ausgewählt.');
+      if(houseMode){
+      for(const [phase,spec] of model.house){
+        const row=append(house,'div','ps-time-item');
+        append(row,'div','ps-z-meta',phaseName(phase)+' · '+(spec.member_id?labelSource(spec.member_id):labelSource(spec.after.member_id)+' → '+labelSource(spec.before.member_id)));
+        const prior=model.houseBounds.get(phase);
+        const bounds=append(row,'details','ps-helper-set');append(bounds,'summary','',prior?'Hausgrenzen · Entwurfsabweichung':'Hausgrenzen abweichend prüfen');
+        append(bounds,'small','ps-z-meta','Vorschau eines anderen Hausfensters. Native Zeitquelle bleibt unverändert.');
+        if(prior)append(bounds,'div','ps-z-meta','Geplanter Hauswert · '+prior.after+' bis '+prior.before);
+        const from=field(bounds,'Neue Hausgrenze ab (Entwurf)','time',prior?.after??''),
+          to=field(bounds,'Neue Hausgrenze bis (Entwurf)','time',prior?.before??'');
+        from.dataset.houseBound='after';to.dataset.houseBound='before';bounds.dataset.housePhase=phase;
+        make(bounds,'Neue Hausgrenzen im Entwurf übernehmen',()=>{
+          const valid=v=>/^([01]\d|2[0-3]):[0-5]\d$/.test(v);
+          if(!valid(from.value)||!valid(to.value)||from.value===to.value){say.textContent='Bitte zwei unterschiedliche gültige Uhrgrenzen wählen.';return;}
+          model.houseBounds.set(phase,{after:from.value,before:to.value});change();render('time-phase');
+        }).dataset.houseBoundApply='';
+        if(prior)make(bounds,'Native Hausgrenzen wieder im Entwurf verwenden',()=>{
+          model.houseBounds.delete(phase);change();render('time-phase');
+        }).dataset.houseBoundReset='';
+        make(row,'Entwurfszuordnung '+phaseName(phase)+' entfernen',()=>{model.house.delete(phase);model.houseBounds.delete(phase);change();render('time-phase');});
+      }
+      const phase=select(house,'Tagesphase',phases.map(p=>[p,phaseName(p)]),'morgen');phase.dataset.timeField='phase';phase.id='time-phase';
+      const sourceKind=select(house,'Art der Quelle',[['tod','Gemeldetes Intervall'],['clock','Zwei native Zeithelfer']],'tod');sourceKind.dataset.timeField='sourceKind';
+      const sources=(kind)=>[['','Bitte ausdrücklich auswählen'],...[...model.sources].filter(([,r])=>usable(r,kind)).map(([key,r])=>[key,labelSource(key)+' · '+(kind==='tod'?r.after+' → '+r.before:r.value)])];
+      const tod=select(house,'Intervallquelle (beobachtet, keine bestätigte Wiederholung)',sources('tod'));tod.dataset.timeField='tod';
+      const pair=append(house,'div','ps-time-pair'),start=select(pair,'Zeitquelle Beginn',sources('clock')),end=select(pair,'Zeitquelle Ende',sources('clock'));
+      start.dataset.timeField='start';end.dataset.timeField='end';
+      const toggle=()=>{tod.parentElement.hidden=sourceKind.value!=='tod';pair.hidden=sourceKind.value!=='clock';};
+      sourceKind.onchange=toggle;toggle();
+      const add=make(house,'Phase im Entwurf zuordnen',()=>{
+        const key=phase.value,refFor=(v,kind)=>{const r=model.sources.get(v);return r&&usable(r,kind)?{member_id:r.member_id,revision:r.revision}:null;};
+        let spec=null;
+        if(sourceKind.value==='tod'){const r=refFor(tod.value,'tod');if(r)spec={phase:key,...r};}
+        if(sourceKind.value==='clock'){const a=refFor(start.value,'clock'),b=refFor(end.value,'clock');if(a&&b&&a.member_id!==b.member_id)spec={phase:key,after:a,before:b};}
+        if(!spec||!phases.includes(key)){say.textContent='Bitte passende native Quellen auswählen. Keine Zuordnung geändert.';return;}
+        model.house.set(key,spec);model.houseBounds.delete(key);change();render('time-phase');
+      });add.dataset.timeAssign='';
+      const affected=append(content,'details','ps-helper-set');append(affected,'summary','','Welche Entwürfe folgen dieser Hausvorgabe? · '+zones.length+' Zonen');
+      append(affected,'small','ps-z-meta','Hypothetische Wirkung einer Hausänderung: Alle unten genannten Entwürfe beziehen sich auf dieselbe Hausauswahl. Vorhandene HA-Regeln mit eigenen Zeiten sind nicht automatisch umgestellt.');
+      for(const z of zones){
+        const drafts=model.zones.get(z.scope.zone_id)?.modules;
+        const line=append(affected,'div','ps-time-item');
+        append(line,'strong','',z.title);
+        const desc=['presence','light','mood','climate'].map(k=>{
+          const x=drafts?.get(k);return names[k]+' · '+(x?.mode==='shift'?(x.minutes===null?'Verschiebung offen':(x.minutes>0?'+':'')+x.minutes+' min'):'Hausphase im Entwurf');
+        });
+        append(line,'small','ps-z-meta',desc.join(' / '));
+      }
+      }else{
+        for(const [phase,spec] of model.house){
+          const proposed=model.houseBounds.get(phase);
+          append(house,'div','ps-z-meta',phaseName(phase)+' · '+(spec.member_id?labelSource(spec.member_id):labelSource(spec.after.member_id)+' → '+labelSource(spec.before.member_id))+
+            (proposed?' · geplanter Hauswert '+proposed.after+' bis '+proposed.before:''));
+        }
+        append(house,'small','ps-z-meta','Änderungen an der Hausauswahl erfolgen zentral unter Haus → Tageszeiten.');
+      }
+      const zon=append(content,'section','ps-time-part');zon.hidden=true;
+      const mod=append(content,'section','ps-time-part');append(mod,'strong','',houseMode?'Hauszeit-Vorschau · alle gewählten Phasen':names[id]+' · '+zone.title);
+      if(!houseMode){
+        const setting=local.modules.get(id);
+        const mMode=select(mod,'Modulzeit',[['inherit','Hausvorgabe direkt übernehmen'],['shift','Alle Phasen relativ zum Haus verschieben']],setting.mode);
+        mMode.id='time-module-mode';mMode.dataset.timeField='moduleMode';
+        const offset=field(mod,'Verschiebung aller Hausphasen (Minuten)','number',setting.minutes??'');offset.min='-720';offset.max='720';offset.step='1';
+        offset.parentElement.hidden=mMode.value!=='shift';offset.dataset.timeField='moduleShift';
+        mMode.onchange=()=>{
+          local.modules.set(id,mMode.value==='inherit'?{mode:'inherit',base:'house'}:{mode:'shift',base:'house',minutes:setting.minutes??null});change();render('time-module-mode');
+        };
+        offset.oninput=()=>{local.modules.set(id,{mode:'shift',base:'house',minutes:offset.value!==''?Number(offset.value):null});change();};
+        const moduleReset=make(mod,'Modulentwurf zurück auf Hausvorgabe',()=>{local.modules.set(id,{mode:'inherit',base:'house'});change();render('time-module-mode');});moduleReset.dataset.timeReset='module';
+        append(mod,'small','ps-z-meta','Keine Zonenverschiebung nötig. Die Verschiebung dieses Moduls verändert weder ein anderes Modul noch die zugrunde liegenden HA-Helfer.');
+      }else{
+        append(mod,'small','ps-z-meta','Vergleiche das Hausfenster oder alle verschobenen Phasen eines einzelnen Zonenmoduls. Keine laufende Regel wird zugewiesen.');
+        const z=select(mod,'Lesekontext',zones.map(z=>[z.scope.zone_id,z.title]),comparison.zone_id);
+        z.dataset.timeField='compareZone';
+        const m=select(mod,'Auswirkungen vergleichen',[['plan','Hausvorgabe'],...['presence','light','mood','climate'].map(k=>[k,names[k]])],comparison.module);
+        m.dataset.timeField='compareModule';
+        z.onchange=()=>{comparison.zone_id=z.value;change();};
+        m.onchange=()=>{comparison.module=m.value;change();};
+      }
+      const day=field(mod,'Beispieldatum für Zeitumstellung (optional)','date',local.sampleDate??'');
+      day.dataset.timeField='date';day.onchange=()=>{local.sampleDate=day.value;change();};
+      const preview=make(mod,'Zeitfenster unverbindlich prüfen',b=>check(b));preview.dataset.timePreview='';
+      if(focus){const el=content.querySelector('#'+focus);if(el?.isConnected)el.focus();}
+    }
+    async function check(button){
+      if(!model.house.size){say.textContent='Bitte zunächst mindestens eine Hausphase mit nativem Bezug auswählen.';return;}
+      const compareZone=houseMode?zones.find(z=>z.scope.zone_id===comparison.zone_id):zone;
+      const compareModule=houseMode?comparison.module:id;
+      if(!compareZone||!['plan','presence','light','mood','climate'].includes(compareModule))return;
+      const policy=houseMode?(model.zones.get(compareZone.scope.zone_id)?.modules.get(compareModule)??{mode:'inherit',base:'house'}):local.modules.get(id);
+      const draft={phases:[...model.house.values()],zone:{mode:'inherit'},module:policy,...(model.houseBounds.size?{house_bounds:Object.fromEntries(model.houseBounds)}:{}),...(local.sampleDate?{sample_date:local.sampleDate}:{})};
+      if(draft.module.mode==='shift'&&(!Number.isInteger(draft.module.minutes)||Math.abs(draft.module.minutes)>720)){
+        say.textContent='Zeitentwurf unvollständig oder ungültig. Bitte Eingaben prüfen.';return;
+      }
+      const token=++requestNo,revision=model.revision;
+      const body={mode:'time-policy',ref,zone_id:compareZone.scope.zone_id,label_id:compareZone.scope.tag,module:compareModule,draft:JSON.parse(JSON.stringify(draft))};
+      const live=()=>current()&&box.isConnected&&button.isConnected&&requestNo===token&&model.revision===revision;
+      output.replaceChildren();say.textContent='Native Zeitquellen und Entwurf werden geprüft …';button.disabled=true;
+      try{
+        const result=await serviceRequest('zone-services',body,AbortSignal.timeout(30000));
+        if(!live())return;
+        if(result?.module!==compareModule||result.zone_id!==body.zone_id||result.label_id!==body.label_id||result.write_supported!==false)throw Error('invalid_response');
+        if(result.status!=='time_policy'||result.mode!=='draft'||result.configured_inheritance!==false||!Array.isArray(result.effective)){
+          say.textContent=result.reason==='source_changed'?'Zeitquelle seit dem Abruf geändert oder nicht mehr eindeutig. Zonen aktualisieren und neu prüfen.':'Entwurf nicht prüfbar. Vorhandene HA-Regeln unverändert.';return;
+        }
+        say.textContent='Vorschau geprüft · nicht gespeichert · keine laufende Regelung.';
+        const show=(label,items)=>{
+          const part=append(output,'section','ps-time-part');append(part,'strong','',label);
+          if(!Array.isArray(items)||!items.length){append(part,'p','','Kein Zeitfenster im Entwurf.');return;}
+          for(const row of items){
+            if(!phases.includes(row.phase)||!/^\d\d:\d\d:\d\d$/.test(row.after??'')||!/^\d\d:\d\d:\d\d$/.test(row.before??''))continue;
+            append(part,'div','ps-z-meta',phaseName(row.phase)+' · '+row.after+' bis '+row.before+(row.origin?' · '+(originNames[row.origin]??'Herkunft offen'):'')+
+              (Number.isInteger(row.shift_minutes)&&row.shift_minutes!==0?' · '+(row.shift_minutes>0?'+':'')+row.shift_minutes+' min relativ '+(row.base==='house'?'zum Haus':'zur Zone'):'')+
+              (row.house_proposed||row.proposed?' · vorgeschlagene Hausgrenzen':'')+(row.exception_applied?' · begrenzender Entwurf':''));
+            if(Array.isArray(row.source_refs))for(const source of row.source_refs)append(part,'small','ps-z-meta',labelSource(source)+(row.basis==='reported-interval'?' · gemeldetes Intervall':' · nativer Zeitbezug'));
+          }
+        };
+        if(result.native_house)show('Native Hausquellen · bisheriger Stand',result.native_house);show('Hausentwurf',result.house);show('Wirksame Fenster laut Entwurf (nicht live)',result.effective);
+        const issues=result.issues;
+        if(issues&&typeof issues==='object'){
+          for(const issue of issues.overlap??[])append(output,'p','','Überlappung: '+issue.phases.join(' + ')+' · '+issue.seconds+' Sekunden. Keine automatische Priorität.');
+          if(issues.gap_seconds>0)append(output,'p','','Nicht abgedeckte Zeit: '+issues.gap_seconds+' Sekunden im geprüften Nominaltag.');
+          if(issues.empty?.length)append(output,'p','','Ohne wirksames Fenster: '+issues.empty.join(', '));
+          for(const item of issues.dst??[])append(output,'p','','Zeitumstellung · '+item.phase+' · '+item.bound+' · '+item.date+' · '+(item.kind==='repeated'?'mehrdeutig':'nicht vorhanden'));
+        }
+        if(result.timezone)append(output,'small','ps-z-meta','HA-Zeitzone · '+result.timezone+' · nur für das geprüfte Datum.');
+        append(output,'small','ps-z-meta','Diese Fenster sind nur im Entwurf wirksam. Die Originalregeln und ihre Sonderbedingungen wurden nicht umgestellt.');
+      }catch{if(live())say.textContent='Zeitvorschau nicht verfügbar. HA-Zeitregeln unverändert.';}
+      finally{if(button.isConnected)button.disabled=false;}
+    }
+    render();return controller;
+  }
+  function presenceSourceDraft(parent){
+    const review=reuseStatus(zone,view,'presence'),refs=review.anchor?.sources??null;
+    const all=[...review.existing,...review.candidates];
+    const eligible=all.filter(r=>r.roleCertain&&r.rank>=2&&!r.group&&!r.shared&&/^binary_sensor\.[a-z0-9_]+$/.test(r.entity_id));
+    if(!eligible.length&&!refs?.length&&!zone.referenceRole)return;
+    const anchorKeys=new Set((refs??[]).map(r=>r.member_id+'|'+r.entity_id));
+    const baseline=new Set(eligible.filter(r=>anchorKeys.has(r.member_id+'|'+r.entity_id)).map(r=>r.member_id));
+    if(!zone.presenceSourceSelection)zone.presenceSourceSelection={selected:new Set(baseline)};
+    const model=zone.presenceSourceSelection;
+    const box=append(parent,'details','ps-helper-set ps-presence-sources');box.dataset.presenceSourceDraft='';
+    const summary=append(box,'summary','','Anwesenheitsmelder gemeinsam wählen · Entwurf');
+    append(box,'small','ps-z-meta','Nur geprüfte, geeignete Eingangsentitäten der Zone. Auswahl und bestehende HA-Ankerzuordnung sind unabhängig. Es wird keine Gruppe oder Regel erstellt oder geändert.');
+    if(review.anchor?.alias){
+      const anchor=review.anchor.alias;
+      configReport(box,[anchor],()=> 'Vorhandener Zonenanker · '+anchor.entity_id+' · '+signalText(anchorState(zone)));
+      if(Array.isArray(refs))append(box,'small','ps-z-meta','Native Ankerquellen beim Abruf · '+refs.map(r=>r.entity_id).join(', '));
+    }
+    if(zone.referenceRole){
+      const choice=zone.referenceRole,form=append(box,'div','ps-time-part');
+      append(form,'strong','','Anwesenheitsreferenz separat prüfen');
+      const select=append(append(form,'label','','Referenz im Entwurf'),'select');select.dataset.presenceReference='';
+      append(select,'option','','Native Referenz im Entwurf verwenden').value='';
+      for(const row of choice.candidates)append(select,'option','',(row.name??row.entity_id)+' · '+row.entity_id).value=row.member_id;
+      select.value=choice.selection;
+      const clear=referenceDraftCheck(form,'zone-presence',()=>choice.candidates.find(r=>r.member_id===choice.selection));
+      select.onchange=()=>{choice.selection=select.value;clear?.();};
+      make(form,'Nur Referenzentwurf zurücksetzen',()=>{choice.selection='';select.value='';clear?.();});
+      append(form,'small','ps-z-meta','Der native Anwesenheitsanker bleibt unverändert. Eine andere Referenz erfordert später die Prüfung der Anker-/Teilzonenlogik.');
+    }
+    const inputs=[];
+    for(const r of eligible){
+      const label=append(box,'label','ps-lux-choice'),input=append(label,'input');
+      input.type='checkbox';input.checked=model.selected.has(r.member_id);input.dataset.presenceSourceChoice=r.member_id;
+      const text=append(label,'span','',(r.name??r.entity_id)+' · '+r.entity_id);
+      append(text,'small','ps-z-meta',(baseline.has(r.member_id)?'Belegte bisherige Ankerquelle · ':'')+r.reason+(r.reported?'':' · beim Einlesen keine Meldung'));
+      input.onchange=()=>{if(current()&&input.isConnected){if(input.checked)model.selected.add(r.member_id);else model.selected.delete(r.member_id);update();}};
+      inputs.push([input,r]);
+    }
+    if(!refs||baseline.size!==refs.length||!review.complete)
+      append(box,'p','ps-z-meta','Nicht alle bisherigen Quellen sind als eindeutige Einzelmelder belegt. Keine automatische Löschung, Verknüpfung oder Neuanlage.');
+    const out=append(box,'div','ps-z-meta');out.setAttribute('role','status');
+    const reviewBox=append(box,'div','ps-group-hints');let pendingReview=0,check;
+    const reviewNote=append(reviewBox,'small','ps-z-meta','Auswirkungen am bestehenden Anker unverbindlich prüfen. Keine Regel oder Gruppe wird geändert.');
+    reviewNote.setAttribute('aria-live','polite');
+    const reviewOutput=append(reviewBox,'div','ps-group-hints');reviewOutput.dataset.presenceAnchorReview='';
+    const reference=zone.referenceRole;
+    const refOf=r=>({entity_id:r.entity_id,member_id:r.member_id,revision:r.revision});
+    const sameRef=(a,b)=>a&&b&&['entity_id','member_id','revision'].every(k=>a[k]===b[k]);
+    const invalidate=(reason='Noch nicht geprüft · keine HA-Änderung.')=>{
+      pendingReview++;
+      reviewOutput.replaceChildren();
+      reviewNote.textContent=reason;
+      if(check?.isConnected)check.disabled=!ref||!refsForSelection();
+    };
+    const refsForSelection=()=>{
+      if(!reference)return null;
+      const selected=eligible.filter(r=>model.selected.has(r.member_id)).map(c=>
+        reference.candidates.filter(r=>r.member_id===c.member_id&&r.entity_id===c.entity_id));
+      return selected.every(r=>r.length===1)?selected.map(([r])=>refOf(r)):null;
+    };
+    check=make(reviewBox,'Auswirkungen am bestehenden Anker prüfen',async button=>{
+      const selected=refsForSelection();
+      if(!ref||!reference||!selected||selected.length>128)return;
+      const anchor=refOf(reference.configured),generation=++pendingReview;
+      reviewOutput.replaceChildren();reviewNote.textContent='Aktuelle Ankeridentität, Quellen und Regelbezüge werden eingelesen …';
+      button.disabled=true;
+      const live=()=>current()&&button.isConnected&&generation===pendingReview;
+      try{
+        const result=await serviceRequest('zone-services',{mode:'presence-source-review',zone_id:zone.scope.zone_id,label_id:zone.scope.tag,
+          ref,anchor,selection:selected},AbortSignal.timeout(30000));
+        if(!live())return;
+        if(result?.status!=='presence_source_review'||result.mode!=='draft'||result.effect!=='none'||result.write_supported!==false||
+           result.all_consumers_proven!==false||result.configured_group_operator!==null||result.zone_id!==zone.scope.zone_id||
+           result.label_id!==zone.scope.tag||!sameRef(result.anchor,anchor)||!Array.isArray(result.selection)||
+           !['literal-read','changed','unavailable'].includes(result.consumer_status)||
+           typeof result.native_group!=='boolean'||result.selection.length!==selected.length||
+           !selected.every(item=>result.selection.filter(r=>sameRef(r,item)).length===1))throw Error('invalid_response');
+        const validRow=r=>r&&/^binary_sensor\.[a-z0-9_]{1,192}$/.test(r.entity_id)&&/^registry:[a-f0-9]{32}$/.test(r.member_id)&&
+          /^[a-f0-9]{64}$/.test(r.revision)&&['on','off',null].includes(r.state)&&typeof r.local==='boolean';
+        if(!validRow(result.anchor)||!result.selection.every(validRow))throw Error('invalid_response');
+        const original=result.existing;
+        if(original!==null&&(!Array.isArray(original)||original.length>128||!original.every(validRow)||
+          !Array.isArray(refs)||refs.length!==original.length||
+          !refs.every(item=>original.filter(r=>r.entity_id===item.entity_id&&r.member_id===item.member_id).length===1)))throw Error('invalid_response');
+        if(original===null&&result.native_group&&Array.isArray(refs))throw Error('invalid_response');
+        const caption=value=>value==='on'?'Ein':value==='off'?'Aus':'Meldung offen';
+        const zoneRows=xs=>xs.map(r=>r.entity_id+' · '+caption(r.state)+(r.local?'':' · Zonenbindung prüfen'));
+        const list=(title,rows)=>{
+          const part=append(reviewOutput,'div','ps-time-part');append(part,'strong','',title);
+          if(rows===null)append(part,'small','ps-z-meta','Nicht vollständig aus dem vorhandenen Anker ableitbar.');
+          else if(!rows.length)append(part,'small','ps-z-meta','Keine Quelle.');
+          else for(const row of zoneRows(rows))append(part,'small','ps-z-meta',row);
+        };
+        reviewNote.textContent='Quellenvergleich beim Prüfen · keine HA-Änderung. Native Ankerlogik bleibt bestehen.';
+        append(reviewOutput,'strong','','Zonenanker · '+anchor.entity_id+' · Aktuell '+signalText(result.anchor.state));
+        list('Native Ankerquellen bisher',original);
+        list('Gewählte Quellen im Entwurf',result.selection);
+        if(original!==null){
+          const added=result.selection.filter(r=>!original.some(a=>a.member_id===r.member_id));
+          const omitted=original.filter(r=>!result.selection.some(a=>a.member_id===r.member_id));
+          append(reviewOutput,'p','ps-z-meta','Im Entwurf zusätzlich: '+(added.map(r=>r.entity_id).join(', ')||'keine')+
+            ' · Nicht gewählt: '+(omitted.map(r=>r.entity_id).join(', ')||'keine')+' · Nicht übernommen.');
+          const possible=rows=>!rows?.length||rows.some(r=>r.state===null||!r.local)?null:
+            {any:rows.some(r=>r.state==='on')?'on':'off',all:rows.every(r=>r.state==='on')?'on':'off'};
+          const expected={existing:possible(original),selection:possible(result.selection)};
+          if(result.examples&&['existing','selection'].every(k=>{
+            const item=result.examples[k],value=expected[k];
+            return value===null?item===null:item?.any===value.any&&item?.all===value.all;
+          })){
+            const effect=append(reviewOutput,'div','ps-time-part');append(effect,'strong','','Nur Rechenbeispiele bei denselben Meldungen');
+            for(const [key,title] of [['existing','Bisher'],['selection','Entwurf']]){
+              const item=expected[key];
+              append(effect,'small','ps-z-meta',title+' · '+(item?'Wenn ODER: '+caption(item.any)+' · Wenn UND: '+caption(item.all):'Nicht berechenbar (fehlende Meldung oder Zuordnung).'));
+            }
+            append(effect,'small','ps-z-meta','Die tatsächliche Gruppeneinstellung und Nachlaufwirkung sind damit nicht belegt. Keine Prognose und kein Laufbeleg.');
+          }
+        }
+        else append(reviewOutput,'small','ps-z-meta','Diese Ankerdefinition ist hier nicht als vollständiger nativer Gruppenbestand belegt. Timer, Input-Boolean oder Vorlagen in der Originalkonfiguration prüfen.');
+        if(result.consumer_status==='literal-read'&&Array.isArray(result.consumers)&&result.consumers.length<=64){
+          const consumers=append(reviewOutput,'div','ps-time-part');append(consumers,'strong','','Wörtliche Bezüge in den eingelesenen Regeln');
+          const allowed=new Set([anchor.entity_id,...result.selection.map(r=>r.entity_id),...(original??[]).map(r=>r.entity_id)]);
+          let count=0;
+          for(const row of result.consumers){
+            const r=brainLineRule(zone,view.rules,zone.scope,row?.entity_id,row?.revision);
+            if(!r||!Array.isArray(row.references)||!row.references.length||row.references.some(eid=>!allowed.has(eid)))continue;
+            count++;
+            append(consumers,'small','ps-z-meta',r.id+' · '+row.references.join(', ')+' · Konfiguration, keine nachgewiesene Wirkung');
+            const local=new Set(r.refs.map(e=>e.entity_id));
+            const helpers=Array.isArray(row.helpers)?row.helpers.filter(id=>local.has(id)&&/^(?:timer|input_number|input_boolean)\.[a-z0-9_]{1,192}$/.test(id)):[];
+            if(helpers.length)append(consumers,'small','ps-z-meta','Weitere genannte Helfer · '+helpers.join(', '));
+            const open=make(consumers,'Regelpfad prüfen · '+name(r.row),origin=>{
+              if(brainLineRule(zone,view.rules,zone.scope,r.id,r.revision)!==r)return;
+              draw('rules',true);
+              const target=setupCards.get(r)?.get(null);
+              if(target?.isConnected)setupBack(target,origin,'presence','presence-anchor-review');else goRule(r.id,origin);
+            });
+            open.dataset.presenceAnchorRule=r.id;
+          }
+          if(!count)append(consumers,'small','ps-z-meta','Kein wörtlicher lokaler Regelbezug belegt; das schließt andere Verbraucher nicht aus.');
+          if(Number.isSafeInteger(result.external_count)&&result.external_count>0)
+            append(consumers,'small','ps-z-meta','Mindestens '+result.external_count+' weitere nicht lokal angezeigte Regelbezüge.');
+        }else append(reviewOutput,'small','ps-z-meta',result.consumer_status==='changed'?
+          'Regelstand seit dem Einlesen geändert · Zonen aktualisieren und neu prüfen.':
+          'Regelbezüge konnten nicht vollständig eingelesen werden.');
+        append(reviewOutput,'p','ps-z-meta','Indirekte Verbraucher, Vorlagen und Sonderwege können fehlen. Keine freigegebene Änderung am Anker, Helfer oder an Regeln.');
+      }catch{if(live()){
+        reviewOutput.replaceChildren();
+        reviewNote.textContent='Quellenvergleich nicht bestätigt. Auswahl im Entwurf bleibt; Bestand neu einlesen und erneut prüfen.';
+      }}
+      finally{if(live())button.disabled=!ref||!refsForSelection();}
+    });
+    check.dataset.presenceAnchorCheck='';
+    setupOrigins.set('presence-anchor-review',check);
+    for(const mid of new Set([review.anchor?.alias?.member_id,...eligible.filter(c=>c.local).map(c=>c.member_id)].filter(Boolean))){
+      if(!routeReports.has(mid))routeReports.set(mid,new Set());
+      routeReports.get(mid).add(()=>{
+        if(reviewOutput.isConnected)invalidate('Quellmeldung seit der Prüfung geändert · erneut prüfen.');
+      });
+    }
+    const selectedLinks=append(box,'div','ps-group-hints');selectedLinks.dataset.presenceSourceLinks='';
+    const details=new Map();
+    const evidence=c=>{
+      const found=new Map();
+      for(const path of c.rules){
+        const rule=brainLineRule(zone,view.rules,zone.scope,path.entity_id,path.revision);
+        if(rule)found.set(rule,{relation:path.relation,routes:[]});
+      }
+      // A local graph can prove a more precise action chain. For a non-local
+      // proposed source only the admitted rule reference survives, never a
+      // synthetic trigger node or a guessed helper.
+      if(c.row&&setupMember(c.row))for(const route of view.moduleRoutes){
+        if(route.from!=='presence'||!route.sources.includes(c.row)||
+           !route.triggerSteps.some(t=>t.sources.includes(c.row)))continue;
+        const rule=brainLineRule(zone,view.rules,zone.scope,route.program.row.entity_id,route.program.startRevision);
+        if(!rule||rule.program!==route.program)continue;
+        if(!found.has(rule))found.set(rule,{relation:'trigger',routes:[]});
+        found.get(rule).relation='trigger';found.get(rule).routes.push(route);
+      }
+      return found;
+    };
+    function sourceCard(c){
+      const line=append(selectedLinks,'details','ps-helper-set');line.dataset.presenceSourceDetail=c.entity_id;
+      const sourceName=c.name??c.entity_id;
+      const title=eligible.some(r=>r!==c&&(r.name??r.entity_id)===sourceName)&&sourceName!==c.entity_id?sourceName+' ('+c.entity_id+')':sourceName;
+      append(line,'summary','',title+' · '+(baseline.has(c.member_id)?'Ankerquelle':'Prüfauswahl'));
+      append(line,'small','ps-z-meta',c.entity_id+' · '+c.reason);
+      if(c.local&&setupMember(c.row))configReport(line,[c.row],()=>{
+        const value=[...view.groups.presence,...view.groups.more].find(r=>r.row===c.row)?.value??c.value;
+        return 'Einzelmeldung · '+configReading(c.row,value);
+      });
+      else append(line,'small','ps-z-meta',c.reported?'Beim Abruf gemeldet · keine direkte lokale Meldung':'Meldung beim Abruf offen');
+      reviewReuse(line,c,'presence','presence',c.direct?'Quelle prüfen':'Zuordnung der Quelle prüfen','presence-selected:');
+      const linked=evidence(c);
+      if(!linked.size)append(line,'small','ps-z-meta','Keine weitere eindeutige Regelverknüpfung im Abruf belegt. Keine neue Regel vorgeschlagen.');
+      for(const [rule,{relation,routes}] of linked){
+        const part=append(line,'div','ps-z-meta');part.dataset.presenceSourceRule=rule.id;
+        part.dataset.ruleRevision=rule.revision;
+        append(part,'strong','',rule.id+' · '+(relation==='trigger'?'Auslöser':'Regelbezug, kein Auslösebeleg'));
+        append(part,'small','ps-z-meta',(rule.state==='on'?'Aktiviert':rule.state==='off'?'Deaktiviert':'Status offen')+
+          ' · '+(rule.partial?'Ausschnitt beim Abruf':'Konfiguration beim Abruf')+' · Kein Laufbeleg');
+        const go=(helper=null)=>{
+          const token='presence-selected:'+c.member_id+':'+rule.id+(helper?':'+helper.member_id:'');
+          const b=setupButton(part,helper?'Gebundenen Wert prüfen · '+name(helper):'Regelpfad prüfen · '+name(rule.row),'presence',token,origin=>{
+            if(!model.selected.has(c.member_id)||
+               brainLineRule(zone,view.rules,zone.scope,rule.id,rule.revision)!==rule)return;
+            if(helper&&!evidence(c).get(rule)?.routes.some(route=>!route.partial&&moduleSettings(rule,route).some(b=>b.helper===helper&&b.source===c.row)))return;
+            draw('rules',true);
+            const target=setupCards.get(rule)?.get(helper)??setupCards.get(rule)?.get(null);
+            if(target?.isConnected)setupBack(target,origin,'presence',token);else goRule(rule.id,origin);
+          });
+          b.dataset.presenceSourcePath=rule.id;b.dataset.presenceSourceMember=c.member_id;
+          if(helper)b.dataset.presenceSourceHelper=helper.entity_id;
+          b.setAttribute('aria-label',b.textContent+' · '+c.entity_id+' · '+rule.id);
+        };
+        go();
+        const targets=new Set(),parameters=new Set();
+        for(const route of routes){
+          if(route.partial)continue;
+          for(const row of route.targets)if(['input_boolean','timer'].includes(row.domain)&&setupMember(row,rule)){
+            if(!targets.has(row)){
+              targets.add(row);
+              const operations=[...new Set(routes.filter(r=>!r.partial&&r.targets.includes(row)).map(r=>stepCaption(r.operation)))];
+              configReport(part,[row],()=> (row.domain==='timer'?'Timeraktion':'Schalthelferaktion')+' · '+row.entity_id+
+                ' · '+operations.join(' / ')+' · Zielmeldung '+configReading(row,rule.samples.get(row)));
+              const button=make(part,'Helfer öffnen · '+name(row),origin=>{
+                if(model.selected.has(c.member_id)&&evidence(c).get(rule)?.routes.some(r=>
+                   !r.partial&&r.targets.includes(row)))show(row,origin);
+              });
+              button.dataset.presenceSourceTarget=row.entity_id;
+            }
+          }
+          for(const {helper,source} of moduleSettings(rule,route)){
+            if(helper&&source===c.row&&!parameters.has(helper)){parameters.add(helper);go(helper);}
+          }
+        }
+        if(!routes.length||!targets.size&&!parameters.size)
+          append(part,'small','ps-z-meta','Keine direkte Helferbindung aus dieser Quelle belegt. Originalregel prüfen.');
+      }
+      details.set(c.member_id,line);
+      return line;
+    }
+    function update(){
+      let count=0,added=0,notSelected=0;
+      for(const c of eligible){
+        const chosen=model.selected.has(c.member_id);
+        if(chosen){count++;if(!baseline.has(c.member_id))added++;}
+        else if(baseline.has(c.member_id))notSelected++;
+        if(chosen||details.has(c.member_id)){
+          const line=details.get(c.member_id)??sourceCard(c);
+          line.hidden=!chosen;
+        }
+      }
+      summary.textContent='Anwesenheitsmelder gemeinsam wählen · '+count+' im Entwurf';
+      out.textContent=count+' Melder im Entwurf'+(added?' · '+added+' zusätzlich':'')+(notSelected?' · '+notSelected+' bisherige abgewählt':'')+
+        ' · Native Referenz und Regeln unverändert.';
+      selectedLinks.hidden=!count;
+      invalidate(!ref||!refsForSelection()?'Nicht alle ausgewählten Referenzen sind für den erneuten Ankervergleich belegt. Bestand oder Zuordnung prüfen.':undefined);
+      check.disabled=!ref||!refsForSelection();
+    }
+    make(box,'Nur Anwesenheits-Entwurf zurücksetzen',()=>{model.selected=new Set(baseline);inputs.forEach(([input,r])=>{input.checked=model.selected.has(r.member_id);});update();});
+    update();
+  }
+  // Selected targets are this view's deliberate review only. Existing
+  // zone labels, area reference and actual rule authority are independent.
+  let climateSelection=null;
+  function climateAssignment(parent){
+    const candidates=reuseStatus(zone,view,'climate');
+    const targets=[...candidates.existing,...candidates.candidates];
+    if(!targets.length)return;
+    const valid=new Map(targets.map(t=>[t.member_id,t]));
+    if(climateSelection===null)climateSelection=new Set(targets.filter(t=>t.local).map(t=>t.member_id));
+    climateSelection=new Set([...climateSelection].filter(mid=>valid.has(mid)));
+    const box=append(parent,'details','ps-helper-set');box.dataset.climateAssignment='';
+    append(box,'summary','','Thermostate & Messorte auswählen · '+targets.length);
+    append(box,'small','ps-z-meta','Der native Eingang zur externen Regeltemperatur muss am Thermostat belegt sein. Eine Auswahl von Messorten ändert keine geräteinterne Regelung.');
+    append(box,'p','ps-z-meta','Mehrere Stellziele sind möglich. Markierung ist nur der aktuelle Prüfauswahl-Entwurf. Bestehende Zonenlabels, native Regelzuordnungen und der HA-Raumwert bleiben unverändert.');
+    const picks=append(box,'div','ps-z-tools');
+    const output=append(box,'div','ps-group-hints');
+    const render=()=>{
+      output.replaceChildren();
+      const scoped=targets.filter(t=>climateSelection.has(t.member_id));
+      append(output,'strong','',scoped.length+' Stellziele ausgewählt · Entwurf');
+      const sourceSets=['temperature','humidity'].map(kind=>{
+        const state=reuseStatus(zone,view,kind);
+        return [kind,[...state.existing,...state.candidates]];
+      });
+      for(const t of scoped){
+        const group=append(output,'details','ps-entity-information');group.dataset.climateSelected=t.entity_id;group.open=true;
+        append(group,'summary','',(t.name??t.entity_id)+' ('+t.entity_id+')');
+        const badge=t.local?(t.direct?'Direktes HA-Zonenlabel':'Zonenmitglied · direktes Label prüfen')+' · Regelbezug separat prüfen':
+          'Vorschlag · Zonenlabel bestätigen, keine neue Automatisierung';
+        append(group,'small','ps-z-meta',badge);
+        reviewReuse(group,t,'climate','climate',t.direct?'Thermostat öffnen':'Zuordnung des Thermostats prüfen','climate-device:');
+        for(const [kind,sources] of sourceSets){
+          const related=sources.filter(c=>c.thermostatPeer?.member_id===t.member_id&&
+            c.thermostatPeer?.entity_id===t.entity_id&&c.thermostatPeer?.climateDeviceId===t.climateDeviceId);
+          const title=kind==='temperature'?'Temperatur am Thermostat':'Feuchte am Thermostat';
+          if(!related.length){append(group,'small','ps-z-meta',title+' · eigene Quelle nicht belegt');continue;}
+          for(const row of related){
+            const entry=append(group,'div','ps-z-meta');entry.dataset.thermostatSource=row.entity_id;
+            append(entry,'strong','',title+' · '+(row.name??row.entity_id));
+            append(entry,'small','ps-z-meta',row.entity_id+' · gleicher nativer Gerätebezug · '+
+              (row.reported?'Messung gemeldet':'Messung offen')+(row.shared?' · mögliche Mehrfachnutzung':'')+
+              (row.direct?' · direktes Zonenlabel':row.local?' · Zonenmitglied, direktes Label prüfen':' · Zonenlabel prüfen')+
+              ' · Messort, kein Stellziel und keine automatische Raumreferenz');
+            reviewReuse(entry,row,'climate',kind,row.direct?'Messquelle prüfen':'Übernahme dieser Quelle prüfen','climate-peer:'+t.member_id+':');
+          }
+        }
+      }
+      if(!scoped.length)append(output,'small','ps-z-meta','Kein Ziel für diese Prüfung gewählt. Keine bestehende Zuordnung wird entfernt.');
+    };
+    for(const t of targets){
+      const label=append(picks,'label','ps-z-meta'),check=append(label,'input');check.type='checkbox';
+      check.checked=climateSelection.has(t.member_id);check.value=t.member_id;
+      check.setAttribute('aria-label',(t.name??t.entity_id)+' · '+t.entity_id+' · zur Prüfung wählen');
+      append(label,'span','',(t.name??t.entity_id)+' ('+t.entity_id+') · '+(t.local?'Zone':'Vorschlag'));
+      check.onchange=()=>{
+        if(!current()||!check.isConnected)return;
+        if(check.checked)climateSelection.add(t.member_id);else climateSelection.delete(t.member_id);
+        render();
+      };
+    }
+    render();
+  }
+  const climateMeasurementSelection=new Map();
+  function climateMeasurementPreview(parent,kind){
+    const ref=climateReferences(zone,view,house).get(kind),title=kind==='temperature'?'Zonentemperatur':'Zonenluftfeuchte';
+    const local=()=>reuseStatus(zone,view,kind).existing.filter(c=>c.row&&
+      !c.group&&!['group','min_max','template','integration','utility_meter','derivative','filter','statistics','trend','average'].includes(zone.platforms.get(c.member_id)));
+    const candidates=local();
+    const props=append(parent,'details','ps-helper-set');props.dataset.climateMeasurementPreview=kind;
+    append(props,'summary','',title+' · Messstellenentwurf');
+    append(props,'small','ps-z-meta',ref?'Bestehende HA-Referenz: '+ref.row.entity_id+'. Ihre tatsächlichen Quellen bleiben unverändert.':'Native Bereichsreferenz nicht belegt.');
+    append(props,'small','ps-z-meta','Manueller Vergleich tatsächlich gemeldeter Einzelmessstellen, keine bestätigte Quellliste der HA-Referenz. Keine Kopplung an eine Heizungsregel.');
+    if(!climateMeasurementSelection.has(kind))climateMeasurementSelection.set(kind,new Set(ref&&candidates.some(c=>c.row===ref.row)?[ref.row.member_id]:[]));
+    const selected=climateMeasurementSelection.get(kind);
+    const picks=append(props,'div','ps-z-tools');
+    const read=()=>{
+      const candidates=local(),requested=candidates.filter(c=>selected.has(c.member_id));
+      if(!requested.length)return 'Keine Vergleichsmessstelle gewählt.';
+      const stamp=Date.now()*1000;
+      const readings=requested.map(c=>{
+        const metric=zone.liveReports.get(c.member_id),v=c.value;
+        const min=v?.unit==='°C'?-273.15:v?.unit==='°F'?-459.67:0;
+        const fresh=metric?.row===c.row&&Number.isFinite(metric.stamp)&&stamp>=metric.stamp&&stamp-metric.stamp<=10800000000;
+        const valid=fresh&&Number.isFinite(v?.numeric)&&v.numeric>=min&&
+          (kind==='humidity'?v.unit==='%'&&v.numeric<=100:['°C','°F'].includes(v.unit));
+        return {device:c.row.device_id,valid,unit:v?.unit,value:v?.numeric};
+      });
+      const values=readings.filter(v=>v.valid),coverage=values.length+'/'+requested.length+' Messstellen · Meldungen höchstens 3 h alt';
+      if(!values.length)return 'Kein Mittelwert belegt · '+coverage;
+      if(new Set(values.map(v=>v.unit)).size!==1)return 'Verschiedene Einheiten · Kein gemeinsamer Mittelwert · '+coverage;
+      if(new Set(values.map(v=>v.device).filter(Boolean)).size!==values.filter(v=>v.device).length)return 'Mehrere Messungen desselben Geräts gewählt · unabhängige Messorte prüfen · '+coverage;
+      const sum=values.reduce((n,v)=>n+v.value/values.length,0);
+      if(!Number.isFinite(sum))return 'Kein Mittelwert belegt · '+coverage;
+      return 'Vergleichsmittel '+new Intl.NumberFormat('de-DE',{maximumFractionDigits:2}).format(sum)+' '+values[0].unit+' · '+coverage+' · keine zeitgleiche oder fortgeschriebene Messung';
+    };
+    const note=configReport(props,candidates.map(c=>c.row),read);note.dataset.climateMeasurementMean='';
+    for(const c of candidates){
+      const label=append(picks,'label','ps-z-meta'),check=append(label,'input');check.type='checkbox';
+      check.checked=selected.has(c.member_id);check.value=c.member_id;
+      check.setAttribute('aria-label',(c.name??c.entity_id)+' · '+c.entity_id+' · Messstelle wählen');
+      append(label,'span','',(c.name??c.entity_id)+' ('+c.entity_id+')'+(c.thermostatPeer?' · Thermostatmessort':''));
+      check.onchange=()=>{
+        if(!current()||!check.isConnected)return;
+        if(check.checked)selected.add(c.member_id);else selected.delete(c.member_id);
+        note.textContent=read();
+      };
+    }
+    if(!candidates.length)append(props,'small','ps-z-meta','Keine passende lokale Einzelmessstelle verfügbar; bekannte Quellen im bestehenden Zuordnungsvorschlag prüfen.');
+  }
+  function moduleHelpers(id,parent=panel,compact=null){
+    const ids=id==='plan'?setupOrder:[id];
+    if(!ids.every(key=>Object.hasOwn(setupRoles,key)))return;
+    const area=ids.includes('climate')?climateReferences(zone,view,house):new Map();
+    const targets=id==='climate'?view.groups.climate.filter(climateIntent):[];
+    const offered=moduleProposals(zone,view,id);
+    const allOffers=new Map(offered.map(p=>[JSON.stringify([p.kind,p.unit]),p]));
+    const matched=new Set(),shown=new Set(),recommendedRows=new Set(),reviewed=new Set(),{bound,routeRoles,fixed}=setupEvidence();
+    const section=append(parent,id==='plan'?'details':'section','ps-module-hints ps-group-hints');
+    section.dataset.moduleSetup=id;
+    // The top strip is a review entry, never a new switch, editor or
+    // declaration of readiness. Only the existing role matrix owns the
+    // proposal, and its complete reason remains immediately available.
+    const cues=[];
+    let missingLux=false,labelsOpen=false;
+    const updateCompact=()=>{
+      if(!compact)return;
+      const missing=id==='climate'&&[...climateReferences(zone,view,house).values()].find(v=>!v.available);
+      const best=missing?{short:missing.text,reason:'Messwert der eingerichteten HA-Quelle prüfen.'}:missingLux?{rank:0,short:'Luxmessung offen',reason:'Konfigurierte Helligkeitsbedingung · Die native Bedingung nicht überspringen.'}:
+        labelsOpen?{rank:1,short:'Zuordnung prüfen',reason:'Offene Label- oder Regelzuordnung.'}:
+        cues.slice().sort((a,b)=>a.rank-b.rank)[0]??{short:'Bestand prüfen',reason:'Vollständige Konfiguration und belegte Verbindungen prüfen.'};
+      const value='Einrichtung · '+best.short;
+      if(compact.textContent!==value)compact.textContent=value;
+      compact.title=value+' · '+best.reason;
+    };
+    // Report live source loss on the entry itself, not just in collapsed
+    // details. Other warnings retain their full original text inside.
+    if(compact)compact.dataset.setupSummary=id;
+    append(section,id==='plan'?'summary':'strong','',id==='plan'?'Modulkonfiguration · Vorhandenes zuerst':'Vorhandenes zuerst');
+    if(id==='climate'){
+      if(targets.length){
+        const title=targets.length===1?'1 Einzelziel':targets.length+' Einzelziele';
+        append(section,'small','ps-z-meta',title+' beim Einlesen · Ist und Soll gehören zum jeweiligen Gerät. Der Heizmodus allein belegt keinen Heizvorgang.');
+        cues.push({rank:2,short:title,reason:'Sollwerte einzeln in Home Assistant prüfen.'});
+      }else if(area.size)cues.push({rank:2,short:'Messquellen',reason:'HA-Bereichswerte und Sensoren prüfen.'});
+      for(const row of Array.from(area.values(),v=>v.row)){
+        if(!routeReports.has(row.member_id))routeReports.set(row.member_id,new Set());
+        routeReports.get(row.member_id).add(updateCompact);
+      }
+    }
+    if(id==='climate'){climateAssignment(section);for(const kind of ['temperature','humidity'])climateMeasurementPreview(section,kind);}
+    const explanation=doc.createElement('details');explanation.className='ps-helper-set ps-module-explanation';
+    append(explanation,'summary','','Was bedeutet diese Einrichtung?');
+    append(explanation,'small','ps-z-meta','Bedarf gilt, wenn du das Modul nutzt. Vorhandenes, Vorschläge und gemeldete Werte ändern keine HA-Zuordnung. Nach einer Änderung Regeln und Verknüpfungen separat prüfen.');
+    if(id==='presence'||id==='plan')append(explanation,'small','ps-z-meta','Melder → Zonenpräsenz → optionale Verbraucher. Ein zusätzlicher Schalthelfer ist nicht bei jedem Anker nötig. Helligkeit und Tageszeit können einzelne Zweige oder die gesamte Regel sperren; maßgeblich sind die belegten Originalpfade.');
+    if(id==='light'||id==='lux'){
+      append(explanation,'small','ps-z-meta','Grundfunktion: Anwesenheit → Licht ist auch ohne Helligkeitssensor möglich. Nur die Erweiterung Helligkeitsabhängigkeit benötigt eine passende Luxmessung.');
+      append(explanation,'small','ps-z-meta','Raumhelligkeit in lx, Einschaltgrenze in lx und Dimmvorgabe in % sind getrennt. Dynamische Raumausleuchtung benötigt zusätzlich einen belegten Ist-/Soll-Vergleich; nicht aus der Luxgrenze ableiten. Musik ist nur ohne gemeinsame Sperren als eigener belegter Zweig darstellbar. Bei parallelem Zusatzskript in der Standard-Lichtregel gelten deren gemeinsame Bedingungen auch für das Skript.');
+      const configured=[...(bound.get('lux')?.keys()??[])];
+      const luxRows=view.groups.lux.filter(({row})=>row.domain==='sensor'&&row.device_class==='illuminance');
+      configReport(section,[...configured,...luxRows.map(e=>e.row)],()=>{
+        const valid=value=>value?.unit==='lx'&&known(value.state)&&Number.isFinite(value.numeric)&&value.numeric>=0;
+        const missing=configured.filter(row=>!valid(luxRows.find(e=>e.row===row)?.value));
+        missingLux=missing.length>0;updateCompact();
+        if(missing.length)return 'Konfigurierte Helligkeitsbedingung · Messung derzeit offen: '+missing.map(r=>r.entity_id).join(', ')+'. Die vorhandene Bedingung nicht überspringen; native Regel entscheidet.';
+        if(configured.length)return 'Helligkeitsbedingung · Native Eingänge gemeldet. Ob eine Bedingung erfüllt ist oder ein Schritt lief, bleibt getrennt.';
+        if(luxRows.some(e=>valid(e.value)))return 'Optionale Helligkeitserweiterung · Lokale Luxmessung vorhanden. Regelzuordnung separat prüfen.';
+        return luxRows.length?'Optionale Helligkeitserweiterung · Luxmessung derzeit nicht verfügbar. Grundfunktion ohne Lux bleibt davon getrennt.':
+          'Optionale Helligkeitserweiterung · Kein lokaler Luxsensor belegt. Vorhandene Quellen im Helligkeitsmodul prüfen; Grundfunktion ohne Lux möglich.';
+      }).dataset.setupLuxRequirement='';
+      configReport(explanation,plan.lights.map(e=>e.row),()=>{
+        const available=plan.lights.filter(e=>e.value.state==='on'&&Number.isInteger(e.value.brightnessPct)&&e.value.brightnessPct>=0&&e.value.brightnessPct<=100);
+        return 'Dimmvorgabe (%) · Nur bei passend dimmbarem Ziel und begründetem Sollwert. '+(available.length?
+          available.length+' Lichtziele melden einen aktuellen Dimmwert.':'Aktuell kein gemeldeter Dimmwert.')+' Ausgeschaltete oder nicht gemeldete Geräte dadurch nicht als undimmbar einstufen.';
+      }).dataset.setupDimRequirement='';
+    }
+    if(id==='mood')append(explanation,'small','ps-z-meta','Unabhängige Präsenzmusik benötigt einen eigenen belegten Musikpfad. Das parallele Zusatzskript einer Standard-Lichtregel ist an deren Wartezeit und Bedingungen gekoppelt. Freigabe, Nachlauf und Playerzustand sind unterschiedliche Fakten.');
+    function rowAction(box,row,role,rules){
+      if(!setupMember(row))return;
+      const token='member:'+row.member_id;
+      const uses=new Set([...rules].map(r=>r.id));
+      if(shown.has(row.member_id)){
+        append(box,'small','ps-z-meta','Gemeinsame Quelle · '+row.entity_id+' · bereits in dieser Übersicht');return;
+      }
+      shown.add(row.member_id);
+      const value=zone.input.scopeAliasInput.preparation.registry_member_links.find(l=>l.member_id===row.member_id&&l.entity_id===row.entity_id)?.stock_member;
+      configReport(box,[row],()=>captionFor(row)+' · '+configReading(row,value)+
+        (uses.size?' · '+uses.size+(uses.size===1?' Regelbezug':' Regelbezüge')+(role==='presence_helper'?' · Helferrolle prüfen':''):' · Regelverknüpfung offen'));
+      if(row===zone.input.scopeAliasInput.presenceAnchor.alias||recommendedRows.has(row.member_id))return;
+      // Preserve the single existing draft owner. Shared helpers get exactly
+      // one review link in this setup view, not per role or rule branch.
+      const r=rules.find(rule=>view.helpers.has(row)&&setupMember(row,rule));
+      setupButton(box,r?'Änderung prüfen · '+name(row):'Vorhandene Quelle prüfen · '+name(row),id,token,origin=>{
+        if(!setupMember(row,r))return;
+        if(!r){show(row,origin);return;}
+        if(panel.dataset.active!=='rules'||ruleFilter)draw('rules',true);
+        const target=setupCards.get(r)?.get(row);
+        if(target?.isConnected)setupBack(target,origin,id,token);
+        else goRule(r.id,origin);
+      }).dataset.moduleSetupMember=row.member_id;
+    }
+    function offerAction(box,proposal){
+      const {kind,unit,caption}=proposal,key=JSON.stringify([kind,unit]);
+      if(matched.has(key))return;matched.add(key);
+      append(box,'small','ps-z-meta','Anlegen prüfen · Auswahl und Vorschau; bereits vorhandene Regeln werden nicht ersetzt.');
+      if(ref&&reloadZone)fromModule(box,id==='plan'&&kind!=='scene'&&kind!=='presence_helper'?'Sammelsensor · '+caption:caption,kind,
+        id==='plan'?JSON.stringify(['plan',kind,unit]):key,{proposal,path:id==='plan'?parent:undefined});
+    }
+    const grouped=kind=>kind==='light'?plan.lights:kind==='scene'?plan.scenes:kind==='media'?view.groups.mood.filter(e=>e.row.domain==='media_player'):
+      kind==='switches'?switches:kind==='climate'?view.groups.climate.filter(e=>e.row.domain!=='sensor'):[];
+    const roleTargets=new Map();
+    const shortcuts=id==='light'?append(section,'div','ps-z-tools ps-config-local'):null;
+    if(shortcuts){
+      for(const [role,label] of [['lux','Helligkeitserweiterung prüfen'],['illumination','Dynamische Regelung prüfen'],['time','Tageszeit prüfen']]){
+        const b=make(shortcuts,label,origin=>localSetup(origin,roleTargets.get(role)));
+        b.dataset.configAspect=role;
+      }
+    }
+    for(const key of ids){
+      const container=id==='plan'?append(section,'details','ps-helper-set'):section;
+      if(id==='plan')append(container,'summary','',names[key]);
+      // A recommended source comes before subordinate workflow roles. Never
+      // pre-bind one of two equal candidates, nor turn a local source into a
+      // new HA helper implicitly.
+      for(const [kind,title,required] of setupRoles[key]){
+        const role=append(container,'details','ps-entity-information');
+        role.dataset.setupRole=kind;
+        if(id===key)roleTargets.set(kind,role);
+        const climateRef=area.get(kind);
+        const evidence=reuseKinds.has(kind)?reuseStatus(zone,view,kind):null;
+        // A declared reference remains the first choice even during an
+        // outage. Keep alternatives available for deliberate review.
+        const review=climateRef&&evidence?{...evidence,recommended:null,ties:[],
+          candidates:(evidence.candidates??[]).filter(c=>c.member_id!==climateRef.row.member_id)}:evidence;
+        const bindings=bound.get(kind)??new Map(),links=new Set(routeRoles.get(kind)??[]),values=fixed.get(kind)??new Map();
+        const rows=new Map(bindings);
+        if(climateRef){
+          for(const rule of bindings.get(climateRef.row)??[])links.add(rule);
+          if(!rows.has(climateRef.row))rows.set(climateRef.row,new Set());
+        }
+        for(const candidate of review?.existing??[])if(candidate.row&&setupMember(candidate.row)&&!rows.has(candidate.row)&&
+          !(kind==='duration'&&(bound.get('adaptive_basis')?.has(candidate.row)||bound.get('adaptive_max')?.has(candidate.row))))rows.set(candidate.row,new Set());
+        for(const {row} of grouped(kind))if(setupMember(row)&&!rows.has(row))rows.set(row,new Set());
+        const anchor=kind==='anchor'&&zone.input.scopeAliasInput.presenceAnchor.alias;
+        const offered=[...allOffers.values()].filter(p=>p.kind===kind);
+        const has=rows.size||links.size||anchor||values.size;
+        const state=climateRef?'HA-Bereichsreferenz':has?values.size&&!rows.size&&!links.size?'Änderung prüfen · feste Werte':
+          review&&rows.size&&!bindings.size?'Vorhandene Kandidaten · Rolle prüfen':'Vorhanden':review?.candidates?.length?'Übernehmen prüfen':offered.length?'Anlegen prüfen':
+          review?.complete&&!review.uncertain?.length?'Keine geeignete Quelle belegt':'Unklar – Bestand prüfen';
+        if(compact){
+          // Do not elevate a Boolean-shaped candidate into a proven
+          // presence role. Strong suggestions belong to the full review.
+          const c=review?.recommended;
+          const short={presence:'Melder prüfen',anchor:'Zonenpräsenz prüfen',light:'Lichtziele prüfen',light_path:'Lichtregel prüfen',
+            lux:'Luxquelle prüfen',threshold:'Luxgrenze prüfen',time:'Zeitfenster prüfen',media:'Player prüfen',soundcloud:'Musikregel prüfen',
+            temperature:'Temperatur prüfen',switches:'Schalter prüfen',climate:'Raumklima prüfen'}[kind];
+          if(short){
+            const proven=kind==='presence'&&c&&(review?.anchor?.sources??[]).some(ref=>ref.member_id===c.member_id&&ref.entity_id===c.entity_id);
+            const label=proven?(c.row?.label??c.name??c.entity_id):null;
+            const gap=!has&&!review?.candidates?.length;
+            const caption=label?'Ankerquelle · '+label:review?.ties?.length?'Auswahl klären':
+              gap?short.replace(' prüfen',' offen'):c&&!has?short.replace(' prüfen',' zuordnen'):short;
+            cues.push({rank:required&&!has?2:review?.ties?.length?3:c&&!has?4:required?5:6,
+              short:caption,reason:title+' · '+state+(proven?' · Native Ankerquelle':'')});
+          }
+        }
+        const positiveSource=id==='presence'&&kind==='presence'&&!!review?.recommended;
+        const heading=append(role,'summary','',positiveSource?title+' · Empfehlung prüfen':title+' · '+(required?'Benötigt im Standardaufbau':'Optional')+' · '+state);
+        role.open=key==='presence'&&(kind==='presence'||kind==='anchor'||
+          id==='presence'&&kind==='presence_helper'&&(offered.length||review?.recommended||review?.ties?.length))||
+          key===id&&kind===setupRoles[key][0][0];
+        if(climateRef){
+          const row=climateRef.row;
+          const source=()=>climateReferences(zone,view,house).get(kind);
+          configReport(role,[row],()=>{
+            const next=source();
+            return next?.row===row?'HA-Bereich · '+captionFor(row)+' → '+next.text:'Zuordnung offen';
+          }).dataset.climateReference=kind;
+          setupButton(role,'Messquelle öffnen',id,'area:'+row.member_id,b=>{
+            if(setupMember(row)&&source()?.row===row)show(row,b);
+          }).setAttribute('aria-label','Messquelle öffnen · '+title+' · '+row.entity_id);
+          rows.delete(row);
+        }
+        if(review?.recommended){
+          const c=review.recommended;
+          append(role,'strong','','Vorschlag · '+(c.name??c.row?.label??c.entity_id));
+          append(role,'div','ps-z-meta',c.entity_id+' · '+c.reason);
+          if(!reviewed.has(c.member_id)){
+            reviewed.add(c.member_id);if(c.row&&['presence','lux','temperature','humidity'].includes(kind))recommendedRows.add(c.member_id);
+            if(!c.row||recommendedRows.has(c.member_id))reviewReuse(role,c,id,kind,c.row?'Übernehmen prüfen · vorhandene Quelle':'Übernehmen · Zuordnung prüfen');
+          }
+          if(c.row)append(role,'small','ps-z-meta','Bereits Zonenmitglied. Prüfe den tatsächlichen Regelbezug separat.');
+          if(positiveSource)append(role,'small','ps-z-meta',(required?'Benötigt im Standardaufbau':'Optional')+' · '+state);
+        }else if(review?.ties?.length){
+          append(role,'strong','','Gleichrangige Quellen · Bitte auswählen');
+          for(const c of review.ties){
+            append(role,'div','ps-z-meta',(c.name??c.row?.label??c.entity_id)+' · '+c.entity_id+' · '+c.reason);
+            if(!reviewed.has(c.member_id)){reviewed.add(c.member_id);if(c.row&&['presence','lux','temperature','humidity'].includes(kind))recommendedRows.add(c.member_id);if(!c.row||recommendedRows.has(c.member_id))reviewReuse(role,c,id,kind,'Auswählen · Quelle prüfen');}
+          }
+        }
+        if(anchor){
+          configReport(role,[anchor],()=>anchor.entity_id+' · '+signalText(anchorState(zone))+' · Bestehender Zonenanker');
+          const sources=reuseStatus(zone,view,'presence')?.anchor?.sources;
+          if(Array.isArray(sources))for(const ref of sources)append(role,'small','ps-z-meta','Native Ankerquelle · '+ref.entity_id);
+          else append(role,'small','ps-z-meta','Anker-Eingänge nicht vollständig belegt. Zonenanker bleibt unverändert.');
+        }
+        if(rows.size){
+          const rest=append(role,'details','ps-helper-set');
+          append(rest,'summary','','Vorhandene Zonenmitglieder · '+rows.size);
+          for(const [row,rules] of rows)rowAction(rest,row,kind,[...rules]);
+        }
+        for(const {rule:r,field} of values.values()){
+          append(role,'small','ps-z-meta',r.id+' · '+field.value+' '+field.unit+' fest · Schritt '+stepNumber(field.node)+' · Kein gebundener Zahlenhelfer');
+          links.add(r);
+        }
+        if(links.size)for(const r of links){
+          append(role,'small','ps-z-meta',r.id+' · '+(r.state==='on'?'Aktiviert':r.state==='off'?'Deaktiviert':'Status offen')+' · Konfiguration, kein Laufbeleg');
+          const token='route:'+kind+':'+r.id;
+          setupButton(role,'Regelpfad prüfen · '+name(r.row),id,token,b=>{
+            if(brainLineRule(zone,view.rules,zone.scope,r.id,r.revision)!==r)return;
+            if(panel.dataset.active!=='rules'||ruleFilter)draw('rules',true);
+            const target=setupCards.get(r)?.get(null);
+            if(target?.isConnected)setupBack(target,b,id,token);else goRule(r.id,b);
+          });
+        }
+        const excluded=new Set([review?.recommended?.member_id,...(review?.ties??[]).map(c=>c.member_id)]);
+        const candidates=(review?.candidates??[]).filter(c=>!excluded.has(c.member_id));
+        if(candidates.length){
+          const list=append(role,'details','ps-helper-set');append(list,'summary','','Weitere vorhandene Kandidaten · '+candidates.length);
+          for(const c of candidates){append(list,'div','ps-z-meta',(c.name??c.entity_id)+' · '+c.entity_id+' · '+c.reason);if(!reviewed.has(c.member_id)){reviewed.add(c.member_id);reviewReuse(list,c,id,kind,'Zuordnung prüfen');}}
+        }
+        for(const proposal of offered){
+          offerAction(role,proposal);if(kind==='presence'||kind==='presence_helper')append(role,'small','ps-z-meta','Weitere echte Melder im vorhandenen Mehrfachwahl-Editor ausdrücklich auswählen. Eine neue Quelle oder ein Helfer ist noch keine Regelbindung.');
+        }
+        // Missing/unsupported role must not create another rule or helper.
+        if(!has&&!offered.length&&!review?.candidates?.length)append(role,'small','ps-z-meta','Kein sicherer automatischer Anlegevorschlag. Bestehende Regeln, Geräte und Originalkarten bleiben zugänglich.');
+      }
+    }
+    section.append(explanation);
+    unifiedRuleReview(section,id);
+    // Legacy manual scene handoff stays in the same editor. Positive local
+    // drafts do not prove the absence of another HA scene.
+    for(const p of offered)if(!matched.has(JSON.stringify([p.kind,p.unit])))offerAction(section,p);
+    if(ref&&reloadZone){
+      if(id==='plan'||id==='mood')if(plan.lights.length&&!offered.some(p=>p.kind==='scene'))
+        fromModule(section,'Lichtszene vorbereiten','scene','manual-scene',{path:id==='plan'?parent:undefined});
+      if(id!=='plan')fromModule(section,'Sammelsensoren & Helfer',['presence','lux'].includes(id)?id:null,'helpers');
+    }
+    updateCompact();
+    return open=>{labelsOpen=!!open;updateCompact();};
   }
   if(ref&&reloadZone)edit?.onHelpers?.(helpersOpen);
-  function helperEditor(parent,row,rule){
+  function helperEditor(parent,row,rule,surface='rule'){
     const value=view.helpers.get(row),limit=zone.limits?.get(row);
     const details=append(parent,'details','ps-helper');
     details.dataset.ruleHelperId=row.entity_id;
+    details.dataset.ruleHelperRevision=rule.revision??'';
+    details.dataset.ruleHelperSurface=surface;
     const summary=append(details,'summary','',name(row)+' · '+helperCaption(view,row,format));
+    if(surface==='rule'){if(!setupCards.has(rule))setupCards.set(rule,new Map());setupCards.get(rule).set(row,details);}
     const roles=(rule.program.parameters??[]).filter(p=>p.helper===row.entity_id).map(p=>p.title);
     for(const input of blueprintBindings(rule))if(input.row===row)roles.push(helperLabels[input.role]);
+    for(const input of adaptiveBindings(rule))if(input.row===row&&input.editable)roles.push(helperLabels[input.role]);
+    const light=lightContext(rule);
+    if(light?.comparisons.some(c=>c.editable&&c.goal.row===row))roles.push('Licht-Messziel der konfigurierten Schwelle');
+    if(light?.plan?.roles.ref?.row===row)roles.push('Lux-Referenz des dynamischen Plans');
+    if(light?.plan?.roles.goal?.row===row)roles.push('Zieldeckung des dynamischen Plans');
     append(details,'small','ps-z-meta',roles.length?'Konfiguriert · '+[...new Set(roles)].join(', ')+' über '+row.entity_id:row.entity_id);
     let update;
     if(row.domain==='input_number'){
@@ -2566,6 +4401,20 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
     }
     const uses=view.rules.filter(r=>r.refs.includes(row));
     if(uses.length>1)append(details,'p','ps-z-meta','Gemeinsamer Helfer in '+uses.length+' Regeln dieser Zone.');
+    const impacts=[];
+    const memberships=zones.filter(z=>z.input.deviceContent.entity_metadata.some(r=>r.member_id===row.member_id&&r.entity_id===row.entity_id));
+    for(const z of memberships){
+      const same=z.input.deviceContent.entity_metadata.find(r=>r.member_id===row.member_id&&r.entity_id===row.entity_id);
+      for(const r of facts.get(z).rules)if(r.refs.includes(same))impacts.push({zone:z,rule:r});
+    }
+    const ruleCount=new Set(impacts.map(({rule:r})=>r.row.member_id+'|'+r.id)).size;
+    const impactCaption='Gelesene Bezüge · '+ruleCount+(ruleCount===1?' Regel':' Regeln')+' · '+memberships.length+
+      (memberships.length===1?' Zone':' Zonen')+' · Weitere Bezüge möglich.';
+    if(row.domain==='input_number'){
+      const impact=append(details,'details','ps-helper-set');impact.dataset.helperImpact='';append(impact,'summary','',impactCaption);
+      for(const {zone:z,rule:r} of impacts)append(impact,'small','ps-z-meta',z.title+' · '+r.id+' · '+(r.state==='on'?'Aktiviert':r.state==='off'?'Deaktiviert':'Status offen'));
+      append(impact,'small','ps-z-meta','Der Zahlenhelfer kann weitere Regeln beeinflussen. Ein Bezug allein belegt weder Rolle noch Lauf oder Gerätewirkung.');
+    }
     if(row.domain==='timer'){
       const comparison=append(details,'div');
       const syncTimer=()=>{
@@ -2585,7 +4434,10 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
       liveLabels.set(details,syncTimer);
       syncTimer();
     }
-    if(limit&&value&&actions?.openEntity){
+    const uncertainRole=rule.program.moduleSteps?.some(step=>step.originalOnly&&step.ids.includes(row.member_id));
+    if(uncertainRole)append(details,'small','ps-z-meta','Messvergleich im nativen Regelschritt · Fachliche Rolle nicht eindeutig. Nur Originalkarte prüfen.');
+    const lightUnitReview=uncertainRole||light?.comparisons.some(c=>c.goal.row===row&&!c.editable);
+    if(limit&&value&&actions?.openEntity&&!lightUnitReview){
       // Reopening during an outage can recover only the snapshot's original
       // unit and limits. A subsequent reading cannot introduce a new range.
       const unit=zone.liveReports?.get(row.member_id)?.unit??value.unit;
@@ -2594,7 +4446,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
       n.required=true;
       const notice=append(details,'small','ps-z-meta');
       notice.setAttribute('role','status');
-      const simulation=append(details,'div');
+      const simulation=append(details,'div');simulation.dataset.helperSimulation='';
       let actual,dirty=false,conflict=false,version=0;
       // Only the local, eligible target of this exact off rule can preselect
       // the Recorder view. Its comparison baseline always comes from HA.
@@ -2606,8 +4458,15 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
         const bound=lightAfterrun(zone,view,candidate,plan);
         return bound?.rule===rule.id&&bound.helper===row.entity_id&&bound.minutes===actual;
       };
-      let compare;
+      let compare,timing;
       function updateComparison(){
+        const timingReady=actual!==null&&insights?.timings?.some(m=>m.stages.some(s=>s.rule_id===rule.id&&s.parameter.member_id===row.member_id&&s.parameter.minutes===actual));
+        if(timingReady&&!timing){
+          timing=make(details,'Varianten mit Meldepausen vergleichen',origin=>{
+            insights.openTiming(rule.id,row.member_id,origin,destination=>current()&&visit(destination));
+          });
+        }
+        if(timing)timing.hidden=!timingReady;
         const ready=eligible();
         if(ready&&!compare){
           compare=make(details,'Mit Präsenzverlauf vergleichen',origin=>{
@@ -2653,9 +4512,14 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
       }
       const check=make(details,'Helferwert prüfen',b=>{
         if(b.disabled||!canCheck())return;
-        const checked=version;
-        actions.openEntity(row,()=>current()&&details.isConnected&&version===checked,b,'input_number.set_value',{value:n.valueAsNumber},
-          {name:name(row),state:value.state,title:'Helfer auf '+n.valueAsNumber+' '+(unit??'')+' setzen · kann weitere Regeln betreffen'});
+        const checked=version,desired=n.valueAsNumber,before=actual;
+        const bound=()=>current()&&details.isConnected&&rule.revision===rule.program.startRevision&&
+          zone.programs.includes(rule.program)&&rule.refs.includes(row)&&view.helpers.get(row)===value;
+        const {zone_id,tag,anchor}=zone.scope;
+        actions.openEntity(row,()=>bound()&&version===checked&&canCheck(),b,'input_number.set_value',{value:desired},
+          {name:name(row),state:value.state,title:'Helfer '+before+' → '+desired+' '+(unit??'')+' · '+impactCaption+' Gerätewirkung offen.',
+            bound,helper:{ref,zone_id,tag,anchor,rule_id:rule.id,revision:rule.revision,member_id:row.member_id,entity_id:row.entity_id,
+              before,desired,unit:unit??null,min:limit.min,max:limit.max,step:limit.step,surface}});
       });
       const discard=make(details,'Entwurf verwerfen',()=>{
         n.value=actual===null?'':String(actual);
@@ -2713,12 +4577,13 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
         const box=append(line,'details','ps-path');
         const title=assigned.length?assigned.length+' Blueprint-Eingänge':helperRows.length+' Helfer';
         const summary=append(box,'summary','',title+' · Regelpfad nicht verfügbar');
+        const helpers=new Map();
         if(assigned.length){
-          moduleRow(paths,r,box,summary,roles,state);
+          moduleRow(paths,r,box,summary,roles,state,helpers);
           for(const {role,row} of assigned)if(!view.helpers.has(row))
             make(box,helperLabels[role]+' · '+row.entity_id,b=>show(row,b));
         }
-        for(const row of helperRows)helperEditor(box,row,r);
+        for(const row of helperRows)helpers.set(row,helperEditor(box,row,r));
       }
       return;
     }
@@ -2732,7 +4597,8 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
     const count=review?.fixed.length??0;
     const summary=append(box,'summary','',caption+'  ·  '+steps.length+' Schritte'+(helperRows.length?'  ·  '+helperRows.length+' Helfer':'')+
       (count?' · Feste Einstellungen prüfen ('+count+')':''));
-    moduleRow(paths,r,box,summary,roles,state);
+    const helpers=new Map();
+    moduleRow(paths,r,box,summary,roles,state,helpers);
     if(count){
       const parts=append(box,'div','ps-review-settings');
       for(const field of review.fixed)
@@ -2742,7 +4608,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
       append(box,'p','ps-z-meta','Vorschlag für diese Präsenz-Licht-Regel · Prüfe unten, welche festen Werte du über Zonenhelfer einstellen möchtest. Vorhandene Bindungen bleiben bestehen.');
     }
     append(box,'small','ps-z-meta','Konfigurierter Regelpfad · '+r.id+(r.partial?' · '+(r.program.excerpt||'Ausschnitt'):''));
-    const flow=append(box,'ol','ps-flow-items'),helpers=new Map();
+    const flow=append(box,'ol','ps-flow-items');
     // Numbered destinations come only from the same directed graph shown in the Brain.
     for(const node of graph.nodes){
       const item=append(flow,'li','ps-flow-step');
@@ -2865,6 +4731,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
   function renderRules(list,paths,viaScenes,container=panel){
     for(const r of list){
       const line=append(container,'article','ps-z-rule');line.dataset.rule=r.id;line.dataset.state=r.state??'unknown';
+      if(!setupCards.has(r))setupCards.set(r,new Map());setupCards.get(r).set(null,line);
       const text=r.state==='on'?'Aktiviert':r.state==='off'?'Deaktiviert':'Status offen';
       append(line,'small','ps-z-kind',(r.managed?'PilotSuite':'Home Assistant')+' · '+text);
       make(line,name(r.row),b=>goRule(r.id,b),'ps-z-name');
@@ -2874,8 +4741,34 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
         append(line,'small','ps-z-meta','Direkt und über Szene · '+captionFor(scene.row));
       const stamp=append(line,'strong','ps-z-live');badges.set(r,{line,stamp});
       ruleSuggestions(line,r);
+      showLightContext(line,r);
       rulePath(line,r,paths,roles,text);
       const bound=new Map(blueprintBindings(r).map(({role,row})=>[row,helperLabels[role]]));
+      const adaptive=adaptiveBindings(r);
+      if(adaptive.length){
+        append(line,'small','ps-z-meta','Konfigurierte Makroargumente zum Nachlauf · Wirksame Dauer und laufende Frist bestimmt HA.');
+        for(const {role,row,unit,timer,editable} of adaptive){
+          if(editable&&r.refs.includes(row)&&zone.limits?.has(row)&&actions?.openEntity){
+            bound.set(row,helperLabels[role]);
+            continue;
+          }
+          // No editor or control is added for an uncertain or legacy unit.
+          // Read the same stock member as the existing inventory card.
+          const link=zone.input.scopeAliasInput.preparation.registry_member_links.find(l=>
+            l.member_id===row.member_id&&l.entity_id===row.entity_id);
+          if(!link)continue;
+          const note=append(line,'small','ps-z-meta');note.dataset.adaptiveRole=role;
+          const update=()=>{
+            const value=link.stock_member;
+            const report=known(value.state)&&Number.isFinite(value.numeric)&&(value.unit??null)===unit?
+              value.numeric+' '+(unit??'Einheit fehlt'):format(value);
+            note.textContent=helperLabels[role]+' · '+name(row)+' · Gemeldet · '+report+
+              ' · '+timer.entity_id+' · Nur lesen · '+(unit==='min'?'Istwert oder Bedienbereich prüfen.':
+              'Native Einheit '+(unit??'fehlt')+' prüfen. Keine Umdeutung.');
+          };
+          update();note.dataset.liveCaption=row.member_id;liveLabels.set(note,update);
+        }
+      }
       let holder=line;
       if(r.refs.length>4){
         holder=append(line,'details','ps-z-linked');
@@ -2928,7 +4821,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
     }else if(draft)edit?.offerDraft?.(panel,draft);
     tagSuggestions();
     const helper=ref&&reloadZone?bindZoneHelpers({panel,zone,view,ref,current,
-      refresh:created=>reloadZone(carry?.(created)),visit,initialKind,entry}):null;
+      refresh:created=>reloadZone(carry?.(created)??entry?.createdReturn?.(created)),visit,initialKind,entry}):null;
     if(actions?.openHints)make(panel,'Weitere Gerätezuordnungen prüfen',()=>actions.openHints(current,zone.title));
     append(panel,'p','','HA-Label · '+zone.scope.tag+'  ·  Präsenzmelder · '+zone.scope.anchor);
     append(panel,'p','ps-z-meta','Die Mitglieder kommen aus den HA-Labels. Für mehrere Zonen dasselbe Gerät mit jedem passenden Zonenlabel kennzeichnen. Danach „Zonen aktualisieren“ wählen.');
@@ -2964,7 +4857,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
       setMenu(false);
       const id=preferences.section;
       if(id==='brain'&&visit(selected?brain?.querySelector('.ps-brain-3d__heading'):doc.getElementById('brain-suggest')))return;
-      visit(id==='house'?houseTitle:id==='detail'?title:panel.querySelector('h3')??title);
+      visit(id==='house'?houseTitle:id==='settings'?settingsTitle:id==='detail'?title:panel.querySelector('h3')??title);
     },'ps-skip-content');
     menu=make(nav,'Menü',()=>setMenu(menu.getAttribute('aria-expanded')!=='true'),'ps-menu-toggle');
     const pages=append(nav,'div','ps-main-links');
@@ -2974,10 +4867,11 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
     const jump=(id,label,fn)=>{
       const b=make(pages,label,origin=>{setMenu(false);fn(origin);});
       b.dataset.page=id;
-      if(!['house','brain','dashboards'].includes(id))b.setAttribute('aria-describedby','ps-zone-context');
-      deviceSymbol?.(b,id==='mood'?'scene':icon[id]);links.set(id,b);
+      if(!['house','settings','brain','dashboards'].includes(id))b.setAttribute('aria-describedby','ps-zone-context');
+      if(id!=='settings')deviceSymbol?.(b,id==='mood'?'scene':icon[id]);links.set(id,b);
     };
-    jump('house','Habituszonen',()=>{section('house');visit(houseTitle);});
+    jump('house','Alle Zonen',()=>{section('house');visit(houseTitle);});
+    jump('settings','Hauseinstellungen',()=>showHouseSettings(settingsTab));
     if(chooser){
       // Move the existing selector with its exact HA IDs and change handler.
       // Its current option can be opened even when the value hasn't changed.
@@ -3075,7 +4969,14 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
     else{status.textContent='Für '+zone.title+' bei Bedarf neu laden.';again.textContent='Öffnen';}
   }
   function deviceList(list,id,group,compact=false){
-    for(const {group:device,entries} of zoneDeviceSections(group,devices)){
+    // Keep devices intact and retain the original card/HA handoff.
+    const sections=zoneDeviceSections(group,devices);
+    if(id==='climate'){
+      const rank=entry=>climateIntent(entry)?0:entry.row.domain==='sensor'?2:1;
+      for(const {entries} of sections)entries.sort((a,b)=>rank(a)-rank(b));
+      sections.sort((a,b)=>rank(a.entries[0])-rank(b.entries[0]));
+    }
+    for(const {group:device,entries} of sections){
       if(!device){
         if(id==='more')append(list,'h4','ps-z-unbound','Einzelne Entitäten ohne Gerätezuordnung');
         if(id==='more'&&entries.length>6){
@@ -3135,13 +5036,293 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
       mount();
     }
   }
+  function showMusicPreview(part,rule,source,gate){
+    const m=rule.program.musicPreview;
+    if(!m||m.controllerIds.length!==2||!m.controllerIds.includes(source.member_id)||!m.controllerIds.includes(gate.member_id)){
+      append(part,'p','ps-z-meta','Musikwahl aus dem nativen Katalog oder Zielzuordnung derzeit nicht eindeutig lesbar.');return;
+    }
+    const box=append(part,'details','ps-entity-information');box.dataset.musicPreview=rule.id;
+    append(box,'summary','','Musik beim Präsenzstart · native Auswahl & Vorschau');
+    const catalog=m.catalog,choices=new Map(catalog.choices.map(c=>[c.key,c]));
+    append(box,'small','ps-z-meta','Natives Planangebot für den im Regelaufruf benannten Raum, keine bestätigte Regelwirkung. Katalog und Planmeldung beim Einlesen höchstens 24 Stunden alt; kein Live-Wiedergabenachweis.');
+    const captions=new Map([['arm','Bereitstellen'],['blocked','Blockiert'],['favorite','Favorit vorgesehen'],
+      ['keep','Bestehende Wiedergabe beibehalten'],['join','Gruppe beitreten'],['detach_idle','Ohne Wiedergabe aus Gruppe lösen'],
+      ['release','Freigeben'],['detach','Aus Gruppe lösen'],['unknown','Ablauf offen']]);
+    for(const [intent,caption] of [['ein','Startplan'],['aus','Abgangsplan']]){
+      const p=m.plans[intent],favorite=choices.get(p.favorite),coord=p.coordinator;
+      append(box,'p','ps-z-meta',caption+' beim Abruf · '+captions.get(p.operation)+
+        (favorite?' · '+favorite.title:p.favoriteOpen?' · Favorit nicht anzeigbar':'')+
+        (coord?' · Koordinator '+captionFor(coord):p.coordinatorOpen?' · Koordinator außerhalb der lokalen Zuordnung':'')+'. Kein Laufnachweis.');
+    }
+    const paths=view.moduleRoutes.filter(r=>r.program===rule.program&&r.mediaVia==='controller'&&
+      r.mediaIntent==='ein'&&r.from==='presence'&&r.sources.includes(source)&&r.controllerRows.includes(gate));
+    if(paths.length){
+      for(const path of paths){
+        const steps=path.conditionSteps.map(id=>rule.program.graph.nodes.find(n=>n.node_id===id)).filter(Boolean);
+        const time=steps.filter(n=>rule.program.moduleSteps[Number(n.node_id.slice(1))]?.clock).map(n=>n.label);
+        append(box,'p','ps-z-meta','Wann · '+(path.branch?path.branch+' · ':'')+
+          (time.length?time.join(' · '):'Keine eindeutige Zeitbedingung in diesem Pfad')+
+          (path.partial?' · Ausschnitt, weitere Bedingungen möglich.':'.'));
+      }
+    }else{
+      // A partial graph can expose literal clocks immediately before a
+      // configured start without proving the full trigger path. Follow only
+      // a unique chain of condition nodes on that same branch; no sibling/join.
+      const p=rule.program;
+      for(const [i,step] of p.moduleSteps.entries()){
+        if(step.mediaIntent!=='ein'||!step.controllerIds.includes(source.member_id)||!step.controllerIds.includes(gate.member_id))continue;
+        let at=i;const clocks=[];
+        while(at>0){
+          const incoming=p.graph.edges.filter(e=>e.to_node_id==='n'+at);
+          if(incoming.length!==1)break;
+          const before=Number(incoming[0].from_node_id.slice(1)),other=p.moduleSteps[before];
+          if(!Number.isSafeInteger(before)||before>=at||other?.kind!=='condition'||other.branch!==step.branch)break;
+          if(other.clock)clocks.unshift(p.graph.nodes[before].label);
+          at=before;
+        }
+        if(clocks.length)append(box,'p','ps-z-meta','Wann · Zeitbedingung im sichtbaren Startzweig · '+clocks.join(' · ')+'. Vollständiger Auslöserpfad offen.');
+      }
+      append(box,'p','ps-z-meta','Wann · Präsenzstart ist vorgesehen; der aufgelöste Zeit-/Bedingungspfad bleibt offen.');
+    }
+    const nativeTime=zone.timeRules?.find(r=>r.rule_id===rule.id&&r.revision===rule.program.startRevision);
+    if(nativeTime?.paths?.some(p=>p.weekdays_restricted||p.kind==='time-trigger')){
+      append(box,'p','ps-z-meta','Vorhandene feste Auslöser und Wochentage bleiben beim Hauszeit-Versatz unverändert. Ruhezeit gilt am tatsächlichen lokalen HA-Tag; dieser Vergleich wertet sie nicht aus.');
+    }
+    append(box,'p','ps-z-meta','Der native Controller entscheidet über Gruppen, Favoritenpriorität und weiteres Verhalten. Der gemeinsame Katalog dient als Quelle; die lokale Auswahl hier ändert weder zentrale noch raumbezogene Helfer, Regeln oder Musik.');
+    const titleCounts=new Map();
+    for(const c of catalog.choices)titleCounts.set(c.title,(titleCounts.get(c.title)??0)+1);
+    const titleIndex=new Map();
+    const favorite=append(append(box,'label','','Musikvorschau · HA-Favorit'),'select');
+    favorite.dataset.musicFavorite='';
+    append(favorite,'option','','Favorit wählen').value='';
+    for(const c of catalog.choices){
+      const n=(titleIndex.get(c.title)??0)+1;titleIndex.set(c.title,n);
+      append(favorite,'option','',c.title+((titleCounts.get(c.title)??0)>1?' · Variante '+n:'')).value=c.key;
+    }
+    if(catalog.omitted)append(box,'small','ps-z-meta',catalog.omitted+' native Einträge ohne geeigneten Anzeigenamen nicht angeboten.');
+    const target=append(append(box,'label','','Wo · vorhandenes Zonengerät'),'select');target.dataset.musicTarget='';
+    append(target,'option','','Zonengerät wählen').value='';
+    const rows=new Map(m.players.map(row=>[row.member_id,row]));
+    for(const row of m.players){
+      const shared=sharedZoneText(row,index);
+      append(target,'option','',captionFor(row)+(shared?' · '+shared:'')).value=row.member_id;
+    }
+    target.disabled=!m.players.length;
+    if(!m.players.length)append(box,'small','ps-z-meta','Kein bestätigter lokaler SoundCloud-Player als Auswahl.');
+    const note=append(box,'p','ps-z-meta','Keine Auswahl gespeichert.');note.dataset.musicDraft='';note.setAttribute('role','status');
+    const clear=()=>{favorite.value=target.value='';note.textContent='Keine Auswahl gespeichert.';};
+    favorite.value=target.value='';
+    const update=()=>{
+      if(!current()||!box.isConnected||brainLineRule(zone,view.rules,zone.scope,rule.id,rule.revision)!==rule||
+         rule.program.musicPreview!==m){clear();return;}
+      const c=choices.get(favorite.value),row=rows.get(target.value);
+      if(!c||!row){note.textContent='Favorit und Zonengerät für die Vorschau wählen.';return;}
+      const entry=view.groups.mood.find(x=>x.row===row),group=entry?.speaker?.()?.group;
+      note.textContent='Entwurf beim nächsten passenden Präsenzstart · '+c.title+' am '+captionFor(row)+
+        (group?(group.members.length>1?' · bei Auswahl bestätigte Gruppe ('+group.members.length+')':' · bei Auswahl einzeln'):' · Gruppenzuordnung offen')+
+        (!known(entry?.value?.state)?' · Gerätestatus offen':'')+
+        '. Weitere Bedingungen und Prioritäten des Controllers gelten weiterhin. Regelziel nicht dadurch bestätigt. Keine Änderung gespeichert.';
+    };
+    const verification=append(box,'p','ps-z-meta');verification.setAttribute('role','status');
+    verification.dataset.musicVerified='';
+    let requestNo=0;
+    const invalidate=()=>{requestNo++;verification.textContent='';};
+    const change=()=>{invalidate();update();};
+    favorite.onchange=target.onchange=change;
+    if(ref)make(box,'Auswahl erneut mit HA abgleichen',async b=>{
+      const c=choices.get(favorite.value),row=rows.get(target.value);
+      if(!c||!row||!current()||!b.isConnected)return;
+      const token=++requestNo;
+      const data={mode:'music-choice',ref,zone_id:zone.scope.zone_id,label_id:zone.scope.tag,
+        rule:rule.id,member_id:rule.row.member_id,revision:rule.program.startRevision,
+        catalog:catalog.revision,binding:m.binding,favorite:c.key,player:row.member_id};
+      const alive=()=>current()&&b.isConnected&&token===requestNo&&favorite.value===data.favorite&&target.value===data.player;
+      b.disabled=true;verification.textContent='Regel, Katalog und Zonengerät werden erneut gelesen …';
+      try{
+        const reply=await serviceRequest('zone-services',data,AbortSignal.timeout(30000));
+        if(!alive())return;
+        if(!reply||reply.status!=='music_choice'||reply.effect!=='none'||reply.write_supported!==false||
+           reply.native_binding!=='unresolved'||['zone_id','label_id','rule','revision','binding','catalog','favorite','player'].some(k=>reply[k]!==data[k])){
+          verification.textContent='Auswahl nicht erneut bestätigt. Bitte Bestand neu einlesen. Keine Änderung.';return;
+        }
+        const selected=choices.get(reply.plan?.favorite);
+        verification.textContent='Auswahl erneut im nativen Bestand gefunden · '+
+          'Beim Abruf ausgewiesener Startplan: '+(captions.get(reply.plan?.operation)??'offen')+
+          (selected?' · '+selected.title:'')+
+          '. Zuordnung zum nativen Favoritenhelfer weiterhin offen; Gruppenangabe aus ursprünglichem Abruf. keine Änderung gespeichert.';
+      }catch{if(alive())verification.textContent='Auswahl nicht erneut bestätigt. Bitte Bestand neu einlesen. Keine Änderung.';}
+      finally{if(b.isConnected)b.disabled=false;}
+    }).dataset.musicCheck='';
+    make(box,'Vorschau verwerfen',()=>{invalidate();clear();});
+    if(ref){
+      const native=append(box,'details','ps-entity-information');native.dataset.musicNativeHelpers='';
+      append(native,'summary','','Dauerhafte Vorauswahl in HA prüfen');
+      append(native,'p','ps-z-meta','Der Original-Helfer wird unter deinem eigenen HA-Benutzer geöffnet. Die App startet keine Musik und speichert keinen Wert. Prüfe danach sowohl die Auswahl als auch den gemeldeten nativen Speicher.');
+      const result=append(native,'div');result.dataset.musicHelpersResult='';result.setAttribute('role','status');
+      let nativeJob=0;
+      const base=()=>({mode:'music-helpers',ref,zone_id:zone.scope.zone_id,label_id:zone.scope.tag,
+        rule:rule.id,member_id:rule.row.member_id,revision:rule.program.startRevision,binding:m.binding,catalog:catalog.revision});
+      const hex=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
+      const label=v=>{
+        if(v.kind==='favorite'){
+          const choice=choices.get(v.favorite);
+          if(!choice)return 'Favorit nicht anzeigbar';
+          const matches=catalog.choices.filter(x=>x.title===choice.title);
+          return choice.title+(matches.length>1?' · Variante '+(matches.findIndex(x=>x.key===choice.key)+1):'');
+        }
+        return {inherit:'Zentrale Vorauswahl',unset:'Bitte auswählen',empty:'Leer gemeldet',not_saved:'Kein eigener Speicherwert',unknown:'Offen',missing_catalog:'Favorit nicht anzeigbar oder nicht mehr vorhanden'}[v.kind]??'Offen';
+      };
+      const validRef=v=>v&&['favorite','inherit','unset','empty','not_saved','unknown','missing_catalog'].includes(v.kind)&&
+        (v.kind==='favorite'?choices.has(v.favorite):v.favorite===null);
+      make(native,'Helfer und Speicher erneut lesen',async button=>{
+        const job=++nativeJob,data=base(),live=()=>current()&&native.isConnected&&button.isConnected&&job===nativeJob;
+        button.disabled=true;result.replaceChildren();
+        const status=append(result,'p','ps-z-meta','Native Speicherautomation und Favoriten-Helfer werden geprüft …');
+        try{
+          const reply=await serviceRequest('zone-services',data,AbortSignal.timeout(30000));
+          if(!live())return;
+          if(reply?.status!=='music_helpers'||reply.mapping!=='unresolved'||reply.native_user_required!==true||
+             reply.write_supported!==false||reply.zone_id!==data.zone_id||reply.label_id!==data.label_id||
+             reply.catalog!==data.catalog||reply.binding!==data.binding||!hex(reply.review)||
+             !Array.isArray(reply.candidates)||reply.candidates.length<2||reply.candidates.length>24||
+             new Set(reply.candidates.map(c=>c.member_id)).size!==reply.candidates.length||
+             new Set(reply.candidates.map(c=>c.entity_id)).size!==reply.candidates.length||
+             reply.candidates.filter(c=>c.option_role==='default-option').length!==1||
+             reply.candidates.some(c=>!c||typeof c.entity_id!=='string'||!/^input_select\.[a-z0-9_]{1,192}$/.test(c.entity_id)||
+               typeof c.member_id!=='string'||!/^registry:[a-f0-9]{32}$/.test(c.member_id)||
+               !['inherit-option','default-option'].includes(c.option_role)||typeof c.zone_label!=='boolean'||typeof c.agrees!=='boolean'||
+               !validRef(c.current)||!validRef(c.remembered))){
+            status.textContent='Aktuelle native Speicherbindung nicht eindeutig lesbar. Keine Änderung.';return;
+          }
+          status.textContent='Native Speicherautomation für diese Helfer erkannt. Dynamische Controller-Raumzuordnung weiterhin offen; keine automatische Übernahme.';
+          const sorted=reply.candidates.slice().sort((a,b)=>
+            Number(b.option_role==='default-option')-Number(a.option_role==='default-option')||
+            Number(b.zone_label)-Number(a.zone_label)||a.entity_id.localeCompare(b.entity_id));
+          for(const row of sorted){
+            const part=append(result,'section','ps-z-wires');
+            append(part,'strong','',row.option_role==='default-option'?'Zentrale Vorauswahl · mehrere Räume können davon abhängen':
+                row.zone_label?'Vorauswahl mit Zonenlabel · native Zuordnung prüfen':'Vorauswahl ohne belegte Zonenbindung');
+            append(part,'div','ps-z-meta',row.entity_id);
+            append(part,'div','','Auswahl · '+label(row.current)+' · Speicher gemeldet · '+label(row.remembered));
+            append(part,'small','ps-z-meta',row.agrees?'Werte beim Abruf übereinstimmend; kein Neustart-Nachweis.':
+              row.remembered.kind==='not_saved'&&row.current.kind==='inherit'?'Kein eigener Speicherwert bei zentraler Vorauswahl; keine Abweichung nachgewiesen.':
+              row.remembered.kind==='favorite'&&row.current.kind==='inherit'?'Eigener Favorit weiterhin im Speicher; tatsächliche Vererbung bleibt offen.':
+              'Auswahl und Speicher stimmen nicht nachweislich überein.');
+            const launch=make(part,'Diesen Original-Helfer öffnen',async b=>{
+              if(!live()||!b.isConnected)return;
+              b.focus?.({preventScroll:true});
+              const selection={ref,entity_id:row.entity_id,member_id:row.member_id,
+                  music_helper:{...data,review:reply.review}};
+              const opened=await memberTools.inlineOriginal(doc,selection,()=>live()&&b.isConnected,b);
+              if(live())status.textContent=opened?'Native HA-Karte geöffnet. Nach eigener Änderung beide Werte erneut lesen.':
+                'Original-Helfer jetzt nicht bestätigt. Bitte Bestand neu lesen. Keine Änderung.';
+            });
+            launch.dataset.musicNativeOriginal=row.member_id;
+            launch.dataset.originalLaunch='';
+          }
+        }catch{if(live())status.textContent='Native Speicherbindung derzeit nicht erneut prüfbar. Keine Änderung.';}
+        finally{if(button.isConnected)button.disabled=false;}
+      }).dataset.musicHelperReview='';
+    }
+  }
+  function showSoundCloud(parent=panel){
+    const inputs=soundCloudInputs(zone,view);
+    const box=append(parent,'section','ps-module-hints');
+    box.dataset.soundcloudInputs='';
+    append(box,'strong','','SoundCloud · Präsenzstart & Nachlauf');
+    append(box,'p','ps-z-meta','Freigabe für einen Start durch die Präsenzregel, kein Wiedergabestatus. Weitere Bedingungen, Gruppenzuordnung und tatsächliche Wirkung bleiben getrennt.');
+    if(!inputs.size){
+      append(box,'small','ps-z-meta','Keine eindeutige lokale Präsenzstart-Freigabe in den vorliegenden Steuerungsbezügen.');
+      return;
+    }
+    const report=(parent,row,caption)=>{
+      const label=append(parent,'p','ps-z-meta');label.dataset.liveCaption=row.member_id;
+      const sync=()=>{label.textContent=caption();};liveLabels.set(label,sync);sync();return label;
+    };
+    const seenHelpers=new Set();
+    for(const [gate,entries] of inputs){
+      const section=append(box,'section','ps-z-rule');section.dataset.soundcloudGate=gate.member_id;
+      append(section,'strong','','Präsenzstart-Freigabe · '+captionFor(gate));
+      const shared=sharedZoneText(gate,index);
+      if(shared)append(section,'small','ps-z-meta',shared);
+      const sample=entries[0].rule.samples.get(gate);
+      const currentGate=()=>entries.every(entry=>entry.rule.samples.get(gate)===sample)?binary(sample?.state):null;
+      const state=append(section,'p','ps-z-meta');state.dataset.liveCaption=gate.member_id;
+      const bar=tools(section),change=actions?.openEntity&&make(bar,'Freigabe prüfen',b=>{
+        const before=currentGate();
+        if(!before||!current()||!b.isConnected)return;
+        const wanted=before==='on'?'off':'on';
+        const ready=()=>current()&&b.isConnected&&currentGate()===before;
+        actions.openEntity(gate,ready,b,'input_boolean.turn_'+wanted,{},
+          {name:name(gate),state:before,title:'Präsenzstart-Freigabe '+(wanted==='on'?'einschalten':'ausschalten')+
+            ' · Kann laufende Regeln und andere Zonen betreffen'});
+      });
+      const sync=()=>{
+        const value=currentGate();
+        state.textContent='Gemeldete Freigabe · '+(value==='on'?'Ein':value==='off'?'Aus':'Offen');
+        if(change){change.textContent='Freigabe '+(value==='on'?'ausschalten':value==='off'?'einschalten':'prüfen');change.disabled=!value;}
+      };
+      liveLabels.set(state,sync);sync();
+      make(bar,'Zur Freigabe-Helferkarte',b=>show(gate,b));
+      for(const {rule,source,afterrun} of entries){
+        const part=append(section,'div','ps-z-wires');part.dataset.soundcloudRule=rule.id;
+        make(part,captionFor(rule.row)+' · '+(rule.state==='on'?'Beim Abruf aktiviert':rule.state==='off'?'Beim Abruf deaktiviert':'Regelstatus offen'),b=>goRule(rule.id,b));
+        report(part,source,()=>{
+          const alias=zone.input.scopeAliasInput.presenceAnchor?.alias;
+          const sample=source===alias?anchorState(zone):binary(rule.samples.get(source)?.state);
+          return 'Präsenzquelle · '+(source===alias?'Zonenpräsenz · '+source.entity_id:captionFor(source))+' · '+signalText(sample);
+        });
+        if(source!==zone.input.scopeAliasInput.presenceAnchor?.alias)make(part,'Zur Präsenzquelle',b=>show(source,b));
+        showMusicPreview(part,rule,source,gate);
+        if(!afterrun){append(part,'small','ps-z-meta','Nachlauf-Zuordnung offen.');continue;}
+        const {helper,timer,fallback}=afterrun;
+        report(part,helper,()=>{
+          const v=view.helpers.get(helper),n=v?.numeric;
+          const valid=known(v?.state)&&Number.isSafeInteger(n)&&n>=0&&n<=86400;
+          return 'Nachlauf-Soll bei passender Abgangsmeldung · '+(valid?n+' s'+(n===0?' · Expliziter Nullzweig statt regulärem Timerstart':''):'Wert offen')+
+            ' · '+captionFor(helper)+'. Vorlage: Ersatzwert '+fallback+' s, kein gemessener Ablauf.'+
+            (valid&&v.unit&&v.unit!=='s'?' HA meldet Einheit '+v.unit+'; Regel verwendet den Zahlenwert in Sekunden.':'');
+        });
+        const timerValue=view.helpers.get(timer);
+        report(part,timer,()=>'Nachlauftimer · '+captionFor(timer)+' · '+(known(timerValue?.state)?timerReport(view,timer,timerValue,format):'Status offen'));
+        append(part,'small','ps-z-meta','Konfigurierter Zweig; weitere Bedingungen, Wiedereintritt und Gerätewirkung können den Ablauf ändern.');
+        for(const row of [helper,timer]){
+          const shared=sharedZoneText(row,index);if(shared)append(part,'small','ps-z-meta',captionFor(row)+' · '+shared);
+        }
+        if(!seenHelpers.has(helper)){
+          seenHelpers.add(helper);helperEditor(part,helper,rule,'soundcloud');
+        }else append(part,'small','ps-z-meta','Gemeinsamer Nachlauf-Helfer · siehe oben.');
+        make(part,'Zur Nachlauftimer-Karte',b=>show(timer,b));
+      }
+    }
+  }
+  function openSetup(id,role=null,origin=null){
+    const from=panel.dataset.active;
+    draw(id,true);
+    const setup=panel.querySelector('[data-module-setup-entry="'+id+'"]');
+    if(!setup)return;
+    setup.open=true;
+    const detail=role==='color'?setup.querySelector('[data-config-color]'):role?setup.querySelector('[data-setup-role="'+role+'"]'):null;
+    if(from!==id&&origin){
+      const token=origin.dataset.configParent;
+      const back=make(detail??setup,'Zurück zu '+names[from],()=>{
+        if(!current())return;
+        draw(from,true);
+        const old=panel.querySelector('[data-config-parent="'+token+'"]');
+        if(old?.isConnected)visit(old);
+      },'ps-hint-back');back.dataset.configAliasBack='';
+    }
+    if(detail)detail.open=true;
+    visit((detail??setup).querySelector('summary'));
+  }
   function draw(id,move=false,connection=null,initialKind=null,carry=null,entry=null){
     closeRun?.();
     closeRulePath();
     linkedActivity=updateWhy=null;
     groupReadings.clear();
-    presenceModule=null;
-    helperOrigins.clear();
+    routeReports.clear();
+    presenceModule=airDetail=null;
+    helperOrigins.clear();setupOrigins.clear();setupReturns.clear();setupCards.clear();
     planView=planOrigin=null;
     labelReport=reviewButton=null;
     ruleFilter=connection;
@@ -3150,15 +5331,52 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
     if(move){quick?.(false);section(links.has(id)?id:'detail');}
     preferences.module=id;
     for(const [k,b] of buttons)b.setAttribute('aria-pressed',String(k===id));
-    if(id!=='mood')moodPanel?.place();
+    moodPanel?.place();
     badges.clear();hintTargets.clear();hintOrigins.clear();connectionOrigins.clear();panel.replaceChildren();
     const h=append(panel,'h3','',(id==='learn'?'Lernen & Styx':id==='dashboards'?'Weitere HA-Ansichten':names[id])+(filter?' · '+name(filter):''));
     panel.dataset.active=id;
+    const helperReturn=draft?.helperReturn;
+    if(helperReturn?.module===id&&['zone_id','tag','anchor'].every(k=>helperReturn[k]===zone.scope[k])){
+      const receiptRows=zone.input.deviceContent.entity_metadata.filter(r=>r.entity_id===helperReturn.entity_id);
+      const receipt=receiptRows.length===1&&receiptRows[0].snapshot_id===zone.scope.snapshot_id&&
+        helperReturn.member_id===receiptRows[0].member_id?receiptRows[0]:null;
+      const note=append(panel,'div','ps-module-hints');
+      // Older group receipts may not contain the new registry identity.
+      // Never promote an unqualified new row from a name alone.
+      append(note,'strong','',receipt?'Helfer im neuen Zonenbestand bestätigt':'Anlage gemeldet · neuer Zonenbestand noch nicht eindeutig bestätigt');
+      append(note,'small','ps-z-meta','Vorhandene Regeln und die tatsächliche Zonenpräsenz bleiben unverändert.');
+      if(receipt){
+        append(note,'p','ps-z-meta',receipt.entity_id);
+        make(tools(note),'Zum neu angelegten Helfer',b=>show(receipt,b));
+      }
+    }
+
     h.id='ps-module-heading';
     const scope=append(panel,'span','ps-module-context',id==='dashboards'?'Home Assistant':zone.title);
     scope.title=scope.textContent;h.setAttribute('aria-describedby','ps-module-context');
     scope.id='ps-module-context';
-    if(['presence','light','switches','lux','time','mood','climate'].includes(id))planShortcut(id);
+    if(topicCards.has(id)){
+      make(panel,'Zu Modulkacheln',()=>visit(topicCards.get(id).button),'ps-topic-return').dataset.topicReturn=id;
+    }
+    let setup=null,reportLabels=null;
+    if(Object.hasOwn(setupRoles,id)){
+      setup=append(panel,'details','ps-control-set ps-module-setup');
+      setup.dataset.moduleSetupEntry=id;
+      const summary=append(setup,'summary','','Einrichtung · Bestand prüfen');
+      if(['lux','time','switches'].includes(id)){
+        const owner=id==='switches'?'presence':'light',role=id==='lux'?'lux':id==='time'?'time':'presence_helper';
+        const parentEntry=make(setup,owner==='light'?'Im Lichtmodul einrichten':'Im Anwesenheitsmodul prüfen',origin=>openSetup(owner,role,origin));
+        parentEntry.dataset.configParent=id;
+      }
+      if(['presence','light','mood','climate'].includes(id)){
+        const temporal=timeProfile(setup,id);
+        if(!temporal)make(setup,'Hauseinstellungen → Zeit & Sonne',origin=>showHouseSettings('time',origin)).dataset.timeHouseJump='';
+        make(setup,'Hauseinstellungen → Wetter & Außenwerte',origin=>showHouseSettings('weather',origin)).dataset.weatherHouseJump='';
+      }
+      if(id==='presence')presenceSourceDraft(setup);
+      reportLabels=moduleHelpers(id,setup,summary);
+      planShortcut(id,setup);
+    }
     let editor;
     if(['homekit','communication','dashboards'].includes(id))servicePanel(id,panel,move);
     else if(id==='manage')editor=manage(initialKind,carry,entry);
@@ -3182,37 +5400,61 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
     else{
       const group=id==='more'?Object.values(view.groups).flat():id==='switches'?switches:view.groups[id];
       if(id==='presence')presenceModule=append(panel,'p','ps-presence-anchor',signalText(view.presence)+' · '+zone.scope.anchor);
-      showModuleHints(id);
-      if(ref&&reloadZone&&['presence','lux','light','climate','mood'].includes(id))
-        moduleHelpers(id);
+      if(id==='climate'){
+        const air=append(panel,'details','ps-helper-set');
+        air.dataset.airComparison='';
+        append(air,'summary','','Luftvergleich · Feuchte innen und außen');
+        airDetail=append(air,'p','ps-z-meta','');
+        paintTopics();
+      }
+      const configuration=setup??panel;
+      reportLabels?.(showModuleHints(id,configuration));
+      if(id==='light'&&plan.lights.length&&moodPanel?.placeColor){
+        const color=append(configuration,'details','ps-helper-set');
+        color.dataset.configColor='';
+        append(color,'summary','','Lichtfarbe & Stimmung · Vorschau');
+        moodPanel.placeColor(color);
+        const local=configuration.querySelector('.ps-config-local');
+        if(local){
+          const b=make(local,'Lichtfarbe & Stimmung',origin=>localSetup(origin,color));
+          b.dataset.configAspect='color';
+        }
+      }
       if(id==='mood'&&plan.musicRules.length){
         const player=group.some(x=>x.row.domain==='media_player');
-        append(panel,'p','ps-z-meta','SoundCloud · In '+plan.musicRules.length+(plan.musicRules.length===1?' Automation vorgesehen.':' Automationen vorgesehen.')+
+        append(configuration,'p','ps-z-meta','SoundCloud · In '+plan.musicRules.length+(plan.musicRules.length===1?' Automation vorgesehen.':' Automationen vorgesehen.')+
           (player?' Die aktuelle Wiedergabe steht beim Player.':' Keine lokale Wiedergabemeldung.'));
-        if(view.moduleRoutes.some(link=>link.mediaVia==='controller'))
-          append(panel,'small','ps-z-meta','Zentrale Steuerung und Freigabe prüfen, bevor du ein weiteres Musikskript einplanst.');
+        if(plan.musicRules.some(r=>r.program.moduleSteps?.some(step=>step.mediaIntent==='ein'))){
+          append(configuration,'small','ps-z-meta','Zentrale Steuerung und Freigabe prüfen, bevor du ein weiteres Musikskript einplanst.');
+          showSoundCloud(configuration);
+        }
       }
       if(id==='mood'&&plan.lights.length&&ref&&reloadZone){
-        if(!plan.scenes.length&&!zone.incomplete)append(panel,'small','ps-z-meta','Keine Szene direkt zugeordnet. Prüfe vorhandene Szenen und Labels oder erstelle eine Vorlage aus den Lichtwerten.');
-        make(panel,'Lichtszene vorbereiten',()=>helpersOpen('scene'));
+        if(!plan.scenes.length&&!zone.incomplete)append(configuration,'small','ps-z-meta','Keine Szene direkt zugeordnet. Prüfe vorhandene Szenen und Labels oder erstelle eine Vorlage aus den Lichtwerten.');
       }
       if(id==='mood'&&edit&&plan.lights.length&&view.groups.more.some(e=>e.row.domain==='script'))
-        make(panel,'Licht mit Skript planen',b=>edit.open(null,b,plan.lights.length===1?plan.lights[0].row.entity_id:null));
+        make(configuration,'Licht mit Skript planen',b=>edit.open(null,b,plan.lights.length===1?plan.lights[0].row.entity_id:null));
       if(id==='mood'&&moodPanel){
-        moodPanel.place(panel);
-        append(panel,'small','ps-z-meta','Deine Auswahl gilt für diese Zonenansicht bis zur nächsten Aktualisierung.');
+        if(moodPanel.placeMusic)moodPanel.placeMusic(configuration);
+        else moodPanel.place(configuration);
+        if(plan.lights.length&&moodPanel.placeColor){
+          const colorLink=make(configuration,'Lichtfarbe im Lichtmodul ansehen',origin=>openSetup('light','color',origin));
+          colorLink.dataset.configParent='mood';
+        }
+        append(configuration,'small','ps-z-meta','Deine Auswahl gilt für diese Zonenansicht bis zur nächsten Aktualisierung.');
       }else if(id==='mood'&&group.some(x=>x.row.domain==='media_player'))
-        make(panel,'Stimmung auswählen',()=>open('ps-profile','fieldset select'));
-      if(edit&&['presence','lux'].includes(id))make(panel,'Präsenz- und Lichtregel planen',b=>edit.open(null,b));
+        make(configuration,'Stimmung auswählen',()=>open('ps-profile','fieldset select'));
+      if(edit&&['presence','lux'].includes(id))make(configuration,'Präsenz- und Lichtregel planen',b=>edit.open(null,b));
       if(!group.length)append(panel,'p','ps-z-meta',({presence:'Keine weiteren Melder oder Timer zugeordnet.',lux:'Kein Helligkeitssensor zugeordnet.',mood:'Keine Szene und kein Player zugeordnet.'})[id]??'Keine passenden Geräte zugeordnet.');
       const collections=moduleCollections(zone,id,group);
-      const related=collections?append(panel,'div','ps-related-slot'):null;
       if(collections)compactList(id,collections);
       else deviceList(append(panel,'div','ps-z-list'),id,group);
+      const related=collections?append(panel,'div','ps-related-slot'):null;
       if(id!=='more'){
         const members=new Set(group.map(x=>x.row));
         const affected=view.rules.filter(r=>id==='presence'&&(r.anchor||r.program.moduleRoles?.includes('presence'))||
           id==='mood'&&plan.moodRules.includes(r)||
+          ['light','lux'].includes(id)&&!!lightContext(r)||
           blueprintBindings(r).some(({role})=>moduleHints[id]?.some(([key])=>key===role))||
           r.refs.some(row=>members.has(row)));
         if(affected.length){
@@ -3239,6 +5481,8 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
     if(move&&(initialKind||entry))editor?.focus();
   }
   if(!ref&&['dashboards','communication'].includes(preferences.section))preferences.section='detail';
+  timeHome=timeProfile(timeSetting,'plan');
+  if(!timeHome)append(timeSetting,'p','','Keine freigegebenen Zeitquellen im aktuellen Abruf. Vorhandene native Zeitpfade bleiben in den Modulen einsehbar.');
   section(preferences.section??'house');
   draw(preferences.module);
   draft=null;
@@ -3298,21 +5542,29 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
     }
     if(totals)showTotals(houseSummary(zones,facts));
     actions?.houseStateChanged?.();
+    paintTopics();
     if(lightJump&&view.groups.light.some(e=>changes.has(e.row.member_id)))
       lightJump.hidden=!view.groups.light.some(quickIntent);
     const helpersChanged=[...changes.keys()].some(id=>zone.liveReports?.get(id)?.row.domain==='input_number');
     const timerChanged=[...changes.keys()].some(id=>zone.liveReports?.get(id)?.row.domain==='timer');
     const soundChanged=view.groups.mood.some(({row})=>row.domain==='media_player'&&changes.has(row.member_id));
-    if(helpersChanged||timerChanged||soundChanged||view.groups.lux.some(({row})=>changes.has(row.member_id))){
+    const inputChanged=[...changes.keys()].some(id=>['binary_sensor','input_boolean'].includes(zone.liveReports?.get(id)?.row.domain))||
+      changes.has(zone.input.scopeAliasInput.presenceAnchor?.alias?.member_id);
+    const lightContextChange=view.rules.some(r=>{const c=lightContext(r);return c&&[
+      ...c.comparisons.flatMap(x=>[x.source,x.goal]),
+      ...Object.values(c.plan?.roles??{}),...(c.plan?.others??[])
+    ].some(x=>x&&changes.has(x.row.member_id));});
+    if(helpersChanged||timerChanged||soundChanged||inputChanged||lightContextChange||view.groups.lux.some(({row})=>changes.has(row.member_id))){
       for(const parent of brainPath?[panel,brainPath.line]:[panel]){
         for(const el of parent.querySelectorAll('[data-live-caption]')){
-          if(el.dataset.liveCaption?changes.has(el.dataset.liveCaption):helpersChanged)liveLabels.get(el)?.();
+          if(el.dataset.liveCaption?changes.has(el.dataset.liveCaption):helpersChanged||lightContextChange)liveLabels.get(el)?.();
         }
       }
     }
     const changedGroups=new Set();
     for(const id of changes.keys()){
       quickLive.get(id)?.();
+      for(const report of routeReports.get(id)??[])report();
       const update=groupReadings.get(id)?.update;
       if(update)changedGroups.add(update);
     }
@@ -3330,6 +5582,12 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
     return rule.refs.filter(row=>used.has(row)&&view.helpers.has(row));
   };
   refresh.helpers=(id,revision)=>boundHelpers(id,revision).map(row=>({row,label:name(row)}));
+  refresh.ruleHintLabel=hint=>zone.hints?.includes(hint)?ruleHintLabel(hint):null;
+  refresh.watchRuleHints=listener=>{
+    ruleHintObservers.add(listener);
+    return ()=>ruleHintObservers.delete(listener);
+  };
+  refresh.openExistingRuleHint=openExistingRuleHint;
   refresh.closeRulePath=closeRulePath;
   refresh.openRulePath=(id,revision,origin,edgeId=null)=>{
     if(!current()||!origin?.isConnected||!panel?.isConnected||!brain?.isConnected||brain.dataset.brainHeld!==undefined||origin.disabled)return false;

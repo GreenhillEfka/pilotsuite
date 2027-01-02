@@ -306,3 +306,97 @@ export function projectMeasurementHistory(input){
     coverage:spans,carry_in:carry,...plot(samples,spans),current_report:currentReport(bound.report,ctx.unit),
     statement_limit:LIMIT});
 }
+
+// A read-only second view on the same Recorder responses. This compares the
+// currently selected homogeneous sources, not a reconstruction of past group
+// membership or the original HA aggregation algorithm.
+export function projectSourceComparison(reply, candidate){
+  const validId=x=>typeof x==='string'&&/^sensor\.[a-z0-9_]{1,192}$/.test(x);
+  const keys=['entity_id','member_id','revision'];
+  const unit=reply?.unit;
+  // A future verified producer can use identical temperature or relative
+  // humidity units. Never convert or silently combine different dimensions.
+  const range=unit==='lx'?[0,1e100]:unit==='°C'?[-273.15,1e6]:unit==='°F'?[-459.67,1e6]:unit==='%'?[0,100]:null;
+  const {start_us,end_us}=reply?.window??{};
+  if(!range||reply?.status!=='history_comparison'||reply.basis!=='today_sources'||
+     candidate?.kind!=='aggregate'||candidate.sources_complete!==true||
+     !validId(candidate.entity_id)||!/^registry:[a-f0-9]{32}$/.test(candidate.member_id)||
+     !/^[a-f0-9]{64}$/.test(candidate.revision)||
+     keys.some(k=>reply.aggregate?.[k]!==candidate[k])||
+     !Number.isSafeInteger(start_us)||start_us<0||!Number.isSafeInteger(end_us)||end_us-start_us!==7200000000||
+     !Array.isArray(candidate.source_ids)||candidate.source_ids.length<2||candidate.source_ids.length>8||
+     candidate.source_ids.includes(candidate.entity_id)||!candidate.source_ids.every(validId)||
+     new Set(candidate.source_ids).size!==candidate.source_ids.length||
+     !Array.isArray(reply.sources)||reply.sources.length!==candidate.source_ids.length||
+     reply.native?.entity_id!==candidate.entity_id)throw new Error('history_unavailable');
+  const step=300000000,count=24,maxSpread=120000000;
+  function checked(row){
+    if(!row||!validId(row.entity_id)||typeof row.name!=='string'||row.name.length<1||row.name.length>192||
+       !Array.isArray(row.samples)||row.samples.length>1500)throw new Error('history_unavailable');
+    const points=[];
+    for(const s of row.samples){
+      if(!s||!Number.isSafeInteger(s.timestamp_us)||s.timestamp_us<start_us||s.timestamp_us>end_us||
+         points.length&&points.at(-1).timestamp_us>=s.timestamp_us||
+         !['recorded','missing','unknown','unavailable'].includes(s.status)||
+         (s.status==='recorded'?s.unit!==unit||!Number.isFinite(s.value)||s.value<range[0]||s.value>range[1]:s.value!==null||s.unit!==null))
+        throw new Error('history_unavailable');
+      points.push({timestamp_us:s.timestamp_us,value:s.value,status:s.status});
+    }
+    return {entity_id:row.entity_id,name:row.name,points};
+  }
+  const sources=reply.sources.map(checked);
+  if(new Set(sources.map(r=>r.entity_id)).size!==sources.length||sources.some(r=>!candidate.source_ids.includes(r.entity_id)))
+    throw new Error('history_unavailable');
+  sources.sort((a,b)=>a.entity_id.localeCompare(b.entity_id));
+  const native=checked(reply.native);
+  const bins=Array.from({length:count},(_,i)=>({start_us:start_us+i*step,end_us:start_us+(i+1)*step,values:[],gaps:0}));
+  for(const source of sources){
+    const events=Array.from({length:count},()=>[]);
+    for(const p of source.points)events[Math.min(count-1,Math.floor((p.timestamp_us-start_us)/step))].push(p);
+    for(const [i,bin] of bins.entries()){
+      const list=events[i],last=list.at(-1);
+      const gap=list.some(p=>p.status!=='recorded');
+      if(gap)bin.gaps++;
+      // The last actual sample per source in this window. A later unknown
+      // invalidates the earlier numeric value; nothing is carried forward.
+      bin.values.push({entity_id:source.entity_id,name:source.name,
+        value:last?.status==='recorded'?last.value:null,timestamp_us:last?.timestamp_us??null,
+        status:last?.status??'missing',gap});
+    }
+  }
+  for(const bin of bins){
+    const observed=bin.values.filter(v=>v.status==='recorded');
+    bin.count=observed.length;
+    const spread=observed.length?Math.max(...observed.map(v=>v.timestamp_us))-Math.min(...observed.map(v=>v.timestamp_us)):null;
+    bin.spread_us=spread;
+    // Full band only when all selected sources have a measured value within
+    // this bin, no explicit gaps, and reports are at most two minutes apart.
+    bin.comparable=observed.length===sources.length&&!bin.gaps&&spread<=maxSpread;
+    bin.mean=bin.comparable?observed.reduce((n,r)=>n+r.value/sources.length,0):null;
+    bin.min=bin.comparable?Math.min(...observed.map(v=>v.value)):null;
+    bin.max=bin.comparable?Math.max(...observed.map(v=>v.value)):null;
+  }
+  return deepFreeze({unit,window:{start_us,end_us},expected:sources.length,bins,native,max_spread_us:maxSpread});
+}
+
+// Separate native attributes of ONE selected thermostat. No estimate from
+// its mode, room sensor or any other thermostat is permitted.
+export function projectThermostatHistory(reply,member){
+  const unit=member?.unit,{start_us,end_us}=reply?.window??{};
+  if(!member||reply?.status!=='history_climate'||reply.entity_id!==member.entity_id||
+     !['°C','°F'].includes(unit)||reply.unit!==unit||!Number.isSafeInteger(start_us)||start_us<0||
+     !Number.isSafeInteger(end_us)||end_us-start_us!==7200000000||!Array.isArray(reply.samples)||reply.samples.length>1500)
+    throw new Error('history_unavailable');
+  const keys=['actual','target','target_low','target_high'],points=[];
+  for(const p of reply.samples){
+    if(!p||!Number.isSafeInteger(p.timestamp_us)||p.timestamp_us<start_us||p.timestamp_us>end_us||
+       points.length&&points.at(-1).timestamp_us>=p.timestamp_us||!STATUSES.has(p.status)||
+       keys.some(k=>p[k]!==null&&(!Number.isFinite(p[k])||p[k]<(unit==='°C'?-273.15:-459.67)||p[k]>1e6))||
+       (p.status==='recorded'?(!['heat','cool','auto','off','dry','fan_only','heat_cool'].includes(p.mode)||keys.every(k=>p[k]===null)):
+         (p.mode!==null||keys.some(k=>p[k]!==null)))||
+       (p.target_low===null)!==(p.target_high===null)||
+       (p.target_low!==null&&(p.target!==null||p.target_low>p.target_high)))throw new Error('history_unavailable');
+    points.push({timestamp_us:p.timestamp_us,status:p.status,mode:p.mode,actual:p.actual,target:p.target,target_low:p.target_low,target_high:p.target_high});
+  }
+  return deepFreeze({entity_id:reply.entity_id,window:{start_us,end_us},unit,points});
+}

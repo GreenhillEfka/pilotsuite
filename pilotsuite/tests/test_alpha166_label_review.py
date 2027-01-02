@@ -1,4 +1,6 @@
 """One explicit longer label review on the existing synthetic snapshot reader."""
+from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
 import unittest
 from unittest.mock import patch
@@ -32,7 +34,12 @@ class ReviewRequest(unittest.TestCase):
 
     def test_explicit_header_reaches_the_existing_reader_once_then_resets(self):
         window = {"X-PilotSuite-Window": "b"*32}
-        with patch.object(self.app, "_snapshot_rows", wraps=self.app._snapshot_rows) as read:
+        # Compare the same observation instant, including the complete
+        # house context. Three real snapshots have different read_at times.
+        at = datetime(2027, 1, 1, 12, tzinfo=timezone.utc)
+        context = partial(gateway.ha.house_context, at=at)
+        with patch.object(gateway.ha, "house_context", context), \
+                patch.object(self.app, "_snapshot_rows", wraps=self.app._snapshot_rows) as read:
             normal = self.request("/snapshot", extra=window)["rows"]
             extended = self.request("/snapshot", extra={**window, HEADER: "extended"})["rows"]
             again = self.request("/snapshot", extra=window)["rows"]

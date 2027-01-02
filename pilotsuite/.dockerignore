@@ -16,6 +16,8 @@ pilotsuite/web/app-panel/*
 !ha_insights.py
 !ha_camera.py
 !ha_gateway.py
+!ha_time_policy.py
+!ha_reference_roles.py
 !ha_rules.py
 !ha_zone_helpers.py
 !ha_user_data.py

@@ -988,6 +988,33 @@ class AppAccess(unittest.TestCase):
         self.assertEqual(self.client.writes,[])
 
 
+    def test_numeric_helper_baseline_matches_ticket_and_rejects_external_value_or_bounds_change(self):
+        entity = "input_number.direct_helper"
+        rid = "f" * 32
+        self.client.home["entities"].append(dict(entity_id=entity,id=rid,platform="input_number",labels=["Flur"],disabled_by=None,hidden_by=None))
+        state = dict(entity_id=entity,state="7",last_updated="2027-01-02T10:00:00Z",last_changed="2027-01-02T10:00:00Z",
+                     attributes=dict(min=0,max=60,step=1,unit_of_measurement="min"))
+        self.client.home["states"].append(state)
+        self.client.services['input_number']={'set_value':{'fields':{'value':{}}}}
+        action = dict(action='input_number.set_value',target=dict(entity_id=entity),data=dict(value=9))
+        for change in (lambda: state.update(state="8"),lambda: state["attributes"].update(max=59),
+                       lambda: state["attributes"].update(unit_of_measurement="lx"),lambda: state["attributes"].update(step=2)):
+            state.update(state="7",attributes=dict(min=0,max=60,step=1,unit_of_measurement="min"))
+            plan=self.request('/preview',action)
+            self.assertEqual(plan['helper_baseline'],dict(entity_id=entity,member='registry:'+rid,state='7',unit='min',min=0,max=60,step=1,updated=state['last_updated']))
+            change()
+            self.assertIn(self.request('/execute',dict(ticket=plan['ticket'],action=action))['status'],('expired','target_changed'))
+            self.assertFalse(self.client.writes)
+        state.update(state='7',attributes=dict(min=0,max=60,step=1,unit_of_measurement='min'))
+        plan=self.request('/preview',action)
+        result=self.request('/execute',dict(ticket=plan['ticket'],action=action))
+        self.assertEqual(result['status'],'completed')
+        self.assertEqual(result['observed']['state'],'7')  # native ack, no value effect in this mock
+        self.assertEqual(len(self.client.writes),1)
+        self.assertEqual(self.request('/execute',dict(ticket=plan['ticket'],action=action))['status'],'expired')
+        self.assertEqual(len(self.client.writes),1)
+
+
 class RuleTests(unittest.TestCase):
     def setUp(self):
         from unittest.mock import patch
@@ -1001,6 +1028,17 @@ class RuleTests(unittest.TestCase):
         self.call=self.access.request
         self.client=self.access.client
         snap=program_case(self.access)
+        # Native stored scene metadata and its read-only config API response.
+        # Ordinary manual scene action tests remain unchanged.
+        scene = next(r for r in self.client.home["entities"] if r["entity_id"]=="scene.evening")
+        scene.update(platform="homeassistant", unique_id="fixture_scene")
+        next(r for r in self.client.home["states"] if r["entity_id"]=="scene.evening")["attributes"]["id"]="fixture_scene"
+        config={"id":"fixture_scene","name":"Fixture scene","entities":{"light.wall":{"state":"on"},
+                                                                       "sensor.t0":{"state":"0"}}}
+        scene_api=patch("ha_rules.scene_config_request",return_value=config)
+        scene_api.start()
+        self.addCleanup(scene_api.stop)
+        snap=self.call("/snapshot")
         self.client.services['light']={'turn_on':{},'turn_off':{}}
         sel=next(r for r in snap['slots'] if r['label_id']=='z00')
         self.spec=dict(ref=snap['layout_ref'],zone_id=sel['zone_id'],label_id='z00',
@@ -1017,7 +1055,7 @@ class RuleTests(unittest.TestCase):
             self.assertNotIn(uid,self.db)
             self.db[uid]=dict(config,id=uid)
             entity='automation.fresh'
-            self.client.home['entities'].append(dict(id='f'*32,entity_id=entity,platform='automation',
+            self.client.home['entities'].append(dict(id='f'*32,entity_id=entity,platform='automation',unique_id=uid,
                 labels=[],disabled_by=None,hidden_by=None,area_id=None))
             self.client.home['states'].append(dict(entity_id=entity,state='on',attributes={'id':uid}))
             self.client.rules[entity]=self.db[uid]

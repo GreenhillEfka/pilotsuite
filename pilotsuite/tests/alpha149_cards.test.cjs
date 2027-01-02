@@ -334,3 +334,47 @@ test('Ein geteilter Player behält nur die aktuell gemeldete Quelle, unabhängig
   const invalid=await cards([['media_player.a','playing',{source:'file:///test'}]]);
   assert.equal(invalid['media_player.a'].text,'Wiedergabe');
 });
+
+test('Exact non-Sonos capabilities expose track buttons, playlist and text-only native source list',async()=>{
+  const {prepareHaZones,acceptReadings}=await import('../pilotsuite/web/ha-zone-data.mjs');
+  const {zoneFacts,attachPlayerControls,playerControlsAvailable}=await import('../pilotsuite/web/ha-zone-controls.mjs');
+  const labels=['habitus_zone','room'].map(label_id=>({label_id})),entities=[],states=[];
+  const stamp=n=>'2027-01-02T10:00:0'+n+'Z';
+  function add(entity_id,tags,state,attrs,report){
+    const id=(entities.length+1).toString().padStart(32,'0');
+    entities.push({entity_id,id,labels:tags,disabled_by:null,hidden_by:null});
+    states.push({entity_id,state,attributes:attrs,last_updated:stamp(0),...(report?{media_info:report}:{})});
+    return 'registry:'+id;
+  }
+  add('binary_sensor.a',['room','habitus_zone'],'on',{device_class:'occupancy'});
+  const echo=add('media_player.echo',['room'],'playing',{friendly_name:'Same',supported_features:48},
+    {title:'Own track',playlist:'Mix native',previous:true,next:true,sources:['Radio one','Radio two']});
+  const sonos=add('media_player.sonos',['room'],'playing',{friendly_name:'Same',supported_features:32},
+    {title:'Other track',playlist:'Other mix',previous:false,next:true,members:['registry:'+'3'.padStart(32,'0')]});
+  const {zones:[zone]}=prepareHaZones({labels,entities,states,areas:[],devices:[]},'snap');
+  const view=zoneFacts(zone),entry=view.groups.mood.find(x=>x.row.member_id===echo);
+  class Node{children=[];dataset={};isConnected=true;get ownerDocument(){return {createElement:()=>new Node()};}
+    append(...kids){this.children.push(...kids);}replaceChildren(...kids){this.children=kids;}setAttribute(){}}
+  const host=new Node(),calls=[],actions={openQuick:(...args)=>calls.push(args)};
+  assert.equal(playerControlsAvailable(entry),true);
+  const c=attachPlayerControls(host,entry,actions,()=>true,'Same','brain-media'),[bar,groupNote]=c.box.children;
+  assert.equal(groupNote.hidden,true);
+  const [back,next]=bar.children;
+  assert.equal(back.textContent,'Vorheriger Titel');assert.equal(next.textContent,'Nächster Titel');
+  assert.match(zone.cardReadings.get(entry.row),/Playlist Mix native/);
+  assert.doesNotMatch(zone.cardReadings.get(entry.row),/Other mix|Other track/);
+  const playlist=c.box.children.find(n=>n.dataset.playerPlaylist!==undefined);
+  const list=c.box.children.find(n=>n.dataset.playerSources!==undefined);
+  assert.equal(playlist.textContent,'Gemeldete Playlist · Mix native');
+  assert.deepEqual(list.children[1].children.map(n=>n.textContent),['Radio one','Radio two']);
+  next.onpointerdown?.();next.onclick();assert.equal(calls.length,1);
+  assert.equal(calls[0][0].entity_id,'media_player.echo');assert.equal(calls[0][3],'media_player.media_next_track');assert.equal(calls[0][5].group,undefined);
+  const send=(n,state,media_info)=>acceptReadings([zone],[{member_id:echo,entity_id:'media_player.echo',device_id:null,state,attributes:{},last_updated:stamp(n),...(media_info?{media_info}:{})}]);
+  back.onpointerdown?.();
+  assert.equal(send(1,'playing',{previous:false,next:false,playlist:'https://example.invalid',sources:['//private/path','Visible later']}).size,1);
+  c.refresh();assert.ok(back.hidden&&next.hidden&&playlist.hidden&&list.hidden);
+  back.onclick();assert.equal(calls.length,1);
+  assert.equal(send(2,'idle').size,1);c.refresh();assert.equal(playerControlsAvailable(entry),false);
+  next.onclick();assert.equal(calls.length,1);
+  assert.match(zone.cardReadings.get(zone.liveReports.get(sonos).row),/Other mix/);
+});

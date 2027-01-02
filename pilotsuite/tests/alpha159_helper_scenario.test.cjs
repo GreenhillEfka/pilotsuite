@@ -204,7 +204,10 @@ test('Varianten setzen ausschließlich das bestehende lokale Feld. Prüfen bleib
   const f=await fixture(),ui=render(f),text=ui.nodes.map(n=>n.textContent).join(' ');
   assert.match(text,/Vorabsimulation/);assert.match(text,/Ist 5 min/);assert.match(text,/0 bis 60/);
   assert.match(text,/automation\.a.*Nachlauf/);assert.match(text,/automation\.b.*[Dd]eaktiviert/);
-  assert.match(text,/automation\.c.*Richtung offen/);assert.doesNotMatch(text,/automation\.d/);
+  assert.match(text,/automation\.c.*Richtung offen/);
+  const impact=ui.nodes.find(n=>n.dataset.helperImpact!==undefined),simulation=ui.nodes.find(n=>n.dataset.helperSimulation!==undefined);
+  assert.match(impact.children.map(n=>n.textContent).join(' '),/automation\.d.*Bezug allein belegt weder Rolle noch Lauf/);
+  assert.doesNotMatch(simulation.children.flatMap(n=>[n.textContent,...n.children.map(c=>c.textContent)]).join(' '),/automation\.d/);
   const check=ui.button('Helferwert prüfen');assert(check.disabled);
   ui.button('+2 min → 7 min').onclick();assert.equal(ui.input.value,'7');
   ui.button('−1 min → 4 min').onclick();assert.equal(ui.input.value,'4');

@@ -162,6 +162,13 @@
                     "eligible"
                   ],
                   "properties": {
+                    "active_effects": {
+                      "type": "array",
+                      "description": "Aktuelle, eindeutig belegte Wirkung je zugelassener Zonenbindung und Regelrevision. Kein physikalischer Wirkungsnachweis. Fehlend oder leer bedeutet kein belegter Effekt. events.gap bleibt als historische Unterbrechung sichtbar. Nach Neuabgleich dürfen nur neue kohärent beobachtete Ketten erscheinen, wenn events.effect_epoch exakt events.structure bezeichnet.",
+                      "items": {
+                        "$ref": "#/components/schemas/ActiveEffect"
+                      }
+                    },
                     "status": {
                       "const": "supplied"
                     },
@@ -170,7 +177,8 @@
                       "minLength": 1
                     },
                     "rows": {
-                      "type": "object"
+                      "type": "object",
+                      "description": "Für einen eindeutig gebundenen SoundCloud-Start kann der Eigentümer einen gemeinsamen nativen Favoritenkatalog und planbezogene Hinweise erhalten. Kein Audio, keine Medienadressen, keine Ausführung, kein Schreibpfad."
                     },
                     "layout_ref": {
                       "type": "string",
@@ -184,7 +192,14 @@
                       "maxItems": 1024
                     },
                     "events": {
-                      "type": "object"
+                      "type": "object",
+                      "properties": {
+                        "effect_epoch": {
+                          "type": "string",
+                          "pattern": "^[a-f0-9]{64}$",
+                          "description": "Nur nach einer Unterbrechung und neuer, verbundener Bestandsaufnahme. Muss events.structure entsprechen, bevor neu beobachtete Wirkungen trotz historischer Lücke gelten dürfen. Kein Beleg für die Zeit der Unterbrechung."
+                        }
+                      }
                     },
                     "eligible": {
                       "type": "array",
@@ -321,7 +336,7 @@
         "summary": "Originalkarte der ausgewählten Entität",
         "x-pilotsuite-kind": "read",
         "x-pilotsuite-try": false,
-        "description": "Dieselben fünf Felder jeweils einmal. JSON bestätigt die Entitäts-ID. Nur das Formular leitet den Browser weiter.",
+        "description": "Dieselben fünf Felder jeweils einmal. JSON bestätigt die Entitäts-ID. Nur das Formular leitet den Browser weiter. Musik-Helferoriginal nur als ausdrücklich geprüfte, eigentümergebundene JSON-Auswahl aus music-helpers. Keine Änderung durch PilotSuite. Native HA-Benutzersitzung entscheidet über den tatsächlichen Edit.",
         "x-pilotsuite-max-request-bytes": 16384,
         "parameters": [
           {
@@ -339,7 +354,96 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/Member"
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/Member"
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "ref",
+                      "member_id",
+                      "entity_id",
+                      "music_helper"
+                    ],
+                    "properties": {
+                      "ref": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 255
+                      },
+                      "member_id": {
+                        "type": "string",
+                        "pattern": "^registry:[a-f0-9]{32}$"
+                      },
+                      "entity_id": {
+                        "type": "string",
+                        "pattern": "^input_select\\.[a-z0-9_]{1,192}$"
+                      },
+                      "music_helper": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "zone_id",
+                          "label_id",
+                          "ref",
+                          "rule",
+                          "member_id",
+                          "revision",
+                          "binding",
+                          "catalog",
+                          "mode",
+                          "review"
+                        ],
+                        "properties": {
+                          "zone_id": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 255
+                          },
+                          "label_id": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 255
+                          },
+                          "ref": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 255
+                          },
+                          "rule": {
+                            "type": "string",
+                            "pattern": "^automation\\.[a-z0-9_]{1,192}$"
+                          },
+                          "member_id": {
+                            "type": "string",
+                            "pattern": "^registry:[a-f0-9]{32}$"
+                          },
+                          "revision": {
+                            "type": "string",
+                            "pattern": "^[a-f0-9]{64}$"
+                          },
+                          "binding": {
+                            "type": "string",
+                            "pattern": "^[a-f0-9]{64}$"
+                          },
+                          "catalog": {
+                            "type": "string",
+                            "pattern": "^[a-f0-9]{64}$"
+                          },
+                          "mode": {
+                            "const": "music-helpers"
+                          },
+                          "review": {
+                            "type": "string",
+                            "pattern": "^[a-f0-9]{64}$"
+                          }
+                        }
+                      }
+                    }
+                  }
+                ]
               }
             },
             "application/x-www-form-urlencoded": {
@@ -394,10 +498,10 @@
     "/history": {
       "post": {
         "operationId": "history",
-        "summary": "Messverlauf eines Zonenmitglieds",
+        "summary": "Messverlauf oder Vergleich heute gewählter Quellen",
         "x-pilotsuite-kind": "read",
         "x-pilotsuite-try": false,
-        "description": "Zwei Stunden, bis zu 1500 Messzeilen. Fehlende Werte sind keine Nullwerte.",
+        "description": "Zwei Stunden und maximal 1500 Messzeilen je Quelle. Owner-Vergleich nur bei aktuell aufgelöstem Aggregat und nach erneuter Identitätsprüfung. Historische Quellmitgliedschaft und Zeitabdeckung bleiben offen. Klimagerät: gemeldete Ist- und Sollattribute desselben Thermostats je Recorder-Zeitpunkt, keine Ableitung aus Gerätemodus.",
         "x-pilotsuite-max-request-bytes": 16384,
         "parameters": [
           {
@@ -409,7 +513,47 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/Member"
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/Member"
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "ref",
+                      "comparison"
+                    ],
+                    "properties": {
+                      "ref": {
+                        "type": "string"
+                      },
+                      "comparison": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "entity_id",
+                          "member_id",
+                          "revision"
+                        ],
+                        "properties": {
+                          "entity_id": {
+                            "type": "string",
+                            "pattern": "^sensor\\.[a-z0-9_]{1,192}$"
+                          },
+                          "member_id": {
+                            "type": "string",
+                            "pattern": "^registry:[a-f0-9]{32}$"
+                          },
+                          "revision": {
+                            "type": "string",
+                            "pattern": "^[a-f0-9]{64}$"
+                          }
+                        }
+                      }
+                    }
+                  }
+                ]
               }
             }
           }
@@ -420,36 +564,234 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "required": [
-                    "status",
-                    "entity_id",
-                    "unit",
-                    "window",
-                    "samples"
-                  ],
-                  "properties": {
-                    "status": {
-                      "const": "history"
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "required": [
+                        "status",
+                        "entity_id",
+                        "unit",
+                        "window",
+                        "samples"
+                      ],
+                      "properties": {
+                        "status": {
+                          "const": "history"
+                        },
+                        "entity_id": {
+                          "type": "string",
+                          "pattern": "^[a-z0-9_]+\\.[a-z0-9_]+$"
+                        },
+                        "unit": {
+                          "type": "string"
+                        },
+                        "window": {
+                          "$ref": "#/components/schemas/Window"
+                        },
+                        "samples": {
+                          "type": "array",
+                          "items": {
+                            "type": "object"
+                          },
+                          "maxItems": 1500
+                        }
+                      }
                     },
-                    "entity_id": {
-                      "type": "string",
-                      "pattern": "^[a-z0-9_]+\\.[a-z0-9_]+$"
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "status",
+                        "unit",
+                        "window",
+                        "basis",
+                        "aggregate",
+                        "native",
+                        "sources"
+                      ],
+                      "properties": {
+                        "status": {
+                          "const": "history_comparison"
+                        },
+                        "unit": {
+                          "const": "lx"
+                        },
+                        "window": {
+                          "$ref": "#/components/schemas/Window"
+                        },
+                        "basis": {
+                          "const": "today_sources"
+                        },
+                        "aggregate": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": [
+                            "entity_id",
+                            "member_id",
+                            "revision"
+                          ],
+                          "properties": {
+                            "entity_id": {
+                              "type": "string",
+                              "pattern": "^sensor\\.[a-z0-9_]{1,192}$"
+                            },
+                            "member_id": {
+                              "type": "string",
+                              "pattern": "^registry:[a-f0-9]{32}$"
+                            },
+                            "revision": {
+                              "type": "string",
+                              "pattern": "^[a-f0-9]{64}$"
+                            }
+                          }
+                        },
+                        "native": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": [
+                            "entity_id",
+                            "name",
+                            "samples"
+                          ],
+                          "properties": {
+                            "entity_id": {
+                              "type": "string",
+                              "pattern": "^sensor\\.[a-z0-9_]{1,192}$"
+                            },
+                            "name": {
+                              "type": "string"
+                            },
+                            "samples": {
+                              "type": "array",
+                              "maxItems": 1500,
+                              "items": {
+                                "type": "object"
+                              }
+                            }
+                          }
+                        },
+                        "sources": {
+                          "type": "array",
+                          "minItems": 2,
+                          "maxItems": 8,
+                          "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                              "entity_id",
+                              "name",
+                              "samples"
+                            ],
+                            "properties": {
+                              "entity_id": {
+                                "type": "string",
+                                "pattern": "^sensor\\.[a-z0-9_]{1,192}$"
+                              },
+                              "name": {
+                                "type": "string"
+                              },
+                              "samples": {
+                                "type": "array",
+                                "maxItems": 1500,
+                                "items": {
+                                  "type": "object"
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
                     },
-                    "unit": {
-                      "type": "string"
-                    },
-                    "window": {
-                      "$ref": "#/components/schemas/Window"
-                    },
-                    "samples": {
-                      "type": "array",
-                      "items": {
-                        "type": "object"
-                      },
-                      "maxItems": 1500
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "status",
+                        "entity_id",
+                        "unit",
+                        "window",
+                        "samples"
+                      ],
+                      "properties": {
+                        "status": {
+                          "const": "history_climate"
+                        },
+                        "entity_id": {
+                          "type": "string",
+                          "pattern": "^climate\\.[a-z0-9_]{1,192}$"
+                        },
+                        "unit": {
+                          "enum": [
+                            "°C",
+                            "°F"
+                          ]
+                        },
+                        "window": {
+                          "$ref": "#/components/schemas/Window"
+                        },
+                        "samples": {
+                          "type": "array",
+                          "maxItems": 1500,
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "timestamp_us",
+                              "status",
+                              "mode",
+                              "actual",
+                              "target",
+                              "target_low",
+                              "target_high"
+                            ],
+                            "additionalProperties": false,
+                            "properties": {
+                              "timestamp_us": {
+                                "type": "integer"
+                              },
+                              "status": {
+                                "enum": [
+                                  "recorded",
+                                  "missing",
+                                  "unknown",
+                                  "unavailable"
+                                ]
+                              },
+                              "mode": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "actual": {
+                                "type": [
+                                  "number",
+                                  "null"
+                                ]
+                              },
+                              "target": {
+                                "type": [
+                                  "number",
+                                  "null"
+                                ]
+                              },
+                              "target_low": {
+                                "type": [
+                                  "number",
+                                  "null"
+                                ]
+                              },
+                              "target_high": {
+                                "type": [
+                                  "number",
+                                  "null"
+                                ]
+                              }
+                            }
+                          }
+                        }
+                      }
                     }
-                  }
+                  ]
                 }
               }
             }
@@ -676,7 +1018,7 @@
         "summary": "Ziele und Profile der gewählten Zone",
         "x-pilotsuite-kind": "read",
         "x-pilotsuite-try": false,
-        "description": "Je nach Modus HomeKit-Ziel, Kommunikationsprofil oder vorhandene Dashboard-Verweise. Keine Kopplung und kein Versand.",
+        "description": "Je nach Modus HomeKit-Ziel, Kommunikationsprofil oder vorhandene Dashboard-Verweise. Keine Kopplung und kein Versand. Der time-policy-Modus ist ein ausschließlich lesender, eigentümergebundener Vorschauvergleich aktueller nativer Zeitkandidaten: Hausquelle → Zonenverschiebung/-grenzen → engere Modulausnahme. Keine gespeicherte Zuordnung, kein Ticket, kein HA-Schaltbefehl. ToD-Datumsgrenzen sind beobachtete Intervalle, nicht gesicherte tägliche Einstellungen. Module können die Hausphasen direkt erben oder alle Grenzen um einen eigenen signierten Versatz relativ zur unveränderten Hausbasis verschieben; Zonenlayer optional. Engere Modul-Ausnahme und hypothetische Änderung einzelner Hausgrenzen bleiben getrennte Entwürfe. Keine Änderung nativer Ruhe-/Sicherheitsfenster. Der music-choice-Modus prüft ausdrücklich die gewählte Katalog- und Zielidentität einer bereits gelesenen nativen Musikregel erneut. Eigentümergebunden und rein lesend; keine Zuordnung zum dynamischen Favoritenhelfer, kein Schreibpfad. Der music-helpers-Modus prüft eine vorhandene native Benutzer-Speicherautomation und ihre exakt benannten SoundCloud-Auswahlhelfer. Dynamische Raumzuordnung bleibt offen; kein Schreibbefehl.",
         "x-pilotsuite-max-request-bytes": 16384,
         "parameters": [
           {
@@ -688,35 +1030,680 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object",
-                "additionalProperties": false,
-                "required": [
-                  "ref",
-                  "zone_id",
-                  "label_id",
-                  "mode"
-                ],
-                "properties": {
-                  "ref": {
-                    "type": "string",
-                    "minLength": 1
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "ref",
+                      "zone_id",
+                      "label_id",
+                      "mode"
+                    ],
+                    "properties": {
+                      "ref": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "zone_id": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "label_id": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "mode": {
+                        "enum": [
+                          "homekit",
+                          "communication",
+                          "dashboards"
+                        ]
+                      }
+                    }
                   },
-                  "zone_id": {
-                    "type": "string",
-                    "minLength": 1
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "mode",
+                      "ref",
+                      "zone_id",
+                      "label_id",
+                      "module",
+                      "draft"
+                    ],
+                    "properties": {
+                      "mode": {
+                        "const": "time-policy"
+                      },
+                      "ref": {
+                        "type": "string"
+                      },
+                      "zone_id": {
+                        "type": "string"
+                      },
+                      "label_id": {
+                        "type": "string"
+                      },
+                      "module": {
+                        "enum": [
+                          "presence",
+                          "light",
+                          "lux",
+                          "time",
+                          "mood",
+                          "climate",
+                          "soundcloud",
+                          "heating",
+                          "plan"
+                        ]
+                      },
+                      "draft": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "phases",
+                          "module"
+                        ],
+                        "properties": {
+                          "phases": {
+                            "type": "array",
+                            "minItems": 1,
+                            "maxItems": 7,
+                            "items": {
+                              "oneOf": [
+                                {
+                                  "type": "object",
+                                  "additionalProperties": false,
+                                  "required": [
+                                    "phase",
+                                    "member_id",
+                                    "revision"
+                                  ],
+                                  "properties": {
+                                    "phase": {
+                                      "type": "string",
+                                      "enum": [
+                                        "morgen",
+                                        "vormittag",
+                                        "mittag",
+                                        "nachmittag",
+                                        "tag",
+                                        "abend",
+                                        "nacht"
+                                      ]
+                                    },
+                                    "member_id": {
+                                      "type": "string",
+                                      "pattern": "^registry:[a-f0-9]{32}$"
+                                    },
+                                    "revision": {
+                                      "type": "string",
+                                      "pattern": "^[a-f0-9]{64}$"
+                                    }
+                                  }
+                                },
+                                {
+                                  "type": "object",
+                                  "additionalProperties": false,
+                                  "required": [
+                                    "phase",
+                                    "after",
+                                    "before"
+                                  ],
+                                  "properties": {
+                                    "phase": {
+                                      "type": "string",
+                                      "enum": [
+                                        "morgen",
+                                        "vormittag",
+                                        "mittag",
+                                        "nachmittag",
+                                        "tag",
+                                        "abend",
+                                        "nacht"
+                                      ]
+                                    },
+                                    "after": {
+                                      "type": "object",
+                                      "additionalProperties": false,
+                                      "required": [
+                                        "member_id",
+                                        "revision"
+                                      ],
+                                      "properties": {
+                                        "member_id": {
+                                          "type": "string",
+                                          "pattern": "^registry:[a-f0-9]{32}$"
+                                        },
+                                        "revision": {
+                                          "type": "string",
+                                          "pattern": "^[a-f0-9]{64}$"
+                                        }
+                                      }
+                                    },
+                                    "before": {
+                                      "type": "object",
+                                      "additionalProperties": false,
+                                      "required": [
+                                        "member_id",
+                                        "revision"
+                                      ],
+                                      "properties": {
+                                        "member_id": {
+                                          "type": "string",
+                                          "pattern": "^registry:[a-f0-9]{32}$"
+                                        },
+                                        "revision": {
+                                          "type": "string",
+                                          "pattern": "^[a-f0-9]{64}$"
+                                        }
+                                      }
+                                    }
+                                  }
+                                }
+                              ]
+                            }
+                          },
+                          "zone": {
+                            "oneOf": [
+                              {
+                                "type": "object",
+                                "additionalProperties": false,
+                                "required": [
+                                  "mode"
+                                ],
+                                "properties": {
+                                  "mode": {
+                                    "const": "inherit"
+                                  }
+                                }
+                              },
+                              {
+                                "type": "object",
+                                "additionalProperties": false,
+                                "required": [
+                                  "mode",
+                                  "minutes"
+                                ],
+                                "properties": {
+                                  "mode": {
+                                    "const": "shift"
+                                  },
+                                  "minutes": {
+                                    "type": "integer",
+                                    "minimum": -720,
+                                    "maximum": 720
+                                  }
+                                }
+                              },
+                              {
+                                "type": "object",
+                                "additionalProperties": false,
+                                "required": [
+                                  "mode",
+                                  "windows"
+                                ],
+                                "properties": {
+                                  "mode": {
+                                    "const": "bounds"
+                                  },
+                                  "windows": {
+                                    "type": "object",
+                                    "minProperties": 1,
+                                    "additionalProperties": {
+                                      "type": "object",
+                                      "additionalProperties": false,
+                                      "required": [
+                                        "after",
+                                        "before"
+                                      ],
+                                      "properties": {
+                                        "after": {
+                                          "type": "string",
+                                          "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9])?$"
+                                        },
+                                        "before": {
+                                          "type": "string",
+                                          "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9])?$"
+                                        }
+                                      }
+                                    }
+                                  }
+                                }
+                              }
+                            ]
+                          },
+                          "module": {
+                            "oneOf": [
+                              {
+                                "type": "object",
+                                "additionalProperties": false,
+                                "required": [
+                                  "mode"
+                                ],
+                                "properties": {
+                                  "mode": {
+                                    "const": "inherit"
+                                  },
+                                  "base": {
+                                    "enum": [
+                                      "house",
+                                      "zone"
+                                    ]
+                                  }
+                                }
+                              },
+                              {
+                                "type": "object",
+                                "additionalProperties": false,
+                                "required": [
+                                  "mode",
+                                  "after",
+                                  "before"
+                                ],
+                                "properties": {
+                                  "mode": {
+                                    "const": "restrict"
+                                  },
+                                  "after": {
+                                    "type": "string",
+                                    "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9])?$"
+                                  },
+                                  "before": {
+                                    "type": "string",
+                                    "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9])?$"
+                                  },
+                                  "phases": {
+                                    "type": "array",
+                                    "minItems": 1,
+                                    "maxItems": 7,
+                                    "uniqueItems": true,
+                                    "items": {
+                                      "type": "string",
+                                      "enum": [
+                                        "morgen",
+                                        "vormittag",
+                                        "mittag",
+                                        "nachmittag",
+                                        "tag",
+                                        "abend",
+                                        "nacht"
+                                      ]
+                                    }
+                                  },
+                                  "base": {
+                                    "enum": [
+                                      "house",
+                                      "zone"
+                                    ]
+                                  }
+                                }
+                              },
+                              {
+                                "type": "object",
+                                "additionalProperties": false,
+                                "required": [
+                                  "mode",
+                                  "base",
+                                  "minutes"
+                                ],
+                                "properties": {
+                                  "mode": {
+                                    "const": "shift"
+                                  },
+                                  "base": {
+                                    "const": "house"
+                                  },
+                                  "minutes": {
+                                    "type": "integer",
+                                    "minimum": -720,
+                                    "maximum": 720
+                                  }
+                                }
+                              }
+                            ]
+                          },
+                          "sample_date": {
+                            "type": "string",
+                            "format": "date"
+                          },
+                          "exception": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                              "after",
+                              "before"
+                            ],
+                            "properties": {
+                              "after": {
+                                "type": "string",
+                                "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9])?$"
+                              },
+                              "before": {
+                                "type": "string",
+                                "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9])?$"
+                              },
+                              "phases": {
+                                "type": "array",
+                                "minItems": 1,
+                                "maxItems": 7,
+                                "uniqueItems": true,
+                                "items": {
+                                  "type": "string",
+                                  "enum": [
+                                    "morgen",
+                                    "vormittag",
+                                    "mittag",
+                                    "nachmittag",
+                                    "tag",
+                                    "abend",
+                                    "nacht"
+                                  ]
+                                }
+                              }
+                            }
+                          },
+                          "house_bounds": {
+                            "type": "object",
+                            "description": "Optionaler hypothetischer Hausgrenzenentwurf; kein nativer Schreibbefehl.",
+                            "additionalProperties": {
+                              "type": "object",
+                              "additionalProperties": false,
+                              "required": [
+                                "after",
+                                "before"
+                              ],
+                              "properties": {
+                                "after": {
+                                  "type": "string",
+                                  "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9])?$"
+                                },
+                                "before": {
+                                  "type": "string",
+                                  "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9])?$"
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
                   },
-                  "label_id": {
-                    "type": "string",
-                    "minLength": 1
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "zone_id",
+                      "label_id",
+                      "ref",
+                      "mode",
+                      "anchor",
+                      "selection"
+                    ],
+                    "properties": {
+                      "zone_id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 255
+                      },
+                      "label_id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 255
+                      },
+                      "ref": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 255
+                      },
+                      "mode": {
+                        "const": "presence-source-review"
+                      },
+                      "anchor": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "entity_id",
+                          "member_id",
+                          "revision"
+                        ],
+                        "properties": {
+                          "entity_id": {
+                            "type": "string",
+                            "pattern": "^binary_sensor\\.[a-z0-9_]{1,192}$"
+                          },
+                          "member_id": {
+                            "type": "string",
+                            "pattern": "^registry:[a-f0-9]{32}$"
+                          },
+                          "revision": {
+                            "type": "string",
+                            "pattern": "^[a-f0-9]{64}$"
+                          }
+                        }
+                      },
+                      "selection": {
+                        "type": "array",
+                        "maxItems": 128,
+                        "uniqueItems": true,
+                        "items": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": [
+                            "entity_id",
+                            "member_id",
+                            "revision"
+                          ],
+                          "properties": {
+                            "entity_id": {
+                              "type": "string",
+                              "pattern": "^binary_sensor\\.[a-z0-9_]{1,192}$"
+                            },
+                            "member_id": {
+                              "type": "string",
+                              "pattern": "^registry:[a-f0-9]{32}$"
+                            },
+                            "revision": {
+                              "type": "string",
+                              "pattern": "^[a-f0-9]{64}$"
+                            }
+                          }
+                        }
+                      }
+                    }
                   },
-                  "mode": {
-                    "enum": [
-                      "homekit",
-                      "communication",
-                      "dashboards"
-                    ]
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "zone_id",
+                      "label_id",
+                      "ref",
+                      "mode",
+                      "role",
+                      "selection"
+                    ],
+                    "properties": {
+                      "zone_id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 255
+                      },
+                      "label_id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 255
+                      },
+                      "ref": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 255
+                      },
+                      "mode": {
+                        "const": "reference-role"
+                      },
+                      "role": {
+                        "enum": [
+                          "house-lux",
+                          "house-lux-mean",
+                          "zone-presence"
+                        ]
+                      },
+                      "selection": {
+                        "oneOf": [
+                          {
+                            "type": "null"
+                          },
+                          {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                              "entity_id",
+                              "member_id",
+                              "revision"
+                            ],
+                            "properties": {
+                              "entity_id": {
+                                "type": "string",
+                                "pattern": "^(?:binary_sensor|sensor)\\.[a-z0-9_]{1,192}$"
+                              },
+                              "member_id": {
+                                "type": "string",
+                                "pattern": "^registry:[a-f0-9]{32}$"
+                              },
+                              "revision": {
+                                "type": "string",
+                                "pattern": "^[a-f0-9]{64}$"
+                              }
+                            }
+                          }
+                        ]
+                      }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "zone_id",
+                      "label_id",
+                      "ref",
+                      "rule",
+                      "member_id",
+                      "revision",
+                      "binding",
+                      "catalog",
+                      "favorite",
+                      "player",
+                      "mode"
+                    ],
+                    "properties": {
+                      "zone_id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 255
+                      },
+                      "label_id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 255
+                      },
+                      "ref": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 255
+                      },
+                      "rule": {
+                        "type": "string",
+                        "pattern": "^automation\\.[a-z0-9_]{1,192}$"
+                      },
+                      "member_id": {
+                        "type": "string",
+                        "pattern": "^registry:[a-f0-9]{32}$"
+                      },
+                      "revision": {
+                        "type": "string",
+                        "pattern": "^[a-f0-9]{64}$"
+                      },
+                      "binding": {
+                        "type": "string",
+                        "pattern": "^[a-f0-9]{64}$"
+                      },
+                      "catalog": {
+                        "type": "string",
+                        "pattern": "^[a-f0-9]{64}$"
+                      },
+                      "favorite": {
+                        "type": "string",
+                        "pattern": "^[a-f0-9]{64}$"
+                      },
+                      "player": {
+                        "type": "string",
+                        "pattern": "^registry:[a-f0-9]{32}$"
+                      },
+                      "mode": {
+                        "const": "music-choice"
+                      }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "zone_id",
+                      "label_id",
+                      "ref",
+                      "rule",
+                      "member_id",
+                      "revision",
+                      "binding",
+                      "catalog",
+                      "mode"
+                    ],
+                    "properties": {
+                      "zone_id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 255
+                      },
+                      "label_id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 255
+                      },
+                      "ref": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 255
+                      },
+                      "rule": {
+                        "type": "string",
+                        "pattern": "^automation\\.[a-z0-9_]{1,192}$"
+                      },
+                      "member_id": {
+                        "type": "string",
+                        "pattern": "^registry:[a-f0-9]{32}$"
+                      },
+                      "revision": {
+                        "type": "string",
+                        "pattern": "^[a-f0-9]{64}$"
+                      },
+                      "binding": {
+                        "type": "string",
+                        "pattern": "^[a-f0-9]{64}$"
+                      },
+                      "catalog": {
+                        "type": "string",
+                        "pattern": "^[a-f0-9]{64}$"
+                      },
+                      "mode": {
+                        "const": "music-helpers"
+                      }
+                    }
                   }
-                }
+                ]
               }
             }
           }
@@ -727,38 +1714,296 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "required": [
-                    "status",
-                    "ref",
-                    "zone_id",
-                    "label_id",
-                    "mode"
-                  ],
-                  "properties": {
-                    "status": {
-                      "const": "zone-services"
+                  "description": "Native Zonendienst-Lesung oder unverbindlicher Zeit-/Referenzentwurf; kein Schreibzugriff.",
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "required": [
+                        "status",
+                        "ref",
+                        "zone_id",
+                        "label_id",
+                        "mode"
+                      ],
+                      "properties": {
+                        "status": {
+                          "const": "zone-services"
+                        },
+                        "ref": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "zone_id": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "label_id": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "mode": {
+                          "enum": [
+                            "homekit",
+                            "communication",
+                            "dashboards"
+                          ]
+                        }
+                      }
                     },
-                    "ref": {
-                      "type": "string",
-                      "minLength": 1
+                    {
+                      "type": "object",
+                      "required": [
+                        "status",
+                        "module",
+                        "zone_id",
+                        "label_id",
+                        "write_supported",
+                        "native_rule_evidence_status"
+                      ],
+                      "properties": {
+                        "status": {
+                          "enum": [
+                            "time_policy",
+                            "time_policy_invalid"
+                          ]
+                        },
+                        "module": {
+                          "type": "string"
+                        },
+                        "zone_id": {
+                          "type": "string"
+                        },
+                        "label_id": {
+                          "type": "string"
+                        },
+                        "write_supported": {
+                          "const": false
+                        },
+                        "native_rule_evidence_status": {
+                          "const": "snapshot-not-rechecked"
+                        }
+                      }
                     },
-                    "zone_id": {
-                      "type": "string",
-                      "minLength": 1
+                    {
+                      "type": "object",
+                      "required": [
+                        "status",
+                        "mode",
+                        "zone_id",
+                        "label_id",
+                        "write_supported",
+                        "effect",
+                        "anchor",
+                        "selection",
+                        "all_consumers_proven",
+                        "consumer_status"
+                      ],
+                      "properties": {
+                        "status": {
+                          "const": "presence_source_review"
+                        },
+                        "mode": {
+                          "const": "draft"
+                        },
+                        "zone_id": {
+                          "type": "string"
+                        },
+                        "label_id": {
+                          "type": "string"
+                        },
+                        "write_supported": {
+                          "const": false
+                        },
+                        "effect": {
+                          "const": "none"
+                        },
+                        "anchor": {
+                          "type": "object"
+                        },
+                        "selection": {
+                          "type": "array",
+                          "maxItems": 128
+                        },
+                        "all_consumers_proven": {
+                          "const": false
+                        },
+                        "consumer_status": {
+                          "enum": [
+                            "literal-read",
+                            "changed",
+                            "unavailable"
+                          ]
+                        }
+                      }
                     },
-                    "label_id": {
-                      "type": "string",
-                      "minLength": 1
+                    {
+                      "type": "object",
+                      "required": [
+                        "status",
+                        "role",
+                        "zone_id",
+                        "label_id",
+                        "effect",
+                        "write_supported"
+                      ],
+                      "properties": {
+                        "status": {
+                          "enum": [
+                            "reference_role",
+                            "reference_role_invalid"
+                          ]
+                        },
+                        "role": {
+                          "enum": [
+                            "house-lux",
+                            "house-lux-mean",
+                            "zone-presence"
+                          ]
+                        },
+                        "zone_id": {
+                          "type": "string"
+                        },
+                        "label_id": {
+                          "type": "string"
+                        },
+                        "effect": {
+                          "const": "none"
+                        },
+                        "write_supported": {
+                          "const": false
+                        }
+                      }
                     },
-                    "mode": {
-                      "enum": [
-                        "homekit",
-                        "communication",
-                        "dashboards"
-                      ]
+                    {
+                      "type": "object",
+                      "required": [
+                        "zone_id",
+                        "label_id",
+                        "rule",
+                        "revision",
+                        "binding",
+                        "catalog",
+                        "favorite",
+                        "player",
+                        "status",
+                        "effect",
+                        "write_supported",
+                        "native_binding",
+                        "plan"
+                      ],
+                      "properties": {
+                        "zone_id": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 255
+                        },
+                        "label_id": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 255
+                        },
+                        "rule": {
+                          "type": "string",
+                          "pattern": "^automation\\.[a-z0-9_]{1,192}$"
+                        },
+                        "revision": {
+                          "type": "string",
+                          "pattern": "^[a-f0-9]{64}$"
+                        },
+                        "binding": {
+                          "type": "string",
+                          "pattern": "^[a-f0-9]{64}$"
+                        },
+                        "catalog": {
+                          "type": "string",
+                          "pattern": "^[a-f0-9]{64}$"
+                        },
+                        "favorite": {
+                          "type": "string",
+                          "pattern": "^[a-f0-9]{64}$"
+                        },
+                        "player": {
+                          "type": "string",
+                          "pattern": "^registry:[a-f0-9]{32}$"
+                        },
+                        "status": {
+                          "const": "music_choice"
+                        },
+                        "effect": {
+                          "const": "none"
+                        },
+                        "write_supported": {
+                          "const": false
+                        },
+                        "native_binding": {
+                          "const": "unresolved"
+                        },
+                        "plan": {
+                          "type": "object",
+                          "description": "Erneut gelesene native Planmeldung für genau den Regelzweig; keine Ausführung, kein Test der tatsächlichen Musikbindung."
+                        }
+                      }
+                    },
+                    {
+                      "type": "object",
+                      "required": [
+                        "zone_id",
+                        "label_id",
+                        "binding",
+                        "catalog",
+                        "status",
+                        "mapping",
+                        "native_user_required",
+                        "write_supported",
+                        "review",
+                        "candidates"
+                      ],
+                      "properties": {
+                        "zone_id": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 255
+                        },
+                        "label_id": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 255
+                        },
+                        "binding": {
+                          "type": "string",
+                          "pattern": "^[a-f0-9]{64}$"
+                        },
+                        "catalog": {
+                          "type": "string",
+                          "pattern": "^[a-f0-9]{64}$"
+                        },
+                        "status": {
+                          "const": "music_helpers"
+                        },
+                        "mapping": {
+                          "const": "unresolved"
+                        },
+                        "native_user_required": {
+                          "const": true
+                        },
+                        "write_supported": {
+                          "const": false
+                        },
+                        "review": {
+                          "type": "string",
+                          "pattern": "^[a-f0-9]{64}$"
+                        },
+                        "candidates": {
+                          "type": "array",
+                          "minItems": 2,
+                          "maxItems": 24,
+                          "items": {
+                            "type": "object"
+                          }
+                        }
+                      }
                     }
-                  }
+                  ]
                 }
               }
             }
@@ -775,7 +2020,7 @@
         "summary": "Entitäten und verfügbare Aktionen anzeigen",
         "x-pilotsuite-kind": "read",
         "x-pilotsuite-try": false,
-        "description": "Leeres JSON-Objekt. Der Katalog beschreibt den Bestand ohne Ausführung.",
+        "description": "Leeres JSON-Objekt. Der Katalog beschreibt den Bestand ohne Ausführung. Für geeignete Thermostate stehen unter entities[entity_id].thermostat die Felder mode, target, unit, min, max und step zur Verfügung. Optional liefert module_climate den Bedienschritt nur für den ausgewählten Thermostat. Ohne gemeldeten Schritt ausschließlich bei bestätigter HA-Systemeinheit, geeignetem Matter-Heizkörper und Eigentümerzugriff; step_source=ha_ui ist eine Bedienkonvention, keine Gerätegarantie.",
         "x-pilotsuite-max-request-bytes": 16384,
         "parameters": [
           {
@@ -787,9 +2032,25 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {}
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {}
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "module_climate"
+                    ],
+                    "properties": {
+                      "module_climate": {
+                        "$ref": "#/components/schemas/Member"
+                      }
+                    }
+                  }
+                ]
               }
             }
           }
@@ -818,7 +2079,14 @@
                       "type": "object"
                     },
                     "events": {
-                      "type": "object"
+                      "type": "object",
+                      "properties": {
+                        "effect_epoch": {
+                          "type": "string",
+                          "pattern": "^[a-f0-9]{64}$",
+                          "description": "Nur nach einer Unterbrechung und neuer, verbundener Bestandsaufnahme. Muss events.structure entsprechen, bevor neu beobachtete Wirkungen trotz historischer Lücke gelten dürfen. Kein Beleg für die Zeit der Unterbrechung."
+                        }
+                      }
                     }
                   }
                 }
@@ -889,11 +2157,25 @@
                     "events"
                   ],
                   "properties": {
+                    "active_effects": {
+                      "type": "array",
+                      "description": "Vollständiger aktueller Effektstand nur für die bestätigte ref-Auswahl; kein Delta. Fehlend oder leer bedeutet kein belegter Effekt.",
+                      "items": {
+                        "$ref": "#/components/schemas/ActiveEffect"
+                      }
+                    },
                     "status": {
                       "const": "events"
                     },
                     "events": {
-                      "type": "object"
+                      "type": "object",
+                      "properties": {
+                        "effect_epoch": {
+                          "type": "string",
+                          "pattern": "^[a-f0-9]{64}$",
+                          "description": "Nur nach einer Unterbrechung und neuer, verbundener Bestandsaufnahme. Muss events.structure entsprechen, bevor neu beobachtete Wirkungen trotz historischer Lücke gelten dürfen. Kein Beleg für die Zeit der Unterbrechung."
+                        }
+                      }
                     },
                     "readings": {
                       "type": "array",
@@ -927,7 +2209,7 @@
         "summary": "Bewegung oder Habitus auswerten",
         "x-pilotsuite-kind": "read",
         "x-pilotsuite-try": false,
-        "description": "motion vergleicht sechs Stunden aus mindestens zwei Zonen. habitus betrachtet 15 Minuten für ein Licht mit eindeutiger Präsenzreferenz. Die Auswertung belegt keine Ursache.",
+        "description": "motion vergleicht sechs Stunden aus mindestens zwei Zonen. habitus betrachtet 15 Minuten für ein Licht mit eindeutiger Präsenzreferenz. timing vergleicht dieselben geschlossenen Freifenster einer eindeutig belegten Zeitkette, nur nach bewusster Auswahl. Die Auswertung belegt keine Ursache.",
         "x-pilotsuite-max-request-bytes": 16384,
         "parameters": [
           {
@@ -954,7 +2236,8 @@
                   "mode": {
                     "enum": [
                       "motion",
-                      "habitus"
+                      "habitus",
+                      "timing"
                     ]
                   },
                   "members": {
@@ -994,7 +2277,8 @@
                     "mode": {
                       "enum": [
                         "motion",
-                        "habitus"
+                        "habitus",
+                        "timing"
                       ]
                     },
                     "start_us": {
@@ -1172,7 +2456,7 @@
         "summary": "Aktion vorprüfen",
         "x-pilotsuite-kind": "draft",
         "x-pilotsuite-try": false,
-        "description": "Erstellt eine Vorschau mit einem höchstens 60 Sekunden gültigen Ticket. Keine Ausführung. Nur für eine bewusst ausgewählte Haus-Lichtgruppe kann der vorhandene Member-Bezug mitgegeben werden. Die ursprünglichen und aktuellen nativen Lichtziele werden bei Vorschau und Bestätigung geprüft; dies belegt keine Gesamtrolle.",
+        "description": "Erstellt eine Vorschau mit einem höchstens 60 Sekunden gültigen Ticket. Keine Ausführung. Für eine bewusst ausgewählte Haus-Lichtgruppe kann der vorhandene Member-Bezug mitgegeben werden. Die ursprünglichen und aktuellen nativen Lichtziele werden bei Vorschau und Bestätigung geprüft; dies belegt keine Gesamtrolle. Eine erstmalige, noch freie Haus-Außenhelligkeitsreferenz kann ausschließlich durch einen expliziten nativen Zusatz des vorhandenen Labels an einer belegten Wetter-Messstelle gesetzt werden; bekannte Labelkonflikte blockieren, unaufgelöste Verbraucher bleiben offen. Die Modul-Helfer-Vorschau bindet zusätzlich die konkrete geladene Regelrevision, den ausgewählten Member und die vollständige lesbare Automationsrevisionstabelle vor der Bestätigung. Allgemeine Aktionen bleiben davon getrennt. Das Klimamodul bindet einen einzelnen Thermostat-Sollwert an die aktuelle Zone, das Gerät, den Modus, den bisherigen Sollwert, die Einheit, Grenzen und den Schritt. Keine Änderung der Raumreferenz.",
         "x-pilotsuite-max-request-bytes": 16384,
         "parameters": [
           {
@@ -1187,6 +2471,50 @@
                 "oneOf": [
                   {
                     "$ref": "#/components/schemas/Action"
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "house_reference",
+                      "action"
+                    ],
+                    "properties": {
+                      "house_reference": {
+                        "$ref": "#/components/schemas/HouseReferenceSelection"
+                      },
+                      "action": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "action",
+                          "target",
+                          "data"
+                        ],
+                        "properties": {
+                          "action": {
+                            "const": "reference.bind_house_lux"
+                          },
+                          "target": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                              "entity_id"
+                            ],
+                            "properties": {
+                              "entity_id": {
+                                "type": "string",
+                                "pattern": "^sensor\\.[a-z0-9_]{1,192}$"
+                              }
+                            }
+                          },
+                          "data": {
+                            "type": "object",
+                            "additionalProperties": false
+                          }
+                        }
+                      }
+                    }
                   },
                   {
                     "type": "object",
@@ -1214,6 +2542,74 @@
                       },
                       "action": {
                         "$ref": "#/components/schemas/HouseLightOff"
+                      }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "module_helper",
+                      "action"
+                    ],
+                    "properties": {
+                      "module_helper": {
+                        "$ref": "#/components/schemas/ModuleHelperSelection"
+                      },
+                      "action": {
+                        "$ref": "#/components/schemas/Action"
+                      }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "module_climate",
+                      "action"
+                    ],
+                    "properties": {
+                      "module_climate": {
+                        "$ref": "#/components/schemas/Member"
+                      },
+                      "action": {
+                        "type": "object",
+                        "required": [
+                          "action",
+                          "target",
+                          "data"
+                        ],
+                        "additionalProperties": false,
+                        "properties": {
+                          "action": {
+                            "const": "climate.set_temperature"
+                          },
+                          "target": {
+                            "type": "object",
+                            "required": [
+                              "entity_id"
+                            ],
+                            "additionalProperties": false,
+                            "properties": {
+                              "entity_id": {
+                                "type": "string",
+                                "pattern": "^climate\\.[a-z0-9_]+$"
+                              }
+                            }
+                          },
+                          "data": {
+                            "type": "object",
+                            "required": [
+                              "temperature"
+                            ],
+                            "additionalProperties": false,
+                            "properties": {
+                              "temperature": {
+                                "type": "number"
+                              }
+                            }
+                          }
+                        }
                       }
                     }
                   }
@@ -1246,7 +2642,121 @@
                         },
                         "action": {
                           "$ref": "#/components/schemas/Action"
+                        },
+                        "house_reference": {
+                          "$ref": "#/components/schemas/HouseReferenceSelection"
+                        },
+                        "added_label": {
+                          "const": "pilotsuite_aussenhelligkeit"
+                        },
+                        "other_consumers_unknown": {
+                          "const": true
+                        },
+                        "helper_baseline": {
+                          "type": "object",
+                          "description": "Nur bei einem eindeutig benannten Zahlenhelfer mit gültiger numerischer Änderung: derselbe native Istwert und dieselben Grenzen, die das Ticket binden. Keine Ausführung oder Wirkung.",
+                          "additionalProperties": false,
+                          "required": [
+                            "entity_id",
+                            "member",
+                            "state",
+                            "unit",
+                            "min",
+                            "max",
+                            "step",
+                            "updated"
+                          ],
+                          "properties": {
+                            "entity_id": {
+                              "type": "string",
+                              "pattern": "^input_number\\.[a-z0-9_]+$"
+                            },
+                            "member": {
+                              "type": "string",
+                              "pattern": "^registry:.+$"
+                            },
+                            "state": {
+                              "type": "string"
+                            },
+                            "unit": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "min": {
+                              "type": "number"
+                            },
+                            "max": {
+                              "type": "number"
+                            },
+                            "step": {
+                              "type": "number",
+                              "exclusiveMinimum": 0
+                            },
+                            "updated": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            }
+                          }
+                        },
+                        "module_helper": {
+                          "$ref": "#/components/schemas/ModuleHelperSelection"
+                        },
+                        "module_climate": {
+                          "$ref": "#/components/schemas/Member"
+                        },
+                        "thermostat": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": [
+                            "mode",
+                            "target",
+                            "unit",
+                            "min",
+                            "max",
+                            "step"
+                          ],
+                          "properties": {
+                            "mode": {
+                              "enum": [
+                                "heat",
+                                "cool",
+                                "auto"
+                              ]
+                            },
+                            "target": {
+                              "type": "number"
+                            },
+                            "unit": {
+                              "enum": [
+                                "°C",
+                                "°F"
+                              ]
+                            },
+                            "min": {
+                              "type": "number"
+                            },
+                            "max": {
+                              "type": "number"
+                            },
+                            "step": {
+                              "type": "number",
+                              "exclusiveMinimum": 0
+                            },
+                            "step_source": {
+                              "const": "ha_ui",
+                              "description": "Nur ohne gemeldeten Geräteschritt: 0,5 °C bzw. 1 °F nach HA-Systemeinheit, keine Aussage über die Geräteauflösung."
+                            }
+                          }
                         }
+                      },
+                      "dependentRequired": {
+                        "house_reference": ["added_label", "other_consumers_unknown"],
+                        "added_label": ["house_reference"],
+                        "other_consumers_unknown": ["house_reference"]
                       },
                       "not": {
                         "required": [
@@ -1299,7 +2809,7 @@
         "summary": "Bewusst gewählte Aktion ausführen",
         "x-pilotsuite-kind": "confirmed-write",
         "x-pilotsuite-try": false,
-        "description": "Bestätigte Vorschau mit Ticket und identischer Aktion oder direkte Einzelbedienung aus Zone bzw. Brain mit aktuellem Zustand und passendem Ziel. Nur ein gesonderter beobachteter Zustand kann die Anzeige aktualisieren. Bei einem so qualifizierten Haus-Lichtgruppenticket wird der ursprüngliche Zielbezug vor Ausführung erneut geprüft; der Ticket-Aufruf bleibt gleich.",
+        "description": "Bestätigte Vorschau mit Ticket und identischer Aktion oder direkte Einzelbedienung aus Zone bzw. Brain mit aktuellem Zustand und passendem Ziel. Nur ein gesonderter beobachteter Zustand kann die Anzeige aktualisieren. Bei einem so qualifizierten Haus-Lichtgruppenticket wird der ursprüngliche Zielbezug vor Ausführung erneut geprüft; der Ticket-Aufruf bleibt gleich. Die geführte Sollwertänderung verwendet ausschließlich die erneute Bestätigung des Thermostat-Tickets. Nur ein neuerer, eindeutig zugeordneter Sollwert kann als Rückmeldung dienen. Keine Aussage über die Heizwirkung.",
         "x-pilotsuite-max-request-bytes": 16384,
         "parameters": [
           {
@@ -1375,7 +2885,18 @@
                     },
                     "observed": {
                       "type": "object"
+                    },
+                    "reference_saved": {
+                      "$ref": "#/components/schemas/HouseLuxIdentity"
+                    },
+                    "rule_definition_changed": {
+                      "const": false,
+                      "description": "Keine native Regeldefinition wurde geändert. Labelverbraucher und tatsächliche Wirkung bleiben offen."
                     }
+                  },
+                  "dependentRequired": {
+                    "reference_saved": ["rule_definition_changed"],
+                    "rule_definition_changed": ["reference_saved"]
                   }
                 }
               }
@@ -1428,6 +2949,16 @@
                     "ticket": {
                       "type": "string",
                       "minLength": 1
+                    },
+                    "target_review": {
+                      "type": "object",
+                      "description": "Nur im Zonenregel-Entwurf für eine belegte native Szene oder Lichtgruppe. Bekannte direkte Zielmenge; keine vollständige Wirkungsprüfung.",
+                      "required": ["kind", "members", "effects_complete"],
+                      "properties": {
+                        "kind": {"enum": ["scene", "group"]},
+                        "members": {"type": "array", "items": {"type": "string"}},
+                        "effects_complete": {"const": false}
+                      }
                     }
                   }
                 }
@@ -1537,7 +3068,7 @@
         "summary": "Gruppe, Helfer oder Szene vorbereiten",
         "x-pilotsuite-kind": "draft",
         "x-pilotsuite-try": false,
-        "description": "Gruppen benötigen 2–128 Quellen und value=null. Präsenz nutzt any, Messwerte min, max, mean oder median. Für Einzelhelfer sind sources leer und method=null. Timer 1–1440 min, Nachlauf 0–1440 min, Lichtgrenze 1–200000 lx, Helligkeit 1–100 %. Für Szenen 1–32 Lichter, method und value jeweils null. Szenen erfordern den HA-Editor und liefern kein Ticket. Sonstige Tickets gelten höchstens 120 Sekunden.",
+        "description": "Gruppen benötigen 2–128 Quellen und value=null. Präsenz nutzt any, Messwerte min, max, mean oder median. Für einen Anwesenheits-Schalthelfer (presence_helper) sind ein gültiger Zonenanker und eine vollständige Bestandsprüfung erforderlich; zusätzliche binäre Quellen sind nur Belegkontext, method und value bleiben null. Keine Regel wird verbunden. Für sonstige Einzelhelfer sind sources leer und method=null. Timer 1–1440 min, Nachlauf 0–1440 min, Lichtgrenze 1–200000 lx, Helligkeit 1–100 %. Für Szenen 1–32 Lichter, method und value jeweils null. Szenen erfordern den HA-Editor und liefern kein Ticket. Sonstige Tickets gelten höchstens 120 Sekunden.",
         "x-pilotsuite-max-request-bytes": 16384,
         "parameters": [
           {
@@ -1685,6 +3216,77 @@
       }
     },
     "schemas": {
+      "ActiveEffect": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Native Quellflanke, passend gestartete Regel, expliziter Dienstaufruf und neuer bestätigter Zielzustand innerhalb der aktuellen Zonenbindung. Nur ununterbrochener beobachteter Zielzustand; keine Bewertung von Bedingungszweigen oder physikalischen Effekten.",
+        "properties": {
+          "zone_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "label_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "entity_id": {
+            "type": "string",
+            "pattern": "^automation\\.[a-z0-9_]+$"
+          },
+          "revision": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "source_member_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "target_member_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "operation": {
+            "enum": [
+              "input_boolean.turn_on",
+              "light.turn_on",
+              "switch.turn_on",
+              "media_player.play_media",
+              "media_player.media_play"
+            ]
+          },
+          "source_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "observed_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "current_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "state": {
+            "enum": [
+              "on",
+              "playing"
+            ]
+          }
+        },
+        "required": [
+          "zone_id",
+          "label_id",
+          "entity_id",
+          "revision",
+          "source_member_id",
+          "target_member_id",
+          "operation",
+          "source_at",
+          "observed_at",
+          "current_at",
+          "state"
+        ]
+      },
       "Member": {
         "type": "object",
         "additionalProperties": false,
@@ -1778,6 +3380,59 @@
           }
         }
       },
+      "HouseReferenceSelection": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "ref",
+          "zone_id",
+          "label_id",
+          "selection"
+        ],
+        "properties": {
+          "ref": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          },
+          "zone_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          },
+          "label_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          },
+          "selection": {
+            "$ref": "#/components/schemas/HouseLuxIdentity"
+          }
+        }
+      },
+      "HouseLuxIdentity": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "entity_id",
+          "member_id",
+          "revision"
+        ],
+        "properties": {
+          "entity_id": {
+            "type": "string",
+            "pattern": "^sensor\\.[a-z0-9_]{1,192}$"
+          },
+          "member_id": {
+            "type": "string",
+            "pattern": "^registry:[a-f0-9]{32}$"
+          },
+          "revision": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          }
+        }
+      },
       "HouseLightOff": {
         "type": "object",
         "additionalProperties": false,
@@ -1824,6 +3479,35 @@
       },
       "RuleDraft": {
         "type": "object",
+        "if": {"required": ["time_helpers"]},
+        "then": {
+          "properties": {
+            "when": {"const": "entered"},
+            "action": {"const": "light.turn_on"}
+          },
+          "not": {"anyOf": [
+            {"required": ["time_window"]},
+            {"required": ["freeze_time_helpers"]},
+            {"required": ["color_temperature"]},
+            {"required": ["recipe_version"]},
+            {"required": ["music_script"]}
+          ]}
+        },
+        "else": {
+          "if": {"required": ["freeze_time_helpers"]},
+          "then": {
+            "required": ["edit", "time_window"],
+            "properties": {
+              "when": {"const": "entered"},
+              "action": {"const": "light.turn_on"}
+            },
+            "not": {"anyOf": [
+              {"required": ["color_temperature"]},
+              {"required": ["recipe_version"]},
+              {"required": ["music_script"]}
+            ]}
+          }
+        },
         "additionalProperties": false,
         "required": [
           "ref",
@@ -1915,6 +3599,26 @@
               ]
             }
           },
+          "time_helpers": {
+            "description": "Entered/light.turn_on only: bind two distinct existing time-only native helpers, not a copied time or an offset. Mutually exclusive with time_window, colour and parallel music. Existing bindings cannot silently be removed.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["after", "before"],
+            "properties": {
+              "after": {"type": "string", "pattern": "^input_datetime\\.[a-z0-9_]{1,192}$"},
+              "before": {"type": "string", "pattern": "^input_datetime\\.[a-z0-9_]{1,192}$"}
+            }
+          },
+          "freeze_time_helpers": {
+            "description": "Explicit edit only: freeze exactly this existing pair at its current values, supplied as time_window. No other change to the rule or either helper. Future helper changes no longer apply.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["after", "before"],
+            "properties": {
+              "after": {"type": "string", "pattern": "^input_datetime\\.[a-z0-9_]{1,192}$"},
+              "before": {"type": "string", "pattern": "^input_datetime\\.[a-z0-9_]{1,192}$"}
+            }
+          },
           "time_window": {
             "type": "object",
             "additionalProperties": false,
@@ -1940,6 +3644,41 @@
           "presence_source": {
             "type": "string",
             "pattern": "^[a-z0-9_]+\\.[a-z0-9_]+$"
+          },
+          "recipe_version": {
+            "type": "integer",
+            "enum": [2, 3],
+            "description": "Explicit fixed-Kelvin V2 or HA-local clock V3 recipe; stable automation UID."
+          },
+          "color_temperature": {
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["kelvin", "min_kelvin", "max_kelvin", "manual_guard"],
+                "properties": {
+                  "kelvin": {"type": "integer", "minimum": 1, "maximum": 20000},
+                  "min_kelvin": {"type": "integer", "minimum": 1, "maximum": 20000},
+                  "max_kelvin": {"type": "integer", "minimum": 1, "maximum": 20000},
+                  "manual_guard": {"type": "string", "pattern": "^input_boolean\\.[a-z0-9_]{1,192}$"}
+                }
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["night_kelvin", "day_kelvin", "min_kelvin", "max_kelvin", "manual_guard", "anchors", "time_basis"],
+                "properties": {
+                  "night_kelvin": {"type": "integer", "minimum": 1, "maximum": 20000},
+                  "day_kelvin": {"type": "integer", "minimum": 1, "maximum": 20000},
+                  "min_kelvin": {"type": "integer", "minimum": 1, "maximum": 20000},
+                  "max_kelvin": {"type": "integer", "minimum": 1, "maximum": 20000},
+                  "manual_guard": {"type": "string", "pattern": "^input_boolean\\.[a-z0-9_]{1,192}$"},
+                  "anchors": {"type": "array", "minItems": 4, "maxItems": 4, "items": {"type": "integer", "minimum": 0, "maximum": 1439}},
+                  "time_basis": {"type": "string", "enum": ["ha_local_clock"]}
+                }
+              }
+            ],
+            "description": "Matching V2 or V3 only. Entered/light.turn_on, one checked native leaf, native bounds and designated manual guard; no parallel script. V3 requires four strictly increasing local-time anchor minutes and ordered night/day values; runtime output rounded and clamped. No omitted-field downgrade or automatic activation."
           }
         }
       },
@@ -1971,6 +3710,7 @@
           "kind": {
             "enum": [
               "presence",
+              "presence_helper",
               "lux",
               "temperature",
               "humidity",
@@ -2005,6 +3745,49 @@
               "integer",
               "null"
             ]
+          }
+        }
+      },
+      "ModuleHelperSelection": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "ref",
+          "zone_id",
+          "label_id",
+          "member_id",
+          "entity_id",
+          "rule_id",
+          "revision"
+        ],
+        "properties": {
+          "ref": {
+            "type": "string",
+            "minLength": 1
+          },
+          "zone_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "label_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "member_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "entity_id": {
+            "type": "string",
+            "pattern": "^input_number\\.[a-z0-9_]+$"
+          },
+          "rule_id": {
+            "type": "string",
+            "pattern": "^automation\\.[a-z0-9_]+$"
+          },
+          "revision": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
           }
         }
       }
