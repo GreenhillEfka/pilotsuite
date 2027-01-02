@@ -1347,3 +1347,52 @@ test('Lichtgruppen vergleichen die gelesene Zielmenge und übernehmen keine frem
   assert.doesNotMatch(select(lamp),/Lichtgruppe|Gleiche Zielmenge/);
   assert.deepEqual(calls,[]);
 });
+
+test('Einzellichter abgleichen · exakte Menge, getrennte Gruppenziele, alter Treffer wirkungslos',async()=>{
+  const ids=['light.first','light.second','light.split','light.uncertain'],wall='light.wall',other='light.other';
+  const {panel,calls}=await mount({extra:[wall,other,...ids].map(e=>[e,'off']),lightSets:entities=>{
+    const mid=e=>'registry:'+entities.find(r=>r.entity_id===e).id;
+    for(const id of ids)entities.find(e=>e.entity_id===id).value_origin='group';
+    const group=(groups,members)=>({zone_id:'ha-zone-'+entities[0].id,label_id:'room',total:2,
+      groups:groups.map(mid),members:members.map(mid)});
+    return [group(ids.slice(0,2),[wall,lamp]),group([ids[2]],[lamp,other])];
+  }});
+  const pick=find(panel,n=>n.dataset.lightTarget!==undefined);
+  const change=(id,on=true)=>{const item=attr(panel,'lightChoice',id);item.checked=on;item.onchange();};
+  const matches=()=>all(panel).filter(n=>n.dataset.lightMatch).map(n=>n.dataset.lightMatch);
+  assert.ok(!attr(panel,'lightChoice',ids[0]));
+  assert.ok(!attr(panel,'lightChoice','light.far'));
+  change(lamp);
+  assert.deepEqual(matches(),[]);
+  change(wall);
+  assert.deepEqual(matches(),ids.slice(0,2));
+  assert.equal(pick.value,'');
+  const stale=attr(panel,'lightMatch',ids[0]);
+  attr(panel,'lightMatch',ids[1]).onclick();
+  assert.equal(pick.value,ids[1]);
+  assert.ok(attr(panel,'lightWhy',ids[1]).open);
+  assert.ok(!attr(panel,'lightCompare',ids[1]));
+  change(wall,false);change(other);
+  assert.deepEqual(matches(),[ids[2]]);
+  stale.onclick();
+  assert.notEqual(pick.value,ids[0]);
+  change(wall);
+  assert.deepEqual(matches(),[]);
+  assert.match(words(panel),/Kein exakter Treffer/);
+  button(panel,'Auswahl leeren').onclick();
+  assert.deepEqual(matches(),[]);
+  assert.ok(!attr(panel,'lightChoice',wall).checked);
+  assert.deepEqual(calls,[]);
+});
+
+test('Keine exakte Wahl aus fremden, doppelten, unbekannten oder unvollständigen Gruppenmitgliedern',async()=>{
+  for(const bad of ['light.far',lamp,'light.all',lux,'missing',null]){
+    const {panel}=await mount({extra:[['light.wall','on'],['light.all','off']],lightSets:entities=>{
+      const mid=e=>'registry:'+entities.find(r=>r.entity_id===e)?.id;
+      entities.find(e=>e.entity_id==='light.all').value_origin='group';
+      return [{zone_id:'ha-zone-'+entities[0].id,label_id:'room',total:2,
+        groups:[mid('light.all')],members:bad?[mid(lamp),mid(bad)]:[mid(lamp)]}];
+    }});
+    assert.ok(!find(panel,n=>n.dataset.lightMatch||n.dataset.lightChoice));
+  }
+});

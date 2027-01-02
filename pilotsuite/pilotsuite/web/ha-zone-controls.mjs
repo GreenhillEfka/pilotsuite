@@ -1878,6 +1878,61 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
     updateWhy=()=>{for(const update of updates)update();};
     updateWhy();
   }
+  function compareLights(fold,selectGroup,clearGroup){
+    const singles=plan.lights.map(item=>item.row).filter(row=>zone.platforms.get(row.member_id)!=='group');
+    const local=new Set(singles);
+    const sets=[...new Set(zone.lightSets?.values())].filter(set=>set.members?.length>=2&&
+      set.members.every(row=>local.has(row))&&set.entries.every(row=>plan.lights.some(e=>e.row===row)));
+    if(!sets.length)return;
+    const box=append(fold,'details','ps-helper-set');
+    const heading=append(box,'summary','','Einzellichter abgleichen');
+    append(box,'p','ps-z-meta','Welche vorhandene Gruppe passt zum Einschalten? Der Vergleich gilt beim Einlesen. Die Abschaltwahl bleibt unverändert.');
+    const choices=append(box,'div','ps-light-choices');
+    const inputs=new Map();
+    for(const row of singles){
+      const label=append(choices,'label');
+      const input=append(label,'input');
+      input.type='checkbox';input.checked=false;
+      input.dataset.lightChoice=row.entity_id;
+      input.onchange=refresh;
+      inputs.set(row,input);
+      const title=append(label,'span','',name(row));
+      if(name(row)!==row.entity_id)append(title,'small','ps-z-meta',row.entity_id);
+    }
+    const clear=make(tools(box),'Auswahl leeren',()=>{
+      for(const input of inputs.values())input.checked=false;
+      refresh();visit(heading);
+    });
+    const matches=append(box,'div','ps-light-matches');
+    matches.setAttribute('aria-live','polite');
+    const selected=()=>new Set(singles.filter(row=>inputs.get(row).checked));
+    const same=(set,chosen)=>chosen.size===set.total&&set.members.every(row=>chosen.has(row));
+    function refresh(){
+      if(!current()||!box.isConnected)return;
+      clearGroup();
+      const chosen=selected();
+      clear.hidden=!chosen.size;
+      heading.textContent='Einzellichter abgleichen'+(chosen.size?' · '+chosen.size+' gewählt':'');
+      matches.replaceChildren();
+      const targets=sets.filter(set=>same(set,chosen)).flatMap(set=>set.entries);
+      if(!targets.length){
+        append(matches,'small','ps-z-meta',chosen.size<2?'Wähle mindestens zwei Lichter.':
+          'Kein exakter Treffer in den vollständig geprüften Gruppen dieser Zone.');
+        return;
+      }
+      append(matches,'strong','','Passende Lichtgruppen · '+targets.length);
+      append(matches,'small','ps-z-meta','Prüfen öffnet die jeweilige Zuordnung. Regeln und Freigaben können abweichen.');
+      for(const row of targets){
+        const open=make(tools(matches),'Prüfen · '+captionFor(row),origin=>{
+          const set=zone.lightSets.get(row);
+          if(sets.includes(set)&&same(set,selected()))selectGroup(row,origin,box);
+        });
+        open.dataset.lightMatch=row.entity_id;
+      }
+    }
+    clear.hidden=true;
+    append(matches,'small','ps-z-meta','Wähle mindestens zwei Lichter.');
+  }
   function lightReview(box,paths){
     if(!plan.lights.length)return;
     const single=plan.lights.length===1?plan.lights[0]:null;
@@ -1893,12 +1948,29 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
       for(const {row} of plan.lights)append(pick,'option','',name(row)).value=row.entity_id;
       pick.value='';
     }
-    const result=append(fold,'div');
+    // Comparing a selection never writes it into a rule or into shutdown.
+    let fromMatch=null;
+    if(pick&&zone.lightSets?.size)compareLights(fold,(row,origin,choices)=>{
+      pick.value=row.entity_id;
+      display(true);
+      fromMatch=row;
+      const back=make(tools(result),'Zurück zur Lichtauswahl',()=>{
+        if(fromMatch!==row||!origin.isConnected)return;
+        choices.open=true;
+        visit(origin);
+      });
+      back.dataset.backToChoices=row.entity_id;
+    },()=>{
+      if(fromMatch&&selected()?.row===fromMatch){pick.value='';display();}
+      fromMatch=null;
+    });
+    const result=append(fold,'div','ps-light-review-result');
     result.setAttribute('aria-live','polite');
     const selected=()=>single??plan.lights.find(e=>e.row.entity_id===pick.value);
     const hintReturns=new Map();
     const display=(fromGroup=false)=>{
       if(!current()||!fold.isConnected)return;
+      fromMatch=null;
       updateWhy=null;
       for(const item of paths.entries.values())if(item.lightBack){
         item.lightBack.hidden=true;item.lightOrigin=null;

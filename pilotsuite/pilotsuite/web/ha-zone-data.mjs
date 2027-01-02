@@ -998,6 +998,8 @@ function lightSets(scope,rows,platforms,sets){
     platforms.get(r.member_id)==='group').map(r=>[r.member_id,r]));
   const comparison=new Map();
   if(!Array.isArray(sets)||!groups.size)return comparison;
+  const local=new Map(rows.filter(r=>r.domain==='light'&&r.snapshot_id===scope.snapshot_id&&
+    !groups.has(r.member_id)).map(r=>[r.member_id,r]));
   const seen=new Set();
   for(const item of sets){
     if(item?.zone_id!==scope.zone_id||item.label_id!==scope.tag)continue;
@@ -1010,6 +1012,13 @@ function lightSets(scope,rows,platforms,sets){
       entries.push(groups.get(id));
     }
     const record={total:item.total,entries};
+    // Old snapshots can compare groups but cannot resolve a set of lights.
+    if(item.members!==undefined){
+      const ids=item.members;
+      if(!Array.isArray(ids)||ids.length!==item.total||new Set(ids).size!==ids.length||
+        ids.some(id=>!local.has(id)))return new Map();
+      record.members=ids.map(id=>local.get(id));
+    }
     for(const row of entries)comparison.set(row,record);
   }
   return comparison;
