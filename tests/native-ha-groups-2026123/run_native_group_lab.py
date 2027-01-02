@@ -250,7 +250,7 @@ from script.translations.util import flatten_translations, substitute_references
 import json
 data=generate_upload_data(Path.cwd())
 flat=flatten_translations(data)
-for name in ('group','sensor','binary_sensor','homeassistant','automation','script','template'):
+for name in ('group','sensor','binary_sensor','homeassistant','automation','input_boolean','script','template'):
     if name not in data['component']: continue
     strings=substitute_references(data['component'][name],flat,fail_on_missing=True)
     target=Path('homeassistant/components')/name/'translations/en.json'

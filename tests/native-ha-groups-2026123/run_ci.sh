@@ -100,7 +100,7 @@ PY
 # the workflow fails; proof files remain readable for diagnosis.
 isolated "${driver[@]}" --proof-dir "$LAB_ROOT/native" --run || {
   for log in "$LAB_ROOT/native/translations.log" "$LAB_ROOT/native/collection.log" "$LAB_ROOT/native/native.log"; do
-    if [[ -f "$log" ]]; then tail -n 100 "$log"; fi
+    if [[ -f "$log" ]]; then grep -E "^E +|^_+ ERROR" "$log" | head -40 || true; tail -n 100 "$log"; fi
   done
   exit 2
 }
