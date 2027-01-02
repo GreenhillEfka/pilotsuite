@@ -244,7 +244,7 @@ def initial_house_lux(raw, context, selection):
     return (entry, device, areas[0], labels[HOUSE_LUX_MARKER], digest([selection, entry, device, areas[0], labels[HOUSE_LUX_MARKER]]))
 
 
-def source_selection_review(prior, raw, anchor, selections):
+def source_selection_review(prior, raw, anchor, selections, other_zones):
     """Compare the actual native anchor with a proposed *set*, not a new anchor.
 
     One request resolves exact identities and the previous roster. Group
@@ -274,7 +274,17 @@ def source_selection_review(prior, raw, anchor, selections):
 
     def report(r, local):
         s=states.get(r["entity_id"],{})
-        return dict(**ref(r),state=s["state"] if state_ok(s) else None,local=local)
+        # "local" means admitted in this zone; it does not prove exclusivity.
+        # Other zone identities come only from the caller's current admitted
+        # registry projection, intersected with its opened owner layout.
+        related=sorted(other_zones.get((r["member_id"],r["entity_id"]),()))
+        shared=bool(related) or any(ref(item)==ref(r) and item.get("shared") is True
+                                    for item in prior["candidates"])
+        # If detailed attribution exceeds the bounded display, preserve the
+        # shared warning without presenting a truncated list as complete.
+        return dict(**ref(r),state=s["state"] if state_ok(s) else None,local=local,
+                    shared=shared,other_zones=[dict(zone_id=z,label_id=t) for z,t in related]
+                    if len(related)<=128 else [])
 
     known_baseline={r["member_id"] for r in configured.get("source_ids") or []}
     chosen=[]
@@ -321,3 +331,270 @@ def source_selection_review(prior, raw, anchor, selections):
                 omitted=[r for r in baseline if r["member_id"] not in proposed] if baseline is not None else None,
                 examples=dict(existing=possible(baseline),selection=possible(chosen)) if baseline is not None else None,
                 dependency_review="required",configured_group_operator=None)
+
+
+# Native Home Assistant areas already store these two sensor references.
+# A free reference here is an explicitly null field, never an omitted field.
+CLIMATE_AREA_FIELDS={"temperature":"temperature_entity_id","humidity":"humidity_entity_id"}
+_CLIMATE_DERIVED=frozenset(("group","min_max","template","integration","utility_meter",
+                            "derivative","filter","statistics","trend","average"))
+
+
+def climate_area_references(raw, view, marker, *, at=None, history=False):
+    """Offer one native area reference at a time; no edits to a group or anchor.
+
+    Only the explicitly assigned anchor area is eligible, not a guessed area
+    or a zone's other physical subareas. Reports qualify availability and units;
+    no measurement value is used as the durable identity of a choice.
+    """
+    from datetime import datetime, timedelta, timezone
+    from math import isfinite
+    from member_view import anchor_labels, candidates
+    at=at or datetime.now(timezone.utc)
+    out,proofs=[],{}
+    def index(rows,k):
+        items={r[k]:r for r in rows}
+        if len(items)!=len(rows): raise ValueError("ambiguous_native_inventory")
+        return items
+    try:
+        er=index(raw["entities"],"entity_id")
+        ds=index(raw["devices"],"id")
+        subjects=index(raw["states"],"entity_id")
+        areas=index(raw["areas"],"area_id")
+        labels=index(raw["labels"],"label_id")
+        accepted,_=anchor_labels(raw,marker)
+        allowed=valid_anchors(view,marker)
+        members=candidates(view,marker)
+    except (ValueError,TypeError,KeyError,AttributeError):
+        return out,proofs
+    def uid(r):
+        return r["entity_id"].partition(".")[0],r.get("platform"),r.get("unique_id")
+    counts=Counter(uid(r) for r in er.values() if all(isinstance(v,str) and v for v in uid(r)))
+    registry_counts=Counter(r["id"] for r in er.values() if isinstance(r.get("id"),str))
+    def place(r):
+        key=r.get("device_id")
+        aid=r.get("area_id") or (ds.get(key,{}).get("area_id") if isinstance(key,str) else None)
+        return aid if isinstance(aid,str) else None
+    anchor_areas=Counter(place(er[eid]) for eid in accepted)
+    tags=set(accepted.values())
+    stations={key:station_evidence(dev) for key,dev in ds.items()}
+    duplicates=Counter(pair for pairs in stations.values() if pairs for pair in pairs)
+
+    # Existing HA display scope already admits a child via its explicitly
+    # labelled device. A shared physical station cannot be treated as an
+    # exclusive inherited reference merely because one child has no labels.
+    children={}
+    for entry in er.values():
+        did=entry.get("device_id")
+        if isinstance(did,str):
+            children.setdefault(did,[]).append(entry)
+    def inherited_scope(did,tag,dtags):
+        claims=set(dtags)&tags
+        evidence=[]
+        for entry in children.get(did,[]):
+            labels_here=entry.get("labels")
+            if (not isinstance(labels_here,list)
+                    or not all(isinstance(t,str) and t in labels for t in labels_here)
+                    or len(set(labels_here))!=len(labels_here)):
+                return None
+            claims.update(set(labels_here)&tags)
+            # Direct child assignments and identity are bound independently
+            # of the name of the area, the station, or the effective scope.
+            evidence.append([entry["entity_id"],entry.get("id"),entry.get("device_id"),
+                             entry.get("area_id"),sorted(labels_here)])
+        return sorted(evidence) if claims=={tag} else None
+
+    def entity_core(eid,aid,tag,*,allow_device_label=False):
+        r=er.get(eid,{})
+        if (not r or not isinstance(r.get("id"),str) or not re.fullmatch(r"[a-f0-9]{32}",r["id"])
+                or registry_counts[r["id"]]!=1 or not all(isinstance(s,str) and s for s in uid(r))
+                or counts[uid(r)]!=1 or place(r)!=aid
+                or r.get("hidden_by",True) is not None or r.get("disabled_by",True) is not None
+                or not isinstance(r.get("labels"),list) or any(not isinstance(t,str) or t not in labels for t in r["labels"])
+                or len(set(r["labels"]))!=len(r["labels"])
+                or "delete" in r["labels"]):
+            return None
+        did=r.get("device_id")
+        device=ds.get(did) if isinstance(did,str) else None
+        if did is not None and (not device or device.get("hidden_by") is not None
+                or device.get("disabled_by") is not None or not stations[did]
+                or any(duplicates[x]!=1 for x in stations[did])):
+            return None
+        dtags=[]
+        if device:
+            dtags=device.get("labels",[])
+            if (not isinstance(dtags,list) or not all(isinstance(t,str) and t in labels for t in dtags)
+                    or len(set(dtags))!=len(dtags) or "delete" in dtags
+                    or set(dtags)&(tags-{tag})):
+                return None
+        direct=set(r["labels"])&tags
+        inherited=None
+        if direct!={tag}:
+            # Only a sensor's real and unique physical device can provide
+            # its missing direct zone tag. No anchor migration, area-only
+            # co-location, guessed name, or conflicting child-zone labels.
+            if (not allow_device_label or not eid.startswith("sensor.") or not device
+                    or (set(r["labels"])|set(dtags))&tags!={tag}
+                    or not (tag in dtags and not direct)):
+                return None
+            inherited=inherited_scope(did,tag,dtags)
+            if inherited is None:return None
+        entity_fields=("id","entity_id","platform","unique_id","config_entry_id","device_id","area_id","hidden_by","disabled_by")
+        device_fields=("id","identifiers","connections","area_id","hidden_by","disabled_by","labels")
+        return [{k:r.get(k) for k in entity_fields},sorted(r["labels"]),
+                {k:device.get(k) for k in device_fields} if device else None,
+                inherited]
+    def report(eid,kind,unit=None):
+        s=subjects.get(eid,{})
+        a=s.get("attributes")
+        r=er[eid]
+        if (not isinstance(a,dict) or a.get("device_class")!=kind
+                or any(r.get(k) not in (None,kind) for k in ("device_class","original_device_class"))
+                or any(a.get(k,False) is not False for k in ("restored","assumed_state"))):
+            return None
+        u=a.get("unit_of_measurement")
+        if (u not in (("°C","°F") if kind=="temperature" else ("%",))
+                or unit is not None and u!=unit):
+            return None
+        # Recorder comparison is a separate read-only contract. A current
+        # missing value cannot erase an otherwise explicit roster and unit;
+        # historical samples/gaps are judged individually by the series.
+        if history:
+            return u,a
+        value=s.get("state")
+        if (not isinstance(value,str) or len(value)>40
+                or not re.fullmatch(r"[+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d{1,3})?",value,re.ASCII)):
+            return None
+        x=float(value)
+        if not isfinite(x) or (kind=="temperature" and x<(-273.15 if u=="°C" else -459.67)) or (kind=="humidity" and not 0<=x<=100):
+            return None
+        # The same freshness bound as the zone's numerical comparison;
+        # never fill a missing report timestamp with 'now'.
+        stamp=s.get("last_reported",s.get("last_updated"))
+        if not isinstance(stamp,str) or len(stamp)>64: return None
+        try:
+            t=datetime.fromisoformat(stamp)
+            if t.tzinfo is None or not at-timedelta(hours=3)<=t<=at: return None
+        except (ValueError,TypeError,OverflowError):
+            return None
+        return u,a
+    for anchor,tag in sorted(accepted.items()):
+        r=er[anchor]
+        rid=r.get("id")
+        scope=("ha-zone-"+str(rid),tag)
+        aid=place(r)
+        area=areas.get(aid)
+        if (scope not in allowed or not area or not isinstance(aid,str) or not aid or len(aid)>255
+                or anchor_areas[aid]!=1 or not isinstance(area.get("labels"),list)
+                or not all(isinstance(t,str) and t in labels for t in area["labels"])
+                or set(area["labels"]) & tags != {tag}):
+            continue
+        anchor_core=entity_core(anchor,aid,tag)
+        if (not anchor_core or not isinstance(subjects.get(anchor,{}).get("attributes"),dict)
+                or not history and not state_ok(subjects.get(anchor,{}))):
+            continue
+        item=dict(zone_id=scope[0],label_id=tag,area_id=aid)
+        local={key[-1]:key[-2] for key in members if key[:2]==scope}
+        for role,field in CLIMATE_AREA_FIELDS.items():
+            status="unknown" if field not in area else "unbound" if area[field] is None else "configured"
+            choices=[]
+            if (not history and status=="unbound") or (history and status=="configured"):
+                configured=area[field] if history else None
+                def leaf(eid,unit=None):
+                    if eid not in local or not eid.startswith("sensor."):
+                        return None
+                    identity=entity_core(eid,aid,tag,allow_device_label=True)
+                    rep=report(eid,role,unit) if identity else None
+                    if (not rep or er[eid]["platform"] in _CLIMATE_DERIVED
+                            or any(k in rep[1] for k in ("entity_id","group_entities"))):
+                        return None
+                    return [identity,rep[0]]
+                for eid in sorted(local):
+                    if (not eid.startswith("sensor.") or eid==anchor
+                            or history and eid!=configured):
+                        continue
+                    identity=entity_core(eid,aid,tag,allow_device_label=True)
+                    rep=report(eid,role) if identity else None
+                    if not rep: continue
+                    u,a=rep
+                    platform=er[eid]["platform"]
+                    # A native min_max reporter exposes the configured
+                    # entity_id roster too (HA Core 2026.12.3). Only the
+                    # read-only existing-reference comparison accepts it;
+                    # never infer its algorithm or widen first binding.
+                    if platform=="group" or history and platform=="min_max":
+                        ids=a.get("entity_id")
+                        if (not isinstance(ids,list) or not 2<=len(ids)<=(8 if history else 128)
+                                or not all(isinstance(v,str) for v in ids)
+                                or len(set(ids))!=len(ids) or eid in ids
+                                or a.get("group_entities",ids)!=ids):
+                            continue
+                        sources=sorted(ids)
+                        inputs=[leaf(x,u) for x in sources]
+                        if any(v is None for v in inputs):continue
+                        kind="group"
+                    elif not history and leaf(eid):
+                        kind,sources,inputs="sensor",[],[]
+                    else:
+                        continue
+                    rev=digest(["area-climate-history-v1" if history else "area-climate-v1",
+                                scope,role,area,anchor_core,identity,u,sources,inputs])
+                    record=dict(entity_id=eid,member_id=local[eid],revision=rev,kind=kind,source_ids=sources,unit=u)
+                    choices.append(record)
+                    proofs[(*scope,aid,role,local[eid])]=(record,area)
+                    if len(choices)>MAX_CANDIDATES:
+                        # Do not silently drop valid alternatives.
+                        for record in choices:
+                            proofs.pop((*scope,aid,role,record["member_id"]),None)
+                        choices=[];status="unknown";break
+            item[role]=dict(status=status,candidates=choices)
+        out.append(item)
+    return out,proofs
+
+
+def stable_climate_area_references(before, raw, initial_view, view, marker):
+    previous, first=climate_area_references(before,initial_view,marker)
+    current, last=climate_area_references(raw,view,marker)
+    old={(r["zone_id"],r["label_id"],r["area_id"]):r for r in previous}
+    offers={}
+    for row in current:
+        scope=tuple(row[k] for k in ("zone_id","label_id","area_id"))
+        for role in CLIMATE_AREA_FIELDS:
+            decl=row[role]
+            if old.get(scope,{}).get(role,{}).get("status")!=decl["status"]:
+                row[role]=dict(status="unknown",candidates=[])
+                continue
+            stable=[]
+            for record in decl["candidates"]:
+                key=(*scope,role,record["member_id"])
+                if first.get(key)==last.get(key):
+                    stable.append(record);offers[key]=record["revision"]
+            decl["candidates"]=stable
+    return current,offers
+
+
+def climate_history_rows(raw,view,marker):
+    """Today’s admitted group of an already configured native area role.
+
+    Do not create a group, assume an averaging method, or reinterpret a
+    user-chosen candidate as the configured reference. Limit Recorder reads
+    to one group and at most eight explicitly verified local leaf sources.
+    """
+    profiles,_=climate_area_references(raw,view,marker,history=True)
+    records=[]
+    for p in profiles:
+        for role in CLIMATE_AREA_FIELDS:
+            decl=p[role]
+            if decl["status"]!="configured" or len(decl["candidates"])!=1:
+                continue
+            candidate=decl["candidates"][0]
+            if candidate["kind"]!="group":
+                continue
+            records.append(dict(candidate,kind="aggregate",sources_complete=True,
+                                role=role,**{k:p[k] for k in ("zone_id","label_id","area_id")}))
+    return records
+
+
+def stable_climate_history_rows(before,raw,initial_view,view,marker):
+    prior=climate_history_rows(before,initial_view,marker)
+    return [r for r in climate_history_rows(raw,view,marker) if r in prior]

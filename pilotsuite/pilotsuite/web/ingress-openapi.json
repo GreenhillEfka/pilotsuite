@@ -501,7 +501,7 @@
         "summary": "Messverlauf oder Vergleich heute gewählter Quellen",
         "x-pilotsuite-kind": "read",
         "x-pilotsuite-try": false,
-        "description": "Zwei Stunden und maximal 1500 Messzeilen je Quelle. Owner-Vergleich nur bei aktuell aufgelöstem Aggregat und nach erneuter Identitätsprüfung. Historische Quellmitgliedschaft und Zeitabdeckung bleiben offen. Klimagerät: gemeldete Ist- und Sollattribute desselben Thermostats je Recorder-Zeitpunkt, keine Ableitung aus Gerätemodus.",
+        "description": "Zwei Stunden und maximal 1500 Messzeilen je Quelle. Owner-Vergleich nur bei aktuell aufgelöstem Haus-Lux-Aggregat oder bei nachweislich fest zugeordnetem, nativem Zonen-Temperatur-/Feuchteaggregat im Ankerbereich. Zonen-, Feld-, Einheiten-, Gruppen- und Quellenidentitäten werden vor und nach dem Recorder-Lesen erneut geprüft. Historische Quellmitgliedschaft und Zeitabdeckung bleiben offen. Klimagerät: gemeldete Ist- und Sollattribute desselben Thermostats je Recorder-Zeitpunkt, keine Ableitung aus Gerätemodus.",
         "x-pilotsuite-max-request-bytes": 16384,
         "parameters": [
           {
@@ -516,6 +516,67 @@
                 "oneOf": [
                   {
                     "$ref": "#/components/schemas/Member"
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "ref",
+                      "zone_comparison"
+                    ],
+                    "properties": {
+                      "ref": {
+                        "type": "string"
+                      },
+                      "zone_comparison": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "entity_id",
+                          "member_id",
+                          "revision",
+                          "zone_id",
+                          "label_id",
+                          "area_id",
+                          "role"
+                        ],
+                        "properties": {
+                          "entity_id": {
+                            "type": "string",
+                            "pattern": "^sensor\\.[a-z0-9_]{1,192}$"
+                          },
+                          "member_id": {
+                            "type": "string",
+                            "pattern": "^registry:[a-f0-9]{32}$"
+                          },
+                          "revision": {
+                            "type": "string",
+                            "pattern": "^[a-f0-9]{64}$"
+                          },
+                          "zone_id": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 255
+                          },
+                          "label_id": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 255
+                          },
+                          "area_id": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 255
+                          },
+                          "role": {
+                            "enum": [
+                              "temperature",
+                              "humidity"
+                            ]
+                          }
+                        }
+                      }
+                    }
                   },
                   {
                     "type": "object",
@@ -614,7 +675,7 @@
                           "const": "history_comparison"
                         },
                         "unit": {
-                          "const": "lx"
+                          "enum": ["lx", "°C", "°F", "%"]
                         },
                         "window": {
                           "$ref": "#/components/schemas/Window"
@@ -1018,7 +1079,7 @@
         "summary": "Ziele und Profile der gewählten Zone",
         "x-pilotsuite-kind": "read",
         "x-pilotsuite-try": false,
-        "description": "Je nach Modus HomeKit-Ziel, Kommunikationsprofil oder vorhandene Dashboard-Verweise. Keine Kopplung und kein Versand. Der time-policy-Modus ist ein ausschließlich lesender, eigentümergebundener Vorschauvergleich aktueller nativer Zeitkandidaten: Hausquelle → Zonenverschiebung/-grenzen → engere Modulausnahme. Keine gespeicherte Zuordnung, kein Ticket, kein HA-Schaltbefehl. ToD-Datumsgrenzen sind beobachtete Intervalle, nicht gesicherte tägliche Einstellungen. Module können die Hausphasen direkt erben oder alle Grenzen um einen eigenen signierten Versatz relativ zur unveränderten Hausbasis verschieben; Zonenlayer optional. Engere Modul-Ausnahme und hypothetische Änderung einzelner Hausgrenzen bleiben getrennte Entwürfe. Keine Änderung nativer Ruhe-/Sicherheitsfenster. Der music-choice-Modus prüft ausdrücklich die gewählte Katalog- und Zielidentität einer bereits gelesenen nativen Musikregel erneut. Eigentümergebunden und rein lesend; keine Zuordnung zum dynamischen Favoritenhelfer, kein Schreibpfad. Der music-helpers-Modus prüft eine vorhandene native Benutzer-Speicherautomation und ihre exakt benannten SoundCloud-Auswahlhelfer. Dynamische Raumzuordnung bleibt offen; kein Schreibbefehl.",
+        "description": "Je nach Modus HomeKit-Ziel, Kommunikationsprofil oder vorhandene Dashboard-Verweise. Keine Kopplung und kein Versand. Der time-policy-Modus ist ein ausschließlich lesender, eigentümergebundener Vorschauvergleich aktueller nativer Zeitkandidaten: Hausquelle → Zonenverschiebung/-grenzen → engere Modulausnahme. Keine gespeicherte Zuordnung, kein Ticket, kein HA-Schaltbefehl. ToD-Datumsgrenzen sind beobachtete Intervalle, nicht gesicherte tägliche Einstellungen. Module können die Hausphasen direkt erben oder alle Grenzen um einen eigenen signierten Versatz relativ zur unveränderten Hausbasis verschieben; Zonenlayer optional. Engere Modul-Ausnahme und hypothetische Änderung einzelner Hausgrenzen bleiben getrennte Entwürfe. Keine Änderung nativer Ruhe-/Sicherheitsfenster. Der music-choice-Modus prüft ausdrücklich die gewählte Katalog- und Zielidentität einer bereits gelesenen nativen Musikregel erneut. Eigentümergebunden und rein lesend; keine Zuordnung zum dynamischen Favoritenhelfer, kein Schreibpfad. Der music-helpers-Modus prüft eine vorhandene native Benutzer-Speicherautomation und ihre exakt benannten SoundCloud-Auswahlhelfer. Dynamische Raumzuordnung bleibt offen; kein Schreibbefehl. Der macro-roles-Modus vergleicht ausdrücklich ausgewählte, zuvor beobachtete wörtliche Makro-Importnamen in einer flüchtigen Kopie der bereits zugelassenen aktuellen Regeln. Nur Eigentümer, keine Datei- oder Jinja-Ausführung, keine behauptete Semantik, kein Schreibpfad, keine persistente Zuordnung.",
         "x-pilotsuite-max-request-bytes": 16384,
         "parameters": [
           {
@@ -1109,7 +1170,7 @@
                         "properties": {
                           "phases": {
                             "type": "array",
-                            "minItems": 1,
+                            "minItems": 0,
                             "maxItems": 7,
                             "items": {
                               "oneOf": [
@@ -1428,8 +1489,189 @@
                             }
                           }
                         }
+                      },
+                      "temperature_profile": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "member_id",
+                          "entity_id",
+                          "unit",
+                          "targets"
+                        ],
+                        "properties": {
+                          "member_id": {
+                            "type": "string",
+                            "pattern": "^registry:[a-f0-9]{32}$"
+                          },
+                          "entity_id": {
+                            "type": "string",
+                            "pattern": "^climate\\.[a-z0-9_]{1,192}$"
+                          },
+                          "unit": {
+                            "enum": [
+                              "°C",
+                              "°F"
+                            ]
+                          },
+                          "targets": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "properties": {
+                              "morgen": {
+                                "type": "number"
+                              },
+                              "vormittag": {
+                                "type": "number"
+                              },
+                              "mittag": {
+                                "type": "number"
+                              },
+                              "nachmittag": {
+                                "type": "number"
+                              },
+                              "tag": {
+                                "type": "number"
+                              },
+                              "abend": {
+                                "type": "number"
+                              },
+                              "nacht": {
+                                "type": "number"
+                              }
+                            }
+                          },
+                          "manual": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                              "after",
+                              "before",
+                              "temperature"
+                            ],
+                            "properties": {
+                              "after": {
+                                "type": "string",
+                                "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9])?$"
+                              },
+                              "before": {
+                                "type": "string",
+                                "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9])?$"
+                              },
+                              "temperature": {
+                                "type": "number"
+                              }
+                            }
+                          },
+                          "protection": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                              "after",
+                              "before"
+                            ],
+                            "properties": {
+                              "after": {
+                                "type": "string",
+                                "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9])?$"
+                              },
+                              "before": {
+                                "type": "string",
+                                "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9])?$"
+                              }
+                            }
+                          }
+                        }
                       }
-                    }
+                    },
+                    "allOf": [
+                      {
+                        "if": {
+                          "required": [
+                            "temperature_profile"
+                          ]
+                        },
+                        "then": {
+                          "properties": {
+                            "module": {
+                              "const": "climate"
+                            }
+                          }
+                        }
+                      },
+                      {
+                        "if": {
+                          "not": {
+                            "required": [
+                              "temperature_profile"
+                            ]
+                          }
+                        },
+                        "then": {
+                          "properties": {
+                            "draft": {
+                              "properties": {
+                                "phases": {
+                                  "minItems": 1
+                                }
+                              }
+                            }
+                          }
+                        }
+                      },
+                      {
+                        "if": {
+                          "properties": {
+                            "draft": {
+                              "properties": {
+                                "phases": {
+                                  "maxItems": 0
+                                }
+                              }
+                            }
+                          }
+                        },
+                        "then": {
+                          "required": [
+                            "temperature_profile"
+                          ],
+                          "properties": {
+                            "temperature_profile": {
+                              "properties": {
+                                "targets": {
+                                  "maxProperties": 0
+                                }
+                              },
+                              "not": {
+                                "anyOf": [
+                                  {
+                                    "required": [
+                                      "manual"
+                                    ]
+                                  },
+                                  {
+                                    "required": [
+                                      "protection"
+                                    ]
+                                  }
+                                ]
+                              }
+                            },
+                            "draft": {
+                              "properties": {
+                                "module": {
+                                  "properties": {
+                                    "mode": {
+                                      "const": "inherit"
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    ]
                   },
                   {
                     "type": "object",
@@ -1702,6 +1944,96 @@
                         "const": "music-helpers"
                       }
                     }
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "ref",
+                      "zone_id",
+                      "label_id",
+                      "mode",
+                      "selection",
+                      "review"
+                    ],
+                    "properties": {
+                      "ref": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 255
+                      },
+                      "zone_id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 255
+                      },
+                      "label_id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 255
+                      },
+                      "mode": {
+                        "const": "macro-roles"
+                      },
+                      "selection": {
+                        "oneOf": [
+                          {
+                            "type": "null"
+                          },
+                          {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "minProperties": 1,
+                            "properties": {
+                              "presence": {
+                                "type": "string",
+                                "pattern": "^[a-z][a-z0-9_-]{0,87}\\.jinja$"
+                              },
+                              "request": {
+                                "type": "string",
+                                "pattern": "^[a-z][a-z0-9_-]{0,87}\\.jinja$"
+                              },
+                              "daylight": {
+                                "type": "string",
+                                "pattern": "^[a-z][a-z0-9_-]{0,87}\\.jinja$"
+                              },
+                              "duration_variable": {
+                                "type": "string",
+                                "pattern": "^_[a-z][a-z0-9_]{0,118}$"
+                              }
+                            },
+                            "anyOf": [
+                              {
+                                "required": [
+                                  "presence"
+                                ]
+                              },
+                              {
+                                "required": [
+                                  "request"
+                                ]
+                              },
+                              {
+                                "required": [
+                                  "daylight"
+                                ]
+                              }
+                            ]
+                          }
+                        ]
+                      },
+                      "review": {
+                        "oneOf": [
+                          {
+                            "type": "null"
+                          },
+                          {
+                            "type": "string",
+                            "pattern": "^[a-f0-9]{64}$"
+                          }
+                        ]
+                      }
+                    }
                   }
                 ]
               }
@@ -1818,11 +2150,14 @@
                           "const": "none"
                         },
                         "anchor": {
-                          "type": "object"
+                          "$ref": "#/components/schemas/PresenceReviewRow"
                         },
                         "selection": {
                           "type": "array",
-                          "maxItems": 128
+                          "maxItems": 128,
+                          "items": {
+                            "$ref": "#/components/schemas/PresenceReviewRow"
+                          }
                         },
                         "all_consumers_proven": {
                           "const": false
@@ -1833,6 +2168,36 @@
                             "changed",
                             "unavailable"
                           ]
+                        },
+                        "existing": {
+                          "type": [
+                            "array",
+                            "null"
+                          ],
+                          "maxItems": 128,
+                          "items": {
+                            "$ref": "#/components/schemas/PresenceReviewRow"
+                          }
+                        },
+                        "added": {
+                          "type": [
+                            "array",
+                            "null"
+                          ],
+                          "maxItems": 128,
+                          "items": {
+                            "$ref": "#/components/schemas/PresenceReviewRow"
+                          }
+                        },
+                        "omitted": {
+                          "type": [
+                            "array",
+                            "null"
+                          ],
+                          "maxItems": 128,
+                          "items": {
+                            "$ref": "#/components/schemas/PresenceReviewRow"
+                          }
                         }
                       }
                     },
@@ -2000,6 +2365,208 @@
                           "items": {
                             "type": "object"
                           }
+                        }
+                      }
+                    },
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "status",
+                        "mode",
+                        "zone_id",
+                        "label_id",
+                        "review",
+                        "candidates",
+                        "matches",
+                        "reviewed_rules",
+                        "omitted",
+                        "truncated",
+                        "all_consumers_proven",
+                        "template_semantics_proven",
+                        "persistent",
+                        "write_supported"
+                      ],
+                      "properties": {
+                        "status": {
+                          "const": "macro-role-review"
+                        },
+                        "mode": {
+                          "const": "macro-roles"
+                        },
+                        "zone_id": {
+                          "type": "string"
+                        },
+                        "label_id": {
+                          "type": "string"
+                        },
+                        "review": {
+                          "type": "string",
+                          "pattern": "^[a-f0-9]{64}$"
+                        },
+                        "candidates": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": [
+                            "presence",
+                            "request",
+                            "daylight",
+                            "duration_variable"
+                          ],
+                          "properties": {
+                            "presence": {
+                              "type": "array",
+                              "maxItems": 64,
+                              "items": {
+                                "type": "object",
+                                "additionalProperties": false,
+                                "required": [
+                                  "name",
+                                  "rule_count"
+                                ],
+                                "properties": {
+                                  "name": {
+                                    "type": "string",
+                                    "pattern": "^[a-z][a-z0-9_-]{0,87}\\.jinja$"
+                                  },
+                                  "rule_count": {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "maximum": 256
+                                  }
+                                }
+                              }
+                            },
+                            "request": {
+                              "type": "array",
+                              "maxItems": 64,
+                              "items": {
+                                "type": "object",
+                                "additionalProperties": false,
+                                "required": [
+                                  "name",
+                                  "rule_count"
+                                ],
+                                "properties": {
+                                  "name": {
+                                    "type": "string",
+                                    "pattern": "^[a-z][a-z0-9_-]{0,87}\\.jinja$"
+                                  },
+                                  "rule_count": {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "maximum": 256
+                                  }
+                                }
+                              }
+                            },
+                            "daylight": {
+                              "type": "array",
+                              "maxItems": 64,
+                              "items": {
+                                "type": "object",
+                                "additionalProperties": false,
+                                "required": [
+                                  "name",
+                                  "rule_count"
+                                ],
+                                "properties": {
+                                  "name": {
+                                    "type": "string",
+                                    "pattern": "^[a-z][a-z0-9_-]{0,87}\\.jinja$"
+                                  },
+                                  "rule_count": {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "maximum": 256
+                                  }
+                                }
+                              }
+                            },
+                            "duration_variable": {
+                              "type": "array",
+                              "maxItems": 64,
+                              "items": {
+                                "type": "object",
+                                "additionalProperties": false,
+                                "required": [
+                                  "name",
+                                  "rule_count"
+                                ],
+                                "properties": {
+                                  "name": {
+                                    "type": "string",
+                                    "pattern": "^_[a-z][a-z0-9_]{0,118}$"
+                                  },
+                                  "rule_count": {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "maximum": 256
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        },
+                        "matches": {
+                          "type": "array",
+                          "maxItems": 256,
+                          "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                              "entity_id",
+                              "kinds",
+                              "revision"
+                            ],
+                            "properties": {
+                              "entity_id": {
+                                "type": "string",
+                                "pattern": "^automation\\.[a-z0-9_]{1,192}$"
+                              },
+                              "kinds": {
+                                "type": "array",
+                                "minItems": 1,
+                                "maxItems": 2,
+                                "uniqueItems": true,
+                                "items": {
+                                  "enum": [
+                                    "adaptive-declaration",
+                                    "daylight-declaration"
+                                  ]
+                                }
+                              },
+                              "revision": {
+                                "type": "string",
+                                "pattern": "^[a-f0-9]{64}$"
+                              }
+                            }
+                          }
+                        },
+                        "reviewed_rules": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 256
+                        },
+                        "omitted": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 256
+                        },
+                        "truncated": {
+                          "type": "boolean"
+                        },
+                        "all_consumers_proven": {
+                          "const": false
+                        },
+                        "template_semantics_proven": {
+                          "const": false
+                        },
+                        "persistent": {
+                          "const": false
+                        },
+                        "write_supported": {
+                          "const": false
                         }
                       }
                     }
@@ -2456,7 +3023,7 @@
         "summary": "Aktion vorprüfen",
         "x-pilotsuite-kind": "draft",
         "x-pilotsuite-try": false,
-        "description": "Erstellt eine Vorschau mit einem höchstens 60 Sekunden gültigen Ticket. Keine Ausführung. Für eine bewusst ausgewählte Haus-Lichtgruppe kann der vorhandene Member-Bezug mitgegeben werden. Die ursprünglichen und aktuellen nativen Lichtziele werden bei Vorschau und Bestätigung geprüft; dies belegt keine Gesamtrolle. Eine erstmalige, noch freie Haus-Außenhelligkeitsreferenz kann ausschließlich durch einen expliziten nativen Zusatz des vorhandenen Labels an einer belegten Wetter-Messstelle gesetzt werden; bekannte Labelkonflikte blockieren, unaufgelöste Verbraucher bleiben offen. Die Modul-Helfer-Vorschau bindet zusätzlich die konkrete geladene Regelrevision, den ausgewählten Member und die vollständige lesbare Automationsrevisionstabelle vor der Bestätigung. Allgemeine Aktionen bleiben davon getrennt. Das Klimamodul bindet einen einzelnen Thermostat-Sollwert an die aktuelle Zone, das Gerät, den Modus, den bisherigen Sollwert, die Einheit, Grenzen und den Schritt. Keine Änderung der Raumreferenz.",
+        "description": "Erstellt eine Vorschau mit einem höchstens 60 Sekunden gültigen Ticket. Keine Ausführung. Für eine bewusst ausgewählte Haus-Lichtgruppe kann der vorhandene Member-Bezug mitgegeben werden. Die ursprünglichen und aktuellen nativen Lichtziele werden bei Vorschau und Bestätigung geprüft; dies belegt keine Gesamtrolle. Eine erstmalige, noch freie Haus-Außenhelligkeitsreferenz kann ausschließlich durch einen expliziten nativen Zusatz des vorhandenen Labels an einer belegten Wetter-Messstelle gesetzt werden; bekannte Labelkonflikte blockieren, unaufgelöste Verbraucher bleiben offen. Die Modul-Helfer-Vorschau bindet zusätzlich die konkrete geladene Regelrevision, den ausgewählten Member und die vollständige lesbare Automationsrevisionstabelle vor der Bestätigung. Allgemeine Aktionen bleiben davon getrennt. Das Klimamodul bindet einen einzelnen Thermostat-Sollwert an die aktuelle Zone, das Gerät, den Modus, den bisherigen Sollwert, die Einheit, Grenzen und den Schritt. Eine getrennte Erstzuordnung bindet einen bereits vorhandenen, eindeutig lokalen Temperatursensor oder Feuchtesensor (auch eine belegte native Gruppe) an ein ausdrücklich freies Feld des Ankerbereichs. Bestehende Referenzen und Gruppen bleiben unverändert.",
         "x-pilotsuite-max-request-bytes": 16384,
         "parameters": [
           {
@@ -2471,6 +3038,50 @@
                 "oneOf": [
                   {
                     "$ref": "#/components/schemas/Action"
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "climate_reference",
+                      "action"
+                    ],
+                    "properties": {
+                      "climate_reference": {
+                        "$ref": "#/components/schemas/ClimateReferenceSelection"
+                      },
+                      "action": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "action",
+                          "target",
+                          "data"
+                        ],
+                        "properties": {
+                          "action": {
+                            "const": "reference.bind_zone_climate"
+                          },
+                          "target": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                              "entity_id"
+                            ],
+                            "properties": {
+                              "entity_id": {
+                                "type": "string",
+                                "pattern": "^sensor\\.[a-z0-9_]{1,192}$"
+                              }
+                            }
+                          },
+                          "data": {
+                            "type": "object",
+                            "additionalProperties": false
+                          }
+                        }
+                      }
+                    }
                   },
                   {
                     "type": "object",
@@ -2649,6 +3260,9 @@
                         "added_label": {
                           "const": "pilotsuite_aussenhelligkeit"
                         },
+                        "climate_reference": {
+                          "$ref": "#/components/schemas/ClimateReferenceSelection"
+                        },
                         "other_consumers_unknown": {
                           "const": true
                         },
@@ -2756,7 +3370,15 @@
                       "dependentRequired": {
                         "house_reference": ["added_label", "other_consumers_unknown"],
                         "added_label": ["house_reference"],
-                        "other_consumers_unknown": ["house_reference"]
+                        "climate_reference": ["other_consumers_unknown"]
+                      },
+                      "dependentSchemas": {
+                        "other_consumers_unknown": {
+                          "oneOf": [
+                            {"required": ["house_reference"]},
+                            {"required": ["climate_reference"]}
+                          ]
+                        }
                       },
                       "not": {
                         "required": [
@@ -2887,11 +3509,14 @@
                       "type": "object"
                     },
                     "reference_saved": {
-                      "$ref": "#/components/schemas/HouseLuxIdentity"
+                      "oneOf": [
+                        {"$ref": "#/components/schemas/HouseLuxIdentity"},
+                        {"$ref": "#/components/schemas/ClimateReferenceReceipt"}
+                      ]
                     },
                     "rule_definition_changed": {
                       "const": false,
-                      "description": "Keine native Regeldefinition wurde geändert. Labelverbraucher und tatsächliche Wirkung bleiben offen."
+                      "description": "Keine native Regeldefinition wurde geändert. Andere Verbraucher und tatsächliche Wirkung bleiben offen."
                     }
                   },
                   "dependentRequired": {
@@ -3380,6 +4005,80 @@
           }
         }
       },
+      "ClimateReferenceSelection": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "ref",
+          "zone_id",
+          "label_id",
+          "selection",
+          "area_id",
+          "role"
+        ],
+        "properties": {
+          "ref": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          },
+          "zone_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          },
+          "label_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          },
+          "selection": {
+            "$ref": "#/components/schemas/HouseLuxIdentity"
+          },
+          "area_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          },
+          "role": {
+            "enum": [
+              "temperature",
+              "humidity"
+            ]
+          }
+        }
+      },
+      "ClimateReferenceReceipt": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "area_id",
+          "role",
+          "entity_id",
+          "member_id"
+        ],
+        "properties": {
+          "area_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          },
+          "role": {
+            "enum": [
+              "temperature",
+              "humidity"
+            ]
+          },
+          "entity_id": {
+            "type": "string",
+            "pattern": "^sensor\\.[a-z0-9_]{1,192}$"
+          },
+          "member_id": {
+            "type": "string",
+            "pattern": "^registry:[a-f0-9]{32}$"
+          }
+        }
+      },
       "HouseReferenceSelection": {
         "type": "object",
         "additionalProperties": false,
@@ -3486,14 +4185,19 @@
             "action": {"const": "light.turn_on"}
           },
           "not": {"anyOf": [
-            {"required": ["time_window"]},
             {"required": ["freeze_time_helpers"]},
-            {"required": ["color_temperature"]},
-            {"required": ["recipe_version"]},
             {"required": ["music_script"]}
-          ]}
+          ]},
+          "dependentRequired": {
+            "recipe_version": ["color_temperature"],
+            "color_temperature": ["recipe_version"],
+            "time_window": ["recipe_version", "color_temperature"]
+          },
+          "if": {"required": ["color_temperature"]},
+          "then": {"properties": {"light_targets": {"maxItems": 1}}}
         },
         "else": {
+          "not": {"required": ["time_offset_minutes"]},
           "if": {"required": ["freeze_time_helpers"]},
           "then": {
             "required": ["edit", "time_window"],
@@ -3599,8 +4303,32 @@
               ]
             }
           },
+          "light_targets": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 255,
+            "uniqueItems": true,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "entity_id",
+                "member_id"
+              ],
+              "properties": {
+                "entity_id": {
+                  "type": "string",
+                  "pattern": "^light\\.[a-z0-9_]{1,192}$"
+                },
+                "member_id": {
+                  "type": "string",
+                  "pattern": "^registry:[a-f0-9]{32}$"
+                }
+              }
+            }
+          },
           "time_helpers": {
-            "description": "Entered/light.turn_on only: bind two distinct existing time-only native helpers, not a copied time or an offset. Mutually exclusive with time_window, colour and parallel music. Existing bindings cannot silently be removed.",
+            "description": "Entered/light.turn_on only: bind two distinct existing native time-only helpers. A separate colour recipe is allowed on the same supported leaf; optional time_window then remains an independent absolute guard. Offset applies only to the pair, never the colour curve or absolute guard. No parallel music. Existing bindings cannot silently be removed.",
             "type": "object",
             "additionalProperties": false,
             "required": ["after", "before"],
@@ -3609,8 +4337,14 @@
               "before": {"type": "string", "pattern": "^input_datetime\\.[a-z0-9_]{1,192}$"}
             }
           },
+          "time_offset_minutes": {
+            "description": "Explicit civil-minute offset of both native clock-helper bounds for one supported light-on recipe. Positive is later, negative earlier, zero restores the native time condition. Existing shifted bindings require the field on every edit. Not a scheduler or fixed-time override.",
+            "type": "integer",
+            "minimum": -720,
+            "maximum": 720
+          },
           "freeze_time_helpers": {
-            "description": "Explicit edit only: freeze exactly this existing pair at its current values, supplied as time_window. No other change to the rule or either helper. Future helper changes no longer apply.",
+            "description": "Explicit edit only for the simple unshifted, non-colour recipe: freeze exactly this existing pair at its current values, supplied as time_window. No other change to the rule or either helper. Future helper changes no longer apply.",
             "type": "object",
             "additionalProperties": false,
             "required": ["after", "before"],
@@ -3788,6 +4522,70 @@
           "revision": {
             "type": "string",
             "pattern": "^[a-f0-9]{64}$"
+          }
+        }
+      },
+      "PresenceReviewRow": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "entity_id",
+          "member_id",
+          "revision",
+          "state",
+          "local",
+          "shared",
+          "other_zones"
+        ],
+        "properties": {
+          "entity_id": {
+            "type": "string",
+            "pattern": "^binary_sensor\\.[a-z0-9_]{1,192}$"
+          },
+          "member_id": {
+            "type": "string",
+            "pattern": "^registry:[a-f0-9]{32}$"
+          },
+          "revision": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "state": {
+            "enum": [
+              "on",
+              "off",
+              null
+            ]
+          },
+          "local": {
+            "type": "boolean",
+            "description": "Native local visibility, not exclusive use."
+          },
+          "shared": {
+            "type": "boolean",
+            "description": "Other admitted zone assignment or additional association to review; no proof of rule usage."
+          },
+          "other_zones": {
+            "type": "array",
+            "maxItems": 128,
+            "uniqueItems": true,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "zone_id",
+                "label_id"
+              ],
+              "properties": {
+                "zone_id": {
+                  "type": "string"
+                },
+                "label_id": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Exact other-zone identities from the opened owner layout and the fresh admitted native member projection."
           }
         }
       }

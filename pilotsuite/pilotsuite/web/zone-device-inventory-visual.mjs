@@ -702,7 +702,8 @@ export function renderSourceComparison(document,reply,candidate){
   fig.dataset.sourceComparison='';
   const num=v=>typeof v==='number'?Number(v.toPrecision(8)).toLocaleString('de-DE')+' '+r.unit:'–';
   const clock=us=>us===null?'Keine Meldung':timeText(us);
-  fig.append(create(document,'figcaption',pref+'-title','Vergleich der heute gewählten Quellen',STYLE.title),
+  fig.append(create(document,'figcaption',pref+'-title',
+    candidate?.zone_id&&['temperature','humidity'].includes(candidate.role)?'Vergleich der heute konfigurierten Quellen':'Vergleich der heute gewählten Quellen',STYLE.title),
     itemText(document,pref+'-window',clock(r.window.start_us)+' – '+clock(r.window.end_us)),
     itemText(document,pref+'-limit','Je 5 Minuten die letzte tatsächliche Meldung pro Quelle. Gleichgewichteter Mittelwert und Min–Max nur bei allen Quellen, höchstens zwei Minuten Messzeitabstand und ohne gemeldete Lücke im Fenster. Kein Zeitmittel, keine früher belegte Gruppenmitgliedschaft.'));
   const all=r.bins.flatMap(b=>b.values.filter(v=>v.status==='recorded').map(v=>v.value))

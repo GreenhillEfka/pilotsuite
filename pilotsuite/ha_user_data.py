@@ -612,7 +612,9 @@ def zone_air_reports(before, raw, members, context):
     """Owner-only HA humidity comparison, not a control, forecast or room measurement.
 
     The native model owns the math. Four private source IDs, station identities and
-    free-form attributes stay here. No implicit weather role or zone membership.
+    free-form attributes stay here. Only the original four HA report times'
+    bounds and exact span augment the native verdict, not their current repeats.
+    No assumption about simultaneous physical measurements or new age limit.
     """
     now = _instant(context.get("read_at"))
     if not now:
@@ -689,7 +691,7 @@ def zone_air_reports(before, raw, members, context):
         effect = "trockener" if delta > 0 else "feuchter"
         if state["state"] != "Außenluft wäre " + effect:
             return None
-        oldest = observed
+        oldest, latest_origin = observed, None
         devices, seen = {}, set()
         for source, stamp in v["source_reports"].items():
             entry = entries.get(source)
@@ -713,6 +715,7 @@ def zone_air_reports(before, raw, members, context):
                 if not changed or changed > origin:
                     return None
             oldest = min(origin,oldest)
+            latest_origin = origin if latest_origin is None else max(origin,latest_origin)
             role = reading["attributes"].get("device_class")
             if role not in ("temperature","humidity"):
                 return None
@@ -750,7 +753,12 @@ def zone_air_reports(before, raw, members, context):
                      observed + timedelta(minutes=5))
         if expiry <= now:
             return None
+        span=latest_origin-oldest
+        # Public timestamps retain millisecond precision for compatibility;
+        # exact microsecond duration avoids rounding distinct reports to zero.
+        span_us=span.days*86400000000+span.seconds*1000000+span.microseconds
         return dict(effect=effect, difference_pp=delta, source_at=_iso(oldest),
+                    latest_source_at=_iso(latest_origin), source_span_us=span_us,
                     observed_at=_iso(observed), expires_at=_iso(expiry))
 
     output = []

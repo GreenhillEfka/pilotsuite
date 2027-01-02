@@ -61,3 +61,63 @@ test('Exact V3 graph roundtrip, changed type/step/metadata never becomes V1 or V
     const c=structuredClone(d);mutate(c);assert.equal(managedRecipe(c,A),null);
   }
 });
+test('Combined linked window, fixed absolute limit and HA-local colour curve keep one explicit request',async()=>{
+  const {ruleInput,simulateRule}=await import('../pilotsuite/web/ha-rules.mjs');
+  const {kelvinAtClock}=await import('../pilotsuite/web/ha-zone-data.mjs');
+  const z=fixture(),lamp=z.input.deviceContent.entity_metadata[0];
+  const a='input_datetime.early',b='input_datetime.late',time_helpers={after:a,before:b};
+  z.incomplete=false;z.lightKinds=new Map([[lamp.member_id,'leaf']]);
+  z.timeDraft={sources:new Map([[1,{entity_id:a,kind:'clock',value:'22:00:00'}],[2,{entity_id:b,kind:'clock',value:'06:00:00'}]])};
+  const light_targets=[{entity_id:L,member_id:lamp.member_id}];
+  const time_window={after:'05:00',before:'07:00'};
+  const r=ruleInput(z,'ref',{...fields,time_helpers,time_offset_minutes:120,time_window,light_targets});
+  assert.deepEqual(r.time_helpers,time_helpers);assert.deepEqual(r.time_window,time_window);
+  assert.deepEqual(r.light_targets,light_targets);assert.deepEqual(r.color_temperature,C);
+  for(const [time,expected] of [['04:59','outside'],['05:00','color_guarded'],['06:59','color_guarded'],['07:00','outside'],['23:59','outside']])
+    assert.equal(simulateRule(z,r,{transition:'entered',elapsed:2,time}),expected);
+  // A positive colour indication stays conditional; colour's four HA-local anchors never shift.
+  assert.equal(kelvinAtClock(r.color_temperature,480),3450);
+  assert.equal(kelvinAtClock(ruleInput(z,'r',{...r,time_offset_minutes:0}).color_temperature,480),3450);
+  for(const delta of [{music_script:'script.any'},{quiet_guard:'input_boolean.other'},{absolute_window:{after:'00:00',before:'06:00'}},
+      {color_temperature:{...C,time_basis:'browser_clock'}},{time_offset_minutes:721},{light_targets:[{...light_targets[0],member_id:'registry:'+'3'.repeat(32)}]}])
+    assert.throws(()=>ruleInput(z,'r',{...r,...delta}));
+  z.lightKinds.set(lamp.member_id,'group');
+  assert.throws(()=>ruleInput(z,'r',r));
+});
+test('Combined canonical graph keeps the independent absolute and colour gates after removing the linked gate for reconstruction',async()=>{
+  const {managedRecipe}=await import('../pilotsuite/web/ha-zone-data.mjs');
+  const a='input_datetime.early',b='input_datetime.late',pair={after:a,before:b,time_offset_minutes:30};
+  const empty={kind:'condition',entity:null,references:[]};
+  const d={managed:true,partial:false,recipe_version:3,color_temperature:C,
+     steps:[{kind:'trigger',label:'state',entity:A,references:[A],from:'off',to:'on',minutes:1},
+       {...empty,label:'template',clock_guard:true},{...empty,label:'template',clock_link:true,clock_offset_minutes:30},
+       {...empty,label:'time',after:'05:00:00',before:'07:00:00'},
+       {...empty,label:'template',references:[G,L],color_guard:true},
+       {kind:'action',label:'light.turn_on',entity:L,references:[L],color_clock:true}],
+     edges:[[0,1],[1,2],[2,3],[3,4],[4,5]]};
+  const expected={...fields,time_helpers:{after:a,before:b},time_offset_minutes:30,time_window:{after:'05:00',before:'07:00'}};
+  assert.deepEqual(managedRecipe(d,A,[],pair),expected);
+  for(const alter of [
+    x=>{x.steps[2].clock_offset_minutes=0},x=>{x.steps[3].branch=['not']},x=>{x.steps[4].color_guard=false},
+    x=>{x.steps[4].references=[L]},x=>{x.steps.at(-1).color_clock=false},
+    x=>{x.color_temperature.anchors[0]=1000},x=>{delete x.recipe_version},x=>{x.edges[2]=[2,4]},
+    x=>{x.steps[3].after='05:00:01'},x=>{x.partial=true}])
+  {
+    const bad=structuredClone(d);alter(bad);assert.equal(managedRecipe(bad,A,[],pair),null);
+  }
+  assert.equal(managedRecipe(d,A,[],{...pair,time_offset_minutes:-30}),null);
+  assert.equal(managedRecipe(d,A),null);
+  const fixed=structuredClone(d);
+  fixed.recipe_version=2;fixed.color_temperature={kelvin:2700,min_kelvin:2200,max_kelvin:4000,manual_guard:G};
+  delete fixed.steps.at(-1).color_clock;fixed.steps.at(-1).kelvin=2700;
+  assert.equal(managedRecipe(fixed,A,[],pair).color_temperature.kelvin,2700);
+});
+test('Current combined-window overlap is exact, including midnight and empty intersection',async()=>{
+  const {clockIntersection}=await import('../pilotsuite/web/ha-rules.mjs');
+  const w=(after,before)=>({after,before});
+  assert.deepEqual(clockIntersection(w('00:00','08:00'),w('05:00','07:00')),[w('05:00','07:00')]);
+  assert.deepEqual(clockIntersection(w('22:00','06:00'),w('23:30','01:00')),[w('23:30','01:00')]);
+  assert.deepEqual(clockIntersection(w('20:00','18:00'),w('09:00','07:00')),[w('09:00','18:00'),w('20:00','07:00')]);
+  assert.deepEqual(clockIntersection(w('00:00','08:00'),w('08:00','09:00')),[]);
+  assert.equal(clockIntersection(w('23:00','23:00'),w('08:00','09:00')),null);
+});

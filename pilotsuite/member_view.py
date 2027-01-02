@@ -163,22 +163,37 @@ def comparison_binding(context, request):
     return tuple(tuple(r[k] for k in keys) for r in rows)
 
 
-def comparison_series(raw, binding, window, context):
-    ids=[row[0] for row in binding]
-    if not isinstance(raw,dict) or not raw.keys() <= set(ids):
+def _source_comparison_series(raw,ids,aggregate,unit,window,names):
+    if not isinstance(raw,dict) or not raw.keys()<=set(ids):
         raise ValueError
+    bounds={"lx":(0,1e100),"°C":(-273.15,1e6),"°F":(-459.67,1e6),"%":(0,100)}
+    if unit not in bounds:
+        raise ValueError
+    low,high=bounds[unit]
     readings={}
-    pool={row["entity_id"]:row for row in context["lux_candidates"]}
     for eid in ids:
-        result=series({eid:raw.get(eid,[])},eid,"lx",window)
-        # Disallow impossible negative lux on any individual recorded row.
+        result=series({eid:raw.get(eid,[])},eid,unit,window)
         for point in result["samples"]:
-            if point["status"]=="recorded" and point["value"]<0:
+            if point["status"]=="recorded" and not low<=point["value"]<=high:
                 point.update(status="missing",value=None,unit=None)
-        readings[eid]=dict(entity_id=eid,name=pool[eid]["name"],samples=result["samples"])
-    return dict(status="history_comparison",unit="lx",window=window,
-                basis="today_sources",aggregate=dict(zip(("entity_id","member_id","revision"),binding[0])),
-                native=readings[ids[0]],sources=[readings[eid] for eid in ids[1:]])
+        readings[eid]=dict(entity_id=eid,name=names[eid],samples=result["samples"])
+    return dict(status="history_comparison",unit=unit,window=window,basis="today_sources",
+                aggregate=aggregate,native=readings[ids[0]],sources=[readings[eid] for eid in ids[1:]])
+
+
+def comparison_series(raw,binding,window,context):
+    ids=[row[0] for row in binding]
+    names={row["entity_id"]:row["name"] for row in context["lux_candidates"]}
+    return _source_comparison_series(raw,ids,dict(zip(("entity_id","member_id","revision"),binding[0])),
+                                     "lx",window,names)
+
+
+def zone_climate_comparison_series(raw,record,window):
+    ids=[record["entity_id"],*record["source_ids"]]
+    if (record.get("unit") not in ("°C","°F","%") or len(set(ids))!=len(ids) or not 3<=len(ids)<=9):
+        raise ValueError
+    return _source_comparison_series(raw,ids,{k:record[k] for k in ("entity_id","member_id","revision")},
+                                     record["unit"],window,{eid:eid for eid in ids})
 
 
 # A climate record's State is its HVAC mode, never a temperature. Both

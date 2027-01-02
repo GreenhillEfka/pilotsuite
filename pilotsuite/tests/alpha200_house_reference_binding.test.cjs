@@ -158,3 +158,46 @@ test('Hausreferenz: falsche Rückmeldung oder Auswahlwechsel lassen keine Bestä
   const confirm=attr(f.host,'firstLuxConfirm','');
   assert.ok(confirm.hidden);confirm.onclick();assert.deepEqual(requests,['preview']);
 });
+
+const macroReply=(body,matches=[])=>({status:'macro-role-review',mode:'macro-roles',zone_id:body.zone_id,label_id:body.label_id,review:'d'.repeat(64),
+  candidates:{presence:[{name:'example_presence.jinja',rule_count:1}],request:[],daylight:[],duration_variable:[]},matches,
+  reviewed_rules:1,omitted:0,truncated:false,all_consumers_proven:false,template_semantics_proven:false,persistent:false,write_supported:false});
+test('Makro-Verträge: ausdrücklich prüfen, nur vorhandene Kandidaten auswählen, kein Preview/Execute',async()=>{
+  const requests=[];
+  const f=await mount({initialSection:'settings',request:async(path,body)=>{
+    requests.push([path,body]);assert.equal(path,'zone-services');assert.equal(body.mode,'macro-roles');
+    if(!body.selection)return macroReply(body);
+    return macroReply(body,[{entity_id:'automation.example',kinds:['adaptive-declaration'],revision:'e'.repeat(64)}]);
+  }});
+  attr(f.host,'houseSetting','macro').onclick();
+  assert.deepEqual(requests,[]);
+  attr(f.host,'macroRead','').onclick();await tick();
+  assert.equal(requests.length,1);assert.equal(requests[0][1].selection,null);
+  const el=attr(f.host,'macroRole','presence'),compare=attr(f.host,'macroCompare','');
+  assert.equal(compare.disabled,true);
+  el.value='example_presence.jinja';el.onchange();
+  assert.equal(compare.disabled,false);
+  compare.onclick();await tick();
+  assert.deepEqual(requests[1][1].selection,{presence:'example_presence.jinja'});
+  assert.equal(requests[1][1].review,'d'.repeat(64));
+  assert.match(words(attr(f.host,'macroMatches','')),/automation.example.*Nachlaufdeklaration.*keine neue Helferbindung/);
+  assert.equal(f.calls.length,0);
+  attr(f.host,'houseSetting','time').onclick();
+  attr(f.host,'houseSetting','macro').onclick();
+  assert.equal(attr(f.host,'macroRole','presence'),undefined);
+  assert.equal(requests.length,2);
+});
+test('Makro-Verträge: alte Antwort nach Seitenwechsel oder fremde Autoritätsangabe verworfen',async()=>{
+  let reply;
+  const f=await mount({initialSection:'settings',request:(path,body)=>new Promise(resolve=>{reply=()=>resolve(macroReply(body));})});
+  attr(f.host,'houseSetting','macro').onclick();
+  attr(f.host,'macroRead','').onclick();
+  attr(f.host,'houseSetting','time').onclick();
+  reply();await tick();
+  attr(f.host,'houseSetting','macro').onclick();
+  assert.equal(attr(f.host,'macroRole','presence'),undefined);
+  const g=await mount({initialSection:'settings',request:async(path,body)=>({...macroReply(body),write_supported:true})});
+  attr(g.host,'houseSetting','macro').onclick();attr(g.host,'macroRead','').onclick();await tick();
+  assert.equal(attr(g.host,'macroRole','presence'),undefined);
+  assert.match(words(attr(g.host,'macroStatus','')),/Prüfung nicht bestätigt/);
+});

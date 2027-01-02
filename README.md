@@ -1,6 +1,6 @@
 # PilotSuite
 
-> **Alpha 201 · 02.01.2027** · [Anleitung zur PilotSuite-App](pilotsuite/DOCS.md). Die offizielle Home-Assistant-App-Berechtigung ersetzt die persönliche HTTPS-Einrichtung der Alpha 146. Für Zonen, Regelpfade, eigene HA-Automationen und direkte Einzelgerätebefehle genügt der bestehende App-Eintrag. Weiter unten beschriebene frühere Oberflächen und Integrationen sind historische Referenzen.
+> **Alpha 202 · 02.01.2027** · [Anleitung zur PilotSuite-App](pilotsuite/DOCS.md). Die offizielle Home-Assistant-App-Berechtigung ersetzt die persönliche HTTPS-Einrichtung der Alpha 146. Für Zonen, Regelpfade, eigene HA-Automationen und direkte Einzelgerätebefehle genügt der bestehende App-Eintrag. Weiter unten beschriebene frühere Oberflächen und Integrationen sind historische Referenzen.
 
 **Beyond Smart Home**
 
@@ -13,7 +13,7 @@ Ausführung. Dieses Repository ist die einzige weitergeführte Implementierung.
 
 Die Quellversion steht in [VERSION](VERSION), historische Installationsbelege
 in [docs/RELEASE_STATE.json](docs/RELEASE_STATE.json). Dessen `published_source` nennt die verifizierte öffentliche Alpha-142-Quelle;
-der [aktuelle Stand](CURRENT_STATE.md) trennt sie vom vorbereiteten Zusatzkandidaten.
+der [aktuelle Stand](CURRENT_STATE.md) trennt diesen historischen Beleg vom aktuellen Quellstand.
 Ein Release-Receipt ersetzt keine aktuelle Live-Prüfung. [CURRENT_STATE.md](CURRENT_STATE.md) nennt den nächsten
 Schritt; [IMPLEMENTATION_STATUS.md](docs/IMPLEMENTATION_STATUS.md) trennt vorhandene
 Funktionen von offenen Abnahmen.

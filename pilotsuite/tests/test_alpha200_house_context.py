@@ -107,10 +107,12 @@ class AirReport(TestCase):
         rows=self.projection()
         self.assertEqual(len(rows),1)
         self.assertEqual(set(rows[0]), {"zone_id","label_id","member_id","effect","difference_pp",
-                                        "observed_at","expires_at","source_at"})
+                                        "observed_at","expires_at","source_at","latest_source_at","source_span_us"})
         self.assertEqual(rows[0]["label_id"],"Flur")
         self.assertEqual(rows[0]["effect"],"trockener")
         self.assertEqual(rows[0]["difference_pp"],29)
+        self.assertEqual(rows[0]["source_span_us"],0)
+        self.assertEqual(rows[0]["source_at"],rows[0]["latest_source_at"])
         self.assertNotIn("private",repr(rows))
         self.c.client.users[0].update(is_owner=False,group_ids=["system-admin"])
         self.assertEqual(self.projection(),[])
@@ -151,6 +153,45 @@ class AirReport(TestCase):
         self.assertEqual(observed["source_at"],ha._iso(self.at))
         reading["last_changed"]=reading["last_reported"]
         self.assertEqual(self.projection(),[])
+
+    def test_source_time_span_uses_the_four_original_model_reports_not_model_or_repeat_age(self):
+        roles=("sensor.private_temperature","sensor.private_humidity","sensor.heat","sensor.relative")
+        def set_times(values):
+            for eid,delta in zip(roles,values):
+                origin=self.at-delta
+                self.states[eid].update(last_reported=origin.isoformat(),last_updated=origin.isoformat(),
+                                        last_changed=origin.isoformat())
+                self.data["source_reports"][eid]=origin.isoformat()
+        old=timedelta(minutes=45)
+        for deltas,span in (
+                ((timedelta(),)*4,0),
+                ((timedelta(),timedelta(),old,timedelta()),2700000000),
+                ((old,)*4,0),
+                ((timedelta(),timedelta(seconds=5),timedelta(seconds=1),timedelta(seconds=3)),5000000),
+                ((timedelta(),timedelta(microseconds=500),timedelta(),timedelta()),500)):
+            with self.subTest(deltas=deltas):
+                set_times(deltas)
+                row,=self.projection()
+                self.assertEqual(row["difference_pp"],29)
+                self.assertEqual(row["source_at"],ha._iso(self.at-max(deltas)))
+                self.assertEqual(row["latest_source_at"],ha._iso(self.at-min(deltas)))
+                self.assertEqual(row["observed_at"],ha._iso(self.at))
+                self.assertEqual(row["source_span_us"],span)
+                self.assertNotIn("private",repr(row))
+        # A fresh HA repeat with unchanged value isn't a fresh model input.
+        set_times((timedelta(),timedelta(),old,timedelta()))
+        original,=self.projection()
+        self.states["sensor.heat"]["last_reported"]=self.at.isoformat()
+        self.assertEqual(self.projection(),[original])
+        self.states["sensor.heat"]["last_changed"]=self.at.isoformat()
+        self.assertEqual(self.projection(),[])
+        # Apply the native model's own documented age limit, not a new lag threshold.
+        set_times((timedelta(),timedelta(),old,timedelta()))
+        with patch.dict(self.data,max_raw_ha_report_age_seconds=1800):
+            self.assertEqual(self.projection(),[])
+        self.assertEqual(self.projection(),[original])
+        with patch.dict(self.data,valid=False):
+            self.assertEqual(self.projection(),[])
 
     def test_second_station_or_changed_identity_suppresses_report(self):
         from tests import test_alpha200_reuse as reuse

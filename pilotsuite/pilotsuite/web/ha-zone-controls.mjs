@@ -3,7 +3,7 @@ import * as memberTools from './ha-member.mjs';
 // No registry requests, inferred membership or independent state cache.
 import {catalogMatch,communicationDesk,isDerivedOrigin} from './ha-profile.mjs';
 import {homeKitModule} from './ha-member.mjs';
-import {brainMemberInfo,helperRoles,liveMetric,standardReview,zoneDeviceGroups,zoneModuleLinks} from './ha-zone-data.mjs';
+import {brainMemberInfo,helperRoles,liveMetric,standardReview,zoneDeviceGroups,zoneModuleLinks,selectedLightRefs} from './ha-zone-data.mjs';
 import {exchange} from './ha-actions.mjs';
 import {bindZoneHelpers,moduleProposals,presenceLightDraft,reuseStatus,zoneSections} from './ha-zone-helpers.mjs';
 import {ruleHelperChoices,helperAvailability} from './ha-rules.mjs';
@@ -199,6 +199,51 @@ function anchorState(zone){
   const anchor=input.scopeAliasInput.presenceAnchor?.record;
   return anchor?.snapshot_id===scope.snapshot_id&&anchor.entity?.entity_id===scope.anchor?
     binary(anchor.entity.state):null;
+}
+// Preserve the native occupancy observation. A grouped anchor that reports
+// Off while its explicitly enumerated source reports are incomplete is not
+// sufficient evidence that the whole zone is free. Never infer an operator,
+// synthesize a replacement anchor, or use these display facts for a command.
+export function presenceAttention(zone,view){
+  const anchor=zone.input?.scopeAliasInput?.presenceAnchor,alias=anchor?.alias;
+  const native=anchor?.record&&anchor.record.snapshot_id===zone.scope?.snapshot_id&&
+    anchor.record.entity?.entity_id===zone.scope?.anchor?anchor.record.entity.state:null;
+  const group=!!alias&&zone.platforms?.get(alias.member_id)==='group';
+  const refs=group?zone.reuseReview?.anchorSources:null;
+  const rows=zone.input?.deviceContent?.entity_metadata??[];
+  const links=zone.input?.scopeAliasInput?.preparation?.registry_member_links??[];
+  const sources=Array.isArray(refs)?refs.map(r=>{
+    const row=rows.find(m=>m.member_id===r.member_id&&m.entity_id===r.entity_id&&m.snapshot_id===zone.scope.snapshot_id);
+    const link=row&&links.find(m=>m.member_id===row.member_id&&m.entity_id===row.entity_id);
+    const state=link?.stock_member?.id===r.entity_id?link.stock_member.state:null;
+    return {ref:r,row,state};
+  }):[];
+  const complete=group&&Array.isArray(refs)&&refs.length>0&&sources.every(r=>!!r.row);
+  const known=sources.filter(r=>binary(r.state));
+  const unknown=sources.filter(r=>r.state==='unknown').length;
+  const unavailable=sources.filter(r=>r.state==='unavailable').length;
+  const missing=sources.length-known.length-unknown-unavailable;
+  const inputOpen=group&&(!complete||known.length!==sources.length||sources.some(r=>r.state==='on')&&native==='off');
+  // Genuine native On remains authoritative; raw source On alone does not
+  // prove the configured group operator, timers or rule conditions.
+  const actual=anchor?binary(native):view?.presence??null;
+  const state=actual==='on'?'on':actual==='off'&&!inputOpen?'off':null;
+  return {state,native,group,complete,sources,inputOpen,unknown,unavailable,missing,
+    notice:state===null||inputOpen};
+}
+function presenceStateText(value){
+  return value==='on'?'Ein':value==='off'?'Aus':value==='unknown'?'Unbekannt':
+    value==='unavailable'?'Nicht verfügbar':'Keine bestätigte Meldung';
+}
+function presenceIssueText(report){
+  const details=[];
+  if(report.native!=='on'&&report.native!=='off')details.push('Anker: '+presenceStateText(report.native));
+  if(report.unknown)details.push(report.unknown+' unbekannt');
+  if(report.unavailable)details.push(report.unavailable+' nicht verfügbar');
+  if(report.missing)details.push(report.missing+' ohne Meldung');
+  if(report.group&&!report.complete)details.push('Quellenliste offen');
+  if(report.group&&report.complete&&report.native==='off'&&report.sources.some(r=>r.state==='on'))details.push('Teilquelle Ein trotz Anker Aus');
+  return (report.state===null?'Präsenz offen – prüfen':'Teilquellen prüfen')+(details.length?' · '+details.join(' · '):'');
 }
 // With more than one sensor there is no implicit choice of room reference.
 function luxReading(entries){
@@ -433,6 +478,42 @@ export function quickIntent(entry){
     return playerIntent(entry,options.transport);
   return null;
 }
+// A complete nominal-day partition from the owner-only time-policy preview.
+// This drawing must not promote a proposal to observed temperature or execution.
+export function checkedTemperatureProfile(raw,requested,currentTarget,effective){
+  const c=raw?.control,rows=raw?.timeline,evidence=raw?.native_evidence;
+  if(raw?.member_id!==requested?.member_id||raw?.entity_id!==requested?.entity_id||raw?.hypothetical!==true||
+     raw?.persistent!==false||raw?.write_supported!==false||raw?.nominal_day_seconds!==86400||
+     c?.mode!=='heat'||c.unit!==requested.unit||c.target!==currentTarget||
+     ![c.min,c.max,c.step,c.target].every(Number.isFinite)||c.min>=c.max||c.step<=0||
+     !Array.isArray(rows)||!rows.length||rows.length>48||evidence?.status!=='snapshot_partial'||evidence.all_writers_proven!==false)return null;
+  const onGrid=v=>Number.isFinite(v)&&v>=c.min&&v<=c.max&&Math.abs((v-c.min)/c.step-Math.round((v-c.min)/c.step))<1e-8;
+  const phases=['morgen','vormittag','mittag','nachmittag','tag','abend','nacht'];
+  const minute=v=>typeof v==='string'&&/^([01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$/.test(v)?v.split(':').reduce((n,t)=>n*60+Number(t),0)*(v.length===5?60:1):null;
+  const inWindow=(from,to,n)=>from!==to&&(from<to?from<=n&&n<to:n>=from||n<to);
+  const active=(w,n)=>!!w&&inWindow(minute(w.after),minute(w.before),n);
+  if(!Array.isArray(effective)||effective.some(r=>!r||!phases.includes(r.phase)||minute(r.after)===null||minute(r.before)===null||minute(r.after)===minute(r.before)))return null;
+  const expectedPhases=n=>[...new Set(effective.filter(w=>active(w,n)).map(w=>w.phase))].sort();
+  const requiredEdges=new Set([0,86400,...effective.flatMap(w=>[minute(w.after),minute(w.before)]),...['manual','protection'].flatMap(k=>requested[k]?[minute(requested[k].after),minute(requested[k].before)]:[])]);
+  let end=0;const actualEdges=new Set([0]);
+  for(const s of rows){
+    if(!s||s.start_second!==end||!Number.isInteger(s.end_second)||s.end_second<=end||s.end_second>86400||
+       !Array.isArray(s.phases)||new Set(s.phases).size!==s.phases.length||s.phases.some(p=>!phases.includes(p))||
+       typeof s.protected!=='boolean'||[s.profile_target,s.manual_target,s.hypothetical_target].some(v=>v!==null&&!onGrid(v)))return null;
+    if(JSON.stringify([...s.phases].sort())!==JSON.stringify(expectedPhases(s.start_second))||
+       JSON.stringify([...s.phases].sort())!==JSON.stringify(expectedPhases(s.end_second-1)))return null;
+    actualEdges.add(s.end_second);
+    const base=s.phases.length>1?'overlap':s.phases.length===0?'gap':Object.hasOwn(requested.targets,s.phases[0])?'target':'unset';
+    const target=base==='target'?requested.targets[s.phases[0]]:null;
+    const hand=active(requested.manual,end)?requested.manual.temperature:null,protect=active(requested.protection,end);
+    if(s.base_status!==base||s.profile_target!==target||s.manual_target!==hand||s.protected!==protect||
+       s.hypothetical_target!==(protect?null:hand??target)||
+       active(requested.manual,s.end_second-1)!==(hand!==null)||active(requested.protection,s.end_second-1)!==protect)return null;
+    end=s.end_second;
+  }
+  return end===86400&&[...requiredEdges].every(n=>actualEdges.has(n))?raw:null;
+}
+
 export function climateIntent(entry){
   if(entry?.row?.domain!=='climate'||!['heat','cool','auto'].includes(entry.value?.state)||
      !Number.isFinite(entry.climateTarget?.target)||!['°C','°F'].includes(entry.climateTarget?.unit))return null;
@@ -643,8 +724,9 @@ export function houseSummary(zones,facts){
   let present=0,unknown=0;
   for(const z of zones){
     const value=facts.get(z);
-    if(value.presence==='on')present++;
-    else if(value.presence!=='off')unknown++;
+    const assessed=presenceAttention(z,value).state;
+    if(assessed==='on')present++;
+    else if(assessed!=='off')unknown++;
   }
   const c=lightCounts(zones.map(zone=>({zone,entries:facts.get(zone).groups.light})));
   return {present,unknown,lights:c.on,off:c.off,missing:c.unknown,groups:c.groups,
@@ -697,21 +779,43 @@ export function housePreviewIntent(zone,view,zones,row,role){
   }
   return null;
 }
+// Formatting only: no age/dispersion quality cutoff. The report span is
+// the exact native model input timestamp range, not a sensor sample-time proof.
+function airDuration(us){
+  const seconds=Math.floor(us/1000000),fraction=us%1000000;
+  if(0<us&&us<1000000)return (us/1000).toLocaleString('de-DE',{maximumFractionDigits:3})+' ms';
+  const h=Math.floor(seconds/3600),m=Math.floor(seconds%3600/60),s=seconds%60+fraction/1000000;
+  const parts=[...(h?[h+' h']:[]),...(m?[m+' min']:[])];
+  if(s||!parts.length)parts.push(s.toLocaleString('de-DE',{maximumFractionDigits:6})+' s');
+  return parts.join(' ');
+}
 function airSummary(zone){
   const r=zone.air,now=Date.now();
   if(!r||now<r.read||now>=r.expiry)return {caption:'Kein Lüftungshinweis',
     detail:'Kein aktueller, eindeutig zugeordneter HA-Luftvergleich. Das sagt nichts über den Lüftungsbedarf aus.'};
-  const clock=t=>new Date(t).toISOString().slice(11,19)+' UTC';
+  const clock=t=>new Date(t).toISOString().replace('T',' ').replace('Z',' UTC');
   const difference=r.pp.toLocaleString('de-DE',{maximumFractionDigits:2});
-  return {caption:'Außenluft wäre '+r.effect+' (Abruf)',refreshIn:r.expiry-now,
-    detail:'HA-Luftvergleich um '+clock(r.observed)+': Bei gleicher Raumtemperatur wäre die Außenluft um '+
-      difference+' Prozentpunkte '+r.effect+'. Eigene Messstellen, nicht der Zonenmittelwert. '+
-      'Älteste Quellenmeldung: '+clock(r.source)+'. Kein Urteil über Kühlung oder Lüftungsbedarf.'};
+  // Age at the observed snapshot, not an implied continuously updating timer.
+  const ageSeconds=(r.read-r.source)/1000;
+  const age=ageSeconds>=60?Math.round(ageSeconds/60)+' min':Math.round(ageSeconds)+' s';
+  const known=Number.isSafeInteger(r.spanUs)&&Number.isFinite(r.latest);
+  const span=known?airDuration(r.spanUs):'offen';
+  return {caption:'HA-Modell: außen wäre '+r.effect+' · Quellspanne '+span+
+      ' · älteste ca. '+age+' vor Abruf',refreshIn:r.expiry-now,
+    detail:'HA-Modell gemeldet: '+clock(r.observed)+'. PilotSuite-Abruf: '+clock(r.read)+
+      '. Laut HA bei gleicher Raumtemperatur '+difference+' Prozentpunkte '+r.effect+
+      '. Vier Quellmeldungen eigener Messstellen, nicht der Zonenmittelwert. '+
+      'Älteste Quellenmeldung: '+clock(r.source)+'. '+
+      (known?'Jüngste Quellenmeldung: '+clock(r.latest)+'. Zeitspanne: '+span+'. '+
+        (r.spanUs!==(r.latest-r.source)*1000?'Zeitstempel in Millisekunden, Spanne aus genaueren Originalmeldungen. ':''):
+        'Jüngste Quellenmeldung und Zeitspanne nicht belegt. ')+
+      'Meldezeiten beweisen keine zeitgleichen Messungen. Aktuelle Wirkung offen. Kein Urteil über Kühlung oder Lüftungsbedarf.'};
 }
 
 // Compact navigation uses observations already admitted by the same module.
 // It neither enables a controller nor infers a room value from thermostats.
 function topicSummaries(zone,view,house,timer,air){
+  const occupancy=presenceAttention(zone,view).state;
   const c=view.lights,n=c.on+c.off+c.unknown,uncertain=c.unknown||c.unclassified||c.incomplete||c.unresolvedGroups;
   const light=uncertain?(c.on?'Mind. '+c.on+' an':'Anzahl offen'):
     n?c.on+' von '+n+' an':'Kein Einzellicht';
@@ -742,7 +846,7 @@ function topicSummaries(zone,view,house,timer,air){
   const targetText=targets.length?'Soll (Abruf): '+values.join(' / ')+more+
     (thermostats.length>targets.length?' · weitere offen':''):'Sollwert offen';
   return new Map([
-    ['presence',[view.presence==='on'?'Belegt':view.presence==='off'?'Frei gemeldet':'Präsenz offen',timer]],
+    ['presence',[occupancy==='on'?'Belegt':occupancy==='off'?'Frei gemeldet':'Präsenz offen',timer]],
     ['light',[light,view.lux??'Raumlux offen',caveats?'Separat: '+caveats:'']],
     ['mood',[playback,source?.title??source?.source??'',permission?'SoundCloud-Start: '+permission:'']],
     ['climate',[local('temperature','Temp. offen')+' · '+local('humidity','Feuchte offen'),targetText,air]]
@@ -1050,7 +1154,7 @@ function runExcerpt(zone,name,body,reply,lightId){
 }
 
 export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,zones,zone,facts,selected,labels,index,visit,current,showMember,
-  goZone,goBrain,goRule,edit,actions,format,preferences,brain,browseMembers,devices=[],grouped,openOriginal,goHouseMember,cameraFor,moodPanel,pin,presentHere,insights,attention,ref,reviewLabels,draft,refresh:reloadZone,serviceRequest=exchange}){
+  goZone,goHousePresence,goBrain,goRule,edit,actions,format,preferences,brain,browseMembers,devices=[],grouped,openOriginal,goHouseMember,cameraFor,moodPanel,pin,presentHere,insights,attention,ref,reviewLabels,draft,refresh:reloadZone,serviceRequest=exchange}){
   if(!host?.replaceChildren)return;
   host.replaceChildren();host.hidden=false;
   const doc=host.ownerDocument,view=facts.get(zone),allCards=new Map(),badges=new Map();
@@ -1163,33 +1267,127 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
   const settingsNav=append(settings,'div','ps-z-tabs');
   settingsNav.setAttribute('role','group');settingsNav.setAttribute('aria-label','Hauseinstellungen');
   const settingButtons=new Map();
-  for(const [id,label] of [['time','Zeit & Sonne'],['weather','Wetter & Außenwerte']]){
+  for(const [id,label] of [['time','Zeit & Sonne'],['weather','Wetter & Außenwerte'],['macro','Makro-Verträge']]){
     const b=make(settingsNav,label,()=>showSettingsPage(id,true));b.dataset.houseSetting=id;settingButtons.set(id,b);
   }
   const timeSetting=append(settings,'section','ps-house-setting');timeSetting.dataset.houseSettingBody='time';
   const weatherSetting=append(settings,'section','ps-house-setting');weatherSetting.dataset.houseSettingBody='weather';
-  const timeTitle=append(timeSetting,'h3','','Zeit & Sonne'),weatherTitle=append(weatherSetting,'h3','','Wetter & Außenwerte');
+  const macroSetting=append(settings,'section','ps-house-setting');macroSetting.dataset.houseSettingBody='macro';
+  const timeTitle=append(timeSetting,'h3','','Zeit & Sonne'),weatherTitle=append(weatherSetting,'h3','','Wetter & Außenwerte'),macroTitle=append(macroSetting,'h3','','Makro-Verträge');
   const sunPanel=append(timeSetting,'div','ps-house-context');sunPanel.dataset.houseContext='sun';
   const weatherPanel=append(weatherSetting,'div','ps-house-context');weatherPanel.dataset.houseContext='weather';
   let settingsTab='time',settingsResume=null,contextTimer=null;
+  const macroPanel=append(macroSetting,'div','ps-house-source ps-macro-review');
+  let macroSerial=0,macroBasis=null,macroChoices=new Map(),macroUi={};
+  const macroCaption={presence:'Anwesenheit / Nachlauf',request:'Lichtauftrag / Frist',daylight:'Dynamischer Tageslichtplan',duration_variable:'Dauer-Variable im Regeltext'};
+  const macroRoles=Object.keys(macroCaption);
+  const titleFor=id=>id==='macro'?macroTitle:id==='weather'?weatherTitle:timeTitle;
+  const settingFor=id=>id==='macro'?'macro':id==='weather'?'weather':'time';
+  function resetMacro(){
+    macroSerial++;macroBasis=null;macroChoices=new Map();macroPanel.replaceChildren();
+    append(macroPanel,'p','ps-z-meta','Nur wörtliche Importkandidaten aus bereits zugelassenen HA-Regeln. Auswahl ist ein flüchtiger Prüfentwurf; keine Datei wird gelesen oder ausgeführt, keine Zuordnung gespeichert und kein Helfer freigegeben.');
+    if(!ref){append(macroPanel,'p','','Kein aktueller autorisierter Regelbestand.');return;}
+    make(macroPanel,'Bestandsdeklarationen prüfen',b=>readMacro(b,null)).dataset.macroRead='';
+    macroUi={status:append(macroPanel,'div','ps-z-meta'),candidates:append(macroPanel,'div','ps-group-hints'),matches:append(macroPanel,'div','ps-group-hints')};
+    for(const [k,v] of Object.entries(macroUi))v.dataset['macro'+k[0].toUpperCase()+k.slice(1)]='';
+  }
+  function validMacroReply(r){
+    const hex=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
+    if(!r||r.status!=='macro-role-review'||r.mode!=='macro-roles'||r.zone_id!==zone.scope.zone_id||r.label_id!==zone.scope.tag||
+      !hex(r.review)||r.persistent!==false||r.write_supported!==false||r.template_semantics_proven!==false||
+      r.all_consumers_proven!==false||typeof r.truncated!=='boolean'||!Number.isSafeInteger(r.reviewed_rules)||r.reviewed_rules<0||r.reviewed_rules>256||
+      !Number.isSafeInteger(r.omitted)||r.omitted<0||r.omitted>r.reviewed_rules||!r.candidates||
+      Array.isArray(r.candidates)||Object.keys(r.candidates).length!==macroRoles.length||!Array.isArray(r.matches)||r.matches.length>r.reviewed_rules)return false;
+    for(const role of macroRoles){
+      const rows=r.candidates[role],pattern=role==='duration_variable'?/^_[a-z][a-z0-9_]{0,118}$/:/^[a-z][a-z0-9_-]{0,87}\.jinja$/;
+      if(!Array.isArray(rows)||rows.length>64||new Set(rows.map(x=>x?.name)).size!==rows.length||
+        rows.some(x=>!x||typeof x.name!=='string'||!pattern.test(x.name)||!Number.isSafeInteger(x.rule_count)||x.rule_count<1||x.rule_count>r.reviewed_rules))return false;
+    }
+    const ids=new Set();
+    for(const m of r.matches){
+      if(!m||typeof m.entity_id!=='string'||!/^automation\.[a-z0-9_]{1,192}$/.test(m.entity_id)||ids.has(m.entity_id)||!hex(m.revision)||
+         !Array.isArray(m.kinds)||!m.kinds.length||new Set(m.kinds).size!==m.kinds.length||
+         m.kinds.some(k=>!['adaptive-declaration','daylight-declaration'].includes(k)))return false;
+      ids.add(m.entity_id);
+    }
+    return true;
+  }
+  function drawMacroChoices(r){
+    const list=macroUi.candidates;
+    list.replaceChildren();macroChoices.clear();
+    for(const role of macroRoles){
+      const select=append(append(list,'label','',''+macroCaption[role]),'select');
+      select.dataset.macroRole=role;append(select,'option','','Nicht zugeordnet').value='';
+      for(const row of r.candidates[role])append(select,'option','',row.name+' · '+row.rule_count+' Regelbezug(e)').value=row.name;
+      macroChoices.set(role,select);
+      select.onchange=()=>{
+        ++macroSerial;macroUi.matches.replaceChildren();
+        check.disabled=r.truncated||![...macroChoices].some(([k,v])=>k!=='duration_variable'&&v.value);
+        macroUi.status.textContent='Entwurf geändert · erneut unverbindlich prüfen.';
+      };
+    }
+    const check=make(list,'Ausgewählte Makro-Rollen vergleichen',b=>{
+      const choice=Object.fromEntries([...macroChoices].filter(([,v])=>v.value).map(([k,v])=>[k,v.value]));
+      readMacro(b,choice);
+    });check.dataset.macroCompare='';check.disabled=true;
+  }
+  async function readMacro(button,selection){
+    const token=++macroSerial,base=selection?macroBasis:null;
+    const status=macroUi.status,result=macroUi.matches;
+    const live=()=>current()&&settings.isConnected&&!settings.hidden&&settingsTab==='macro'&&button.isConnected&&token===macroSerial;
+    if(!live()||!status||!result||selection&&!base)return;
+    const request={mode:'macro-roles',ref,zone_id:zone.scope.zone_id,label_id:zone.scope.tag,selection,review:base?.review??null};
+    button.disabled=true;result.replaceChildren();
+    if(!selection){
+      macroBasis=null;macroChoices.clear();macroUi.candidates.replaceChildren();
+    }
+    status.textContent='Aktuelle zugelassene Regeldeklarationen prüfen …';
+    try{
+      const r=await serviceRequest('zone-services',request,AbortSignal.timeout(30000));
+      if(!live())return;
+      if(!validMacroReply(r)||selection&&r.review!==base.review||!selection&&r.matches.length)throw Error('invalid_response');
+      if(!selection){
+        macroBasis=r;drawMacroChoices(r);
+        status.textContent=r.reviewed_rules+' gelesene Regelverknüpfungen · Kandidaten, keine bestätigte Makro-Semantik.'+
+          (r.omitted||r.truncated?' Unvollständige Kandidatenprüfung.':'');
+      }else{
+        status.textContent=r.matches.length+' zusätzliche strukturelle Deklarationsübereinstimmung(en) im flüchtigen Entwurf. Keine native Änderung.';
+        for(const row of r.matches){
+          const line=append(result,'p','ps-z-meta',row.entity_id+' · '+row.kinds.map(k=>k==='adaptive-declaration'?'Nachlaufdeklaration':'Tageslichtdeklaration').join(' / ')+' · Revision '+row.revision.slice(0,8));
+          line.dataset.macroResult='';
+        }
+        if(!r.matches.length)append(result,'p','ps-z-meta','Keine weitere strenge Deklarationsübereinstimmung. Originalregel prüfen; öffentliche bereits erkannte Verträge benötigen keine Alias-Zuordnung.');
+        append(result,'p','ps-z-meta','Geladene Makroimplementierung, native Einheiten und tatsächliche Laufzeitwirkung sind damit nicht belegt; keine neue Helferbindung. Andere Verbraucher bleiben offen.');
+      }
+    }catch{
+      if(live()){
+        status.textContent='Prüfung nicht bestätigt. Bestand erneut einlesen; keine Änderung.';
+        macroBasis=null;macroChoices.clear();macroUi.candidates.replaceChildren();
+      }
+    }finally{if(live())button.disabled=false;}
+  }
+  resetMacro();
+
   function showSettingsPage(id,focus=false){
-    settingsTab=id==='weather'?'weather':'time';
-    timeSetting.hidden=settingsTab!=='time';weatherSetting.hidden=settingsTab!=='weather';
+    if(settingsTab==='macro'&&id!=='macro')resetMacro();
+    settingsTab=settingFor(id);
+    timeSetting.hidden=settingsTab!=='time';weatherSetting.hidden=settingsTab!=='weather';macroSetting.hidden=settingsTab!=='macro';
     for(const [key,b] of settingButtons)b.setAttribute('aria-pressed',String(key===settingsTab));
     if(settingsTab==='time')timeHome?.refresh();
     renderHouseContext();
-    if(focus)visit(settingsTab==='time'?timeTitle:weatherTitle);
+    if(focus)visit(titleFor(settingsTab));
   }
   function showHouseSettings(id,origin,resume){
     if(!current())return;
-    settingsTab=id==='weather'?'weather':'time';
+    if(settingsTab==='macro'&&id!=='macro')resetMacro();
+    settingsTab=settingFor(id);
     section('settings');
     settingsResume=origin?.isConnected?()=>{
       if(!origin.isConnected||!current())return;
       section('detail');resume?.();visit(origin);
     }:null;
     settingsReturn.hidden=!settingsResume;
-    visit(settingsTab==='weather'?weatherTitle:timeTitle);
+    visit(titleFor(settingsTab));
   }
   function renderHouseContext(){
     if(contextTimer!==null){clearTimeout(contextTimer);contextTimer=null;}
@@ -1431,7 +1629,8 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
     if(['zone','member','device'].includes(brain.dataset.level))brain.querySelector('[data-brain-home]')?.click();
   }
   for(const z of zones){
-    const item=facts.get(z),{presence,lights,lux,rules}=item;
+    const item=facts.get(z),{lights,lux,rules}=item;
+    const presence=presenceAttention(z,item).state;
     const card=append(grid,'article','ps-z-house-card');
     card.dataset.houseZone=z.scope.zone_id;
     const detailFor=()=>{
@@ -1456,6 +1655,24 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
     // Keep commands as siblings of the navigation button. The house may
     // show every zone but cannot reuse the previous zone's native form.
     const actionBar=append(card,'div','ps-z-house-actions');
+    // Independent native button: the overview tile remains a real sibling,
+    // never a nested control or a parlor shortcut that changes HA.
+    const presenceIssue=make(actionBar,'',origin=>{
+      if(preferences.section!=='house'||grid.hidden||origin.hidden||!presenceAttention(z,item).notice)return;
+      if(z===zone)openHousePresence(origin);else goHousePresence?.(z,origin);
+    },'ps-z-house-presence');
+    presenceIssue.dataset.housePresenceZone=z.scope.zone_id;
+    const updatePresence=()=>{
+      const report=presenceAttention(z,item);
+      tile.dataset.presence=report.state??'unknown';presenceLabel.textContent=signalText(report.state);
+      if(!report.notice&&doc.activeElement===presenceIssue&&!grid.hidden)visit(tile);
+      presenceIssue.hidden=!report.notice;
+      presenceIssue.textContent=presenceIssueText(report);
+      presenceIssue.setAttribute('aria-label',z.title+' · '+presenceIssue.textContent);
+      return report;
+    };
+    updatePresence();
+
     const choices=houseLightChoices(z,item,zones),full=choices.filter(c=>c.full);
     const originalLink=(parent,row,role,text)=>{
       const b=make(parent,text,origin=>{
@@ -1528,7 +1745,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
       append(actionBar,'small','','HA-Skript kann mehrere Geräte beeinflussen.');
     }else if(end)make(actionBar,'Zonenabschluss ansehen',detailFor);
     else append(actionBar,'small','ps-z-house-missing','Zonenabschluss nicht eindeutig zugeordnet');
-    allCards.set(z,{tile,badge,lampCount,presenceLabel,luxLabel,roomLabel,groupStates});
+    allCards.set(z,{tile,badge,lampCount,presenceLabel,luxLabel,roomLabel,groupStates,presenceIssue,updatePresence});
   }
   // The workspace owns exactly one set of zone controls. Keep the same
   // nodes (including unsent input and focus targets) when the 3D view opens.
@@ -1592,7 +1809,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
     home.hidden=grid.hidden=!atHome;
     settings.hidden=!atSettings;
     if(atSettings)showSettingsPage(settingsTab);
-    else{settingsResume=null;settingsReturn.hidden=true;if(contextTimer!==null){clearTimeout(contextTimer);contextTimer=null;}}
+    else{if(settingsTab==='macro')resetMacro();settingsResume=null;settingsReturn.hidden=true;if(contextTimer!==null){clearTimeout(contextTimer);contextTimer=null;}}
     top.hidden=detail.hidden=back.hidden=globalPage;
     if(brain){
       brain.hidden=id!=='brain';
@@ -1615,9 +1832,25 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
     section('detail');
     visit(title);
   }
+  let presenceReturn=false,presenceDiagnostic=null;
   function overview(){
     section('house');
-    visit(allCards.get(zone).tile);
+    const card=allCards.get(zone);
+    const target=presenceReturn&&card?.presenceIssue?.isConnected&&!card.presenceIssue.hidden?card.presenceIssue:card?.tile;
+    presenceReturn=false;
+    visit(target);
+  }
+  function openHousePresence(origin){
+    if(!current()||preferences.section!=='house'||origin!==allCards.get(zone)?.presenceIssue||origin.hidden||
+       !presenceAttention(zone,view).notice)return false;
+    if(panel.querySelector('[data-dirty-helper="true"]')||edit?.canLeave?.()===false){
+      if(!origin.nextElementSibling?.classList?.contains('ps-helper-busy'))
+        append(origin.parentElement,'small','ps-helper-busy','Offenen Entwurf zuerst abschließen.');
+      return false;
+    }
+    presenceReturn=true;
+    section('detail');draw('presence');
+    return presenceDiagnostic?.isConnected?visit(presenceDiagnostic):false;
   }
   const detail=append(host,'section','ps-zone-detail');
   detail.addEventListener?.('ps-reveal-detail',()=>{
@@ -1682,7 +1915,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
     field.textContent=text;
     deviceSymbol?.(field,icon[field.dataset.signal]);
   };
-  for(const [kind,text] of [['presence',signalText(view.presence)],['light',lightReportText(view.lights)],
+  for(const [kind,text] of [['presence',signalText(presenceAttention(zone,view).state)],['light',lightReportText(view.lights)],
     ['lux',view.groups.lux.length===1?view.lux??'Helligkeit offen':null],...roomSummary(zone,house).map(value=>['climate',value])]){
     if(!text)continue;
     const field=append(readings,'span','ps-reading',text);
@@ -1690,7 +1923,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
     if(kind==='light')lightField=field;
     if(kind==='lux')luxField=field;
     if(kind==='climate')roomFields.push(field);
-    if(kind==='presence'){presenceField=field;field.dataset.presence=view.presence??'unknown';}
+    if(kind==='presence'){presenceField=field;field.dataset.presence=presenceAttention(zone,view).state??'unknown';}
     deviceSymbol?.(field,icon[kind]);
   }
   if(selected&&brain){
@@ -2151,55 +2384,119 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
     return zone.input.scopeAliasInput.preparation.registry_member_links.find(l=>
       l.member_id===row.member_id&&l.entity_id===row.entity_id)?.stock_member??null;
   }
+  // A present-day comparison is not the condition verdict in a trace.
+  // Units and valid reports must agree before a numeric relation is shown.
+  function contextNumber(item){
+    const value=contextValue(item);
+    return item&&known(value?.state)&&value.unit===item.unit&&Number.isFinite(value.numeric)?value.numeric:null;
+  }
+  function comparisonObservation(comp){
+    if(comp.source.unit!==comp.goal.unit)return 'Aktueller Vergleich offen: Einheiten gehen nicht zusammen.';
+    const actual=contextNumber(comp.source),target=contextNumber(comp.goal);
+    if(actual===null||target===null)return 'Aktueller Vergleich offen: Mess- oder Zielwert fehlt.';
+    const meets=comp.direction==='below'?actual<target:actual>target;
+    if(comp.origin==='trigger')return 'Wert liegt aktuell '+(actual===target?'genau an der Schwelle':actual<target?'unter der Schwelle':'über der Schwelle')+'; ein Schwellendurchgang ist damit nicht belegt.';
+    return 'Aktueller Zahlenvergleich '+(meets?'erfüllt':'nicht erfüllt')+'; tatsächliche Zweigauswertung offen (letzte HA-Meldungen, kein Laufbeleg).';
+  }
+  function contextReport(item){
+    const value=contextValue(item);
+    if(!item)return 'Zuordnung offen';
+    if(!value||!known(value.state))return value?format(value):'Unbekannt';
+    if(Number.isFinite(value.numeric))return value.unit!==item.unit?
+      format(value)+' · Einheit der Regelzuordnung prüfen':value.numeric+' '+(item.unit??'Einheit fehlt');
+    return format(value);
+  }
+  function comparisonHeading(comp){
+    const effect=comp.effect==='light.turn_on'?'Einschaltgrenze':comp.effect==='light.turn_off'?'Ausschaltgrenze':'Startanfrage · Wirkung nicht belegt';
+    return (comp.kind==='lux_gate'?'Lux-Schaltschwelle':'Prozent-Messvergleich · keine Dimmleistung')+' · '+effect;
+  }
+  function comparisonValues(comp){
+    return name(comp.source.row)+' · HA-Meldung '+contextReport(comp.source)+
+      (comp.direction==='below'?' · Konfiguration: < ':' · Konfiguration: > ')+name(comp.goal.row)+' · Ziel '+contextReport(comp.goal)+
+      ' · '+(comp.origin==='trigger'?'Schwellendurchgang · Auslöser':'Bedingung')+' · Kein Laufbeleg · '+comparisonObservation(comp)+
+      (comp.editable?'':comp.effect==='request'?' · Nur Originalregel; keine direkte Schaltwirkung belegt.':
+        ' · Einheit prüfen; Ziel nur lesend; keine Umdeutung.');
+  }
+  const planLabels={main:'Leuchtenzustand',raw:'Innenmessung',ref:'Raumreferenz',goal:'Zieldeckung',
+    outside:'Außenbezug',estimate:'Tageslichtschätzung',candidate:'Abschaltkandidat',
+    latch:'Merkschalter (Latch)',presence:'Präsenz',allowed:'Freigabe',hae:'HAE-Helfer',
+    manual:'Manuelle Sperre',owned_flag:'Automatikbesitz',enable:'Dimmfreigabe'};
+  const planNumbers=new Set(['raw','ref','goal','outside','estimate']);
+  function lightPlanStatus(rule,plan){
+    const {roles,others,otherTotal}=plan,notes=[];
+    const state=key=>contextValue(roles[key])?.state;
+    const valid=(key,item)=>{
+      if(!planNumbers.has(key))return ['on','off'].includes(contextValue(item)?.state);
+      const n=contextNumber(item);
+      return n!==null&&n>=0&&(key!=='ref'||n>0)&&(key!=='goal'||n<=100);
+    };
+    const samples=others.map(contextValue),active=samples.filter(v=>v?.state==='on').length;
+    if(rule.state==='off')notes.push('Regel deaktiviert laut HA (beim Einlesen).');
+    else if(rule.state!=='on')notes.push('Regelstatus offen.');
+    // The neutral declaration proves roles, not the implementation of the
+    // external HA macro. Do not equate any reported flag with a taken branch.
+    if(active)notes.push('Möglicher Pausenhinweis · Weitere Lichtquellen melden EIN ('+active+' von '+otherTotal+
+        '). Ob der Tageslichtanteil trennbar ist, bleibt offen; kein Sensorfehler nachgewiesen.');
+    if(others.length!==otherTotal||samples.some(v=>!['on','off'].includes(v?.state)))
+      notes.push('Nebenleuchten nicht vollständig zugeordnet oder gemeldet · Zuordnung prüfen.');
+    if(state('enable')==='off')notes.push('Möglicher Pausenhinweis · Dimmfreigabe AUS gemeldet.');
+    if(state('manual')==='on')notes.push('Möglicher Pausenhinweis · Manuelle Sperre EIN gemeldet.');
+    // Other declared helpers are reported, not evaluated as macro branches.
+    if(state('presence')==='off')notes.push('Präsenz AUS gemeldet.');
+    if(state('allowed')==='off')notes.push('Freigabe AUS gemeldet.');
+    if(state('hae')==='off')notes.push('HAE-Helfer AUS gemeldet.');
+    if(state('owned_flag')==='off')notes.push('Automatikbesitz AUS gemeldet.');
+    if(!roles.estimate)notes.push('Tageslichtschätzung nicht lokal zugeordnet · Bestehenden Labelhinweis und HA-Quelle prüfen.');
+    else if(!valid('estimate',roles.estimate))
+      notes.push(contextNumber(roles.estimate)!==null?
+        'Tageslichtschätzung unplausibel · Gemeldeter Luxwert unter null; Quelle prüfen.':
+        'Tageslichtschätzung fehlt · Native Verfügbarkeit, Messfrische und Quellen prüfen; kein Defekt nachgewiesen.');
+    const unknown=Object.entries(roles).filter(([key,item])=>key!=='estimate'&&!valid(key,item))
+      .map(([key,item])=>planLabels[key]+' ('+(!item?'Zuordnung offen':
+        planNumbers.has(key)&&contextNumber(item)!==null?'Wert außerhalb des vorgesehenen Bereichs':'Meldung offen')+')');
+    if(unknown.length)notes.push('Weitere Eingänge offen: '+unknown.join(', ')+'.');
+    if(!notes.length)notes.push('Konfigurierte Eingänge gemeldet.');
+    notes.push('Tatsächlicher Regelschritt und Wirkung bleiben offen · keine Makroauswertung.');
+    return notes.join(' ');
+  }
+  function lightPlanReadings(plan){
+    const {roles}=plan,report=contextReport;
+    const main=contextValue(roles.main);
+    // An extinguished light can retain a previous HA brightness attribute.
+    // Only the reported current ON state qualifies a current dim reading.
+    const dim=main?.state==='on'&&Number.isFinite(main.brightnessPct)?
+      main.brightnessPct+' %':main?.state==='off'?'kein aktueller Dimmwert (AUS gemeldet)':'Unbekannt';
+    return [
+      'Innenmessung '+report(roles.raw),'Raumreferenz '+report(roles.ref),'Zieldeckung '+report(roles.goal),
+      'Außenbezug '+report(roles.outside),'Tageslichtschätzung '+report(roles.estimate),
+      'Abschaltkandidat '+report(roles.candidate),
+      'Hauptleuchte '+(main?.state==='on'?'EIN gemeldet':main?.state==='off'?'AUS gemeldet':main?format(main):'Zuordnung offen'),
+      'Leuchten-Dimmwert '+dim
+    ].join(' · ');
+  }
   function showLightContext(box,rule){
     const c=lightContext(rule);
     if(!c)return;
     const line=append(box,'div','ps-z-meta');
     line.dataset.lightContext=rule.id;
-    function report(item){
-      const value=contextValue(item);
-      if(!item)return 'Zuordnung offen';
-      if(!value||!known(value.state))return value?format(value):'Unbekannt';
-      if(Number.isFinite(value.numeric))return value.numeric+' '+(item.unit??'Einheit fehlt');
-      return format(value);
-    }
+    const report=contextReport;
     function bind(parent,read,id){
       const el=append(parent,'small','ps-z-meta',read());el.dataset.liveCaption=id??'';
       liveLabels.set(el,()=>{el.textContent=read();});
     }
     for(const comp of c.comparisons){
-      const effect=comp.effect==='light.turn_on'?'Einschaltgrenze':comp.effect==='light.turn_off'?'Ausschaltgrenze':'Startanfrage · Wirkung nicht belegt';
-      append(line,'strong','',(comp.kind==='lux_gate'?'Lux-Schaltschwelle':'Prozent-Messvergleich · keine Dimmleistung')+' · '+effect);
-      bind(line,()=>name(comp.source.row)+' · HA-Meldung '+report(comp.source)+
-        (comp.direction==='below'?' < ':' > ')+name(comp.goal.row)+' · Ziel '+report(comp.goal)+
-        ' · '+(comp.origin==='trigger'?'Schwellendurchgang · Auslöser':'Bedingung')+' · Kein Laufbeleg');
-      if(!comp.editable)append(line,'small','ps-z-meta',comp.effect==='request'?
-        'Native Startanfrage · Nur Originalregel; keine direkte Schaltwirkung belegt.':
-        'Einheit prüfen · Ziel nur lesend; keine Umdeutung.');
+      append(line,'strong','',comparisonHeading(comp));
+      bind(line,()=>comparisonValues(comp));
     }
     if(c.plan){
-      const {roles,others,otherTotal}=c.plan;
+      const {roles}=c.plan;
       append(line,'strong','','Deklarierte dynamische Zielwertregelung · HA führt aus');
-      bind(line,()=>[
-        'Innenmessung '+report(roles.raw),'Raumreferenz '+report(roles.ref),'Zieldeckung '+report(roles.goal),
-        'Außenbezug '+report(roles.outside),'Tageslichtschätzung '+report(roles.estimate),
-        'Abschaltkandidat '+report(roles.candidate),
-        'Leuchten-Dimmwert '+(Number.isFinite(contextValue(roles.main)?.brightnessPct)?
-          contextValue(roles.main).brightnessPct+' %':'Unbekannt')
-      ].join(' · '));
-      bind(line,()=>{
-        const samples=others.map(contextValue),active=samples.filter(v=>v?.state==='on').length;
-        if(active)return 'Erwartete Pause · Weitere Lichtquellen melden EIN ('+active+' von '+otherTotal+
-          '). Tageslichtanteil ist nicht getrennt belegbar; kein Sensorfehler nachgewiesen.';
-        if(others.length!==otherTotal||samples.some(v=>!['on','off'].includes(v?.state)))
-          return 'Nebenleuchten nicht vollständig zugeordnet oder gemeldet · Zuordnung prüfen; keine Wirkung behauptet.';
-        if(contextValue(roles.enable)?.state==='off')return 'Erwartete Pause · Dimmfreigabe AUS gemeldet.';
-        if(contextValue(roles.manual)?.state==='on')return 'Erwartete Pause · Manuelle Sperre EIN gemeldet.';
-        if(!roles.estimate)return 'Tageslichtschätzung nicht lokal zugeordnet · Bestehenden Labelhinweis und HA-Quelle prüfen.';
-        if(!known(contextValue(roles.estimate)?.state))return 'Tageslichtschätzung fehlt · Native Verfügbarkeit, Messfrische und Quellen prüfen; kein Defekt nachgewiesen.';
-        return 'Konfigurierte Eingänge gemeldet · tatsächlicher Regelschritt und Wirkung bleiben offen.';
-      });
-      append(line,'small','ps-z-meta','Schätzung, Innenlux, Zieldeckung und Dimmwert sind unterschiedliche Größen. Kein nachgebauter Regler.');
+      bind(line,()=>lightPlanReadings(c.plan));
+      bind(line,()=>['Dimmfreigabe '+report(roles.enable),'Manuelle Sperre '+report(roles.manual),
+        'Präsenz '+report(roles.presence),'Freigabe '+report(roles.allowed),'HAE-Helfer '+report(roles.hae),
+        'Automatikbesitz '+report(roles.owned_flag)].join(' · '));
+      bind(line,()=>lightPlanStatus(rule,c.plan));
+      append(line,'small','ps-z-meta','Schätzung, gemessene Innenlux, konfigurierte Raumreferenz, Zieldeckung und aktueller Leuchten-Dimmwert sind unterschiedliche Größen. Das tatsächliche Lux-Soll und der berechnete Regelschritt bleiben ohne Makro-/Laufnachweis offen. Kein nachgebauter Regler.');
     }
   }
   function firstHint(role){
@@ -2561,6 +2858,15 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
       visit(planView.summary);
     });
   }
+  // The target selector and the full 'Warum?' card use this same
+  // already-qualified warning. Unknown or partial paths stay unclaimed.
+  const competingLightCaption='Mehrere Regeln für dieselbe Funktion. Aktivierung und Zeitfenster einzeln prüfen.';
+  function opposingLightCaption(review){
+    if(!review?.opposing)return null;
+    const [a,b]=review.opposing;
+    return 'Möglicher Gegenbefehl · '+captionFor(a.row)+' / '+captionFor(b.row)+
+      ' · Gleicher Präsenzwechsel, überlappende Zeiten und gegensätzliche Lichtbefehle. Priorität in HA prüfen.';
+  }
   // Only the projected route knows which gates precede this action.
   // Current reports describe the inputs, never a historical branch decision.
   function lightWhy(box,paths,review,entry,compareGroup){
@@ -2597,11 +2903,9 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
         }
       }
     }
-    if(review.opposing){
-      const [a,b]=review.opposing;
-      append(box,'div','ps-z-meta','Möglicher Gegenbefehl · '+captionFor(a.row)+' / '+captionFor(b.row)+
-        ' · Gleicher Präsenzwechsel, überlappende Zeiten und gegensätzliche Lichtbefehle. Priorität in HA prüfen.');
-    }else if(review.checkOff){
+    const opposition=opposingLightCaption(review);
+    if(opposition)append(box,'div','ps-z-meta',opposition);
+    else if(review.checkOff){
       append(box,'div','ps-z-meta','Kein direkter Ausschaltweg in diesen Lichtregeln belegt. Skripte und Zonenabschluss prüfen.');
     }
     for(const {rule} of review.related){
@@ -2870,7 +3174,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
       }
       const info=text=>append(result,'p','ps-z-meta',text);
       if(review.shared)info('Mehrere Zonen · Hier zählen nur die Regelpfade dieser Zone.');
-      if(review.competing)info('Mehrere Regeln für dieselbe Funktion. Aktivierung und Zeitfenster einzeln prüfen.');
+      if(review.competing)info(competingLightCaption);
       if(review.tags.length&&!single)info('Zonenlabel offen · Details unter „Warum?“');
       if(review.scenes.length)info('Szenenbezug · '+review.scenes.map(s=>name(s.row)).join(', '));
       for(const {rule,purpose,via,aggregate} of review.related){
@@ -3564,7 +3868,8 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
     const box=append(parent,'details','ps-helper-set ps-time-profile');
     box.dataset.timeProfile=id;
     const headline=append(box,'summary','',houseMode?'Tageszeiten · Hausvorgabe':'Gemeinsamer Zeitbezug · Entwurf');
-    append(box,'small','ps-z-meta','HA bleibt die einzige Uhr. Eine übergreifende Hauszuordnung ist noch nicht bestätigt. Diese Auswahl gilt nur im Entwurf dieses Abrufs, nicht in laufenden Regeln.');
+    append(box,'small','ps-z-meta','HA bleibt die einzige Uhr. Eine übergreifende Hauszuordnung ist noch nicht bestätigt. Diese Auswahl gilt nur im Entwurf dieses Abrufs, nicht in laufenden Regeln.'+
+      (id==='light'?' Nur in einer unterstützten eigenen Licht-Einschaltregel lässt sich die Verschiebung eines ausgewählten Zeithelferpaares separat übernehmen und bestätigen.':''));
     const controller={box,refresh(){output.replaceChildren();say.textContent='Entwurf in diesem Abruf · bitte Vorschau neu prüfen.';render();}};
     if(!houseMode){
       const jump=make(box,'Hauseinstellungen → Zeit & Sonne',origin=>{
@@ -3597,6 +3902,8 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
           if(!path.solar_kind&&typeof path.native_trigger==='string')caption+=' · '+path.native_trigger+' (nicht vollständig geprüft)';
         }
         if(path.for_present)caption+=' · zusätzliche Dauer';
+        if(Number.isInteger(path.clock_offset_minutes)&&path.clock_offset_minutes&&Math.abs(path.clock_offset_minutes)<=720)
+          caption+=' · Gespeichert: '+(path.clock_offset_minutes>0?'+':'')+path.clock_offset_minutes+' min für dieses Zeitfenster';
         if(path.weekdays_restricted)caption+=' · Wochentage beachten';
         if(Array.isArray(path.logic)&&path.logic.length){
           const names={not:'NICHT',or:'ODER',and:'UND'};
@@ -3613,8 +3920,18 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
     const content=append(box,'div','ps-time-form');
     const say=append(box,'div','ps-z-meta');say.setAttribute('role','status');
     const output=append(box,'div','ps-time-results');
-    if(!model.sources.size){append(content,'p','','Kein geprüfter nativer Zeitkandidat im Abruf. Vorhandene Regelpfade bleiben nutzbar.');controller.refresh=()=>{};return controller;}
+    if(!model.sources.size&&id!=='climate'){append(content,'p','','Kein geprüfter nativer Zeitkandidat im Abruf. Vorhandene Regelpfade bleiben nutzbar.');controller.refresh=()=>{};return controller;}
     let requestNo=0,comparison={zone_id:zone.scope.zone_id,module:'plan'};
+    const thermal=id==='climate'?{target:'',targets:{},manual:{after:'',before:'',temperature:''},protection:{after:'',before:''},limits:null}:null;
+    const heatEntries=()=>view.groups.climate.filter(e=>e.value?.state==='heat'&&climateIntent(e));
+    const selectedHeat=()=>thermal&&heatEntries().find(e=>e.row.member_id===thermal.target);
+    if(thermal)for(const e of view.groups.climate.filter(e=>e.row.domain==='climate')){
+      if(!routeReports.has(e.row.member_id))routeReports.set(e.row.member_id,new Set());
+      routeReports.get(e.row.member_id).add(()=>{
+        if(!current()||!box.isConnected||e.row.member_id!==thermal.target)return;
+        thermal.limits=null;requestNo++;output.replaceChildren();say.textContent='Thermostat hat eine neue Meldung. Native Zielwerte neu prüfen.';
+      });
+    }
     const change=()=>{model.revision++;requestNo++;output.replaceChildren();say.textContent='Entwurf geändert · noch nicht geprüft.';};
     function select(parent,label,options,value=''){
       const l=append(parent,'label','',label),el=append(l,'select');
@@ -3623,6 +3940,111 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
     }
     function field(parent,label,type,value=''){
       const l=append(parent,'label','',label),el=append(l,'input');el.type=type;el.value=String(value);return el;
+    }
+    function thermalEditor(mod){
+      if(!thermal)return;
+      const part=append(mod,'section','ps-time-part');part.dataset.climateTimeDraft='';
+      append(part,'strong','','Solltemperatur · Einzelthermostat und Tagesprofil');
+      append(part,'small','ps-z-meta','Nur Entwurf. Keine neue Heizungsregel, keine Änderung der HA-Zeithelfer. Der Raumwert wird dem Thermostat nicht vorgegeben.');
+      const candidates=heatEntries();
+      const pick=select(part,'Heizkörper ausdrücklich auswählen',[['','Bitte Einzelthermostat auswählen'],...candidates.map(e=>[e.row.member_id,name(e.row)+' · '+e.row.entity_id])],thermal.target);
+      pick.dataset.climateTimeTarget='';
+      pick.onchange=()=>{thermal.target=pick.value;thermal.targets={};thermal.manual={after:'',before:'',temperature:''};thermal.protection={after:'',before:''};thermal.limits=null;change();render();};
+      const entry=selectedHeat();
+      if(!entry){append(part,'small','ps-z-meta',candidates.length?'Kein Zeitprofilziel gewählt.':'Kein Einzelthermostat im Heizmodus mit gemeldetem Sollwert. Originalkarte verwenden.');return;}
+      const unit=entry.climateTarget.unit;
+      append(part,'div','ps-z-meta','Gemeldeter Geräte-Sollwert beim Abruf: '+entry.climateTarget.target+' '+unit+' · eigener Messort.');
+      make(part,'Thermostat und bisherigen Verlauf öffnen',b=>{if(current()&&b.isConnected&&selectedHeat()===entry)show(entry.row,b);});
+      const limitations=append(part,'small','ps-z-meta');limitations.dataset.climateTimeLimits='';
+      const limitsText=c=>c?'Nativer Zielbereich '+c.min+'–'+c.max+' '+c.unit+' · '+c.step+' '+c.unit+' Schritt'+(c.step_source==='ha_ui'?' · HA-Bedienkonvention, keine Hardwarepräzision':'')+'.':'Grenzen und Schritt werden mit der Vorschau am aktuellen Einzelgerät geprüft; zunächst ohne vorgegebenen Wert.';
+      limitations.textContent=limitsText(thermal.limits);
+      const numeric=(host,label,value,update)=>{
+        const el=field(host,label,'number',value);el.step='any';el.dataset.climateTimeNumber='';
+        if(thermal.limits){el.min=String(thermal.limits.min);el.max=String(thermal.limits.max);el.step=String(thermal.limits.step);}
+        el.oninput=()=>{update(el.value);change();};return el;
+      };
+      part.applyLimits=c=>{thermal.limits=c;limitations.textContent=limitsText(c);for(const n of part.querySelectorAll('[data-climate-time-number]')){n.min=String(c.min);n.max=String(c.max);n.step=String(c.step);}};
+      for(const p of Object.keys(thermal.targets))if(!model.house.has(p))delete thermal.targets[p];
+      for(const p of model.house.keys())numeric(part,phaseName(p)+' · Soll ('+unit+')',thermal.targets[p]??'',v=>thermal.targets[p]=v).dataset.climateTimePhase=p;
+      if(!model.house.size)append(part,'small','ps-z-meta','Ohne Hausphase sind nur Geräte-Bestandsabgleich und native Grenzen prüfbar. Für ein Profil zuerst Zeitquellen verknüpfen.');
+      append(part,'small','ps-z-meta','Leeres Feld bedeutet kein Sollwert. Überlappende Phasen erhalten keine automatische Priorität.');
+      for(const [key,title,explain] of [
+          ['manual','Hypothetische manuelle Übersteuerung','Nur Beispiel: frei gewählter Sollwert bis zum angegebenen absoluten Ende. Kein echter Handbetrieb erkannt, keine automatische Rückkehr oder zweite Steuerung.'],
+          ['protection','Absoluter Schutzzeitraum','In diesem Beispiel keine Profilaktion, auch wenn ein verschobenes Fenster passt. Vorhandene native Sperren bleiben unabhängig und werden nicht verschoben.']]){
+        const draft=thermal[key],sub=append(part,'details','ps-helper-set');sub.dataset.climateTimeWindow=key;
+        append(sub,'summary','',title);append(sub,'small','ps-z-meta',explain);
+        for(const [edge,caption] of [['after','Ab'],['before','Bis (ausschließlich)']]){
+          const inp=field(sub,caption+' · HA-Ortszeit','time',draft[edge]);inp.dataset.climateTimeEdge=edge;
+          inp.oninput=()=>{draft[edge]=inp.value;change();};
+        }
+        if(key==='manual')numeric(sub,'Manuelles Beispiel · Soll ('+unit+')',draft.temperature,v=>draft.temperature=v).dataset.climateTimeManual='';
+      }
+    }
+    function thermalInput(){
+      const entry=selectedHeat();
+      if(!thermal?.target)return null;
+      if(!entry)throw Error('target_changed');
+      const values=Object.fromEntries(Object.entries(thermal.targets).filter(([p,v])=>model.house.has(p)&&v!=='').map(([p,v])=>[p,Number(v)]));
+      const data={member_id:entry.row.member_id,entity_id:entry.row.entity_id,unit:entry.climateTarget.unit,targets:values};
+      for(const key of ['manual','protection']){
+        const w=thermal[key];if(Object.values(w).some(v=>v!=='')){
+          if(Object.values(w).some(v=>v==='')||w.after===w.before||!/^([01]\d|2[0-3]):[0-5]\d$/.test(w.after)||!/^([01]\d|2[0-3]):[0-5]\d$/.test(w.before))throw Error('invalid_temperature');
+          data[key]={after:w.after,before:w.before,...(key==='manual'?{temperature:Number(w.temperature)}:{})};
+        }
+      }
+      if(!Object.values(values).every(Number.isFinite)||data.manual&&!Number.isFinite(data.manual.temperature))throw Error('invalid_temperature');
+      return data;
+    }
+    function showThermal(raw,requested,effective){
+      const entry=selectedHeat(),p=checkedTemperatureProfile(raw,requested,entry?.climateTarget.target,effective);
+      if(!p)throw Error('invalid_response');
+      content.querySelector('[data-climate-time-draft]')?.applyLimits?.(p.control);
+      const out=append(output,'section','ps-time-part');out.dataset.climateTimeResult='';
+      append(out,'strong','',effective.length?'Sollverlauf · 24-h-Entwurfsvergleich, nicht gemessene Temperatur':'Einzelthermostat · Bestandsprüfung ohne Zeitprofil');
+      const clock=n=>n===86400?'24:00':String(Math.floor(n/3600)).padStart(2,'0')+':'+String(Math.floor(n/60)%60).padStart(2,'0')+(n%60?':'+String(n%60).padStart(2,'0'):'');
+      const fmt=new Intl.NumberFormat('de-DE',{maximumFractionDigits:6,useGrouping:false});
+      const val=n=>n===null?'offen':fmt.format(n)+' '+p.control.unit;
+      append(out,'small','ps-z-meta','Aktueller Geräte-Sollwert beim Abruf '+val(p.control.target)+'. Keine Vorhersage des Istwerts und keine gemessene Laufdauer. Bei Sommer-/Winterzeit können reale Stunden fehlen oder doppelt auftreten.');
+      const series=p.timeline.filter(s=>s.hypothetical_target!==null),values=series.map(s=>s.hypothetical_target);
+      if(values.length&&doc.createElementNS){
+        const makeSvg=(parent,tag,attrs,text)=>{const e=doc.createElementNS('http://www.w3.org/2000/svg',tag);for(const [k,v] of Object.entries(attrs))e.setAttribute(k,String(v));if(text)e.textContent=text;parent.appendChild(e);return e;};
+        const graph=makeSvg(out,'svg',{viewBox:'0 0 360 152',width:'100%',role:'img','aria-label':'Hypothetischer Sollwert und manuelles Beispiel; Lücken bedeuten keine eindeutige Vorgabe','data-climate-time-graph':''});
+        const lo=Math.min(...values)-p.control.step,hi=Math.max(...values)+p.control.step;
+        // The narrow module is nested in an Ingress iframe. Keep at least
+        // 11 CSS px after viewBox scaling, with fewer time ticks on mobile;
+        // the complete interval table below always retains every boundary.
+        const scale=graph.getScreenCTM?.()?.a;
+        const font=Math.max(15,Math.min(24,Math.ceil(11/(Number.isFinite(scale)&&scale>0?scale:0.65))));
+        const labels=[lo,hi].map(v=>fmt.format(Math.round(v*100)/100));
+        const left=Math.max(54,Math.min(146,Math.ceil(Math.max(...labels.map(t=>t.length))*font*0.62+10)));
+        const right=346,x=n=>left+(right-left)*n/86400,y=n=>116-92*(n-lo)/(hi-lo);
+        makeSvg(graph,'path',{d:'M '+left+' 24 V 116 H '+right,stroke:'currentColor',opacity:.45,fill:'none'});
+        const ticks=graph.clientWidth<390?[[0,'0'],[43200,'12'],[86400,'24']]:[[0,'0'],[21600,'6'],[43200,'12'],[64800,'18'],[86400,'24']];
+        for(const [n,t] of ticks)makeSvg(graph,'text',{x:x(n),y:141,fill:'currentColor','text-anchor':'middle','font-size':font,'data-climate-time-tick':'hour'},t);
+        for(const [i,v] of [lo,hi].entries())makeSvg(graph,'text',{x:left-5,y:y(v)+font*0.3,fill:'currentColor','text-anchor':'end','font-size':font,'data-climate-time-tick':'target'},labels[i]);
+        for(const r of series){const yv=y(r.hypothetical_target);makeSvg(graph,'path',{d:'M '+x(r.start_second)+' '+yv+' H '+x(r.end_second),stroke:'currentColor','stroke-width':3,fill:'none',...(r.manual_target!==null?{'stroke-dasharray':'5 3'}:{})});}
+        append(out,'small','ps-z-meta','Durchgezogen: Phasen-Sollwert · gestrichelt: manuelles Beispiel · Lücke: keine Profilvorgabe.');
+      }
+      const baseText={overlap:'Zeitkonflikt · keine automatische Priorität',gap:'Keine Phase',unset:'Kein Sollwert für diese Phase',target:'Phasen-Soll '};
+      for(const r of effective.length?p.timeline:[]){
+        const line=append(out,'div','ps-time-item');append(append(line,'div'),'strong','',clock(r.start_second)+' bis '+clock(r.end_second)+' · '+(r.phases.map(phaseName).join(' / ')||'keine Phase'));
+        append(line,'div','ps-z-meta',baseText[r.base_status]+(r.base_status==='target'?val(r.profile_target):'')+
+          (r.manual_target!==null?' · hypothetische Handübersteuerung '+val(r.manual_target):'')+
+          (r.protected?' · absoluter Schutz: keine Profilaktion':'')+' · Entwurfswert '+val(r.hypothetical_target));
+      }
+      for(const d of p.absolute_dst??[])append(out,'small','ps-z-meta','Zeitumstellung · '+(d.window==='manual'?'Handbeispiel':'Schutzzeit')+' '+(d.bound==='after'?'Beginn':'Ende')+' '+d.date+' · '+(d.kind==='repeated'?'mehrdeutig':'nicht vorhanden'));
+      const ev=p.native_evidence,knownRules=Array.isArray(ev.direct)?ev.direct:[];
+      append(out,'strong','','Bestandsabgleich · nur zuletzt geprüfte native Regeln');
+      append(out,'p','',knownRules.length?'Vorhandene Sollwert-Befehle oder -Bezüge erkannt. Nicht parallel automatisieren.':'Kein direkter Sollwert-Befehl in den hier geprüften Originalen belegt. Das beweist keinen freien Thermostat.');
+      for(const r of knownRules){
+        if(!r||!/^automation\.[a-z0-9_]{1,192}$/.test(r.rule_id)||!zone.programs.some(v=>v.row.entity_id===r.rule_id&&v.startRevision===r.revision))continue;
+        append(out,'div','ps-z-meta',r.rule_id+' · '+(r.status==='literal_time_command'?'wörtlicher Zeitbefehl (keine Wochenplan-Zusage)':'direkter Bezug / Original prüfen'));
+        for(const x of r.commands??[])if(Number.isFinite(x.temperature))append(out,'small','ps-z-meta','Bei '+String(x.at?.clock??x.at?.entity_id??'offen')+(x.at?.value?' ('+x.at.value+')':'')+' · Sollwertparameter '+x.temperature+' in nativer Regeldefinition (Regeleinheit nicht geprüft).');
+        if(r.guard)append(out,'small','ps-z-meta','Vorhandene Bedingung '+r.guard+' = Aus. Keine automatische Aufhebung angenommen.');
+        const native=zone.programs.find(v=>v.row.entity_id===r.rule_id);if(native?.row)make(out,'Originalregel prüfen',b=>show(native.row,b));
+      }
+      if(ev.other_literal_count>0||ev.unresolved_target_count>0)append(out,'p','','Weitere wörtliche oder nicht eindeutig adressierte Sollwertaktionen gefunden. Konflikte nicht ausschließen.');
+      append(out,'small','ps-z-meta','Bestandsabgleich nicht vollständig und in dieser Vorschau nicht nachgelesen; Geräteprogramme, Skripte und indirekte Ziele können konkurrieren. Nur hypothetische Werte, keine neue Regel und keine Freigabe.');
     }
     function render(focus){
       content.replaceChildren();
@@ -3707,13 +4129,14 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
         z.onchange=()=>{comparison.zone_id=z.value;change();};
         m.onchange=()=>{comparison.module=m.value;change();};
       }
+      thermalEditor(mod);
       const day=field(mod,'Beispieldatum für Zeitumstellung (optional)','date',local.sampleDate??'');
       day.dataset.timeField='date';day.onchange=()=>{local.sampleDate=day.value;change();};
       const preview=make(mod,'Zeitfenster unverbindlich prüfen',b=>check(b));preview.dataset.timePreview='';
       if(focus){const el=content.querySelector('#'+focus);if(el?.isConnected)el.focus();}
     }
     async function check(button){
-      if(!model.house.size){say.textContent='Bitte zunächst mindestens eine Hausphase mit nativem Bezug auswählen.';return;}
+      if(!model.house.size&&!selectedHeat()){say.textContent='Bitte zunächst mindestens eine Hausphase mit nativem Bezug auswählen.';return;}
       const compareZone=houseMode?zones.find(z=>z.scope.zone_id===comparison.zone_id):zone;
       const compareModule=houseMode?comparison.module:id;
       if(!compareZone||!['plan','presence','light','mood','climate'].includes(compareModule))return;
@@ -3724,6 +4147,9 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
       }
       const token=++requestNo,revision=model.revision;
       const body={mode:'time-policy',ref,zone_id:compareZone.scope.zone_id,label_id:compareZone.scope.tag,module:compareModule,draft:JSON.parse(JSON.stringify(draft))};
+      if(thermal){try{const p=thermalInput();if(p)body.temperature_profile=p;}
+        catch{say.textContent='Einzelziel, Temperatur oder absolute Beispielzeiten bitte prüfen.';return;}}
+      if(!model.house.size&&(draft.module.mode!=='inherit'||body.temperature_profile?.manual||body.temperature_profile?.protection)){say.textContent='Ohne Hausphase nur Bestandsprüfung mit direktem Hausbezug und ohne Beispielzeiten möglich.';return;}
       const live=()=>current()&&box.isConnected&&button.isConnected&&requestNo===token&&model.revision===revision;
       output.replaceChildren();say.textContent='Native Zeitquellen und Entwurf werden geprüft …';button.disabled=true;
       try{
@@ -3745,6 +4171,8 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
             if(Array.isArray(row.source_refs))for(const source of row.source_refs)append(part,'small','ps-z-meta',labelSource(source)+(row.basis==='reported-interval'?' · gemeldetes Intervall':' · nativer Zeitbezug'));
           }
         };
+        if(body.temperature_profile)showThermal(result.temperature_profile,body.temperature_profile,result.effective);
+        else if(result.temperature_profile)throw Error('invalid_response');
         if(result.native_house)show('Native Hausquellen · bisheriger Stand',result.native_house);show('Hausentwurf',result.house);show('Wirksame Fenster laut Entwurf (nicht live)',result.effective);
         const issues=result.issues;
         if(issues&&typeof issues==='object'){
@@ -3759,6 +4187,241 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
       finally{if(button.isConnected)button.disabled=false;}
     }
     render();return controller;
+  }
+  function lightTargetSelection(parent){
+    if(!plan.lights.length)return;
+    const shared=row=>zones.some(z=>z!==zone&&z.input.deviceContent.entity_metadata.some(r=>
+      r.domain==='light'&&r.member_id===row.member_id&&r.entity_id===row.entity_id));
+    const lamps=plan.lights,leaves=lamps.filter(e=>zone.lightKinds?.get(e.row.member_id)==='leaf'&&!shared(e.row));
+    const identity=row=>({entity_id:row.entity_id,member_id:row.member_id});
+    const refsFor=target=>{
+      if(shared(target))return null;
+      const rows=zone.lightKinds?.get(target.member_id)==='leaf'?[target]:zone.lightSets?.get(target)?.members;
+      if(!Array.isArray(rows)||rows.some(shared))return null;
+      return selectedLightRefs(zone,target.entity_id,rows.map(identity));
+    };
+    const exactDirection=(route,when)=>{
+      const anchor=zone.input.scopeAliasInput.presenceAnchor.alias;
+      return route.from==='presence'&&!route.partial&&route.sources.length===1&&route.sources[0]===anchor&&
+        route.triggerSteps.length===1&&route.triggerSteps[0].sources.length===1&&route.triggerSteps[0].sources[0]===anchor&&
+        route.triggerSteps[0].transition?.from===(when==='entered'?'off':'on')&&
+        route.triggerSteps[0].transition?.to===(when==='entered'?'on':'off')&&route.targets.length===1;
+    };
+    const action=when=>when==='entered'?'light.turn_on':'light.turn_off';
+    const routesFor=when=>view.moduleRoutes.filter(r=>r.to==='light'&&r.operation===action(when));
+    // Preserve independent proposed sets. The actual configured paths below
+    // are always read from the same rule graph; multiple or partial paths do
+    // not justify a single prefilled selection.
+    const baselines=new Map();
+    for(const when of ['entered','left']){
+      const routes=routesFor(when);
+      if(routes.length===1&&exactDirection(routes[0],when))baselines.set(when,refsFor(routes[0].targets[0]));
+      else baselines.set(when,null);
+    }
+    if(!zone.lightTargetSelection)zone.lightTargetSelection=new Map([...baselines].map(([when,refs])=>[when,new Set((refs??[]).map(r=>r.member_id))]));
+    const selections=zone.lightTargetSelection;
+    const box=append(parent,'details','ps-helper-set');box.dataset.lightTargetSelection='';
+    append(box,'summary','','Lichtziele EIN und AUS getrennt prüfen');
+    append(box,'small','ps-z-meta','Die Auswahl ist eine Prüfauswahl der Einzellicht-Entitäten. Eine bestehende Gruppe wird nur bei exakt gleichem belegtem Zielumfang angeboten. Kein Schaltbefehl und keine automatische Gruppe/Regel.');
+    if(!leaves.length)append(box,'small','ps-z-meta','Keine eindeutig einzelnen lokalen Lichtziele. Gruppen, virtuelle und geteilte Ziele nur im Bestand prüfen.');
+    function relatedTargets(chosen){
+      const ids=new Set(chosen.map(r=>r.member_id));
+      return lamps.filter(({row})=>{
+        if(ids.has(row.member_id))return true;
+        const set=zone.lightSets?.get(row);
+        if(Array.isArray(set?.members))return set.members.some(r=>ids.has(r.member_id));
+        // Unknown/virtual groups can hide overlaps. A known unrelated
+        // physical leaf does not become an invisible competing target.
+        return zone.lightKinds?.get(row.member_id)!=='leaf';
+      });
+    }
+    for(const when of ['entered','left']){
+      const key=when==='entered'?'EIN':'AUS',part=append(box,'details','ps-entity-information');
+      part.dataset.lightTargetDirection=when;
+      const heading=append(part,'summary','',key+' · '+(when==='entered'?'Präsenz beginnt':'Präsenz endet'));
+      const routes=routesFor(when);
+      const existing=append(part,'details','ps-helper-set');
+      existing.dataset.lightExistingDirection=when;
+      append(existing,'summary','','Belegte bisherige Regelziele · '+routes.length+' Pfade');
+      if(!routes.length)append(existing,'small','ps-z-meta','Kein entsprechender direkter Pfad im vorliegenden Regelgraph belegt. Weitere Regeln sind möglich.');
+      for(const path of routes){
+        const r=brainLineRule(zone,view.rules,zone.scope,path.program.row.entity_id,path.program.startRevision);
+        if(!r||r.program!==path.program)continue;
+        append(existing,'small','ps-z-meta',r.id+' · '+path.targets.map(row=>row.entity_id).join(', ')+
+          ' · '+(exactDirection(path,when)?'Belegter Zonenankerpfad':'Andere Quelle, Mehrfachaktion oder unvollständiger Pfad')+' · Kein Laufbeleg');
+      }
+      const selected=selections.get(when),inputs=new Map(),outputs=new Map();
+      for(const {row,value} of leaves){
+        const label=append(part,'label','ps-lux-choice');
+        const input=append(label,'input');input.type='checkbox';input.dataset.lightTargetChoice=row.member_id;
+        const caption=append(label,'span','',captionFor(row));
+        const status=append(caption,'small','ps-z-meta');
+        inputs.set(row.member_id,input);outputs.set(row.member_id,{value,status});
+        input.checked=selected.has(row.member_id);
+        input.onchange=()=>{
+          if(!current()||!input.isConnected)return;
+          if(input.checked)selected.add(row.member_id);else selected.delete(row.member_id);
+          render();
+        };
+      }
+      const clear=make(part,'Nur '+key+'-Auswahl leeren',()=>{selected.clear();render();});clear.dataset.lightTargetClear=when;
+      const reset=make(part,'Nur '+key+'-Entwurf auf belegten Bestand zurücksetzen',()=>{
+        selected.clear();for(const r of baselines.get(when)??[])selected.add(r.member_id);render();
+      });reset.dataset.lightTargetReset=when;
+      const note=append(part,'p','ps-z-meta');
+      note.setAttribute('role','status');
+      const output=append(part,'div','ps-group-hints');output.dataset.lightTargetResults=when;
+      let renderedKey=null;
+      function render(){
+        if(!current()||!part.isConnected)return;
+        for(const [id,input] of inputs){
+          const {value,status}=outputs.get(id),known=binary(value.state);
+          input.checked=selected.has(id);input.disabled=!known&&!input.checked;
+          status.textContent=known?'Gemeldet · '+(known==='on'?'Ein':'Aus'):'Zustand offen · nicht neu auswählen';
+        }
+        const chosen=leaves.filter(e=>selected.has(e.row.member_id)).map(e=>identity(e.row));
+        heading.textContent=key+' · '+chosen.length+' Einzelziele im Entwurf';
+        note.textContent=chosen.length?'Nur '+key+' · '+chosen.length+' ausgewählt · Die andere Auswahl und native Regeln bleiben unverändert.':
+          'Keine '+key+'-Auswahl im Entwurf. Keine bestehende Regel wird entfernt.';
+        const chosenIds=new Set(chosen.map(r=>r.member_id));
+        const matches=chosen.length?lamps.map(({row})=>row).filter(row=>{
+          const set=zone.lightSets?.get(row);
+          return !shared(row)&&(chosenIds.has(row.member_id)||set?.total===chosen.length&&
+            set.members?.every(r=>chosenIds.has(r.member_id)))&&!!selectedLightRefs(zone,row.entity_id,chosen);
+        }):[];
+        const nextKey=JSON.stringify([chosen.map(r=>r.member_id),matches.map(r=>r.member_id)]);
+        if(renderedKey===nextKey)return;
+        renderedKey=nextKey;
+        output.replaceChildren();
+        clear.hidden=!chosen.length;
+        if(!chosen.length)return;
+        if(!matches.length){
+          append(output,'small','ps-z-meta','Keine exakt belegte, aktuell verfügbare native Zielmenge. Prüfe einzelne Lichtmeldungen und Originalgruppen; kein Ersetzen oder Erweitern.');
+          return;
+        }
+        const affected=relatedTargets(chosen);
+        for(const row of matches){
+          const slot=append(output,'details','ps-helper-set');slot.dataset.lightTargetMatch=row.entity_id;
+          append(slot,'summary','',captionFor(row)+' · '+(zone.platforms.get(row.member_id)==='group'?'exakte native Gruppe':'Einzellicht'));
+          const lookup=lightTargetReview(zone,view,row,zones);
+          const opposition=opposingLightCaption(lookup);
+          // Explain the existing restriction at this precise target, not
+          // at every member of a group or unknown possible overlap.
+          if(opposition)append(slot,'small','ps-z-meta',opposition).dataset.lightTargetOpposition=row.entity_id;
+          if(lookup?.competing)append(slot,'small','ps-z-meta',competingLightCaption).dataset.lightTargetCompeting=row.entity_id;
+          const related=new Map();
+          let safeNew=true;
+          for(const {row:other} of affected){
+            const r=lightTargetReview(zone,view,other,zones);
+            if(!r||r.incomplete||r.shared||r.opposing||r.competing||r.tags.length||r.scenes.length)safeNew=false;
+            for(const link of r?.related??[]){
+              related.set(link.rule,link.purpose);
+              // A fully identified opposite-direction rule on the native
+              // anchor is not an implicit conflict with this draft.
+              const opposite=when==='entered'?'left':'entered';
+              const allowed=view.moduleRoutes.filter(p=>p.program===link.rule.program&&p.operation===action(opposite)&&
+                p.targets.includes(other)&&exactDirection(p,opposite));
+              if(allowed.length!==1||!refsFor(other)||!link.purpose)safeNew=false;
+            }
+          }
+          for(const [r,purpose] of related){
+            append(slot,'small','ps-z-meta',r.id+' · '+(purpose??'Regelbezug offen')+' · Konfiguration');
+            const token='light-targets:'+when+':'+row.member_id+':'+r.id;
+            const b=setupButton(slot,'Vorhandenen Regelpfad prüfen · '+name(r.row),'light',token,origin=>{
+              if(brainLineRule(zone,view.rules,zone.scope,r.id,r.revision)!==r)return;
+              draw('rules',true);
+              const target=setupCards.get(r)?.get(null);
+              if(target?.isConnected)setupBack(target,origin,'light',token);else goRule(r.id,origin);
+            });
+            b.dataset.lightTargetRule=r.id;
+          }
+          const owned=(lookup?.related??[]).map(l=>l.rule).filter(r=>r.managed&&
+            r.program.recipe?.target===row.entity_id&&r.program.recipe.when===when&&
+            r.program.recipe.action===action(when)&&brainLineRule(zone,view.rules,zone.scope,r.id,r.revision)===r&&edit?.canEdit?.(r.program));
+          const ready=()=>current()&&slot.isConnected&&selectedLightRefs(zone,row.entity_id,
+            leaves.filter(e=>selected.has(e.row.member_id)).map(e=>identity(e.row)));
+          if(edit?.openTargetSet&&owned.length===1&&!lookup.competing&&!lookup.opposing){
+            make(slot,'Eigene '+key+'-Regel anpassen',origin=>{
+              const fresh=ready();
+              if(fresh&&edit.canEdit(owned[0].program)&&!edit.openTargetSet(owned[0].program,origin,{target:row.entity_id,when,refs:fresh}))
+                note.textContent='Vorhandenen offenen Regelentwurf zuerst prüfen oder verwerfen.';
+            }).dataset.lightTargetEdit=owned[0].id;
+          }else if(edit?.openTargetSet&&safeNew&&['on','off'].includes(view.presence)&&matches.length===1){
+            make(slot,'Neuen '+key+'-Entwurf für dieses Ziel prüfen',origin=>{
+              const fresh=ready();
+              if(fresh&&!edit.openTargetSet(null,origin,{target:row.entity_id,when,refs:fresh}))
+                note.textContent='Vorhandenen offenen Regelentwurf zuerst prüfen oder verwerfen.';
+            }).dataset.lightTargetDraft=row.entity_id;
+          }else append(slot,'small','ps-z-meta','Kein eindeutiger neuer Standardentwurf. Vorhandene Regeln, gleichwertige Gruppen und Sonderpfade zuerst prüfen.');
+          append(slot,'small','ps-z-meta','Die neue Vorschau prüft diese genaue Mitgliedsmenge in HA erneut. Ein abweichendes Ziel wird nicht übernommen.');
+        }
+      }
+      for(const {row} of lamps){
+        if(!routeReports.has(row.member_id))routeReports.set(row.member_id,new Set());
+        routeReports.get(row.member_id).add(render);
+      }
+      render();
+    }
+  }
+  function presenceDiagnostics(parent){
+    const initial=presenceAttention(zone,view),card=append(parent,'details','ps-helper-set');card.open=presenceReturn;
+    card.dataset.presenceDiagnostic=zone.scope.zone_id;
+    const heading=append(card,'summary','','Präsenzmeldung & Quellen');
+    presenceDiagnostic=heading;
+    if(presenceReturn)make(card,'Zurück zum Präsenzhinweis im Haus',overview,'ps-hint-back').dataset.presenceIssueReturn='';
+    const anchor=zone.input.scopeAliasInput.presenceAnchor.alias;
+    const source=append(card,'p','ps-z-meta');
+    const context=append(card,'p','ps-z-meta');context.setAttribute('role','status');
+    const render=()=>{
+      const r=presenceAttention(zone,view);
+      source.textContent='Nativer HA-Anker · '+zone.scope.anchor+' · '+presenceStateText(r.native);
+      context.textContent=signalText(r.state)+' · '+(r.state==='on'?'Der native Anker meldet Ein.':
+        r.inputOpen?'Teilquellen sind offen oder widersprüchlich. Keine Entwarnung aus einer Aus-Meldung.':
+        r.state==='off'?'Der native Anker meldet Aus.':'Keine bestätigte Anwesenheitsmeldung.');
+    };
+    const subscribe=(mid,update)=>{
+      if(!routeReports.has(mid))routeReports.set(mid,new Set());
+      routeReports.get(mid).add(update);
+    };
+    if(anchor)subscribe(anchor.member_id,render);
+    if(initial.group){
+      append(card,'small','ps-z-meta',initial.complete?
+        'Belegte Teilquellen dieses Ankers beim Abruf. Die tatsächliche UND-/ODER-Logik, Timer und weitere Bedingungen werden hier nicht geraten.':
+        'Native Gruppenquellen nicht vollständig belegt. Keine Ersatzquelle angenommen.');
+      for(const row of initial.sources){
+        const line=append(card,'div','ps-time-part');line.dataset.presenceIssueSource=row.ref.entity_id;
+        const text=append(line,'small','ps-z-meta');
+        const update=()=>{
+          const fresh=presenceAttention(zone,view).sources.find(r=>r.ref.member_id===row.ref.member_id);
+          text.textContent=row.ref.entity_id+' · '+presenceStateText(fresh?.state);
+          render();
+        };
+        subscribe(row.ref.member_id,update);update();
+        if(row.row)make(line,'Melder in der Zone ansehen',origin=>show(row.row,origin));
+      }
+    }
+    const ids=new Set([anchor?.member_id,...initial.sources.map(r=>r.ref.member_id)]);
+    const related=view.rules.filter(r=>brainLineRule(zone,view.rules,zone.scope,r.id,r.revision)===r&&
+      (r.anchor||r.refs.some(row=>ids.has(row.member_id))||view.moduleRoutes.some(p=>p.program===r.program&&p.sources.some(row=>ids.has(row.member_id)))));
+    const list=append(card,'details','ps-helper-set');list.open=presenceReturn;
+    append(list,'summary','','Belegte Regelbezüge · '+related.length);
+    if(!related.length)append(list,'small','ps-z-meta','Kein lokaler Regelbezug belegt; weitere Regeln und Vorlagen können existieren.');
+    for(const r of related){
+      const line=append(list,'div','ps-time-part');
+      const status=append(line,'small','ps-z-meta');
+      const link=zone.input.scopeAliasInput.preparation.registry_member_links.find(l=>l.member_id===r.member&&l.entity_id===r.id);
+      const update=()=>{status.textContent=r.id+' · '+(link?.stock_member.state==='off'?'Automation deaktiviert (HA meldet Aus)':
+        link?.stock_member.state==='on'?'Automation aktiviert':presenceStateText(link?.stock_member.state))+' · Konfiguration, kein Laufbeleg';};
+      subscribe(r.member,update);update();
+      const token='presence-diagnostic:'+r.id;
+      setupButton(line,'Regelpfad prüfen · '+name(r.row),'presence',token,origin=>{
+        if(brainLineRule(zone,view.rules,zone.scope,r.id,r.revision)!==r)return;
+        draw('rules',true);
+        const destination=setupCards.get(r)?.get(null);
+        if(destination?.isConnected)setupBack(destination,origin,'presence',token);else goRule(r.id,origin);
+      });
+    }
+    render();
   }
   function presenceSourceDraft(parent){
     const review=reuseStatus(zone,view,'presence'),refs=review.anchor?.sources??null;
@@ -3837,8 +4500,20 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
            !['literal-read','changed','unavailable'].includes(result.consumer_status)||
            typeof result.native_group!=='boolean'||result.selection.length!==selected.length||
            !selected.every(item=>result.selection.filter(r=>sameRef(r,item)).length===1))throw Error('invalid_response');
+        // The server discloses only already admitted other-zone identities.
+        // Match them to this opened snapshot and the same exact native member
+        // before displaying their friendly zone names, never arbitrary labels.
+        const otherZone=(ref,row)=>{
+          if(!ref||Object.keys(ref).length!==2||typeof ref.zone_id!=='string'||typeof ref.label_id!=='string')return null;
+          const matches=zones.filter(z=>z!==zone&&z.scope.zone_id===ref.zone_id&&z.scope.tag===ref.label_id&&
+            z.input.deviceContent.entity_metadata.some(e=>e.member_id===row.member_id&&e.entity_id===row.entity_id));
+          return matches.length===1?matches[0]:null;
+        };
+        const validShared=r=>typeof r.shared==='boolean'&&Array.isArray(r.other_zones)&&r.other_zones.length<=128&&
+          (r.shared||!r.other_zones.length)&&r.other_zones.every(ref=>otherZone(ref,r))&&
+          new Set(r.other_zones.map(ref=>ref.zone_id)).size===r.other_zones.length;
         const validRow=r=>r&&/^binary_sensor\.[a-z0-9_]{1,192}$/.test(r.entity_id)&&/^registry:[a-f0-9]{32}$/.test(r.member_id)&&
-          /^[a-f0-9]{64}$/.test(r.revision)&&['on','off',null].includes(r.state)&&typeof r.local==='boolean';
+          /^[a-f0-9]{64}$/.test(r.revision)&&['on','off',null].includes(r.state)&&typeof r.local==='boolean'&&validShared(r);
         if(!validRow(result.anchor)||!result.selection.every(validRow))throw Error('invalid_response');
         const original=result.existing;
         if(original!==null&&(!Array.isArray(original)||original.length>128||!original.every(validRow)||
@@ -3846,7 +4521,9 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
           !refs.every(item=>original.filter(r=>r.entity_id===item.entity_id&&r.member_id===item.member_id).length===1)))throw Error('invalid_response');
         if(original===null&&result.native_group&&Array.isArray(refs))throw Error('invalid_response');
         const caption=value=>value==='on'?'Ein':value==='off'?'Aus':'Meldung offen';
-        const zoneRows=xs=>xs.map(r=>r.entity_id+' · '+caption(r.state)+(r.local?'':' · Zonenbindung prüfen'));
+        const zoneRows=xs=>xs.map(r=>r.entity_id+' · '+caption(r.state)+(r.local?'':' · Zonenbindung prüfen')+
+          (r.other_zones.length?' · Mehreren Zonen zugeordnet · auch '+r.other_zones.map(ref=>otherZone(ref,r).title).join(', '):
+            r.shared?' · Weitere Zonenbezüge prüfen':''));
         const list=(title,rows)=>{
           const part=append(reviewOutput,'div','ps-time-part');append(part,'strong','',title);
           if(rows===null)append(part,'small','ps-z-meta','Nicht vollständig aus dem vorhandenen Anker ableitbar.');
@@ -4084,17 +4761,137 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
     }
     render();
   }
+  const climateReferenceSelection=new Map();
+  function firstClimateReference(parent,kind){
+    const model=zone.climateReference,role=model?.roles.get(kind);
+    if(!ref||!reloadZone||!role||role.status!=='unbound')return;
+    const title=kind==='temperature'?'Zonentemperatur':'Zonenluftfeuchte';
+    const area=house?.zones.find(z=>z.zone_id===zone.scope.zone_id&&z.revision===zone.scope.revision)?.area_measurements;
+    const bound=area?.bindings[kind==='temperature'?'temperature':'relative_humidity'];
+    // Read the same scope as the zone header, rather than inferring a free
+    // role because the climate card currently has no usable reading.
+    if(house?.snapshot_id!==zone.scope.snapshot_id||area?.area_id!==model.area_id||
+       !['zone_id','revision','snapshot_id'].every(k=>area.scope?.[k]===zone.scope[k])||
+       bound?.configuration_status!=='not_configured'||bound.reason!=='AREA_FIELD_NULL')return;
+    const box=append(parent,'details','ps-helper-set');box.dataset.firstClimateReference=kind;
+    append(box,'summary','',title+' · Freie HA-Referenz erstmalig zuordnen');
+    append(box,'p','ps-z-meta','Wähle eine bereits vorhandene Messstelle oder eine vollständig belegte native Sammelentität aus diesem HA-Bereich. Kein neuer Mittelwertsensor, keine Änderung der Quellenliste und kein Thermostatregelbefehl.');
+    if(!role.candidates.length){
+      append(box,'p','ps-z-meta','Keine belegte geeignete Messquelle für die freie Referenz. Vorhandene Geräte einzeln prüfen; nichts automatisch anlegen.');
+      return;
+    }
+    const chooser=append(append(append(box,'div','ps-z-tools'),'label','ps-z-meta',title+' · Vorhandene Messquelle wählen'),'select');
+    chooser.dataset.climateFirstChoice=kind;
+    append(chooser,'option','','Bitte Messquelle auswählen').value='';
+    for(const c of role.candidates)
+      append(chooser,'option','',captionFor(c.row)+' · '+(c.kind==='group'?'Native Gruppe':'Einzelmessstelle')).value=c.member_id;
+    chooser.value=climateReferenceSelection.get(kind)??'';
+    const candidate=()=>role.candidates.find(c=>c.member_id===chooser.value);
+    const selectionInfo=append(box,'div','ps-time-part');
+    const say=append(box,'p','ps-z-meta');say.setAttribute('role','status');
+    let serial=0,pending=null,busy=false,locked=false,mayReload=false;
+    const rowReport=(row,unit)=>{
+      if(!zone.input.deviceContent.entity_metadata.includes(row)||row.snapshot_id!==zone.scope.snapshot_id)return null;
+      const link=zone.input.scopeAliasInput.preparation.registry_member_links.find(l=>l.member_id===row.member_id&&l.entity_id===row.entity_id);
+      const value=link?.stock_member,record=zone.input.scopeAliasInput.native_observations.records.find(r=>r.member_id===row.member_id)?.record;
+      const stamp=Date.parse(record?.reported_at??'');
+      const now=Date.now();
+      if(record?.snapshot_id!==zone.scope.snapshot_id||record?.entity?.entity_id!==row.entity_id||
+         !Number.isFinite(stamp)||stamp>now||now-stamp>10800000||value?.unit!==unit||
+         !Number.isFinite(value.numeric)||value.numeric<(unit==='°C'?-273.15:unit==='°F'?-459.67:0)||
+         unit==='%'&&value.numeric>100||!known(value.state))return null;
+      return value.numeric+' '+unit;
+    };
+    const eligible=c=>!!c&&!!rowReport(c.row,c.unit)&&c.sources.every(row=>!!rowReport(row,c.unit));
+    const active=(token,key)=>current()&&box.isConnected&&panel.dataset.active==='climate'&&serial===token&&candidate()?.member_id===key;
+    const same=(a,b)=>a&&b&&Object.keys(a).length===Object.keys(b).length&&Object.keys(b).every(k=>
+      typeof b[k]==='object'&&b[k]!==null?same(a[k],b[k]):a[k]===b[k]);
+    const preview=make(box,'Erstzuordnung in HA prüfen',async b=>{
+      const c=candidate(),token=++serial;if(!eligible(c)||busy||locked)return;
+      pending=null;confirm.hidden=true;busy=true;b.disabled=true;
+      const selection={ref,zone_id:zone.scope.zone_id,label_id:zone.scope.tag,area_id:model.area_id,role:kind,
+        selection:{entity_id:c.entity_id,member_id:c.member_id,revision:c.revision}};
+      const action={action:'reference.bind_zone_climate',target:{entity_id:c.entity_id},data:{}};
+      say.textContent='Aktuelle freie Referenzrolle, Messquelle und native Bindung werden geprüft …';
+      try{
+        const result=await serviceRequest('preview',{climate_reference:selection,action},AbortSignal.timeout(30000));
+        if(!active(token,c.member_id))return;
+        if(!eligible(c)||result?.status!=='preview'||typeof result.ticket!=='string'||!result.ticket||
+           result.other_consumers_unknown!==true||!same(result.climate_reference,selection)||!same(result.action,action)){
+          say.textContent='Erstzuordnung nicht bestätigt. Keine HA-Änderung.';return;
+        }
+        pending={ticket:result.ticket,action,selection,key:c.member_id,token,until:Date.now()+45000};
+        say.textContent='Nur die bisher freie HA-Bereichsreferenz „'+title+'“ auf '+c.entity_id+' setzen. Keine Änderung der anderen Referenz, der Quellen, der Regeln oder Thermostatwerte. Weitere Verbraucher der HA-Bereichsreferenz sind nicht vollständig auflösbar.';
+        confirm.hidden=false;confirm.disabled=false;
+      }catch{if(active(token,c.member_id))say.textContent='Erstzuordnung nicht möglich. Freie Referenz und Messquelle in Home Assistant prüfen.';}
+      finally{busy=false;if(b.isConnected)b.disabled=locked||!eligible(candidate());}
+    });preview.dataset.firstClimatePreview=kind;
+    const confirm=make(box,'Genau diese freie HA-Referenz zuordnen',async b=>{
+      const p=pending;if(!p||busy||locked||!active(p.token,p.key))return;
+      if(Date.now()>=p.until||!eligible(candidate())){changed();say.textContent='Vorschau abgelaufen oder Quellenmeldung offen. Bitte erneut prüfen.';return;}
+      pending=null;busy=locked=true;chooser.disabled=preview.disabled=b.disabled=cancel.disabled=true;
+      say.textContent='Bestätigte Zuordnung wird einmal an Home Assistant übergeben …';
+      try{
+        const result=await serviceRequest('execute',{ticket:p.ticket,action:p.action},AbortSignal.timeout(55000));
+        if(!active(p.token,p.key))return;
+        const saved={area_id:model.area_id,role:kind,entity_id:p.selection.selection.entity_id,member_id:p.key};
+        if(result?.status==='completed'&&result.rule_definition_changed===false&&same(result.reference_saved,saved)){
+          say.textContent='Native Referenz gespeichert und zurückgelesen. Regel- und Thermostatwirkung nicht geprüft. Aktualisierung läuft …';
+          await reloadZone();return;
+        }
+        say.textContent='Zuordnung nicht eindeutig bestätigt. Neu einlesen und Original prüfen. Kein automatischer Neuversuch.';
+      }catch{if(active(p.token,p.key))say.textContent='Antwort unklar. Neu einlesen und Original prüfen. Kein erneuter Zuordnungsauftrag.';}
+      finally{busy=false;mayReload=true;if(reload.isConnected)reload.hidden=false;}
+    });confirm.dataset.firstClimateConfirm=kind;confirm.hidden=true;
+    const changed=()=>{
+      if(locked)return;
+      serial++;pending=null;confirm.hidden=true;preview.disabled=busy||!eligible(candidate());
+      say.textContent='Die bisher freie native Rolle nur nach ausdrücklicher Prüfung zuordnen. Vorhandene Referenzen bleiben unverändert.';
+      report();
+    };
+    const cancel=make(box,'Entwurf abbrechen',()=>{
+      if(locked)return;chooser.value='';climateReferenceSelection.delete(kind);changed();
+    });
+    const reload=make(box,'Zone neu einlesen',()=>{if(mayReload&&!busy)reloadZone();});reload.hidden=true;
+    chooser.onchange=()=>{climateReferenceSelection.set(kind,chooser.value);changed();};
+    const originText=o=>o==='direct'?'Direktes HA-Zonenlabel':o==='device'?'Über eindeutiges HA-Gerätelabel zugeordnet':'Zonenbindung belegt · Labelherkunft hier nicht separat ausgewiesen';
+    function report(){
+      const c=candidate();selectionInfo.replaceChildren();
+      if(!c){append(selectionInfo,'div','ps-z-meta','Keine Messquelle ausgewählt.');return;}
+      append(append(selectionInfo,'div'),'strong','',c.entity_id+' · '+(c.kind==='group'?'Native Sammelentität':'Einzelmessstelle'));
+      append(selectionInfo,'div','ps-z-meta',originText(c.origin));
+      append(selectionInfo,'div','ps-z-meta','Gemeldeter Wert · '+(rowReport(c.row,c.unit)??'Nicht verfügbar oder veraltet'));
+      if(c.kind==='group'){
+        for(const row of c.sources)append(selectionInfo,'div','ps-z-meta',row.entity_id+' · '+(rowReport(row,c.unit)??'Meldung offen')+' · '+originText(c.sourceOrigins.get(row.member_id)));
+        append(selectionInfo,'div','ps-z-meta',c.sources.filter(r=>rowReport(r,c.unit)).length+' von '+c.sources.length+' belegten Quellen gemeldet (höchstens 3 h alt). Originalberechnung bleibt unverändert.');
+      }
+      if(!eligible(c))append(selectionInfo,'div','ps-z-meta','Aktuelle Meldung oder Gruppenabdeckung offen. Keine Erstzuordnung.');
+    }
+    const repaint=()=>{
+      if(!current()||!box.isConnected)return;
+      report();if(locked)return;
+      if(!eligible(candidate())&&pending){
+        serial++;pending=null;confirm.hidden=true;say.textContent='Quellenmeldung seit der Vorschau offen. Neu prüfen.';
+      }
+      preview.disabled=busy||!eligible(candidate());
+    };
+    for(const row of new Set(role.candidates.flatMap(c=>[c.row,...c.sources]))){
+      if(!routeReports.has(row.member_id))routeReports.set(row.member_id,new Set());
+      routeReports.get(row.member_id).add(repaint);
+    }
+    changed();
+  }
   const climateMeasurementSelection=new Map();
   function climateMeasurementPreview(parent,kind){
-    const ref=climateReferences(zone,view,house).get(kind),title=kind==='temperature'?'Zonentemperatur':'Zonenluftfeuchte';
+    const nativeRef=climateReferences(zone,view,house).get(kind),title=kind==='temperature'?'Zonentemperatur':'Zonenluftfeuchte';
     const local=()=>reuseStatus(zone,view,kind).existing.filter(c=>c.row&&
       !c.group&&!['group','min_max','template','integration','utility_meter','derivative','filter','statistics','trend','average'].includes(zone.platforms.get(c.member_id)));
     const candidates=local();
     const props=append(parent,'details','ps-helper-set');props.dataset.climateMeasurementPreview=kind;
     append(props,'summary','',title+' · Messstellenentwurf');
-    append(props,'small','ps-z-meta',ref?'Bestehende HA-Referenz: '+ref.row.entity_id+'. Ihre tatsächlichen Quellen bleiben unverändert.':'Native Bereichsreferenz nicht belegt.');
+    append(props,'small','ps-z-meta',nativeRef?'Bestehende HA-Referenz: '+nativeRef.row.entity_id+'. Ihre tatsächlichen Quellen bleiben unverändert.':'Native Bereichsreferenz nicht belegt.');
     append(props,'small','ps-z-meta','Manueller Vergleich tatsächlich gemeldeter Einzelmessstellen, keine bestätigte Quellliste der HA-Referenz. Keine Kopplung an eine Heizungsregel.');
-    if(!climateMeasurementSelection.has(kind))climateMeasurementSelection.set(kind,new Set(ref&&candidates.some(c=>c.row===ref.row)?[ref.row.member_id]:[]));
+    if(!climateMeasurementSelection.has(kind))climateMeasurementSelection.set(kind,new Set(nativeRef&&candidates.some(c=>c.row===nativeRef.row)?[nativeRef.row.member_id]:[]));
     const selected=climateMeasurementSelection.get(kind);
     const picks=append(props,'div','ps-z-tools');
     const read=()=>{
@@ -4130,6 +4927,33 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
       };
     }
     if(!candidates.length)append(props,'small','ps-z-meta','Keine passende lokale Einzelmessstelle verfügbar; bekannte Quellen im bestehenden Zuordnungsvorschlag prüfen.');
+    const aggregate=zone.climateHistory?.get(kind);
+    // This graph belongs to the confirmed native area reference, never to
+    // the free comparison checkboxes above. Only an explicit click reads
+    // the Recorder. A new measurement/zone scope must not inherit it.
+    if(!ref||!aggregate||nativeRef?.row!==aggregate.row)return;
+    const declaration=zone.input.scopeAliasInput.areaMeasurements?.declaration;
+    const field=kind==='temperature'?'temperature_entity_id':'humidity_entity_id';
+    const context={zone_id:zone.scope.zone_id,label_id:zone.scope.tag,area_id:declaration?.area_id,role:kind};
+    if(declaration?.[field]!==aggregate.entity_id||context.area_id!==aggregate.area_id)return;
+    const history=append(props,'div','ps-lux-history');history.dataset.climateHistory=kind;
+    append(history,'strong','','Konfigurierte HA-Zonenreferenz · Quellenverlauf');
+    append(history,'small','ps-z-meta',aggregate.entity_id+' · '+aggregate.source_ids.length+' heute belegte Gruppenmitglieder: '+aggregate.source_ids.join(', ')+
+      '. Unabhängig vom freien Messstellenentwurf; die ursprüngliche HA-Aufzeichnung bleibt getrennt.');
+    const output=append(history,'div');
+    const live=()=>current()&&props.isConnected&&props.open&&panel.dataset.active==='climate'&&
+      zone.climateHistory?.get(kind)===aggregate&&
+      climateReferences(zone,view,house).get(kind)?.row===aggregate.row&&
+      zone.input.scopeAliasInput.areaMeasurements?.declaration===declaration&&
+      declaration[field]===aggregate.entity_id&&declaration.area_id===context.area_id&&
+      ['zone_id','revision','snapshot_id'].every(k=>declaration.scope?.[k]===zone.scope[k]);
+    const mount=()=>memberTools.mountHistoryComparison(output,aggregate,ref,live,context);
+    if(mount())make(history,'Quellenvergleich '+(kind==='temperature'?'Temperatur':'Luftfeuchte')+' zurücksetzen',()=>{
+      if(!live())return;
+      output.replaceChildren();
+      const mounted=mount(),opener=mounted?.querySelector('button');
+      if(opener?.isConnected)visit(opener);
+    }).dataset.zoneComparisonReset=kind;
   }
   function moduleHelpers(id,parent=panel,compact=null){
     const ids=id==='plan'?setupOrder:[id];
@@ -4171,7 +4995,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
         routeReports.get(row.member_id).add(updateCompact);
       }
     }
-    if(id==='climate'){climateAssignment(section);for(const kind of ['temperature','humidity'])climateMeasurementPreview(section,kind);}
+    if(id==='climate'){climateAssignment(section);for(const kind of ['temperature','humidity']){firstClimateReference(section,kind);climateMeasurementPreview(section,kind);}}
     const explanation=doc.createElement('details');explanation.className='ps-helper-set ps-module-explanation';
     append(explanation,'summary','','Was bedeutet diese Einrichtung?');
     append(explanation,'small','ps-z-meta','Bedarf gilt, wenn du das Modul nutzt. Vorhandenes, Vorschläge und gemeldete Werte ändern keine HA-Zuordnung. Nach einer Änderung Regeln und Verknüpfungen separat prüfen.');
@@ -4196,6 +5020,20 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
         return 'Dimmvorgabe (%) · Nur bei passend dimmbarem Ziel und begründetem Sollwert. '+(available.length?
           available.length+' Lichtziele melden einen aktuellen Dimmwert.':'Aktuell kein gemeldeter Dimmwert.')+' Ausgeschaltete oder nicht gemeldete Geräte dadurch nicht als undimmbar einstufen.';
       }).dataset.setupDimRequirement='';
+      for(const rule of view.rules){
+        const context=lightContext(rule);
+        if(!context)continue;
+        for(const comp of context.comparisons)configReport(section,[comp.source.row,comp.goal.row],
+          ()=>name(rule.row)+' · '+comparisonHeading(comp)+' · '+comparisonValues(comp))
+          .dataset.setupLightComparison=rule.id;
+        const configured=context.plan;
+        if(!configured)continue;
+        const sources=[...Object.values(configured.roles),...configured.others].filter(Boolean).map(item=>item.row);
+        configReport(section,sources,()=>name(rule.row)+' · Dynamische Regelung · '+lightPlanStatus(rule,configured))
+          .dataset.setupDynamicStatus=rule.id;
+        configReport(section,sources,()=>lightPlanReadings(configured)+' · Lux-Soll und berechneter Regelschritt bleiben offen; Zieldeckung ist kein Dimmwert.')
+          .dataset.setupDynamicValues=rule.id;
+      }
     }
     if(id==='mood')append(explanation,'small','ps-z-meta','Unabhängige Präsenzmusik benötigt einen eigenen belegten Musikpfad. Das parallele Zusatzskript einer Standard-Lichtregel ist an deren Wartezeit und Bedingungen gekoppelt. Freigabe, Nachlauf und Playerzustand sind unterschiedliche Fakten.');
     function rowAction(box,row,role,rules){
@@ -5321,7 +6159,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
     linkedActivity=updateWhy=null;
     groupReadings.clear();
     routeReports.clear();
-    presenceModule=airDetail=null;
+    presenceModule=airDetail=presenceDiagnostic=null;
     helperOrigins.clear();setupOrigins.clear();setupReturns.clear();setupCards.clear();
     planView=planOrigin=null;
     labelReport=reviewButton=null;
@@ -5358,6 +6196,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
     if(topicCards.has(id)){
       make(panel,'Zu Modulkacheln',()=>visit(topicCards.get(id).button),'ps-topic-return').dataset.topicReturn=id;
     }
+    if(id==='presence')presenceDiagnostics(panel);
     let setup=null,reportLabels=null;
     if(Object.hasOwn(setupRoles,id)){
       setup=append(panel,'details','ps-control-set ps-module-setup');
@@ -5373,6 +6212,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
         if(!temporal)make(setup,'Hauseinstellungen → Zeit & Sonne',origin=>showHouseSettings('time',origin)).dataset.timeHouseJump='';
         make(setup,'Hauseinstellungen → Wetter & Außenwerte',origin=>showHouseSettings('weather',origin)).dataset.weatherHouseJump='';
       }
+      if(id==='light')lightTargetSelection(setup);
       if(id==='presence')presenceSourceDraft(setup);
       reportLabels=moduleHelpers(id,setup,summary);
       planShortcut(id,setup);
@@ -5399,7 +6239,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
     }
     else{
       const group=id==='more'?Object.values(view.groups).flat():id==='switches'?switches:view.groups[id];
-      if(id==='presence')presenceModule=append(panel,'p','ps-presence-anchor',signalText(view.presence)+' · '+zone.scope.anchor);
+      if(id==='presence')presenceModule=append(panel,'p','ps-presence-anchor',signalText(presenceAttention(zone,view).state)+' · '+zone.scope.anchor);
       if(id==='climate'){
         const air=append(panel,'details','ps-helper-set');
         air.dataset.airComparison='';
@@ -5493,32 +6333,30 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
     if(!current()||!changes.size)return;
     updateWhy?.();
     let totals=false;
-    for(const [z,{tile,presenceLabel,lampCount,luxLabel,roomLabel,groupStates}] of allCards){
+    for(const [z,{tile,presenceLabel,lampCount,luxLabel,roomLabel,groupStates,updatePresence}] of allCards){
       for(const report of groupStates)if(changes.has(report.member))report.update();
       const item=facts.get(z);
       const anchor=z.input.scopeAliasInput.presenceAnchor;
-      if(anchor?.alias?.entity_id===z.scope.anchor&&changes.has(anchor.alias.member_id)){
-        // The native anchor is not an ordinary, controllable member. Read its
-        // accepted observation, not a local inference from motion or automation.
-        const next=anchorState(z);
-        if(item.presence!==next){
-          item.presence=next;
-          tile.dataset.presence=next??'unknown';
-          presenceLabel.textContent=signalText(next);
-          if(z===zone){
-            if(fallbackPresence){
-              fallbackPresence.dataset.presence=next??'unknown';
-              fallbackPresence.textContent=z.title+' · '+signalText(next);
-            }
-            if(presenceField){
-              presenceField.dataset.presence=next??'unknown';
-              presenceField.textContent=signalText(next);
-              deviceSymbol?.(presenceField,icon.presence);
-            }
-            if(presenceModule)presenceModule.textContent=signalText(next)+' · '+z.scope.anchor;
+      const anchorChanged=anchor?.alias?.entity_id===z.scope.anchor&&changes.has(anchor.alias.member_id);
+      const partChanged=z.reuseReview?.anchorSources?.some(r=>changes.has(r.member_id));
+      if(anchorChanged||partChanged){
+        // Keep native occupancy for the original rule/Brain paths. The
+        // house's quality warning also checks known partial source reports.
+        if(anchorChanged)item.presence=anchorState(z);
+        const report=updatePresence();
+        if(z===zone){
+          if(fallbackPresence&&anchorChanged){
+            fallbackPresence.dataset.presence=item.presence??'unknown';
+            fallbackPresence.textContent=z.title+' · '+signalText(item.presence);
           }
-          totals=true;
+          if(presenceField){
+            presenceField.dataset.presence=report.state??'unknown';
+            presenceField.textContent=signalText(report.state);
+            deviceSymbol?.(presenceField,icon.presence);
+          }
+          if(presenceModule)presenceModule.textContent=signalText(report.state)+' · '+z.scope.anchor;
         }
+        totals=true;
       }
       if(luxLabel&&item.groups.lux.length===1&&changes.has(item.groups.lux[0].row.member_id)){
         item.lux=luxReading(item.groups.lux);
@@ -5678,5 +6516,6 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
   refresh.dock=dock;
   refresh.classic=openDetail;
   refresh.overview=overview;
+  refresh.openHousePresence=openHousePresence;
   return refresh;
 }
