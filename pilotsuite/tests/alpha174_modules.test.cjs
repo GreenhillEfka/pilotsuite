@@ -14,7 +14,7 @@ const rule=(rev,...steps)=>({revision:rev.repeat(64),managed:false,partial:false
 const anchor='binary_sensor.anchor',lamp='light.desk',lux='sensor.sun',scene='scene.late';
 const presence=step('trigger','state',anchor,{from:'on',to:'off',declared:{role:'duration',value:5}});
 const light=step('action','light.turn_off',lamp);
-async function mount({programs={},enabled=[],extra=[],devices=[],sensorGroups=[],incomplete=false,hints=false,helperHints=[],automationHints,labelTargets=[],labelTargetsLimited=false,view='rules',sensor='0',lampState='on',added=[],scope='a',draft,withBrain=false}={}){
+async function mount({programs={},enabled=[],extra=[],devices=[],sensorGroups=[],incomplete=false,hints=false,helperHints=[],automationHints,lightSets,labelTargets=[],labelTargetsLimited=false,view='rules',sensor='0',lampState='on',added=[],scope='a',draft,withBrain=false}={}){
   const {prepareHaZones,acceptReadings}=await import(web+'ha-zone-data.mjs');
   const {showZoneControls,zoneFacts}=await import(web+'ha-zone-controls.mjs');
   const {bindRules}=await import(web+'ha-rules.mjs');
@@ -37,7 +37,7 @@ async function mount({programs={},enabled=[],extra=[],devices=[],sensorGroups=[]
       const row=entities.find(e=>e.entity_id===entity);
       row.value_origin='group';
       return {zone_id:'ha-zone-'+entities[0].id,label_id,member_id:'registry:'+row.id,kind:'presence',total:2,reported};
-    }),helper_hints,automation_hints:automationHints?.(entities)},'snapshot');
+    }),helper_hints,automation_hints:automationHints?.(entities),light_sets:lightSets?.(entities)},'snapshot');
   const zone=zones.find(z=>z.scope.anchor===anchor),facts=new Map(zones.map(z=>[z,zoneFacts(z)]));
   const doc={getElementById:id=>id==='ps-rules'?editor:null,createElement:tag=>({
     tag,dataset:{},children:[],ownerDocument:doc,attributes:{},setAttribute(k,v){this.attributes[k]=v;},
@@ -1270,5 +1270,80 @@ test('Direktes SoundCloud-Ziel zeigt die echte HA-Quelle auch im Regelpfad, ohne
   change(player,'unavailable',4);
   assert.match(wire.textContent,/SoundCloud vorgesehen · Gemeldet · Nicht verfügbar/);
   assert.ok(wire.isConnected);
+  assert.deepEqual(calls,[]);
+});
+
+test('Warum? verbindet die noch nicht markierte Regel mit ihren eigenen Quellen und dem exakten Rückweg',async()=>{
+  const other='light.shelf',motion='binary_sensor.hall',a='automation.a',b='automation.b';
+  const {panel,doc,calls,editor,change,expire}=await mount({
+    extra:[[motion,'on',{device_class:'motion'}],[other,'off']],
+    automationHints:entities=>{
+      const ref=entity_id=>({entity_id,member_id:'registry:'+entities.find(e=>e.entity_id===entity_id).id});
+      return [a,b].map((entity_id,i)=>({zone_id:'ha-zone-'+entities[0].id,label_id:'room',entity_id,
+        member_id:'registry:'+(i?'f':'e').repeat(32),revision:'a'.repeat(64),state:i?'off':'on',
+        lights:[ref(i?other:lamp)],motion:[ref(motion)]}));
+    },
+    helperHints:[['nachlauf','timer.hall',a],['lux_grenze_entitaet','input_number.lux',a],
+      ['buch','input_text.internal',a],['nachlauf','timer.twin',b],['sperre','input_boolean.x',a],
+      ['sperre','input_boolean.y',a]]
+  });
+  const pick=find(panel,n=>n.dataset.lightTarget!==undefined);
+  const choose=id=>{pick.value=id;pick.onchange();return attr(panel,'lightWhy',id);};
+  const why=choose(lamp);
+  assert.match(words(why),/Nachlauftimer · timer\.hall/);
+  assert.match(words(why),/Luxgrenze · input_number\.lux/);
+  assert.match(words(why),/Automatikbesitz · input_text\.internal/);
+  assert.doesNotMatch(words(why),/timer\.twin|input_boolean\.|\d+ lx|\d+ min/);
+  const jump=attr(why,'lightHint',a);
+  assert.ok(jump);
+  jump.onclick();
+  const card=doc.focus,back=attr(card,'lightHintReturn',a);
+  assert.ok(back&&attr(card,'tagEvidence',a));
+  change(lamp,'off');
+  back.onclick();
+  assert.equal(doc.focus,jump);
+  assert.match(words(why),/Zielmeldung · Aus/);
+  jump.onclick();
+  assert.equal(doc.focus,card);
+  const second=choose(other);
+  assert.match(words(second),/timer\.twin/);
+  assert.doesNotMatch(words(second),/timer\.hall|input_text\.|input_number\.lux/);
+  assert.ok(back.hidden);
+  const before=doc.focus;
+  back.onclick();jump.onclick();assert.equal(doc.focus,before);
+  const fresh=attr(choose(lamp),'lightHint',a);
+  const saved=doc.focus;
+  expire();fresh.onclick();assert.equal(doc.focus,saved);
+  assert.deepEqual(calls,[]);assert.ok(!editor.open);
+});
+
+test('Lichtgruppen vergleichen die gelesene Zielmenge und übernehmen keine fremde Regel',async()=>{
+  const names=['light.one','light.two','light.three','light.four'];
+  const {panel,calls}=await mount({extra:names.map(name=>[name,'off']),lightSets:entities=>{
+    const ids=names.map(name=>{
+      const row=entities.find(e=>e.entity_id===name);
+      row.value_origin='group';
+      return 'registry:'+row.id;
+    });
+    const group=(...groups)=>({zone_id:'ha-zone-'+entities[0].id,label_id:'room',total:2,groups});
+    return [group(ids[0],ids[1]),group(ids[2]),{...group(ids[3]),label_id:'other'}];
+  }});
+  const pick=find(panel,n=>n.dataset.lightTarget!==undefined);
+  const select=id=>{pick.value=id;pick.onchange();return words(attr(panel,'lightWhy',id));};
+  assert.match(select(names[0]),/2 Lichtziele.*Gleiche Zielmenge.*light.two/);
+  assert.doesNotMatch(select(names[0]),/light.three|light.four/);
+  const peer=attr(panel,'compareGroup',names[1]);
+  assert.ok(peer);
+  assert.ok(!attr(panel,'lightCompare',names[0]));
+  peer.onclick();
+  assert.equal(pick.value,names[1]);
+  assert.ok(attr(panel,'lightWhy',names[1]).open);
+  assert.match(select(names[1]),/Gleiche Zielmenge.*light.one/);
+  assert.doesNotMatch(select(names[2]),/Gleiche Zielmenge/);
+  assert.match(select(names[3]),/Zielmenge offen/);
+  assert.ok(!find(panel,n=>n.dataset.lightCompare!==undefined));
+  peer.onclick();
+  assert.equal(pick.value,names[3]);
+  assert.doesNotMatch(select(lamp),/Lichtgruppe|Gleiche Zielmenge/);
   assert.deepEqual(calls,[]);
 });

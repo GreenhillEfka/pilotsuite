@@ -217,6 +217,36 @@ class EventRevision(unittest.TestCase):
         self.client.home["states"].append(state)
         return state
 
+    def test_197_light_sets_only_compare_complete_local_targets_without_disclosing_leaves(self):
+        def add(key, name, *children, labels=None):
+            attrs = dict(entity_id=list(children)) if children else {}
+            item = self.add_member("light."+name, key, "off", attrs, labels=labels)
+            self.client.home["entities"][-1].update(id=key*31+"f", platform="group" if children else "demo", unique_id="uid_"+key)
+            return item
+
+        add("b", "desk")
+        add("c", "wall")
+        add("d", "extra")
+        add("e", "ab", "light.desk", "light.wall")
+        add("f", "nested", "light.wall", "light.ab")
+        add("1", "ac", "light.desk", "light.extra")
+        add("2", "other", labels=["other"])
+        add("3", "outside", "light.ab", "light.other")
+        add("4", "cycle", "light.cycle")
+        add("5", "repeat", "light.desk", "light.desk")
+        restored = add("6", "old", "light.desk")
+        restored["attributes"]["restored"] = True
+        rows = self.request("/snapshot")["rows"]
+        self.assertEqual(len(rows["light_sets"]), 2)
+        pairs = {frozenset(item["groups"]) for item in rows["light_sets"]}
+        def mid(key):
+            return "registry:" + key * 31 + "f"
+        self.assertEqual(pairs, {frozenset((mid("e"), mid("f"))), frozenset((mid("1"),))})
+        for item in rows["light_sets"]:
+            self.assertEqual(set(item), {"zone_id", "label_id", "total", "groups"})
+            self.assertEqual((item["label_id"], item["total"]), ("Flur", 2))
+        self.assertFalse(self.client.writes)
+
     def change(self, row, stamp, state, **attrs):
         new = dict(row, state=state, last_updated=stamp, attributes=attrs)
         self.send("state_changed", entity_id=row["entity_id"], old_state=row, new_state=new)
