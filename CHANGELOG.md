@@ -4,6 +4,11 @@
 
 Weitere Änderungen nach dieser Fassung folgen hier.
 
+## [0.1.0-alpha.199] - 2027-01-02
+
+- Im Gesamt-Brain zeigt ein Filter passende Entitäten aus allen Zonen, auch ohne Regel und bei ausgeblendeten Pfaden. Ein Tipp auf einen Treffer führt in seine Zone.
+- Ein ausgeblendeter Regelstart und die allgemeine Präsenz färben gefilterte Regionen nicht mehr ein. Grün zeigt den gemeldeten Zustand einer passenden Entität. Die Ursache bleibt getrennt.
+
 ## [0.1.0-alpha.198] - 2027-01-02
 
 - Im Modulplan kannst du mehrere Lichter auswählen und passende HA-Lichtgruppen prüfen. Nur Gruppen mit genau denselben Lichtzielen erscheinen als Treffer. Gleichnamige Gruppen bleiben einzeln wählbar.

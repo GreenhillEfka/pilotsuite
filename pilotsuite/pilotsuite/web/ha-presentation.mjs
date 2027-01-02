@@ -387,6 +387,16 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
         {scope:owner.scope,rows:owner.input.deviceContent.entity_metadata.map(row=>({...row,...brainMemberInfo(owner,row)})),
          devices:grouped.get(owner)}:null;
     };
+    // Use the same accepted, mutable HA reading as the zone card, including
+    // other regions on the overview. Never bind by display name or device.
+    const pointState=(scope,row)=>{
+      const owner=byZone.get(scope.zone_id);
+      if(!owner||owner.scope.revision!==scope.revision||owner.scope.snapshot_id!==scope.snapshot_id)return null;
+      const entry=owner.liveReports.get(row.member_id);
+      if(!entry||entry.row.snapshot_id!==scope.snapshot_id||entry.row.entity_id!==row.entity_id||
+         entry.row.device_id!==row.device_id||owner.deviceLinks.get(entry.link)?.row!==entry.row)return null;
+      return entry.link.stock_member.state;
+    };
     const zonePresence=scope=>{
       const owner=byZone.get(scope?.zone_id);
       if(!owner||owner.scope.revision!==scope.revision||owner.scope.snapshot_id!==scope.snapshot_id)return 'unknown';
@@ -937,7 +947,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
             }};
           },{host:doc.getElementById('ps-zones')?.querySelector('.ps-zone-segment'),devices,original,originalPoint,
              openRulePath,closeRulePath:()=>{if(current())activity?.closeRulePath?.();},
-             brainDisplay,regionInventory,zonePresence,pin,watchPins:localProfile?.watchPins,helpers:activity?.helpers,openHelper:activity?.openHelper,volumeAvailable:volumePoint,
+             brainDisplay,regionInventory,zonePresence,pointState,pin,watchPins:localProfile?.watchPins,helpers:activity?.helpers,openHelper:activity?.openHelper,volumeAvailable:volumePoint,
              volume:(member,host,part,selected)=>volumePoint(member)?
                attachPlayerControls(host,entries.get(member),actions,
                  ()=>current()&&cards.get(member)?.isConnected&&selected()===member,

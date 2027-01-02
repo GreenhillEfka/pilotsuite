@@ -1,8 +1,8 @@
 # PilotSuite für Home Assistant
 
-> Dokumentation für PilotSuite 0.1.0-alpha.198.
+> Dokumentation für PilotSuite 0.1.0-alpha.199.
 
-- Release: `0.1.0-alpha.198`
+- Release: `0.1.0-alpha.199`
 
 ### Beim erneuten Öffnen
 
@@ -34,7 +34,7 @@ Mit **Ganzes Gerät** holst du die Mitte und die zugehörigen Entitäten wieder 
 
 ### Punkte filtern und beschriften
 
-Mit **Licht**, **Medien** oder **Automationen** grenzt du die Punkte ein. Unter **Mehr** kannst du den Typ mit einem HA-Label und einem Namen kombinieren. **Regelbezüge** zeigt verknüpfte Punkte, **Automationen** die Automationsentitäten. **Alle** löscht die Filter. Die Trefferzahlen beziehen sich auf die verfügbaren Punkte der Zone.
+Mit **Licht**, **Medien** oder **Automationen** grenzt du die Punkte ein. Unter **Mehr** kannst du den Typ mit einem HA-Label und einem Namen kombinieren. **Regelbezüge** zeigt verknüpfte Punkte, **Automationen** die Automationsentitäten. **Alle** löscht die Filter. Die Trefferzahlen beziehen sich auf die verfügbaren Punkte der Zone. Im Gesamt-Brain siehst du bei aktivem Filter auch Treffer ohne Regel. Die Punkte bleiben sichtbar, wenn du die Regelpfade ausblendest. Grün zeigt einen gemeldeten aktiven Zustand wie eingeschaltetes Licht oder Wiedergabe. Ein Tipp auf einen Punkt in der Übersicht führt in die zugehörige Zone. Mit **Alle** kehrt die Präsenzfarbe zurück.
 
 Unter **Einblenden** wählst du Namen, Messwerte, HA-Labels, Regelpfade und Schnellsteuerung einzeln. Bei wenig Platz bleiben die Angaben zum ausgewählten Punkt als Text lesbar. Die Schnellsteuerung steht dann direkt unter dem Bild. Du kannst sie ganz ausblenden. Ein Tipp auf den Entitätspunkt öffnet weiterhin die HA-Karte.
 
