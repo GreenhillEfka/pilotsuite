@@ -1,0 +1,22 @@
+{
+  "product_commit": "ee4728bb5260d1be2e6fbc58bc007f4dda0ab049",
+  "product_tree": "7897bc42bf1ba805d665f4ea9238aa1d332de97e",
+  "core_version": "2026.12.3",
+  "core_commit": "88cf139e2cae5a6b00e7c4ee747b0cf28178b572",
+  "native_evidence_commit": "16461cf1e8147c6bf1c1a586cc44214732396046",
+  "native_evidence_run": 53310972585,
+  "files": {
+    "pilotsuite/ha_reference_roles.py": "e7223f35e0e512f803c2d33853a782f63b993e1b832d3addc27d63e39c73ce5a",
+    "pilotsuite/ha_user_data.py": "2c523123184d78f0f41b059cfe3ff4c8c3289ec216f2b8527d1fdcc66a38c4c3",
+    "pilotsuite/ha_zone_helpers.py": "1216c2f3426177955725e3d70e3b600220570d9f88efa83db3de168f493b366a",
+    "pilotsuite/ha_rules.py": "58a3774b76e7da77eed2c27e91fc902a6029582ccce5d625deba949a4286d89a",
+    "pilotsuite/ha_time_policy.py": "af378067b402a2e41addfcced21cf83e69361d5d1835ec55f76b312c2964dbb4",
+    "pilotsuite/member_view.py": "a8bca1dc4cea9d4c3bf1a476197ec653c1c17b273673435a83fa5c620380858d",
+    "pilotsuite/brain_layout.py": "9683e0fcf8c92264ab5abf268c98d2463db9ee5343fc533d31bfd20360a82dd3",
+    "pilotsuite/requirements.txt": "77c7284b8dbf82ab8cd0c633774d16ef4d7411eb72f31f2d3d3ad43eab69a5f1"
+  },
+  "product_dependency": {
+    "websockets": "16.0"
+  },
+  "product_repository": "https://github.com/GreenhillEfka/pilotsuite.git"
+}

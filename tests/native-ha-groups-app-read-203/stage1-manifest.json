@@ -1,0 +1,41 @@
+{
+  "status": "NATIVE_APP_PROJECTION_UNEXECUTED",
+  "core_commit": "88cf139e2cae5a6b00e7c4ee747b0cf28178b572",
+  "native_evidence_commit": "16461cf1e8147c6bf1c1a586cc44214732396046",
+  "tested_native_run": 53310972585,
+  "files": {
+    "projection_read.py": "deb65c8917b5807804c9b2b3eb0a8aa1347ee064bf989ce7c013a2f878ee88db",
+    "test_native_group_readonly_projection.py": "c2655d79cd73667f8a94f576cca0e73fddf0e159cb8ad56a4f0a10c591968832",
+    "product-source.json": "121ca7e7fd1066a9b757def22d92b6d55af8c5523ec268b17f052d21311a4e39"
+  },
+  "expected_pytest_ids": [
+    "tests/components/group/test_native_group_readonly_projection.py::test_stage1_n01_native_presence_roster_identity_and_conditional_hypotheses",
+    "tests/components/group/test_native_group_readonly_projection.py::test_stage1_n04_n05_native_member_drift_remains_unproven[unknown-state]",
+    "tests/components/group/test_native_group_readonly_projection.py::test_stage1_n04_n05_native_member_drift_remains_unproven[hidden-source]",
+    "tests/components/group/test_native_group_readonly_projection.py::test_stage1_n04_n05_native_member_drift_remains_unproven[foreign-label]",
+    "tests/components/group/test_native_group_readonly_projection.py::test_stage1_n04_existing_shared_source_is_reported_but_not_admitted_as_new_selection",
+    "tests/components/group/test_native_group_readonly_projection.py::test_stage1_n03_n11_numeric_native_area_group_is_reference_not_an_assumed_mean",
+    "tests/components/group/test_native_group_readonly_projection.py::test_stage1_n03_house_native_lux_group_value_is_visible_but_method_unproven"
+  ],
+  "scopes": [
+    "presence native roster and distinct identity",
+    "presence unknown/identity drift",
+    "shared scope",
+    "climate read-only aggregate",
+    "house native group value without method inference"
+  ],
+  "app_variants_not_executed": 66,
+  "native_driver_sha256": "7badc632e0d8774d1c4ef7b532563d9a256f10869db47b7340cddce9432562db",
+  "native_manifest_sha256": "fd6f1ced0e9b2a7afcc1d99d19b172719186672cc9dcf85cad1bf254d79f9000",
+  "core_tree": "f8acf2f6ed4339d4d5f0892394c280404efd0252",
+  "native_translation_paths": [
+    "homeassistant/components/automation/translations/en.json",
+    "homeassistant/components/binary_sensor/translations/en.json",
+    "homeassistant/components/group/translations/en.json",
+    "homeassistant/components/homeassistant/translations/en.json",
+    "homeassistant/components/input_boolean/translations/en.json",
+    "homeassistant/components/script/translations/en.json",
+    "homeassistant/components/sensor/translations/en.json",
+    "homeassistant/components/template/translations/en.json"
+  ]
+}
