@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 import json
 import logging
 from pathlib import Path
+import re
 import sys
 import tempfile
 from unittest.mock import AsyncMock
@@ -24,6 +25,30 @@ async def main():
         app = create_app(Settings(root, root/'options.json', golden_zone_area_ids=('a',),
             supervisor_token='', refresh_interval_seconds=3600, ingress_allowed_peers=('127.0.0.1',),
             canonical_build='--canonical' in sys.argv))
+        # Test-only server latch: retain the response from the real application
+        # handler, including request_context's actual stale-write error mapping.
+        # No Playwright-side HTTP replay or fabricated response is involved.
+        hold_armed = False
+        hold_entered = asyncio.Event()
+        hold_release = asyncio.Event()
+        hold_receipt = None
+
+        @web.middleware
+        async def hold_restore_reply(request, handler):
+            nonlocal hold_armed, hold_receipt
+            matches = request.method == 'POST' and re.fullmatch(
+                r'/api/v1/maintenance/savepoints/[0-9a-f]{32}/restore', request.path)
+            if not (hold_armed and matches):
+                return await handler(request)
+            hold_armed = False
+            response = await handler(request)
+            hold_receipt = {'held': True, 'status': response.status,
+                            'method': request.method, 'path': request.path}
+            hold_entered.set()
+            await hold_release.wait()
+            return response
+
+        app.middlewares.insert(0, hold_restore_reply)
         runner = web.AppRunner(app)
         await runner.setup()
         service = app[SERVICE_KEY]
@@ -60,6 +85,29 @@ async def main():
             print(json.dumps(info),flush=True)
             while line := await asyncio.to_thread(sys.stdin.readline):
                 command=json.loads(line)
+                if command.get('action') == 'arm_restore_reply':
+                    if hold_armed or hold_entered.is_set() and not hold_release.is_set():
+                        raise AssertionError('Previous restore latch still active')
+                    hold_armed = True
+                    hold_receipt = None
+                    hold_entered.clear()
+                    hold_release.clear()
+                    print(json.dumps({'armed': True}), flush=True)
+                    continue
+                if command.get('action') == 'wait_restore_reply':
+                    # No longer than the existing browser write-receipt budget.
+                    try:
+                        await asyncio.wait_for(hold_entered.wait(), timeout=6)
+                    except TimeoutError:
+                        print(json.dumps({'held': False}), flush=True)
+                    else:
+                        print(json.dumps(hold_receipt), flush=True)
+                    continue
+                if command.get('action') == 'release_restore_reply':
+                    hold_armed = False
+                    hold_release.set()
+                    print(json.dumps({'released': True}), flush=True)
+                    continue
                 if command.get('action')=='change_zone':
                     zone=(await service.zones.list())[0]
                     definition={k:zone[k] for k in ('name','area_ids','extra_entity_ids','enabled','profile')}
@@ -72,6 +120,7 @@ async def main():
                         'broken_unchanged':not broken or (root/'selections.sqlite3').read_bytes()==b'not a SQLite database'}
                 print(json.dumps(result),flush=True)
         finally:
+            hold_release.set()
             await runner.cleanup()
 
 if __name__=='__main__':asyncio.run(main())
