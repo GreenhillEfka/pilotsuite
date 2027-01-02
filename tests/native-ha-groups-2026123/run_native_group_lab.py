@@ -3,7 +3,7 @@
 No downloads, URL/HA client, CI changes, product adapter, or invented App
 evidence. Default mode is preflight only. --run requires a disposable Core
 checkout with the exact independently verified upstream commit, and creates
-only the three approved absent test files. Never overwrite or clean a
+the three approved absent test files and pinned local translations. Never overwrite or clean a
 checkout. All output evidence lives in a separate new proof directory.
 """
 from __future__ import annotations
@@ -240,6 +240,30 @@ def main():
                     with p.open("xb") as f:f.write(b)
                     record["created_test_files"].append(name)
             source_guard(core,args.core_commit,package)
+            # Build the official English service translations from the pinned
+            # checkout, exactly as Core's local translation tooling does.
+            # Only create absent, isolated files and retain them as evidence.
+            translations = {}
+            generate = """from pathlib import Path
+from script.hassfest.translation_data import generate_upload_data
+from script.translations.util import flatten_translations, substitute_references
+import json
+data=generate_upload_data(Path.cwd())
+flat=flatten_translations(data)
+for name in ('group','sensor','binary_sensor','homeassistant','automation','script','template'):
+    if name not in data['component']: continue
+    strings=substitute_references(data['component'][name],flat,fail_on_missing=True)
+    target=Path('homeassistant/components')/name/'translations/en.json'
+    target.parent.mkdir(parents=True,exist_ok=True)
+    with target.open('x') as out: json.dump(strings,out,sort_keys=True,indent=4)
+    print(target)
+"""
+            generated=run_command([str(python),"-B","-c",generate],core,env,proof/"translations.log",180)
+            for rel in generated.splitlines():
+                need(re.fullmatch(r"homeassistant/components/[a-z_]+/translations/en[.]json",rel),"Unexpected generated translation path")
+                translations[rel]=sha((core/rel).read_bytes())
+            need("homeassistant/components/group/translations/en.json" in translations,"Missing group translations")
+            record["generated_translations"]=translations
             cmd=[str(python),"-B","-m","pytest","-c",str(core/"pyproject.toml"),"--rootdir",str(core),
                  "--confcutdir",str(core),"-o",f"cache_dir={proof/'pytest-cache'}","-o","xfail_strict=true",
                  "--basetemp",str(proof/"pytest-temp"),"--trace-config"]
@@ -251,6 +275,10 @@ def main():
             record["bootstrap_observed_in_execution"]=validate_bootstrap_trace(native_output,core)
             record["terminal_summary"]=validate_run_summary(native_output)
             record["passed_ids"]=validate_junit((proof/"native.junit.xml").read_bytes())
+            for rel,digest in translations.items():
+                target=core/rel
+                need(not target.is_symlink() and sha(target.read_bytes())==digest,"Generated translation changed")
+                target.rename(proof/(target.parents[1].name+"-en.json"))
             source_guard(core,args.core_commit,package)
             record["status"]="NATIVE_24_PASSED";rc=0
     except (Blocked,OSError,ValueError,TypeError) as e:

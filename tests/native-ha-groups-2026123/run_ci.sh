@@ -99,7 +99,7 @@ PY
 # A real native test-run is the only success path. If it blocks or fails,
 # the workflow fails; proof files remain readable for diagnosis.
 isolated "${driver[@]}" --proof-dir "$LAB_ROOT/native" --run || {
-  for log in "$LAB_ROOT/native/collection.log" "$LAB_ROOT/native/native.log"; do
+  for log in "$LAB_ROOT/native/translations.log" "$LAB_ROOT/native/collection.log" "$LAB_ROOT/native/native.log"; do
     if [[ -f "$log" ]]; then tail -n 100 "$log"; fi
   done
   exit 2
