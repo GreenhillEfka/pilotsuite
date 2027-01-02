@@ -1079,7 +1079,7 @@
         "summary": "Ziele und Profile der gewählten Zone",
         "x-pilotsuite-kind": "read",
         "x-pilotsuite-try": false,
-        "description": "Je nach Modus HomeKit-Ziel, Kommunikationsprofil oder vorhandene Dashboard-Verweise. Keine Kopplung und kein Versand. Der time-policy-Modus ist ein ausschließlich lesender, eigentümergebundener Vorschauvergleich aktueller nativer Zeitkandidaten: Hausquelle → Zonenverschiebung/-grenzen → engere Modulausnahme. Keine gespeicherte Zuordnung, kein Ticket, kein HA-Schaltbefehl. ToD-Datumsgrenzen sind beobachtete Intervalle, nicht gesicherte tägliche Einstellungen. Module können die Hausphasen direkt erben oder alle Grenzen um einen eigenen signierten Versatz relativ zur unveränderten Hausbasis verschieben; Zonenlayer optional. Engere Modul-Ausnahme und hypothetische Änderung einzelner Hausgrenzen bleiben getrennte Entwürfe. Keine Änderung nativer Ruhe-/Sicherheitsfenster. Der music-choice-Modus prüft ausdrücklich die gewählte Katalog- und Zielidentität einer bereits gelesenen nativen Musikregel erneut. Eigentümergebunden und rein lesend; keine Zuordnung zum dynamischen Favoritenhelfer, kein Schreibpfad. Der music-helpers-Modus prüft eine vorhandene native Benutzer-Speicherautomation und ihre exakt benannten SoundCloud-Auswahlhelfer. Dynamische Raumzuordnung bleibt offen; kein Schreibbefehl. Der macro-roles-Modus vergleicht ausdrücklich ausgewählte, zuvor beobachtete wörtliche Makro-Importnamen in einer flüchtigen Kopie der bereits zugelassenen aktuellen Regeln. Nur Eigentümer, keine Datei- oder Jinja-Ausführung, keine behauptete Semantik, kein Schreibpfad, keine persistente Zuordnung.",
+        "description": "Je nach Modus HomeKit-Ziel, Kommunikationsprofil oder vorhandene Dashboard-Verweise. Keine Kopplung und kein Versand. Der time-policy-Modus ist ein ausschließlich lesender, eigentümergebundener Vorschauvergleich aktueller nativer Zeitkandidaten: Hausquelle → Zonenverschiebung/-grenzen → engere Modulausnahme. Keine gespeicherte Zuordnung, kein Ticket, kein HA-Schaltbefehl. ToD-Datumsgrenzen sind beobachtete Intervalle, nicht gesicherte tägliche Einstellungen. Module können die Hausphasen direkt erben oder alle Grenzen um einen eigenen signierten Versatz relativ zur unveränderten Hausbasis verschieben; Zonenlayer optional. Engere Modul-Ausnahme und hypothetische Änderung einzelner Hausgrenzen bleiben getrennte Entwürfe. Keine Änderung nativer Ruhe-/Sicherheitsfenster. Der music-choice-Modus prüft ausdrücklich die gewählte Katalog- und Zielidentität einer bereits gelesenen nativen Musikregel erneut. Eigentümergebunden und rein lesend; keine Zuordnung zum dynamischen Favoritenhelfer, kein Schreibpfad. Der music-helpers-Modus prüft eine vorhandene native Benutzer-Speicherautomation und ihre exakt benannten SoundCloud-Auswahlhelfer. Dynamische Raumzuordnung bleibt offen; kein Schreibbefehl. Der macro-roles-Modus vergleicht ausdrücklich ausgewählte, zuvor beobachtete wörtliche Makro-Importnamen in einer flüchtigen Kopie der bereits zugelassenen aktuellen Regeln. Nur Eigentümer, keine Datei- oder Jinja-Ausführung, keine behauptete Semantik, kein Schreibpfad, keine persistente Zuordnung. fixed-timer-review ist eine ausschliesslich lesende Eigentümer-Nachprüfung einer direkt belegten lokalen Restart-Regel, mit wörtlichen Ein-/Aus-Trigger-IDs und demselben nativen Einzel-Timer. Keine rekonstruierte Laufzeit, Anwesenheit oder Gesamtsteuerung; nur aktuell gemeldete positive Ruhezustandsdauer, soweit eindeutig; begrenzter lokaler Regel-Census, nicht alle möglichen Schreiber belegt.",
         "x-pilotsuite-max-request-bytes": 16384,
         "parameters": [
           {
@@ -2034,6 +2034,50 @@
                         ]
                       }
                     }
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "mode",
+                      "ref",
+                      "zone_id",
+                      "label_id",
+                      "member_id",
+                      "entity_id",
+                      "revision"
+                    ],
+                    "properties": {
+                      "mode": {
+                        "const": "fixed-timer-review"
+                      },
+                      "ref": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 255
+                      },
+                      "zone_id": {
+                        "type": "string",
+                        "pattern": "^ha-zone-[a-f0-9]{32}$"
+                      },
+                      "label_id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 255
+                      },
+                      "member_id": {
+                        "type": "string",
+                        "pattern": "^registry:[a-f0-9]{32}$"
+                      },
+                      "entity_id": {
+                        "type": "string",
+                        "pattern": "^automation\\.[a-z0-9_]{1,192}$"
+                      },
+                      "revision": {
+                        "type": "string",
+                        "pattern": "^[a-f0-9]{64}$"
+                      }
+                    }
                   }
                 ]
               }
@@ -2569,6 +2613,164 @@
                           "const": false
                         }
                       }
+                    },
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "status",
+                        "zone_id",
+                        "label_id",
+                        "path"
+                      ],
+                      "properties": {
+                        "status": {
+                          "const": "fixed_timer_review"
+                        },
+                        "zone_id": {
+                          "type": "string",
+                          "pattern": "^ha-zone-[a-f0-9]{32}$"
+                        },
+                        "label_id": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 255
+                        },
+                        "path": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": [
+                            "zone_id",
+                            "label_id",
+                            "revision",
+                            "source",
+                            "timer",
+                            "branches",
+                            "timer_state",
+                            "idle_duration_seconds",
+                            "status",
+                            "all_writers_proven",
+                            "write_supported"
+                          ],
+                          "properties": {
+                            "zone_id": {
+                              "type": "string",
+                              "pattern": "^ha-zone-[a-f0-9]{32}$"
+                            },
+                            "label_id": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 255
+                            },
+                            "revision": {
+                              "type": "string",
+                              "pattern": "^[a-f0-9]{64}$"
+                            },
+                            "source": {
+                              "type": "object",
+                              "additionalProperties": false,
+                              "required": [
+                                "entity_id",
+                                "member_id"
+                              ],
+                              "properties": {
+                                "entity_id": {
+                                  "type": "string",
+                                  "pattern": "^binary_sensor\\.[a-z0-9_]{1,192}$"
+                                },
+                                "member_id": {
+                                  "type": "string",
+                                  "pattern": "^registry:[a-f0-9]{32}$"
+                                }
+                              }
+                            },
+                            "timer": {
+                              "type": "object",
+                              "additionalProperties": false,
+                              "required": [
+                                "entity_id",
+                                "member_id"
+                              ],
+                              "properties": {
+                                "entity_id": {
+                                  "type": "string",
+                                  "pattern": "^timer\\.[a-z0-9_]{1,192}$"
+                                },
+                                "member_id": {
+                                  "type": "string",
+                                  "pattern": "^registry:[a-f0-9]{32}$"
+                                }
+                              }
+                            },
+                            "branches": {
+                              "type": "object",
+                              "additionalProperties": false,
+                              "required": [
+                                "on",
+                                "off"
+                              ],
+                              "properties": {
+                                "on": {
+                                  "const": "timer.cancel"
+                                },
+                                "off": {
+                                  "const": "timer.start"
+                                }
+                              }
+                            },
+                            "timer_state": {
+                              "enum": [
+                                "idle",
+                                "active",
+                                "paused",
+                                "unknown",
+                                "unavailable"
+                              ]
+                            },
+                            "idle_duration_seconds": {
+                              "oneOf": [
+                                {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 2147483647
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "status": {
+                              "const": "configured_partial"
+                            },
+                            "all_writers_proven": {
+                              "const": false
+                            },
+                            "write_supported": {
+                              "const": false
+                            }
+                          },
+                          "allOf": [
+                            {
+                              "if": {
+                                "properties": {
+                                  "timer_state": {
+                                    "not": {
+                                      "const": "idle"
+                                    }
+                                  }
+                                }
+                              },
+                              "then": {
+                                "properties": {
+                                  "idle_duration_seconds": {
+                                    "type": "null"
+                                  }
+                                }
+                              }
+                            }
+                          ]
+                        }
+                      }
                     }
                   ]
                 }
@@ -2776,7 +2978,7 @@
         "summary": "Bewegung oder Habitus auswerten",
         "x-pilotsuite-kind": "read",
         "x-pilotsuite-try": false,
-        "description": "motion vergleicht sechs Stunden aus mindestens zwei Zonen. habitus betrachtet 15 Minuten für ein Licht mit eindeutiger Präsenzreferenz. timing vergleicht dieselben geschlossenen Freifenster einer eindeutig belegten Zeitkette, nur nach bewusster Auswahl. Die Auswertung belegt keine Ursache.",
+        "description": "motion vergleicht sechs Stunden aus mindestens zwei Zonen. habitus betrachtet 15 Minuten für ein Licht mit eindeutiger Präsenzreferenz. timing vergleicht dieselben geschlossenen Freifenster einer eindeutig belegten Zeitkette, nur nach bewusster Auswahl. Die Auswertung belegt keine Ursache. Optionaler phase_draft: Eigentümer-Vergleich der heutigen geprüften Tagesphasen auf identischen Recorder-Fenstern, ohne historischen Phasenbeleg. Optional adaptive_example ausschließlich bei timing: vor Freimeldung beobachtete Rohmelder-Anstiege in 5 Minuten, ohne historische adaptive Makroberechnung oder neue Recorder-Quelle. rule-run ist der bestehende explizite lokale Laufbeleg; timer_details nur bei direkt zugelassener Regel, getrennte Startbefehlswerte und Änderungsdeltas, kein Ausführungs- oder Laufzeitbeweis.",
         "x-pilotsuite-max-request-bytes": 16384,
         "parameters": [
           {
@@ -2792,8 +2994,7 @@
                 "additionalProperties": false,
                 "required": [
                   "ref",
-                  "mode",
-                  "members"
+                  "mode"
                 ],
                 "properties": {
                   "ref": {
@@ -2804,7 +3005,8 @@
                     "enum": [
                       "motion",
                       "habitus",
-                      "timing"
+                      "timing",
+                      "rule-run"
                     ]
                   },
                   "members": {
@@ -2816,8 +3018,373 @@
                     "maxItems": 32,
                     "minItems": 1,
                     "uniqueItems": true
+                  },
+                  "phase_draft": {
+                    "type": "object",
+                    "description": "Optional ausschließlich bei timing und nur für den bereits autorisierten Eigentümer. Derselbe native Haus-/Anwesenheits-Zeitentwurf, der auf dieselben Freifenster rückwirkend hypothetisch angewandt wird. Keine damaligen Tagesphasen belegt; keine weitere Recorder-Quelle.",
+                    "required": [
+                      "phases",
+                      "module"
+                    ],
+                    "additionalProperties": false,
+                    "properties": {
+                      "phases": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 7,
+                        "items": {
+                          "oneOf": [
+                            {
+                              "type": "object",
+                              "additionalProperties": false,
+                              "required": [
+                                "phase",
+                                "member_id",
+                                "revision"
+                              ],
+                              "properties": {
+                                "phase": {
+                                  "type": "string",
+                                  "enum": [
+                                    "morgen",
+                                    "vormittag",
+                                    "mittag",
+                                    "nachmittag",
+                                    "tag",
+                                    "abend",
+                                    "nacht"
+                                  ]
+                                },
+                                "member_id": {
+                                  "type": "string",
+                                  "pattern": "^registry:[a-f0-9]{32}$"
+                                },
+                                "revision": {
+                                  "type": "string",
+                                  "pattern": "^[a-f0-9]{64}$"
+                                }
+                              }
+                            },
+                            {
+                              "type": "object",
+                              "additionalProperties": false,
+                              "required": [
+                                "phase",
+                                "after",
+                                "before"
+                              ],
+                              "properties": {
+                                "phase": {
+                                  "type": "string",
+                                  "enum": [
+                                    "morgen",
+                                    "vormittag",
+                                    "mittag",
+                                    "nachmittag",
+                                    "tag",
+                                    "abend",
+                                    "nacht"
+                                  ]
+                                },
+                                "after": {
+                                  "type": "object",
+                                  "additionalProperties": false,
+                                  "required": [
+                                    "member_id",
+                                    "revision"
+                                  ],
+                                  "properties": {
+                                    "member_id": {
+                                      "type": "string",
+                                      "pattern": "^registry:[a-f0-9]{32}$"
+                                    },
+                                    "revision": {
+                                      "type": "string",
+                                      "pattern": "^[a-f0-9]{64}$"
+                                    }
+                                  }
+                                },
+                                "before": {
+                                  "type": "object",
+                                  "additionalProperties": false,
+                                  "required": [
+                                    "member_id",
+                                    "revision"
+                                  ],
+                                  "properties": {
+                                    "member_id": {
+                                      "type": "string",
+                                      "pattern": "^registry:[a-f0-9]{32}$"
+                                    },
+                                    "revision": {
+                                      "type": "string",
+                                      "pattern": "^[a-f0-9]{64}$"
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          ]
+                        }
+                      },
+                      "zone": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "mode"
+                        ],
+                        "properties": {
+                          "mode": {
+                            "const": "inherit"
+                          }
+                        }
+                      },
+                      "module": {
+                        "oneOf": [
+                          {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                              "mode"
+                            ],
+                            "properties": {
+                              "mode": {
+                                "const": "inherit"
+                              },
+                              "base": {
+                                "const": "house"
+                              }
+                            }
+                          },
+                          {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                              "mode",
+                              "after",
+                              "before"
+                            ],
+                            "properties": {
+                              "mode": {
+                                "const": "restrict"
+                              },
+                              "after": {
+                                "type": "string",
+                                "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9])?$"
+                              },
+                              "before": {
+                                "type": "string",
+                                "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9])?$"
+                              },
+                              "phases": {
+                                "type": "array",
+                                "minItems": 1,
+                                "maxItems": 7,
+                                "uniqueItems": true,
+                                "items": {
+                                  "type": "string",
+                                  "enum": [
+                                    "morgen",
+                                    "vormittag",
+                                    "mittag",
+                                    "nachmittag",
+                                    "tag",
+                                    "abend",
+                                    "nacht"
+                                  ]
+                                }
+                              },
+                              "base": {
+                                "enum": [
+                                  "house",
+                                  "zone"
+                                ]
+                              }
+                            }
+                          },
+                          {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                              "mode",
+                              "base",
+                              "minutes"
+                            ],
+                            "properties": {
+                              "mode": {
+                                "const": "shift"
+                              },
+                              "base": {
+                                "const": "house"
+                              },
+                              "minutes": {
+                                "type": "integer",
+                                "minimum": -720,
+                                "maximum": 720
+                              }
+                            }
+                          }
+                        ]
+                      },
+                      "house_bounds": {
+                        "type": "object",
+                        "description": "Optionaler hypothetischer Hausgrenzenentwurf; kein nativer Schreibbefehl.",
+                        "additionalProperties": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": [
+                            "after",
+                            "before"
+                          ],
+                          "properties": {
+                            "after": {
+                              "type": "string",
+                              "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9])?$"
+                            },
+                            "before": {
+                              "type": "string",
+                              "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9])?$"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "adaptive_example": {
+                    "const": true
+                  },
+                  "zone_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 255
+                  },
+                  "label_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 255
+                  },
+                  "member_id": {
+                    "type": "string",
+                    "pattern": "^registry:[a-f0-9]{32}$"
+                  },
+                  "entity_id": {
+                    "type": "string",
+                    "pattern": "^automation\\.[a-z0-9_]{1,192}$"
+                  },
+                  "revision": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  },
+                  "timer_details": {
+                    "const": true
                   }
-                }
+                },
+                "allOf": [
+                  {
+                    "if": {
+                      "required": [
+                        "phase_draft"
+                      ]
+                    },
+                    "then": {
+                      "properties": {
+                        "mode": {
+                          "const": "timing"
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "if": {
+                      "required": [
+                        "adaptive_example"
+                      ]
+                    },
+                    "then": {
+                      "properties": {
+                        "mode": {
+                          "const": "timing"
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "rule-run"
+                        }
+                      }
+                    },
+                    "then": {
+                      "required": [
+                        "zone_id",
+                        "label_id",
+                        "member_id",
+                        "entity_id",
+                        "revision"
+                      ],
+                      "not": {
+                        "anyOf": [
+                          {
+                            "required": [
+                              "members"
+                            ]
+                          },
+                          {
+                            "required": [
+                              "phase_draft"
+                            ]
+                          },
+                          {
+                            "required": [
+                              "adaptive_example"
+                            ]
+                          }
+                        ]
+                      }
+                    },
+                    "else": {
+                      "required": [
+                        "members"
+                      ],
+                      "not": {
+                        "anyOf": [
+                          {
+                            "required": [
+                              "zone_id"
+                            ]
+                          },
+                          {
+                            "required": [
+                              "label_id"
+                            ]
+                          },
+                          {
+                            "required": [
+                              "member_id"
+                            ]
+                          },
+                          {
+                            "required": [
+                              "entity_id"
+                            ]
+                          },
+                          {
+                            "required": [
+                              "revision"
+                            ]
+                          },
+                          {
+                            "required": [
+                              "timer_details"
+                            ]
+                          }
+                        ]
+                      }
+                    }
+                  }
+                ]
               }
             }
           }
@@ -2831,21 +3398,21 @@
                   "type": "object",
                   "required": [
                     "status",
-                    "mode",
-                    "start_us",
-                    "end_us",
-                    "coverage",
-                    "complete"
+                    "mode"
                   ],
                   "properties": {
                     "status": {
-                      "const": "insights"
+                      "enum": [
+                        "insights",
+                        "rule-run"
+                      ]
                     },
                     "mode": {
                       "enum": [
                         "motion",
                         "habitus",
-                        "timing"
+                        "timing",
+                        "rule-run"
                       ]
                     },
                     "start_us": {
@@ -2862,8 +3429,771 @@
                     },
                     "complete": {
                       "const": false
+                    },
+                    "phase_comparison": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "draft",
+                        "timezone",
+                        "effective",
+                        "basis",
+                        "historical_phase_evidence",
+                        "write_supported",
+                        "assignments"
+                      ],
+                      "properties": {
+                        "draft": {
+                          "type": "object",
+                          "description": "Optional ausschließlich bei timing und nur für den bereits autorisierten Eigentümer. Derselbe native Haus-/Anwesenheits-Zeitentwurf, der auf dieselben Freifenster rückwirkend hypothetisch angewandt wird. Keine damaligen Tagesphasen belegt; keine weitere Recorder-Quelle.",
+                          "required": [
+                            "phases",
+                            "module"
+                          ],
+                          "additionalProperties": false,
+                          "properties": {
+                            "phases": {
+                              "type": "array",
+                              "minItems": 1,
+                              "maxItems": 7,
+                              "items": {
+                                "oneOf": [
+                                  {
+                                    "type": "object",
+                                    "additionalProperties": false,
+                                    "required": [
+                                      "phase",
+                                      "member_id",
+                                      "revision"
+                                    ],
+                                    "properties": {
+                                      "phase": {
+                                        "type": "string",
+                                        "enum": [
+                                          "morgen",
+                                          "vormittag",
+                                          "mittag",
+                                          "nachmittag",
+                                          "tag",
+                                          "abend",
+                                          "nacht"
+                                        ]
+                                      },
+                                      "member_id": {
+                                        "type": "string",
+                                        "pattern": "^registry:[a-f0-9]{32}$"
+                                      },
+                                      "revision": {
+                                        "type": "string",
+                                        "pattern": "^[a-f0-9]{64}$"
+                                      }
+                                    }
+                                  },
+                                  {
+                                    "type": "object",
+                                    "additionalProperties": false,
+                                    "required": [
+                                      "phase",
+                                      "after",
+                                      "before"
+                                    ],
+                                    "properties": {
+                                      "phase": {
+                                        "type": "string",
+                                        "enum": [
+                                          "morgen",
+                                          "vormittag",
+                                          "mittag",
+                                          "nachmittag",
+                                          "tag",
+                                          "abend",
+                                          "nacht"
+                                        ]
+                                      },
+                                      "after": {
+                                        "type": "object",
+                                        "additionalProperties": false,
+                                        "required": [
+                                          "member_id",
+                                          "revision"
+                                        ],
+                                        "properties": {
+                                          "member_id": {
+                                            "type": "string",
+                                            "pattern": "^registry:[a-f0-9]{32}$"
+                                          },
+                                          "revision": {
+                                            "type": "string",
+                                            "pattern": "^[a-f0-9]{64}$"
+                                          }
+                                        }
+                                      },
+                                      "before": {
+                                        "type": "object",
+                                        "additionalProperties": false,
+                                        "required": [
+                                          "member_id",
+                                          "revision"
+                                        ],
+                                        "properties": {
+                                          "member_id": {
+                                            "type": "string",
+                                            "pattern": "^registry:[a-f0-9]{32}$"
+                                          },
+                                          "revision": {
+                                            "type": "string",
+                                            "pattern": "^[a-f0-9]{64}$"
+                                          }
+                                        }
+                                      }
+                                    }
+                                  }
+                                ]
+                              }
+                            },
+                            "zone": {
+                              "type": "object",
+                              "additionalProperties": false,
+                              "required": [
+                                "mode"
+                              ],
+                              "properties": {
+                                "mode": {
+                                  "const": "inherit"
+                                }
+                              }
+                            },
+                            "module": {
+                              "oneOf": [
+                                {
+                                  "type": "object",
+                                  "additionalProperties": false,
+                                  "required": [
+                                    "mode"
+                                  ],
+                                  "properties": {
+                                    "mode": {
+                                      "const": "inherit"
+                                    },
+                                    "base": {
+                                      "const": "house"
+                                    }
+                                  }
+                                },
+                                {
+                                  "type": "object",
+                                  "additionalProperties": false,
+                                  "required": [
+                                    "mode",
+                                    "after",
+                                    "before"
+                                  ],
+                                  "properties": {
+                                    "mode": {
+                                      "const": "restrict"
+                                    },
+                                    "after": {
+                                      "type": "string",
+                                      "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9])?$"
+                                    },
+                                    "before": {
+                                      "type": "string",
+                                      "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9])?$"
+                                    },
+                                    "phases": {
+                                      "type": "array",
+                                      "minItems": 1,
+                                      "maxItems": 7,
+                                      "uniqueItems": true,
+                                      "items": {
+                                        "type": "string",
+                                        "enum": [
+                                          "morgen",
+                                          "vormittag",
+                                          "mittag",
+                                          "nachmittag",
+                                          "tag",
+                                          "abend",
+                                          "nacht"
+                                        ]
+                                      }
+                                    },
+                                    "base": {
+                                      "enum": [
+                                        "house",
+                                        "zone"
+                                      ]
+                                    }
+                                  }
+                                },
+                                {
+                                  "type": "object",
+                                  "additionalProperties": false,
+                                  "required": [
+                                    "mode",
+                                    "base",
+                                    "minutes"
+                                  ],
+                                  "properties": {
+                                    "mode": {
+                                      "const": "shift"
+                                    },
+                                    "base": {
+                                      "const": "house"
+                                    },
+                                    "minutes": {
+                                      "type": "integer",
+                                      "minimum": -720,
+                                      "maximum": 720
+                                    }
+                                  }
+                                }
+                              ]
+                            },
+                            "house_bounds": {
+                              "type": "object",
+                              "description": "Optionaler hypothetischer Hausgrenzenentwurf; kein nativer Schreibbefehl.",
+                              "additionalProperties": {
+                                "type": "object",
+                                "additionalProperties": false,
+                                "required": [
+                                  "after",
+                                  "before"
+                                ],
+                                "properties": {
+                                  "after": {
+                                    "type": "string",
+                                    "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9])?$"
+                                  },
+                                  "before": {
+                                    "type": "string",
+                                    "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9])?$"
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        },
+                        "timezone": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "effective": {
+                          "type": "array",
+                          "maxItems": 14,
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "phase",
+                              "after",
+                              "before",
+                              "basis"
+                            ],
+                            "properties": {
+                              "phase": {
+                                "enum": [
+                                  "morgen",
+                                  "vormittag",
+                                  "mittag",
+                                  "nachmittag",
+                                  "tag",
+                                  "abend",
+                                  "nacht"
+                                ]
+                              },
+                              "after": {
+                                "type": "string"
+                              },
+                              "before": {
+                                "type": "string"
+                              },
+                              "basis": {
+                                "enum": [
+                                  "native-clock",
+                                  "reported-interval"
+                                ]
+                              }
+                            }
+                          }
+                        },
+                        "basis": {
+                          "const": "current_phase_draft"
+                        },
+                        "historical_phase_evidence": {
+                          "const": "not_read"
+                        },
+                        "write_supported": {
+                          "const": false
+                        },
+                        "assignments": {
+                          "type": "array",
+                          "maxItems": 1500,
+                          "items": {
+                            "oneOf": [
+                              {
+                                "type": "object",
+                                "additionalProperties": false,
+                                "required": [
+                                  "phase",
+                                  "status"
+                                ],
+                                "properties": {
+                                  "phase": {
+                                    "enum": [
+                                      "morgen",
+                                      "vormittag",
+                                      "mittag",
+                                      "nachmittag",
+                                      "tag",
+                                      "abend",
+                                      "nacht"
+                                    ]
+                                  },
+                                  "status": {
+                                    "const": "assigned"
+                                  }
+                                }
+                              },
+                              {
+                                "type": "object",
+                                "additionalProperties": false,
+                                "required": [
+                                  "phase",
+                                  "status"
+                                ],
+                                "properties": {
+                                  "phase": {
+                                    "type": "null"
+                                  },
+                                  "status": {
+                                    "enum": [
+                                      "gap",
+                                      "overlap",
+                                      "dst"
+                                    ]
+                                  }
+                                }
+                              }
+                            ]
+                          }
+                        }
+                      }
+                    },
+                    "adaptive_example": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "basis",
+                        "lookback_seconds",
+                        "rises",
+                        "actual_rule_evidence",
+                        "write_supported"
+                      ],
+                      "properties": {
+                        "basis": {
+                          "const": "observed_motion_rises_only"
+                        },
+                        "lookback_seconds": {
+                          "const": 300
+                        },
+                        "rises": {
+                          "type": "array",
+                          "maxItems": 1500,
+                          "items": {
+                            "oneOf": [
+                              {
+                                "type": "null"
+                              },
+                              {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 12000
+                              }
+                            ]
+                          }
+                        },
+                        "actual_rule_evidence": {
+                          "const": false
+                        },
+                        "write_supported": {
+                          "const": false
+                        }
+                      }
+                    },
+                    "ref": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "zone_id": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 255
+                    },
+                    "label_id": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 255
+                    },
+                    "member_id": {
+                      "type": "string",
+                      "pattern": "^registry:[a-f0-9]{32}$"
+                    },
+                    "entity_id": {
+                      "type": "string",
+                      "pattern": "^automation\\.[a-z0-9_]{1,192}$"
+                    },
+                    "revision": {
+                      "type": "string",
+                      "pattern": "^[a-f0-9]{64}$"
+                    },
+                    "timer_details": {
+                      "const": true
+                    },
+                    "observation": {
+                      "oneOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": [
+                            "start",
+                            "outcome",
+                            "trigger",
+                            "check",
+                            "actions"
+                          ],
+                          "properties": {
+                            "start": {
+                              "type": "string",
+                              "format": "date-time"
+                            },
+                            "outcome": {
+                              "enum": [
+                                "finished",
+                                "aborted",
+                                "error",
+                                "stopped"
+                              ]
+                            },
+                            "trigger": {
+                              "oneOf": [
+                                {
+                                  "type": "null"
+                                },
+                                {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 192
+                                }
+                              ]
+                            },
+                            "check": {
+                              "type": [
+                                "null",
+                                "object"
+                              ]
+                            },
+                            "actions": {
+                              "type": "array",
+                              "maxItems": 6,
+                              "items": {
+                                "type": "object",
+                                "additionalProperties": false,
+                                "required": [
+                                  "entity",
+                                  "operation"
+                                ],
+                                "properties": {
+                                  "entity": {
+                                    "type": "string"
+                                  },
+                                  "operation": {
+                                    "type": "string"
+                                  }
+                                }
+                              }
+                            },
+                            "timer_calls": {
+                              "type": "array",
+                              "maxItems": 8,
+                              "items": {
+                                "type": "object",
+                                "additionalProperties": false,
+                                "required": [
+                                  "entity",
+                                  "operation",
+                                  "argument",
+                                  "seconds"
+                                ],
+                                "properties": {
+                                  "entity": {
+                                    "type": "string",
+                                    "pattern": "^timer\\.[a-z0-9_]{1,192}$"
+                                  },
+                                  "operation": {
+                                    "enum": [
+                                      "timer.start",
+                                      "timer.change"
+                                    ]
+                                  },
+                                  "argument": {
+                                    "enum": [
+                                      "recorded",
+                                      "unresolved",
+                                      "not_explicit"
+                                    ]
+                                  },
+                                  "seconds": {
+                                    "oneOf": [
+                                      {
+                                        "type": "null"
+                                      },
+                                      {
+                                        "type": "integer",
+                                        "minimum": -2147483647,
+                                        "maximum": 2147483647
+                                      }
+                                    ]
+                                  }
+                                },
+                                "allOf": [
+                                  {
+                                    "if": {
+                                      "properties": {
+                                        "argument": {
+                                          "const": "recorded"
+                                        }
+                                      }
+                                    },
+                                    "then": {
+                                      "properties": {
+                                        "seconds": {
+                                          "type": "integer"
+                                        }
+                                      }
+                                    },
+                                    "else": {
+                                      "properties": {
+                                        "seconds": {
+                                          "type": "null"
+                                        }
+                                      }
+                                    }
+                                  },
+                                  {
+                                    "if": {
+                                      "properties": {
+                                        "operation": {
+                                          "const": "timer.start"
+                                        }
+                                      }
+                                    },
+                                    "then": {
+                                      "properties": {
+                                        "seconds": {
+                                          "minimum": 0
+                                        }
+                                      }
+                                    },
+                                    "else": {
+                                      "properties": {
+                                        "argument": {
+                                          "enum": [
+                                            "recorded",
+                                            "unresolved"
+                                          ]
+                                        }
+                                      }
+                                    }
+                                  }
+                                ]
+                              }
+                            }
+                          }
+                        }
+                      ]
                     }
-                  }
+                  },
+                  "allOf": [
+                    {
+                      "if": {
+                        "properties": {
+                          "mode": {
+                            "const": "rule-run"
+                          }
+                        }
+                      },
+                      "then": {
+                        "required": [
+                          "ref",
+                          "zone_id",
+                          "label_id",
+                          "member_id",
+                          "entity_id",
+                          "revision",
+                          "observation"
+                        ],
+                        "properties": {
+                          "status": {
+                            "const": "rule-run"
+                          }
+                        },
+                        "not": {
+                          "anyOf": [
+                            {
+                              "required": [
+                                "phase_comparison"
+                              ]
+                            },
+                            {
+                              "required": [
+                                "adaptive_example"
+                              ]
+                            },
+                            {
+                              "required": [
+                                "start_us"
+                              ]
+                            },
+                            {
+                              "required": [
+                                "end_us"
+                              ]
+                            },
+                            {
+                              "required": [
+                                "coverage"
+                              ]
+                            },
+                            {
+                              "required": [
+                                "complete"
+                              ]
+                            }
+                          ]
+                        }
+                      },
+                      "else": {
+                        "required": [
+                          "start_us",
+                          "end_us",
+                          "coverage",
+                          "complete"
+                        ],
+                        "properties": {
+                          "status": {
+                            "const": "insights"
+                          }
+                        },
+                        "not": {
+                          "anyOf": [
+                            {
+                              "required": [
+                                "observation"
+                              ]
+                            },
+                            {
+                              "required": [
+                                "timer_details"
+                              ]
+                            },
+                            {
+                              "required": [
+                                "zone_id"
+                              ]
+                            },
+                            {
+                              "required": [
+                                "label_id"
+                              ]
+                            },
+                            {
+                              "required": [
+                                "member_id"
+                              ]
+                            },
+                            {
+                              "required": [
+                                "entity_id"
+                              ]
+                            },
+                            {
+                              "required": [
+                                "revision"
+                              ]
+                            }
+                          ]
+                        }
+                      }
+                    },
+                    {
+                      "if": {
+                        "required": [
+                          "adaptive_example"
+                        ]
+                      },
+                      "then": {
+                        "properties": {
+                          "mode": {
+                            "const": "timing"
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "if": {
+                        "required": [
+                          "timer_details"
+                        ]
+                      },
+                      "then": {
+                        "properties": {
+                          "observation": {
+                            "if": {
+                              "type": "object"
+                            },
+                            "then": {
+                              "required": [
+                                "timer_calls"
+                              ]
+                            }
+                          }
+                        }
+                      },
+                      "else": {
+                        "properties": {
+                          "observation": {
+                            "if": {
+                              "type": "object"
+                            },
+                            "then": {
+                              "not": {
+                                "required": [
+                                  "timer_calls"
+                                ]
+                              }
+                            }
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "if": {
+                        "required": [
+                          "phase_comparison"
+                        ]
+                      },
+                      "then": {
+                        "properties": {
+                          "mode": {
+                            "const": "timing"
+                          }
+                        }
+                      }
+                    }
+                  ]
                 }
               }
             }

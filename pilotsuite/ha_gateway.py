@@ -4088,6 +4088,7 @@ def zone_programs(link, marker, managed=lambda _: False, *, source=None, observe
     raw = fetch()
     view = ha.narrow(raw,marker)
     initial_raw = raw if reuse is True else None
+    fixed_initial = view if reuse is True else None
     initial_review = reuse_inventory(raw, view, marker) if reuse is True else None
     reuse_scanned = {} if initial_review is not None else None
 
@@ -4507,9 +4508,23 @@ def zone_programs(link, marker, managed=lambda _: False, *, source=None, observe
         view["music_catalog"] = music_catalog["catalog"]
     view["_thermostats"] = _thermostat_bindings(raw, zone_members, marker)
     view["_bindings"] = ha_insights.bindings(raw,view,marker)
+    view["_trace_timer_identities"] = _trace_timer_identities(raw, zone_members)
     models = ha_insights.timing_models(raw,view,marker,{eid:cfg for eid,cfg in configs.items() if eid in programs})
     if models:
         view["_timing_models"] = models
+    if initial_raw is not None:
+        # Owner-only, same two ordinary inventories/config reads. An active
+        # local census omitted by the existing snapshot budget cannot qualify.
+        scoped_configs={eid:cfg for eid,cfg in configs.items() if eid in programs}
+        prior=ha_insights.fixed_timer_paths(initial_raw,fixed_initial,marker,scoped_configs)
+        latest=ha_insights.fixed_timer_paths(raw,view,marker,scoped_configs)
+        paths={}
+        for k,(public,proof) in latest.items():
+            if (k in prior and prior[k][1]==proof and programs[k[3]]["revision"]==k[4]
+                    and programs[k[3]]["managed"] is False):
+                programs[k[3]]["fixed_timer_path"]=public
+                paths[k]=proof
+        view["_fixed_timer_paths"]=paths
     view["_program_keys"] = {eid:(ids[eid][1],programs[eid]["revision"]) for eid in configs
                               if eid in programs and ids[eid][0]}
     if reuse is True:
@@ -4581,7 +4596,37 @@ def zone_programs(link, marker, managed=lambda _: False, *, source=None, observe
     return view
 
 
-def _last_run(link, uid, revision, allowed):
+def _trace_timer_identities(raw, members):
+    """Private native timer identity from the admitted member snapshot.
+
+    Read-only evidence keeps the same registry binding through explicit trace
+    reads. This is not proof of the timer's historical identity or runtime.
+    """
+    rows={r["entity_id"]:r for r in raw["entities"]}
+    multiplicity={}; ids={}; unique={}
+    for k in members:
+        if k[3].startswith("timer."):
+            multiplicity[k[3]]=1+multiplicity.get(k[3],0)
+    for r in raw["entities"]:
+        e=r["entity_id"]
+        ids[e]=1+ids.get(e,0)
+        uid=r.get("unique_id")
+        if r.get("platform")=="timer" and isinstance(uid,str) and uid:
+            unique[uid]=1+unique.get(uid,0)
+    result={}
+    for k,v in members.items():
+        e=k[3];row=rows.get(e,{})
+        uid=row.get("unique_id")
+        if (e.startswith("timer.") and v==(None,"timer",None)
+                and multiplicity[e]==1 and ids.get(e)==1 and row.get("platform")=="timer"
+                and isinstance(uid,str) and uid and unique.get(uid)==1
+                and row.get("disabled_by") is None and row.get("hidden_by") is None):
+            result[k]=digest({name:row.get(name) for name in
+                              ("id","unique_id","platform","device_id","area_id","labels","modified_at")})
+    return result
+
+
+def _last_run(link, uid, revision, allowed, *, timer_entities=None):
     """Core can list runs oldest first. Never substitute an older successful one."""
     rows = link.ask("trace/list", domain="automation", item_id=uid)
     if not isinstance(rows, list) or not 1 <= len(rows) <= 256:
@@ -4612,7 +4657,7 @@ def _last_run(link, uid, revision, allowed):
             or raw.get("script_execution") != latest.get("script_execution")
             or raw.get("last_step") != latest.get("last_step")):
         return None
-    return ha_insights.trace_observation(raw, uid, run, revision, allowed, digest)
+    return ha_insights.trace_observation(raw, uid, run, revision, allowed, digest,timer_entities=timer_entities)
 
 
 def explanation_messages(question, facts):
@@ -4924,6 +4969,8 @@ class InstalledApp(ha.HomeAssistant):
             layout.thermostats = result["rows"].pop("_thermostats", {})
             layout.music_choices = _music_choices(result["rows"])
             layout.insights = result["rows"].pop("_bindings", {})
+            layout.trace_timer_identities = result["rows"].pop("_trace_timer_identities", {})
+            layout.fixed_timer_paths = result["rows"].pop("_fixed_timer_paths", {})
             result["eligible"] = [k for k,v in layout.insights.items() if v[2] in ("motion","light")]
             layout.timing_models = result["rows"].pop("_timing_models", [])
             if layout.timing_models:
@@ -5106,6 +5153,9 @@ class InstalledApp(ha.HomeAssistant):
                 rows.pop("time_sources", None)
                 rows.pop("native_time_rules", None)
                 rows.pop("_native_climate_rules",None)
+                rows.pop("_fixed_timer_paths",None)
+                for program in rows.get("programs",{}).values():
+                    program.pop("fixed_timer_path",None)
                 rows.pop("house_context", None)
                 rows.pop("_house_lux_offers", None)
                 rows.pop("zone_air", None)
@@ -6075,6 +6125,66 @@ class InstalledApp(ha.HomeAssistant):
                     truncated=overflow,all_consumers_proven=False,template_semantics_proven=False,
                     persistent=False,write_supported=False)
 
+    def _fixed_timer_review(self,link,user,scope,data):
+        """One explicit, owner-only re-read of the exact prior local census.
+        No history, timer service, ticket, independent scheduler or HA write.
+        """
+        parts=("zone_id","label_id","member_id","entity_id","revision")
+        if (set(data)!={"mode","ref",*parts} or data["mode"]!="fixed-timer-review"
+                or not all(isinstance(v,str) and 0<len(v)<=255 for v in data.values())
+                or not re.fullmatch(r"registry:[a-f0-9]{32}",data["member_id"])
+                or not re.fullmatch(r"automation\.[a-z0-9_]{1,192}",data["entity_id"])
+                or not re.fullmatch(r"[a-f0-9]{64}",data["revision"])):
+            raise Problem("invalid_request")
+        key=tuple(data[k] for k in parts)
+        layout=self._reader(user,scope,data["ref"])
+        link.human(user,owner=True)
+        proof=getattr(layout,"fixed_timer_paths",{}).get(key)
+        if (key[:2] not in layout.allowed or key[:-1] not in layout.members or not proof
+                or layout is not self.layouts.get(user)):
+            raise Problem("selection_expired")
+        prior=proof["roster"]
+        def census():
+            raw=ha.read_view(lambda _,kind,**kw:link.ask(kind,**kw),None)
+            view=ha.narrow(raw,self.marker)
+            if (self._reader(user,scope,data["ref"]) is not layout or layout is not self.layouts.get(user)
+                    or key[:2] not in valid_anchors(view,self.marker)
+                    or ha_insights.timing_rule_scope(raw,view,self.marker,key[0])!=prior
+                    or ha_insights.fixed_timer_identity(raw,view,self.marker,key,proof["source"],proof["timer"],
+                                prior[key[3]]["native_id"])!=proof["identity"]):
+                raise Problem("selection_expired")
+            return raw,view
+        census()
+        # Prior active local roster only, never an all-house definition scan.
+        ids=sorted(prior)
+        configs={};deadline=now()+7
+        try:
+            # One selected local roster, two bounded revision samples. A
+            # read of an earlier rule may be overtaken by a later edit while
+            # we read its neighbors; never publish that first stale sample.
+            for _ in range(2):
+                for i in range(0,len(ids),8):
+                    batch=ids[i:i+8]
+                    reader=getattr(link,"automation_revision_configs",None)
+                    replies=reader(batch,deadline) if callable(reader) else dict(_rule_reads(link,batch,deadline))
+                    if set(replies)!=set(batch) or now()>=deadline:
+                        raise Problem("selection_expired")
+                    for eid,reply in replies.items():
+                        cfg=reply.get("config") if isinstance(reply,dict) else None
+                        if (not isinstance(cfg,dict) or cfg.get("id")!=prior[eid]["native_id"]
+                                or not ha_insights._bounded_config(cfg) or digest(cfg)!=proof["revisions"].get(eid)):
+                            raise Problem("selection_expired")
+                        configs[eid]=cfg
+        except (Problem,HTTPException,OSError,TypeError,ValueError,RecursionError):
+            raise Problem("selection_expired") from None
+        raw,view=census()
+        found=ha_insights.fixed_timer_paths(raw,view,self.marker,configs,only=key[3]).get(key)
+        link.human(user,owner=True)
+        if (not found or found[1]!=proof or self.rules.managed(configs[key[3]])
+                or self._reader(user,scope,data["ref"]) is not layout or layout is not self.layouts.get(user)):
+            raise Problem("selection_expired")
+        return dict(status="fixed_timer_review",zone_id=key[0],label_id=key[1],path=found[0])
+
     def _zone_services(self, link, user, scope, data):
         if (set(data) != {"mode", "zone_id", "label_id", "ref"}
                 or not all(isinstance(v, str) and v for v in data.values())
@@ -6104,8 +6214,10 @@ class InstalledApp(ha.HomeAssistant):
     def _rule_run(self, link, user, scope, data):
         """Read one trace for a previously admitted automation. No raw trace leaves this call."""
         parts = ("zone_id", "label_id", "member_id", "entity_id", "revision")
-        if (set(data) != {"mode", "ref", *parts} or data["mode"] != "rule-run"
-                or not all(isinstance(v, str) and 0 < len(v) <= 255 for v in data.values())):
+        timer_details="timer_details" in data
+        if (set(data) != {"mode", "ref", *parts, *(["timer_details"] if timer_details else [])}
+                or timer_details and data["timer_details"] is not True or data["mode"] != "rule-run"
+                or not all(isinstance(data[k], str) and 0 < len(data[k]) <= 255 for k in ("mode","ref",*parts))):
             raise Problem("invalid_request")
         key = tuple(data[k] for k in parts)
         zone, tag, member, eid, revision = key
@@ -6115,6 +6227,8 @@ class InstalledApp(ha.HomeAssistant):
                 or not re.fullmatch(r"[a-f0-9]{64}", revision)):
             raise Problem("selection_expired")
         direct = key[:-1] in layout.members
+        if timer_details and not direct:
+            raise Problem("selection_expired")
         proof = layout.program_keys.get(eid) if direct else layout.run_hints.get(key)
         if not proof or (direct and proof[1] != revision):
             raise Problem("selection_expired")
@@ -6168,21 +6282,40 @@ class InstalledApp(ha.HomeAssistant):
             if members != {k:v for k,v in current.items() if k[:2] == (zone, tag)}:
                 raise Problem("selection_expired")
             link.human(user)
-            return frozenset([anchor, *(k[3] for k in members)])
+            allowed=frozenset([anchor, *(k[3] for k in members)])
+            timers=None;timer_identity=None
+            if timer_details:
+                # No shared/group/foreign timer or changed native projection.
+                # Compare the native identity on both sides of the trace read;
+                # a historical command still does not prove a historic binding.
+                snapshot={k:v for k,v in layout.trace_timer_identities.items() if k[:2]==(zone,tag)}
+                actual={k:v for k,v in _trace_timer_identities(raw,current).items() if k[:2]==(zone,tag)}
+                if actual!=snapshot:
+                    raise Problem("selection_expired")
+                timers=frozenset(k[3] for k in actual)
+                timer_identity=tuple(sorted(actual.items()))
+            return allowed,timers,timer_identity
 
-        allowed = verify()
-        row = _last_run(link, uid, loaded_revision, allowed)
-        if verify() != allowed or self._reader(user, scope, data["ref"]) is not layout:
+        allowed,timers,timer_identity = verify()
+        row = _last_run(link, uid, loaded_revision, allowed,timer_entities=timers)
+        if verify() != (allowed,timers,timer_identity) or self._reader(user, scope, data["ref"]) is not layout:
             raise Problem("selection_expired")
         return dict(data, status="rule-run", observation=row)
 
     def _insights(self, link, user, scope, data):
         if data.get("mode") == "rule-run":
             return self._rule_run(link, user, scope, data)
-        if set(data)!={"ref","mode","members"}:
+        required={"ref","mode","members"}
+        phase="phase_draft" in data
+        adaptive="adaptive_example" in data
+        if (not required<=data.keys() or data.keys()-required-{"phase_draft","adaptive_example"}
+                or phase and (data.get("mode")!="timing" or type(data["phase_draft"]) is not dict)
+                or adaptive and (data.get("mode")!="timing" or data["adaptive_example"] is not True)):
             raise Problem("invalid_request")
         layout = self._reader(user,scope,data["ref"])
         model, proof = None, None
+        if phase:
+            link.human(user,owner=True)
         if data["mode"] == "timing":
             matches = [(m,p) for m,p in layout.timing_models if data["members"] == m['members']]
             if len(matches)!=1:
@@ -6196,36 +6329,78 @@ class InstalledApp(ha.HomeAssistant):
                 raise Problem("selection_expired") from None
 
         def verify():
+            if phase:
+                link.human(user,owner=True)
             raw = ha.read_view(lambda _, kind, **kw: link.ask(kind, **kw),None)
             view = ha.narrow(raw,self.marker)
+            context=None
             if model is not None:
-                # No new queries during ordinary snapshot. An explicitly selected
-                # comparison rechecks the exact already-admitted literal rules.
-                configs = {}
-                for stage in model['stages']:
-                    eid = stage['rule_id']
-                    reply = link.ask('automation/config',entity_id=eid)
-                    cfg = reply.get('config') if isinstance(reply,dict) else None
-                    if not isinstance(cfg,dict) or digest(cfg)!=stage['revision']:
-                        raise Problem("selection_expired")
-                    configs[eid] = cfg
+                # The earlier snapshot already read this native zone. Only an
+                # explicit timing comparison may re-read its exact prior roster,
+                # not an arbitrary extra automation or an all-house census.
+                roster=ha_insights.timing_rule_scope(raw,view,self.marker,model['zone_id'])
+                if not roster or roster!=proof.get('_rule_scope'):
+                    raise Problem("selection_expired")
+                active=[eid for eid,row in roster.items() if row['state']=='on']
+                configs={}
+                deadline=now()+7
+                try:
+                    for i in range(0,len(active),8):
+                        batch=active[i:i+8]
+                        reader=getattr(link,'automation_revision_configs',None)
+                        replies=reader(batch,deadline) if callable(reader) else dict(_rule_reads(link,batch,deadline))
+                        if set(replies)!=set(batch) or now()>=deadline:
+                            raise Problem("selection_expired")
+                        for eid,reply in replies.items():
+                            cfg=reply.get('config') if isinstance(reply,dict) else None
+                            if not isinstance(cfg,dict) or cfg.get('id')!=roster[eid]['native_id']:
+                                raise Problem("selection_expired")
+                            configs[eid]=cfg
+                except (Problem,HTTPException,OSError,TypeError,ValueError,RecursionError):
+                    raise Problem("selection_expired") from None
+                # A roster could change during the config reads (including
+                # activation of a previously off rule). Settle the inventory
+                # before the Recorder read and again before publication.
+                raw=ha.read_view(lambda _,kind,**kw:link.ask(kind,**kw),None)
+                view=ha.narrow(raw,self.marker)
+                if ha_insights.timing_rule_scope(raw,view,self.marker,model['zone_id'])!=roster:
+                    raise Problem("selection_expired")
+                # Reconstruct the same model from ALL active admitted local
+                # definitions, so a second exact stage cannot be omitted.
                 if (model,proof) not in ha_insights.timing_models(raw,view,self.marker,configs):
                     raise Problem("selection_expired")
+                if phase:
+                    # Same owner-only source census as the existing time-policy
+                    # route; no broader history access or independent schedule.
+                    prior=getattr(layout,"time_sources",frozenset())
+                    sources=[r for r in ha_time_policy.time_sources(raw)
+                             if (r["member_id"],r["revision"]) in prior]
+                    config=link.ask("get_config")
+                    tz=config.get("time_zone") if isinstance(config,dict) else None
+                    try:
+                        context=ha_insights.timing_phase_context(sources,data["phase_draft"],tz)
+                    except (ValueError,TypeError,OverflowError):
+                        raise Problem("selection_expired") from None
             else:
                 current = ha_insights.bindings(raw,view,self.marker)
                 if any(current.get(key)!=value for key,value in chosen.items()):
                     raise Problem("selection_expired")
             if self._reader(user,scope,data["ref"]) is not layout:
                 raise Problem("selection_expired")
+            return context
 
-        verify()
-        link.human(user)
+        context=verify()
+        link.human(user,owner=phase)
         try:
-            result = ha_insights.query(link,chosen,data["mode"],model) if model is not None else ha_insights.query(link,chosen,data["mode"])
-        except ValueError:
+            result = (ha_insights.query(link,chosen,data["mode"],model,adaptive_example=adaptive)
+                      if model is not None else ha_insights.query(link,chosen,data["mode"]))
+            if context is not None:
+                result["phase_comparison"]=ha_insights.classify_timing_phases(result["windows"],context)
+        except (ValueError,TypeError,OverflowError):
             raise Problem("history_unavailable") from None
-        verify()
-        link.human(user)
+        if verify()!=context:
+            raise Problem("selection_expired")
+        link.human(user,owner=phase)
         return result
 
     def _explain(self,user,scope,data):
@@ -6295,6 +6470,8 @@ class InstalledApp(ha.HomeAssistant):
             if path in ("/camera-still","/camera-live"):
                 return ha_camera.read(self,link,user,scope,data,path=="/camera-live")
             if path == "/zone-services":
+                if data.get("mode")=="fixed-timer-review":
+                    return self._fixed_timer_review(link,user,scope,data)
                 if data.get("mode")=="macro-roles":
                     return self._macro_roles(link,user,scope,data)
                 if data.get("mode")=="time-policy":

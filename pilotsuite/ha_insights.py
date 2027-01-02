@@ -1,7 +1,8 @@
 """One deliberately selected Recorder window. Pure local summaries, no event store."""
 from bisect import bisect_left
-from collections import Counter
+from collections import Counter, deque
 from datetime import datetime, timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from decimal import Decimal
 import hashlib
 from itertools import groupby
@@ -15,6 +16,17 @@ from pilotsuite.core.w08_window_reference import Window, Coverage, compare_windo
 SECOND = 1_000_000
 LIMIT = 1500
 MAX_INPUT = 32
+
+# A derived motion state may already include a hold/filter or other sources.
+# Its platform or a group marker cannot establish an independent upstream
+# motion report. The timing model remains a native state model, not an
+# assertion that the device observes unprocessed physical motion impulses.
+_DERIVED_MOTION_ORIGINS = frozenset((
+    'template','integration','utility_meter','derivative','filter','statistics',
+    'group','min_max','trend','average','threshold','times_of_day','tod','bayesian',
+    'binary_sensor','combine','history_stats',
+))
+
 
 
 def clock_us():
@@ -76,6 +88,315 @@ def bindings(raw, view, marker, *, timing=False):
     return result
 
 
+def _undivided_motion(attrs):
+    # The same positive derived/group markers disqualify a current source
+    # and any historical report. False is not the same as absent metadata.
+    return (isinstance(attrs,dict)
+            and not any(k in attrs for k in ('entity_id','group_entities','source_entity_id'))
+            and attrs.get('is_group',False) is False)
+
+
+def timing_rule_scope(raw,view,marker,zone_id):
+    """Private, bounded roster of directly admitted local automations.
+
+    Only the same zone's already projected native rules are in scope. A
+    hidden/untagged or complex external producer is not an absence proof.
+    A newly active admitted local rule invalidates the old model before its
+    definition is read. A definitively disabled rule is not an active stage;
+    activating it will join the roster on the next read. An incomplete active census
+    cannot establish that the literal chain has no second eligible stage.
+    """
+    tags=[tag for zone,tag in valid_anchors(view,marker) if zone==zone_id]
+    if len(tags)!=1:return None
+    ids=sorted(r['entity_id'] for r in view['entities']
+               if tags[0] in r['labels'] and r['entity_id'].startswith('automation.'))
+    if not ids:return None
+    registry={r['entity_id']:r for r in raw['entities']}
+    states={r['entity_id']:r for r in raw['states']}
+    result={};native_ids=set()
+    for eid in ids:
+        r=registry[eid];state=states[eid];attrs=state.get('attributes',{})
+        rid=r.get('id');uid=attrs.get('id') if isinstance(attrs,dict) else None
+        enabled=state.get('state')
+        if (enabled not in ('on','off') or not isinstance(attrs,dict)
+                or any(attrs.get(flag,False) is not False for flag in ('restored','assumed_state'))):
+            return None
+        if enabled=='off':
+            continue
+        if (not isinstance(rid,str) or not re.fullmatch('[a-f0-9]{32}',rid)
+                or r.get('platform')!='automation' or not _ordinary(r.get('unique_id'))
+                or not _ordinary(uid) or uid in native_ids or len(result)>=64):
+            return None
+        native_ids.add(uid)
+        result[eid]=dict(identity=(rid,r['platform'],r['unique_id'],r.get('device_id'),
+            r.get('area_id'),tuple(sorted(r['labels'])),r.get('hidden_by'),r.get('disabled_by')),
+            native_id=uid,state=enabled)
+    return result
+
+
+
+def _fixed_timer_declaration(config):
+    """One exact native restart rule. Literal branch semantics only."""
+    if (type(config) is not dict or config.get('mode')!='restart' or not _ordinary(config.get('id'))
+            or config['id'].startswith('pilotsuite_v1_') or not _bounded_config(config)
+            or config.keys()-{'id','alias','description','mode','trigger','triggers',
+                              'condition','conditions','action','actions'}):
+        return None
+    if len(config.keys()&{'condition','conditions'})>1 or config.get('condition',config.get('conditions',[]))!=[]:
+        return None
+    def rows(name,n):
+        if len(config.keys()&{name,name+'s'})!=1:return None
+        value=config.get(name,config.get(name+'s'))
+        if n==1 and type(value) is dict:value=[value]
+        return value if type(value) is list and len(value)==n and all(type(x) is dict for x in value) else None
+    def literal(value,domain):
+        if type(value) is list and len(value)==1:value=value[0]
+        return value if type(value) is str and re.fullmatch(domain+r'\.[a-z0-9_]{1,192}',value) else None
+    def trigger_id(value):
+        if type(value) is list and len(value)==1:value=value[0]
+        return value if type(value) is str and re.fullmatch(r'[A-Za-z0-9_-]{1,128}',value) else None
+    triggers,actions=rows('trigger',2),rows('action',1)
+    if not triggers or not actions:return None
+    ids={};sources=set()
+    for t in triggers:
+        if (len(t.keys()&{'trigger','platform'})!=1 or t.get('trigger',t.get('platform'))!='state'
+                or t.keys()-{'trigger','platform','entity_id','to','id','alias','enabled'}
+                or t.get('enabled',True) is not True or t.get('to') not in ('on','off')
+                or type(t.get('id')) is not str):return None
+        source,tid=literal(t.get('entity_id'),'binary_sensor'),trigger_id(t['id'])
+        if not source or not tid or tid in ids or t['to'] in ids.values():return None
+        ids[tid]=t['to'];sources.add(source)
+    if len(sources)!=1 or set(ids.values())!={'on','off'}:return None
+    action=actions[0];branches=action.get('choose')
+    if (action.keys()-{'choose','alias','enabled'} or action.get('enabled',True) is not True
+            or type(branches) is not list or len(branches)!=2):return None
+    mapping={};timers=set()
+    for b in branches:
+        if (type(b) is not dict or b.keys()-{'conditions','sequence','alias','enabled'}
+                or b.get('enabled',True) is not True):return None
+        cond,seq=b.get('conditions'),b.get('sequence')
+        if (type(cond) is not list or len(cond)!=1 or type(cond[0]) is not dict
+                or type(seq) is not list or len(seq)!=1 or type(seq[0]) is not dict):return None
+        c,step=cond[0],seq[0]
+        if (c.keys()-{'condition','id','alias','enabled'} or c.get('condition')!='trigger'
+                or c.get('enabled',True) is not True):return None
+        tid=trigger_id(c.get('id'))
+        if tid not in ids or ids[tid] in mapping:return None
+        state=ids[tid]
+        expected='timer.cancel' if state=='on' else 'timer.start'
+        if (len(step.keys()&{'action','service'})!=1 or step.get('action',step.get('service'))!=expected
+                or step.keys()-{'action','service','target','alias','enabled'}
+                or step.get('enabled',True) is not True):return None
+        target=step.get('target')
+        if type(target) is not dict or set(target)!={'entity_id'}:return None
+        timer=literal(target['entity_id'],'timer')
+        if not timer:return None
+        timers.add(timer);mapping[state]=expected
+    if len(timers)!=1 or set(mapping)!={'on','off'}:return None
+    return next(iter(sources)),next(iter(timers))
+
+
+def _fixed_timer_rival(config,timer):
+    """Reject an explicit or ambiguous direct competing timer command.
+
+    This is not a census of all HA writers: script bodies, unassigned/hidden or
+    cross-zone rules and opaque external producers are outside this review.
+    """
+    if (type(config) is not dict or not _bounded_config(config)
+            or len(config.keys()&{'action','actions'})!=1):return True
+    stack=[config.get('action'), config.get('actions')]
+    while stack:
+        item=stack.pop()
+        if type(item) is list:
+            stack.extend(item);continue
+        if type(item) is not dict or item.get('enabled',True) is False:continue
+        maybe=item.get('action',item.get('service'))
+        if ('service_template' in item or len(item.keys()&{'action','service'})>1
+                or (item.keys()&{'action','service'} and type(maybe) is not str)):return True
+        if type(maybe) is str:
+            if '{{' in maybe or '{%' in maybe:return True
+            if maybe.startswith('timer.'):
+                target=item.get('target',{})
+                data=item.get('data',{})
+                # No selector expansion or dynamic service_data interpretation.
+                # A literal single *other* timer is the only safe exclusion.
+                if (type(target) is not dict or set(target)!={'entity_id'}
+                        or type(data) is not dict or _TRACE_SELECTORS.intersection(data)
+                        or 'data_template' in item):return True
+                ids=target['entity_id'];ids=[ids] if type(ids) is str else ids
+                if (type(ids) is not list or not ids or not all(type(e) is str and re.fullmatch(r'timer\.[a-z0-9_]{1,192}',e) for e in ids)
+                        or timer in ids):return True
+        # Branches/loop bodies only; do not interpret a condition/read as a writer.
+        for key in ('choose','sequence','then','else','default','repeat','parallel'):
+            if key in item:stack.append(item[key])
+    return False
+
+
+def _fixed_timer_inventory(raw,view,marker):
+    """Build the same current direct native identity check for both reads."""
+    from member_view import candidates
+    table=candidates(view,marker)
+    anchors=valid_anchors(view,marker)
+    tags={tag for _,tag in anchors}
+    entries={r['entity_id']:r for r in raw['entities']}
+    states={r['entity_id']:r for r in raw['states']}
+    devices={r['id']:r for r in raw['devices']}
+    native_ids=Counter(r.get('id') for r in raw['entities'] if type(r.get('id')) is str)
+    eids=Counter(r['entity_id'] for r in raw['entities'])
+    state_ids=Counter(r['entity_id'] for r in raw['states'])
+    device_ids=Counter(r['id'] for r in raw['devices'])
+    def tokens(r):
+        own=set();valid=True
+        for field in ('identifiers','connections'):
+            values=r.get(field)
+            if values is None:continue
+            if not isinstance(values,(list,tuple)):
+                valid=False;continue
+            if len(values)>128:valid=False
+            for x in values:
+                if not isinstance(x,(list,tuple)) or len(x)!=2 or not all(_ordinary(v) for v in x):
+                    valid=False;continue
+                own.add((field,*x))
+        return own,valid
+    device_tokens={}; token_counts=Counter()
+    for r in raw['devices']:
+        observed,valid=tokens(r)
+        # A known conflicting token still matters if that other registry
+        # row has malformed additional metadata. The admitted row itself
+        # must have a positive, unambiguous and well-formed identity.
+        token_counts.update(observed)
+        if observed and valid:device_tokens[r['id']]=observed
+    def origin(r):return r['entity_id'].split('.')[0],r.get('platform'),r.get('unique_id')
+    unique=Counter(origin(r) for r in raw['entities'] if all(map(_ordinary,origin(r))))
+    memberships={}
+    for key in table:memberships.setdefault(key[-1],[]).append(key)
+    def member(eid,pair):
+        keys=memberships.get(eid,[])
+        labels=entries.get(eid,{}).get('labels')
+        # A device or area label alone does not establish a direct native member.
+        if (len(keys)!=1 or keys[0][:2]!=pair or type(labels) is not list
+                or set(labels).intersection(tags)!={pair[1]} or marker in labels):return None
+        return keys[0]
+    def identity(eid):
+        r=entries.get(eid,{})
+        rid=r.get('id')
+        if (eids[eid]!=1 or state_ids[eid]!=1 or not isinstance(rid,str) or not re.fullmatch('[a-f0-9]{32}',rid)
+                or native_ids[rid]!=1 or not all(map(_ordinary,origin(r))) or unique[origin(r)]!=1
+                or r.get('disabled_by') is not None or r.get('hidden_by') is not None):return None
+        return {k:r.get(k) for k in ('id','platform','unique_id','device_id','area_id','labels',
+                                     'modified_at','created_at','config_entry_id','disabled_by','hidden_by')}
+    def ungrouped(row):
+        return (type(row) is dict
+                and not any(k in row for k in ('group_entities','group_members','group_membership','group_id',
+                                               'members','entity_ids','source_entity_id'))
+                and all(row.get(k,False) is False for k in ('is_group','is_hue_group','is_virtual')))
+    def bind(key,source,timer,uid):
+        pair=key[:2];eid=key[3]
+        if (pair not in anchors or member(eid,pair)!=key[:4] or not eid.startswith('automation.')):return None
+        skey,tkey=member(source,pair),member(timer,pair)
+        if not skey or not tkey or table[tkey]!=(None,'timer',None):return None
+        ident=[identity(e) for e in (eid,source,timer)]
+        if any(x is None for x in ident):return None
+        rule,sensor,clock=ident
+        if (not _ordinary(uid) or rule['platform']!='automation' or rule['unique_id']!=uid
+                or sum(r.get('attributes',{}).get('id')==uid for r in raw['states']
+                       if r['entity_id'].startswith('automation.') and isinstance(r.get('attributes'),dict))!=1):
+            return None
+        did=sensor['device_id']
+        device=devices.get(did) if isinstance(did,str) else None
+        attrs=states[source].get('attributes')
+        if (not isinstance(did,str) or not re.fullmatch('[a-f0-9]{32}',did)
+                or device_ids[did]!=1 or not device or device.get('disabled_by') is not None or device.get('hidden_by') is not None
+                or did not in device_tokens or any(token_counts[t]!=1 for t in device_tokens[did])
+                or sensor['platform'] in _DERIVED_MOTION_ORIGINS or not _undivided_motion(attrs)
+                or not all(ungrouped(r) for r in (entries[source],entries[timer],device,attrs,states[timer].get('attributes')))
+                or states[source].get('state') not in ('on','off')
+                or any(attrs.get(flag,False) is not False for flag in ('restored','assumed_state'))
+                or clock['platform']!='timer' or clock['device_id'] is not None
+                or not _undivided_motion(states[timer].get('attributes'))):return None
+        anchor_rows=[r for r in view['entities'] if 'ha-zone-'+str(r.get('id'))==pair[0] and marker in r['labels']]
+        if len(anchor_rows)!=1:return None
+        anchor=identity(anchor_rows[0]['entity_id'])
+        if anchor is None:return None
+        dev={k:device.get(k) for k in ('id','identifiers','connections','area_id','labels',
+                'disabled_by','hidden_by','config_entries','modified_at','created_at')}
+        return (_fixed_timer_digest([anchor,ident,dev,skey,tkey]),skey,tkey)
+    def fact(timer):
+        s=states[timer];a=s.get('attributes')
+        state=s.get('state')
+        if (type(a) is not dict or any(a.get(k,False) is not False for k in ('restored','assumed_state'))
+                or state not in ('idle','active','paused','unknown','unavailable')):
+            return 'unknown',None
+        n=None
+        if state=='idle' and a.get('finishes_at') is None and a.get('remaining') is None:
+            duration=a.get('duration')
+            # Native display interval, not a current remaining-time sample.
+            n=_timer_seconds(duration,delta=False) if isinstance(duration,str) else None
+            if n is not None and n<=0:n=None
+        return state,n
+    return memberships,bind,fact
+
+
+def _fixed_timer_digest(obj):
+    return hashlib.sha256(json.dumps(obj,sort_keys=True,allow_nan=False).encode()).hexdigest()
+
+
+def fixed_timer_identity(raw,view,marker,key,source,timer,uid):
+    """Recheck the prior exact configuration's endpoints before reading it."""
+    try:
+        _,bind,_=_fixed_timer_inventory(raw,view,marker)
+        result=bind(key,source,timer,uid)
+        return result[0] if result else None
+    except (ArithmeticError,KeyError,TypeError,ValueError,RecursionError):
+        return None
+
+
+def fixed_timer_paths(raw,view,marker,configs,*,only=None):
+    """Private native binding plus current owner-display fact for exact paths.
+
+    Not a presence model, not an actual timer run, not writer completeness.
+    Only the existing local snapshot configurations are used.
+    """
+    declared={eid:decl for eid,cfg in configs.items() if (only is None or eid==only)
+              and (decl:=_fixed_timer_declaration(cfg))}
+    if not declared:return {}
+    memberships,bind,fact=_fixed_timer_inventory(raw,view,marker)
+    scopes={};out={}
+    for eid,decl in declared.items():
+        cfg=configs[eid]
+        try:
+            pair_keys=memberships.get(eid,[])
+            if len(pair_keys)!=1 or not eid.startswith('automation.'):continue
+            key=pair_keys[0];pair=key[:2]
+            source,timer=decl;uid=cfg.get('id')
+            identity=bind(key,source,timer,uid)
+            if not identity:continue
+            provenance,skey,tkey=identity
+            if pair[0] not in scopes:scopes[pair[0]]=timing_rule_scope(raw,view,marker,pair[0])
+            roster=scopes[pair[0]]
+            if not roster or eid not in roster or roster[eid]['native_id']!=uid:continue
+            revisions={}
+            for other,row in roster.items():
+                loaded=configs.get(other)
+                if (type(loaded) is not dict or not _bounded_config(loaded) or loaded.get('id')!=row['native_id']
+                        or (other!=eid and _fixed_timer_rival(loaded,timer))):break
+                revisions[other]=_fixed_timer_digest(loaded)
+            else:
+                revision=revisions[eid]
+                state,duration=fact(timer)
+                public=dict(zone_id=pair[0],label_id=pair[1],revision=revision,
+                    source=dict(entity_id=source,member_id=skey[2]),timer=dict(entity_id=timer,member_id=tkey[2]),
+                    branches={'on':'timer.cancel','off':'timer.start'},timer_state=state,idle_duration_seconds=duration,
+                    status='configured_partial',all_writers_proven=False,write_supported=False)
+                # Compare the native scope/identity and admitted config revisions,
+                # not a transient timer state. This is not historical identity.
+                proof=dict(roster=roster,revisions=revisions,identity=provenance,source=source,timer=timer)
+                out[(*key,revision)]=(public,proof)
+        except (ArithmeticError,KeyError,TypeError,ValueError,RecursionError):
+            continue
+    return out
+
+
 def timing_models(raw, view, marker, configs):
     """Strict literal two-stage *model*, never a generic rule interpreter.
 
@@ -88,6 +409,8 @@ def timing_models(raw, view, marker, configs):
     table = bindings(raw, view, marker, timing=True)
     members = {value[0]: (key, value) for key, value in table.items()}
     states = {r['entity_id']:r for r in raw['states']}
+    registry = {r['entity_id']:r for r in raw['entities']}
+    devices = {r['id']:r for r in raw['devices']}
     # Even a shared or otherwise unqualified additional motion source must
     # suppress the single-input model: omission cannot prove a common gap.
     tags = {tag:zone for zone,tag in valid_anchors(view,marker)}
@@ -159,6 +482,17 @@ def timing_models(raw, view, marker, configs):
         if any(members[key][1][1]!=zone for key in (source,end,match[0])):
             return None
         source_kind=members[source][1][2]
+        if source_kind=='motion':
+            origin=registry[source].get('platform')
+            did=registry[source].get('device_id')
+            device=devices.get(did) if isinstance(did,str) else None
+            attrs=states[source].get('attributes',{})
+            if (not isinstance(did,str) or not re.fullmatch('[a-f0-9]{32}',did)
+                    or not device or device.get('disabled_by') is not None or device.get('hidden_by') is not None
+                    or not _ordinary(origin) or origin in _DERIVED_MOTION_ORIGINS
+                    or not _undivided_motion(attrs)
+                    or any(attrs.get(k,False) is not False for k in ('restored','assumed_state'))):
+                return None
         if not ((source_kind=='motion' and operation=='input_boolean.turn_off') or
                 (source_kind=='input_boolean' and operation=='light.turn_off')):
             return None
@@ -180,9 +514,21 @@ def timing_models(raw, view, marker, configs):
         if candidate:
             stages.append(candidate)
     models=[]
+    scopes={}
     for first in stages:
         if (first['role']!='presence' or motions[first['zone_id']]!=1 or
                 sum(s['target']==first['target'] or s['parameter']['member_id']==first['parameter']['member_id'] for s in stages)!=1):
+            continue
+        zone=first['zone_id']
+        if zone not in scopes:
+            scopes[zone]=timing_rule_scope(raw,view,marker,zone)
+        scope=scopes[zone]
+        # The snapshot's ordinary, already admitted reads may be incomplete.
+        # Do not publish a lone timing stage if an active local definition
+        # could have been omitted by the existing snapshot budget.
+        if not scope or any(not isinstance(configs.get(eid),dict)
+                            or configs[eid].get('id')!=row['native_id']
+                            for eid,row in scope.items() if row['state']=='on'):
             continue
         following=[s for s in stages if s['role']=='afterrun' and s['source']==first['target'] and
                    sum(k['target']==s['target'] or k['parameter']['member_id']==s['parameter']['member_id'] for k in stages)==1]
@@ -191,6 +537,7 @@ def timing_models(raw, view, marker, configs):
             public=dict(zone_id=first['zone_id'],members=streams,stages=chain)
             # Select by the exact proven source/target chain, not a rule name.
             proof={k:table[k] for k in streams+ [p for s in chain for p in (s['rule_member_id'],s['parameter']['member_id'])]}
+            proof['_rule_scope']=scope
             models.append((public,proof))
     return models
 
@@ -217,7 +564,7 @@ def selection(table, mode, members):
     return selected
 
 
-def _marks(eid,rows,kind,start,end,since):
+def _marks(eid,rows,kind,start,end,since,*,independent_motion=False):
     if not isinstance(rows,list) or len(rows)>LIMIT:
         raise ValueError
     points = {}
@@ -236,6 +583,7 @@ def _marks(eid,rows,kind,start,end,since):
         ok = (state in ('on','off') and isinstance(attrs,dict) and 'entity_id' not in attrs
               and (kind in ('light','input_boolean') or attrs.get('device_class')==kind)
               and all(attrs.get(k,False) is False for k in ('restored','assumed_state'))
+              and (not independent_motion or _undivided_motion(attrs))
               and changed<=at)
         value = (state,changed) if ok else None
         points[at] = value if points.get(at,value)==value else None
@@ -284,13 +632,13 @@ def _habitus(events,end,intervals):
     return report
 
 
-def project(raw,sensors,start,end,mode,model=None):
+def project(raw,sensors,start,end,mode,model=None,*,adaptive_example=False):
     if (not isinstance(raw,dict) or not raw.keys()<=sensors.keys()
             or not sensors or len(sensors)>MAX_INPUT
             or mode not in ('motion','habitus','timing') or end-start!=(21600 if mode=='motion' else 900)*SECOND):
         raise ValueError
     if mode=='timing':
-        return _timing(raw,sensors,start,end,model)
+        return _timing(raw,sensors,start,end,model,adaptive_example=adaptive_example)
     marks,counts,known,events = [],Counter(),{},[]
     gaps = False
     for eid,(zone,kind,since) in sensors.items():
@@ -366,7 +714,7 @@ def project(raw,sensors,start,end,mode,model=None):
     return out
 
 
-def _timing(raw,sensors,start,end,model):
+def _timing(raw,sensors,start,end,model,*,adaptive_example=False):
     """One common source-off window, explicitly censored on each broken interval.
 
     Historical helper/actuator changes are observations, not proof of rule
@@ -381,7 +729,8 @@ def _timing(raw,sensors,start,end,model):
     order={role:eid for eid,role in kind.items()}
     marks=[]; gaps=False
     for eid,(zone,role,since) in sensors.items():
-        points=_marks(eid,raw.get(eid,[]),role,start,end,since)
+        points=_marks(eid,raw.get(eid,[]),role,start,end,since,
+                      independent_motion=role=='motion')
         if not points or since>start:
             gaps=True
         marks.extend((t,eid,value) for t,value in points.items())
@@ -389,6 +738,10 @@ def _timing(raw,sensors,start,end,model):
         raise ValueError
     known={}; first=None; left=None; common=None
     rows=[]; excluded=Counter(); covered=0; early=False
+    # Count only directly recorded motion off→on changes in a preceding,
+    # continuously known common 5-minute interval. No inferred motion pulses,
+    # occupancy duration or adaptive macro reconstruction.
+    lookback=300*SECOND; rises=deque(); impulse_context=[]; left_count=None
     targets=[order['input_boolean']]+([order['light']] if 'light' in order else [])
     thresholds=[]; budget=0
     for stage in model['stages']:
@@ -406,10 +759,10 @@ def _timing(raw,sensors,start,end,model):
         if broken or len(known)!=len(sensors):
             if common is not None:
                 covered+=at-common
-            common=None
+            common=None;rises.clear()
             if left is not None:
                 excluded['broken']+=1
-            left=None
+            left=None;left_count=None
             if broken:gaps=True
             continue
         source=order['motion']
@@ -418,13 +771,18 @@ def _timing(raw,sensors,start,end,model):
             if first is None:first=at
             if known[source][0]=='off':excluded['left_edge']+=1
             continue
+        if adaptive_example:
+            if changed.get(source)=='on':rises.append(at)
+            while rises and rises[0]<=at-lookback:rises.popleft()
         if left is not None:
             for i,target in enumerate(targets):
                 if changed.get(target)=='off' and at-left<thresholds[i]:early=True
             if changed.get(source)=='on':
                 if early:excluded['early_end']+=1
-                else:rows.append([left,at])
-                left=None
+                else:
+                    rows.append([left,at])
+                    if adaptive_example:impulse_context.append(left_count)
+                left=None;left_count=None
         if changed.get(source)=='off':
             # When the rest of the chain is already off, a duration extension
             # cannot be tested as a hold. Same-tick target changes give no order.
@@ -432,15 +790,88 @@ def _timing(raw,sensors,start,end,model):
                 excluded['unset_target']+=1
             else:
                 left=at; early=False
+                if adaptive_example:
+                    left_count=len(rises) if common<=left-lookback else None
     if common is not None:covered+=end-common
     if left is not None:excluded['right_edge']+=1
     if first is None:gaps=True
-    return dict(status='insights',mode='timing',start_us=start,end_us=end,streams=len(sensors),
+    out=dict(status='insights',mode='timing',start_us=start,end_us=end,streams=len(sensors),
                 coverage='gaps' if gaps else 'limited',complete=False,first_common_us=first,
                 common_us=covered,windows=rows,excluded={k:excluded[k] for k in ('left_edge','right_edge','broken','early_end','unset_target')},model=model)
+    if adaptive_example:
+        out['adaptive_example']=dict(basis='observed_motion_rises_only',lookback_seconds=300,
+            rises=impulse_context,actual_rule_evidence=False,write_supported=False)
+    return out
 
 
-def query(link,chosen,mode,model=None):
+def timing_phase_context(sources,draft,timezone_name):
+    """Use the already admitted owner source references and house plan.
+
+    The time draft is current/hypothetical. It does NOT certify the phase of
+    a past motion report and it does not read any additional historical
+    entity. Only the same source-off windows, classified by departure time.
+    """
+    from ha_time_policy import resolve_time_policy, observed_iso
+    if (type(draft) is not dict or not {'phases','module'}<=draft.keys()
+            or draft.keys()-{'phases','zone','module','house_bounds'}
+            or draft.get('zone',{'mode':'inherit'})!={'mode':'inherit'}
+            or type(draft['module']) is not dict
+            or draft['module'].get('mode') not in ('inherit','shift')
+            or draft['module'].get('base','house')!='house'
+            or not isinstance(timezone_name,str)):
+        raise ValueError('invalid phase draft')
+    try:
+        tz=ZoneInfo(timezone_name)
+    except (ValueError,ZoneInfoNotFoundError):
+        raise ValueError('HA timezone unavailable') from None
+    policy=resolve_time_policy(sources,draft,timezone_name=timezone_name)
+    # A currently reported ToD interval must itself use the HA-local civil
+    # clock on its reported date. Otherwise a foreign wall-clock offset would
+    # shift the hypothetical historic classification by an unknown amount.
+    selected={key for r in policy['native_house'] if r['basis']=='reported-interval'
+              for key in r['source_refs']}
+    for row in sources:
+        if row['member_id'] not in selected:continue
+        for key in ('after','before'):
+            stamp=observed_iso(row[key])
+            if not stamp or stamp.astimezone(tz).utcoffset()!=stamp.utcoffset():
+                raise ValueError('native clock basis unavailable')
+    # No date supplied by the browser. The history supplies UTC instants;
+    # phase membership is evaluated in HA's current timezone.
+    return dict(draft=draft,timezone=timezone_name,effective=policy['effective'],
+                basis='current_phase_draft',historical_phase_evidence='not_read',
+                write_supported=False)
+
+
+def classify_timing_phases(windows,context):
+    """One phase at departure; never split or count one gap twice.
+
+    A repeated local departure (or a UTC-offset change over the gap) is
+    explicitly withheld. Gaps and simultaneous phases have no automatic
+    priority. The fixed comparison remains available on all original rows.
+    """
+    from ha_time_policy import interval, pieces, endpoint
+    tz=ZoneInfo(context['timezone'])
+    ranges=[(r['phase'],pieces(interval(r['after'],r['before']))) for r in context['effective']]
+    assignments=[]
+    def convert(us):
+        whole,micro=divmod(us,SECOND)
+        return datetime.fromtimestamp(whole,timezone.utc).replace(microsecond=micro).astimezone(tz)
+    for start,end in windows:
+        a,b=convert(start),convert(end)
+        n=a.hour*3600+a.minute*60+a.second
+        if a.utcoffset()!=b.utcoffset() or endpoint(a.date(),n,tz)!='normal':
+            assignments.append(dict(phase=None,status='dst'))
+            continue
+        matches={phase for phase,segments in ranges if any(lo<=n<hi for lo,hi in segments)}
+        if len(matches)==1:
+            assignments.append(dict(phase=next(iter(matches)),status='assigned'))
+        else:
+            assignments.append(dict(phase=None,status='overlap' if matches else 'gap'))
+    return dict(context,assignments=assignments)
+
+
+def query(link,chosen,mode,model=None,*,adaptive_example=False):
     end = clock_us()
     start = end-(21600 if mode=='motion' else 900)*SECOND
     sensors = {eid:(zone,kind,since) for eid,zone,kind,since,_ in chosen.values()}
@@ -450,7 +881,7 @@ def query(link,chosen,mode,model=None):
     raw = link.ask('history/history_during_period', start_time=stamp(start),end_time=stamp(end),
                    entity_ids=list(sensors),include_start_time_state=False, minimal_response=False,
                    no_attributes=False,significant_changes_only=False)
-    return project(raw,sensors,start,end,mode,model)
+    return project(raw,sensors,start,end,mode,model,adaptive_example=adaptive_example)
 
 
 # The revision is the Direct app's digest of HA's loaded config. A stored
@@ -575,7 +1006,89 @@ def _trace_command(result, allowed):
     return dict(entity=entity, operation=domain+'.'+service) if entity else None
 
 
-def trace_observation(raw, uid, run_id, revision, allowed, digest):
+
+def _trace_timer_step(config, path):
+    """Only a literal reachable action address; never evaluate Jinja or join repeats.
+
+    This is an address in a stopped native trace, not a reconstruction of order.
+    Parallel/repeat branches remain opaque for this extended evidence.
+    """
+    if not _TRACE_ACTION.fullmatch(path):return None
+    parts=path.split('/')
+    step=_trace_config_at(config,'action',int(parts[1]))
+    i=2
+    while step and i<len(parts):
+        if step.get('enabled',True) is not True:return None
+        key=parts[i];i+=1
+        if key=='choose':
+            if i+2>=len(parts) or parts[i+1]!='sequence':return None
+            branches=step.get('choose');n=int(parts[i]);i+=2
+            if type(branches) is not list or n>=len(branches) or type(branches[n]) is not dict:return None
+            branch=branches[n]
+            if branch.get('enabled',True) is not True:return None
+            rows=branch.get('sequence')
+        elif key in ('then','else','default','sequence'):
+            rows=step.get(key)
+        else:return None
+        if type(rows) is not list or i>=len(parts):return None
+        n=int(parts[i]);i+=1
+        if n>=len(rows) or type(rows[n]) is not dict:return None
+        step=rows[n]
+    return step if type(step) is dict and step.get('enabled',True) is True else None
+
+
+def _timer_seconds(value, *, delta):
+    """Only native literal seconds or HH:MM:SS; signed changes are deltas.
+
+    The evidence number is the recorded command parameter, never elapsed or
+    remaining time. Zero remains zero, not a default timer duration inference.
+    """
+    if type(value) is int:n=value
+    elif type(value) is str and (m:=re.fullmatch(r'(-?)([0-9]{1,7}):([0-5][0-9]):([0-5][0-9])',value)):
+        sign,h,mn,s=m.groups();n=(int(h)*3600+int(mn)*60+int(s))*(-1 if sign else 1)
+    else:return None
+    return n if -2147483647<=n<=2147483647 and (delta or n>=0) else None
+
+
+def _trace_timer_call(config,path,result,allowed):
+    """Same literal timer action and current local entity; resolved trace value only."""
+    step=_trace_timer_step(config,path)
+    params=result.get('params')
+    if (not step or type(params) is not dict or result.get('running_script',False) is not False
+            or len(step.keys() & {'action','service'})!=1
+            or step.keys()-{'action','service','target','data','alias','enabled'}
+            or step.get('action',step.get('service')) not in ('timer.start','timer.change')
+            or params.get('domain')!='timer' or params.get('service') not in ('start','change')
+            or step.get('action',step.get('service'))!='timer.'+params['service']
+            or _TRACE_SELECTORS.intersection(params)):return None
+    target,data=step.get('target'),step.get('data',{})
+    if type(target) is not dict or set(target)!={'entity_id'} or type(data) is not dict or data.keys()-{'duration'}:
+        return None
+    timer=_trace_single(target['entity_id'],('timer',),allowed)
+    if not timer:return None
+    resolved,values=params.get('target',{}),params.get('service_data',{})
+    if (type(resolved) is not dict or resolved.keys()-{'entity_id'} or type(values) is not dict
+            or values.keys()-{'entity_id','duration'} or not ('entity_id' in resolved or 'entity_id' in values)):
+        return None
+    targets=[_trace_single(v['entity_id'],('timer',),allowed) for v in (resolved,values) if 'entity_id' in v]
+    if not targets or any(e!=timer for e in targets):return None
+    delta=params['service']=='change'
+    explicit='duration' in data
+    if delta and not explicit:return None
+    n=_timer_seconds(values.get('duration'),delta=delta) if explicit else None
+    literal=_timer_seconds(data.get('duration'),delta=delta)
+    if literal is not None:
+        if n!=literal:n=None
+    elif explicit:
+        source=data["duration"]
+        if not (type(source) is str and (("{{" in source and "}}" in source)
+                                        or ("{%" in source and "%}" in source))):
+            n=None
+    return dict(entity=timer,operation='timer.'+params['service'],
+                argument='recorded' if n is not None else 'unresolved' if explicit else 'not_explicit',seconds=n)
+
+
+def trace_observation(raw, uid, run_id, revision, allowed, digest, *, timer_entities=None):
     """Reduce one stopped HA automation trace to local, revision-bound evidence."""
     if (type(uid) is not str or not re.fullmatch(r'[a-zA-Z0-9_-]{1,128}', uid)
             or type(run_id) is not str or not re.fullmatch(r'[A-Za-z0-9_.-]{1,128}', run_id)
@@ -604,6 +1117,9 @@ def trace_observation(raw, uid, run_id, revision, allowed, digest):
     else:
         outcome = 'finished' if status == 'finished' else 'stopped'
     check, actions, triggers = None, [], []
+    timer_calls=[]
+    if timer_entities is not None and (type(timer_entities) is not frozenset or not timer_entities<=allowed):
+        return None
     for path, rows in trace.items():
         if type(path) is not str or len(path) > 256 or type(rows) is not list:
             return None
@@ -630,6 +1146,13 @@ def trace_observation(raw, uid, run_id, revision, allowed, digest):
             command = _trace_command(row['result'], allowed)
             if command:
                 actions.append(command)
+        if timer_entities is not None and len(timer_calls)<8:
+            call=_trace_timer_call(config,path,row['result'],timer_entities)
+            if call:timer_calls.append(call)
     trigger = triggers[0] if len(triggers) == 1 else None
-    return dict(start=start.isoformat().replace('+00:00', 'Z'), outcome=outcome,
-                trigger=trigger, check=check, actions=actions)
+    out=dict(start=start.isoformat().replace('+00:00', 'Z'), outcome=outcome,
+             trigger=trigger, check=check, actions=actions)
+    if timer_entities is not None:
+        # Bounded excerpt, never claim the absence of other starts or changes.
+        out['timer_calls']=timer_calls
+    return out

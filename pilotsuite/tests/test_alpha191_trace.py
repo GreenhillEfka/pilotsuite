@@ -203,3 +203,57 @@ class TraceObservation(unittest.TestCase):
         raw = fixture()
         raw['trace']['trigger/5'][0]['changed_variables'] = {'trigger':{'idx':'5'}}
         self.assertEqual(observe(raw)['trigger'],6)
+
+class TimerArgumentEvidence(unittest.TestCase):
+    def run_trace(self,cfg,trace,**extra):
+        raw=fixture();raw['config']['actions']=cfg
+        raw.update(trace=trace,script_execution='finished',last_step='action/0',**extra)
+        return raw,observe(raw,timer_entities=frozenset({'timer.local'}))
+    def test_native_trace_start_delta_zero_default_and_unknown_remain_distinct(self):
+        e='timer.local'
+        cfg=[dict(action='timer.start',target={'entity_id':e},data={'duration':'{{ unknown_macro() }}'}),
+             dict(choose=[dict(conditions=[],sequence=[dict(action='timer.change',target={'entity_id':e},data={'duration':'{{ delta }}'})])]),
+             dict(action='timer.start',target={'entity_id':e}),
+             dict(action='timer.start',target={'entity_id':e},data={'duration':0}),
+             dict(action='timer.start',target={'entity_id':e},data={'duration':'{{ unknown_macro() }}'})]
+        def native(svc,values):
+            return dict(domain='timer',service=svc,target={'entity_id':[e]},service_data=values)
+        trace={'action/0':row('action/0',params=native('start',dict(duration='00:07:00',entity_id=[e]))),
+               'action/1/choose/0/sequence/0':row('action/1/choose/0/sequence/0',params=native('change',dict(duration=-90))),
+               'action/2':row('action/2',params=native('start',{})),
+               'action/3':row('action/3',params=native('start',dict(duration=0))),
+               'action/4':row('action/4',params=native('start',dict(duration='{{ omitted }}')))}
+        raw,got=self.run_trace(cfg,trace)
+        self.assertEqual([(x['operation'],x['argument'],x['seconds']) for x in got['timer_calls']],
+            [('timer.start','recorded',420),('timer.change','recorded',-90),('timer.start','not_explicit',None),
+             ('timer.start','recorded',0),('timer.start','unresolved',None)])
+        self.assertNotIn('timer_calls',observe(raw));self.assertNotIn('unknown_macro',str(got));self.assertNotIn('omitted',str(got))
+    def test_proof_rejects_mismatched_target_operation_branch_and_double_iteration(self):
+        e='timer.local'
+        cfg=[dict(action='timer.start',target={'entity_id':e},data={'duration':120})]
+        def native(**kw):
+            return dict(domain='timer',service='start',target={'entity_id':[e]},service_data={'duration':120})|kw
+        raw,got=self.run_trace(cfg,{'action/0':row('action/0',params=native())});self.assertEqual(got['timer_calls'][0]['seconds'],120)
+        for path,rows in [
+          ('action/1',row('action/1',params=native())),
+          ('action/0',row('action/0',params=native(service='change'))),
+          ('action/0',row('action/0',params=native(target={'entity_id':[e,'timer.foreign']}))),
+          ('action/0',row('action/0',params=native(service_data={'duration':120,'entity_id':['timer.foreign']}))),
+          ('action/0',row('action/0',params=native(target={'area_id':'house'}))),
+          ('action/0',row('action/0',params=native())*2)]:
+            _,got=self.run_trace(cfg,{path:rows});self.assertEqual(got['timer_calls'],[],(path,rows))
+        raw,got=self.run_trace(cfg,{'action/0':row('action/0',params=native(service_data={'duration':121}))})
+        self.assertEqual(got['timer_calls'][0]['argument'],'unresolved');self.assertIsNone(got['timer_calls'][0]['seconds'])
+        self.assertEqual(observe(raw,timer_entities=frozenset())['timer_calls'],[])
+        raw,got=self.run_trace(cfg,{'action/0':row('action/0',params=native(service_data={'duration':True}))})
+        self.assertIsNone(got['timer_calls'][0]['seconds']);self.assertNotIn('timer_calls',observe(raw))
+        raw['script_execution']='failed_conditions';self.assertEqual(observe(raw,timer_entities=frozenset({e}))['timer_calls'],[])
+    def test_bad_non_template_literal_cannot_certify_valid_resolved_duration(self):
+        e='timer.local'
+        native=dict(domain='timer',service='start',target={'entity_id':e},service_data={'duration':120})
+        for invalid in (False,None,-1,0.5,'not a duration','{{ unfinished',{'minutes':2},['2:00']):
+            with self.subTest(invalid=invalid):
+                cfg=[dict(action='timer.start',target={'entity_id':e},data={'duration':invalid})]
+                _,result=self.run_trace(cfg,{'action/0':row('action/0',params=native)})
+                self.assertEqual(result['timer_calls'][0]['argument'],'unresolved')
+                self.assertIsNone(result['timer_calls'][0]['seconds'])

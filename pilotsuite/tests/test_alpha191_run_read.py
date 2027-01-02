@@ -54,6 +54,7 @@ class RunRead(unittest.TestCase):
         self.enterContext(patch.object(gw, "blueprint_source", lambda key, uid, timeout: link.source(uid, timeout)))
         snap = self.app.snapshot("1"*32, scope="tab")
         self.assertNotIn("_run_hints", json.dumps(snap))
+        self.assertNotIn("_trace_timer_identities", json.dumps(snap))
         self.assertNotIn("trace/list", link.reads)
         rows = snap["rows"]
         revision = rows["programs"][RULE]["revision"] if tagged else rows["automation_hints"][0]["revision"]
@@ -123,3 +124,40 @@ class RunRead(unittest.TestCase):
         with self.assertRaises(gw.Problem):
             self.read()
         self.assertNotIn("trace/list",link.reads)
+
+class TimerRunRead(unittest.TestCase):
+    def mount(self,tagged=True):
+        from tests.test_alpha159_helper_hints import TIMER
+        class TimerLink(Link):
+            def __init__(self,tagged):
+                super().__init__(tagged)
+                self.registry[TIMER]['labels']=[TAG]
+                self.cfg['actions']=[dict(action='timer.start',target={'entity_id':TIMER},data={'duration':'{{ private_macro }}'}),
+                            dict(action='timer.change',target={'entity_id':TIMER},data={'duration':-60})]
+                self.detail['config']=deepcopy(self.cfg)
+                self.detail['trace']={'action/'+str(i):[dict(path='action/'+str(i),result=dict(params=dict(domain='timer',service=op,target={'entity_id':TIMER},service_data={'duration':seconds})))] for i,(op,seconds) in enumerate((('start',300),('change',-60)))}
+        r=self.r=RunRead();self.addCleanup(r.doCleanups)
+        with patch(__name__+'.Link',TimerLink):self.link=r.mount(tagged)
+    def test_explicit_read_only_timer_args_and_native_identity_drift(self):
+        self.mount()
+        self.assertNotIn('timer_calls',self.r.read()['observation'])
+        out=self.r.read(timer_details=True)
+        self.assertEqual([(v['operation'],v['seconds']) for v in out['observation']['timer_calls']],[('timer.start',300),('timer.change',-60)])
+        self.assertNotIn('private_macro',json.dumps(out));self.assertNotIn('call_service',self.link.reads)
+        from tests.test_alpha159_helper_hints import TIMER
+        self.link.change=lambda:self.link.registry[TIMER].update(unique_id='different')
+        with self.assertRaises(gw.Problem):self.r.read(timer_details=True)
+    def test_wrong_opt_in_and_foreign_member_not_admitted(self):
+        self.mount()
+        for v in (False,0,1,'true',{}):
+            with self.assertRaises(gw.Problem):self.r.read(timer_details=v)
+        from tests.test_alpha159_helper_hints import TIMER
+        self.link.change=lambda:self.link.registry[TIMER].update(labels=['other'])
+        with self.assertRaises(gw.Problem):self.r.read(timer_details=True)
+    def test_same_id_but_replaced_native_timer_since_snapshot_rejected_before_trace(self):
+        self.mount()
+        from tests.test_alpha159_helper_hints import TIMER
+        self.link.registry[TIMER]['unique_id']='different'
+        with self.assertRaises(gw.Problem):self.r.read(timer_details=True)
+        self.assertNotIn('trace/list',self.link.reads)
+        self.assertNotIn('trace/get',self.link.reads)

@@ -581,6 +581,39 @@ function adaptiveParameters(scope,detail,local,links){
 }
 
 
+// A native fixed timer branch is a configured sub-path, not a zone
+// presence anchor, a timing model, an authority to edit, or a graph edge.
+export function fixedTimerBinding(scope,detail,local,links){
+  const d=detail?.fixed_timer_path;
+  const exact=(value,keys)=>value&&typeof value==='object'&&!Array.isArray(value)&&
+    Object.keys(value).length===keys.length&&keys.every(k=>Object.hasOwn(value,k));
+  const keys=['zone_id','label_id','revision','source','timer','branches','timer_state',
+    'idle_duration_seconds','status','all_writers_proven','write_supported'];
+  if(!scope||!exact(d,keys)||d.zone_id!==scope.zone_id||d.label_id!==scope.tag||
+     detail.managed!==false||d.revision!==detail.revision||!/^[a-f0-9]{64}$/.test(d.revision)||
+     d.status!=='configured_partial'||d.all_writers_proven!==false||d.write_supported!==false||
+     !exact(d.branches,['on','off'])||d.branches.on!=='timer.cancel'||d.branches.off!=='timer.start'||
+     !['idle','active','paused','unknown','unavailable'].includes(d.timer_state)||
+     d.idle_duration_seconds!==null&&
+       (d.timer_state!=='idle'||!Number.isSafeInteger(d.idle_duration_seconds)||
+        d.idle_duration_seconds<=0||d.idle_duration_seconds>2147483647))return null;
+  const resolve=(entry,domain)=>{
+    if(!exact(entry,['entity_id','member_id'])||!/^registry:[a-f0-9]{32}$/.test(entry.member_id))return null;
+    const row=local.get(entry.entity_id),link=links.get(entry.entity_id);
+    if(!row||row.domain!==domain||row.snapshot_id!==scope.snapshot_id||
+       row.member_id!==entry.member_id||link?.member_id!==row.member_id||link.entity_id!==row.entity_id||
+       link.registry_row?.id!==entry.member_id.slice(9)||
+       row.entity_id!==entry.entity_id||!link.stock_member)return null;
+    return {row,value:link.stock_member};
+  };
+  const source=resolve(d.source,'binary_sensor'),timer=resolve(d.timer,'timer');
+  // No motion/occupancy class is inferred for a generic native binary input.
+  if(!source||!timer||typeof source.row.device_id!=='string'||!source.row.device_id||
+     timer.row.device_id!==null||!['on','off'].includes(source.value.state)||
+     timer.value.state!==d.timer_state||source.row.member_id===timer.row.member_id)return null;
+  return {source:source.row,timer:timer.row,path:d};
+}
+
 // Configuration references are independent of measured values and execution.
 // Native light plans do not grant new members or replay a script.
 function lightBindings(scope,detail,local,links){
@@ -1040,7 +1073,8 @@ function nativePrograms(scope,input,programs,aggregates,unreportedLux,liveReport
     const mediaAfterrun=graph&&soundcloudAfterrun(detail,scope,local,refs,
       input.scopeAliasInput.presenceAnchor.alias,moduleSteps);
     const musicPreview=graph&&nativeMusicPreview(detail,musicCatalog,local,moduleSteps);
-    items.push({row,partial,graph,parameters,moduleSteps,blueprintRoles,adaptiveParameters:adaptive,lightBindings:lighting,...(mediaAfterrun?{mediaAfterrun}:{}),...(musicPreview?{musicPreview}:{}),...(excerpt?{excerpt}:{}),...(directLight?{directLight}:{}),moduleRoles:[...roles],revision:graph?.rule_revision??null,
+    const fixedTimerPath=kind==='automation'&&state==='on'?fixedTimerBinding(scope,detail,local,links):null;
+    items.push({row,partial,graph,parameters,moduleSteps,blueprintRoles,adaptiveParameters:adaptive,lightBindings:lighting,...(fixedTimerPath?{fixedTimerPath}:{}),...(mediaAfterrun?{mediaAfterrun}:{}),...(musicPreview?{musicPreview}:{}),...(excerpt?{excerpt}:{}),...(directLight?{directLight}:{}),moduleRoles:[...roles],revision:graph?.rule_revision??null,
       startRevision:kind==='automation'&&/^[a-f0-9]{64}$/.test(detail?.revision)?detail.revision:null,
       recipe:graph&&!partial?managedRecipe(detail,scope.anchor,[...aggregates].filter(([,v])=>v.kind==='presence').map(([r])=>r.entity_id),clockPair):null,managed:kind==='automation'&&!!graph&&detail.managed===true,hasGraph:!!graph,anchor,references:[...refs].map(eid=>local.get(eid))});
   }
