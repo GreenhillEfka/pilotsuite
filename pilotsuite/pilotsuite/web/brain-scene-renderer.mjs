@@ -1287,7 +1287,7 @@ export function renderBrainScene3D(document,scene,options={}){
   const bound=prepared.slots.filter(s=>s.binding!==null);
   const recent=new Map(),captions=new Map(),running=new Map();
   let stepOrigin=null;
-  const hasRun=b=>linksFor(b).some(r=>r.revision&&running.get(r.id)?.revision===r.revision);
+  const hasRun=b=>linksFor(b).some(r=>admitted(b,r.member)&&r.revision&&running.get(r.id)?.revision===r.revision);
   function runCaption(id,p){
     const signal=recent.get(id),run=running.get(id);
     p.hidden=!signal&&!run;
@@ -1307,15 +1307,19 @@ export function renderBrainScene3D(document,scene,options={}){
   let openRule=null,ruleMembers=new Map(),detailsById=new Map(),visibleIds=null;
   let network=new Map(),denseOverview=false;
   const linksFor=b=>network.get(b?.scope.zone_id)??[];
-  const started=b=>b?.captions.some(({rule})=>rule.rule_revision&&recent.get(rule.rule_id)?.revision===rule.rule_revision)||
-    linksFor(b).some(r=>r.revision&&recent.get(r.id)?.revision===r.revision);
+  const started=b=>!filtered()&&b?.captions.some(({rule})=>rule.rule_revision&&recent.get(rule.rule_id)?.revision===rule.rule_revision)||
+    linksFor(b).some(r=>admitted(b,r.member)&&r.revision&&recent.get(r.id)?.revision===r.revision);
   const programMember=id=>ruleMembers.get(id);
   // Starts from the current revision light a region briefly. There is no
   // idle frame loop. Keep the existing static 20 s witness independently.
   // One high-water mark per admitted automation for this mounted snapshot.
   // Empty updates and camera changes cannot turn the same start into a new one.
   const pulses=new Map(),latestStart=new Map();
-  const pulseRemaining=binding=>Math.max(0,(pulses.get(binding)?.end??0)-performance.now());
+  const visiblePulse=b=>{
+    const pulse=pulses.get(b);
+    return pulse&&admitted(b,pulse.member)?pulse:null;
+  };
+  const pulseRemaining=binding=>Math.max(0,(visiblePulse(binding)?.end??0)-performance.now());
   const freshRemaining=18400;
   let pulseFrame=null,lastPaint=-Infinity,loadingSample=null;
   function cancelPulse(){
@@ -1328,7 +1332,7 @@ export function renderBrainScene3D(document,scene,options={}){
   const presence=new Map();
   const presenceText=state=>state==='on'?'Belegt':state==='off'?'Frei gemeldet':'Präsenz offen';
   function labelPresence(label,binding){
-    const state=presence.get(binding);
+    const state=filtered()?null:presence.get(binding);
     label.hidden=!state;
     if(!state){delete label.dataset.presence;label.textContent='';return;}
     label.dataset.presence=state;
@@ -1344,13 +1348,13 @@ export function renderBrainScene3D(document,scene,options={}){
       presence.set(binding,state);
       const control=zoneButtons.get(shape_id);
       if(control){
-        control.dataset.presence=state;
+        if(!filtered())control.dataset.presence=state;
         control.setAttribute('aria-description',presenceText(state));
         control.title=formatZone(binding.scope.zone_id)+' · '+presenceText(state);
       }
       if(binding===(focused??selection))labelPresence(regionPresence,binding);
       if(binding===selection&&segment){
-        segment.host.dataset.presence=state;
+        if(!filtered())segment.host.dataset.presence=state;
         labelPresence(segment.presenceLabel,binding);
       }
       changed=true;
@@ -1360,14 +1364,14 @@ export function renderBrainScene3D(document,scene,options={}){
   function illuminate(binding,base){
     // Always start from the original hue. Withdrawing the report removes
     // the lift immediately, even during an independent run or start pulse.
-    if(hitTotal(binding)===0)return base.map(c=>.065+.18*c);
-    const state=presence.get(binding);
+    if(filtered()&&!matches(binding)?.size)return base.map(c=>.065+.18*c);
+    const state=filtered()?null:presence.get(binding);
     if(state==='on')base=base.map(c=>c+(1-c)*.28);
     else if(state==='off')base=base.map(c=>c*.76);
     else if(state==='unknown')base=base.map(c=>c*.48+.11);
     // Cool steady lift for a current run, independent of the short start signal.
     const tone=hasRun(binding)?base.map((c,i)=>c+(1-c)*[.12,.36,.60][i]):base;
-    const pulse=pulses.get(binding);
+    const pulse=visiblePulse(binding);
     return pulse?regionTint(tone,pulse.end-performance.now()):tone;
   }
   function glow(ms){
@@ -1401,8 +1405,8 @@ export function renderBrainScene3D(document,scene,options={}){
     if(fresh.size)for(const {binding} of bound){
       for(const rule of linksFor(binding)){
         const row=recent.get(rule.id);
-        if(fresh.has(rule.id)&&row.revision===rule.revision){
-          pulses.set(binding,{id:rule.id,started:row.started,end,freshUntil:now+row.remaining-freshRemaining});
+        if(fresh.has(rule.id)&&admitted(binding,rule.member)&&row.revision===rule.revision){
+          pulses.set(binding,{id:rule.id,member:rule.member,started:row.started,end,freshUntil:now+row.remaining-freshRemaining});
           break;
         }
       }
@@ -1520,6 +1524,7 @@ export function renderBrainScene3D(document,scene,options={}){
         if(!usable())return;
         const hadActivity=recent.size||running.size;
         let changed=syncPresence();
+        if(syncMatches())changed=true;
         recent.clear();running.clear();
         for(const entry of bound)for(const p of entry.binding.captions){
           const id=p.rule.rule_id,row=rows.get(id);
@@ -2157,7 +2162,7 @@ export function renderBrainScene3D(document,scene,options={}){
     pointAction(segment.quick,segment.selected(),icons,mirror,rect,projection);
     placeNotes(mirror,icons,centres,segment.selected(),!segment.device&&segment.camera.zoom<detailZoom,segment.quick,projection);
     segment.linePicker?.begin(frame);
-    const n=brainRuleNetwork(display.paths?linksFor(selected):[],links,recent,running,pulses.get(selected),segment.linePicker?.collect(selected));
+    const n=brainRuleNetwork(display.paths?linksFor(selected):[],links,recent,running,visiblePulse(selected),segment.linePicker?.collect(selected));
     segment.linePicker?.finish();
     ctx.lineWidth=unit;
     function xy(p){
@@ -2288,6 +2293,43 @@ export function renderBrainScene3D(document,scene,options={}){
     masks.set(b,brainPointFilter(b.positions,rows,linked,display.kind,display.query,display.label,unknown));
     uncertain.set(b,unknown.size);
   };
+  // Project just the status of visible endpoints. A switched-on light is
+  // not evidence of a particular rule, branch or cause.
+  const activeMatches=new Map();
+  function syncMatches(){
+    if(!filtered()){
+      const had=activeMatches.size>0;
+      activeMatches.clear();
+      return had;
+    }
+    let changed=false;
+    for(const {binding} of bound){
+      const rows=regionRows.get(binding),active=activeMatches.get(binding)??new Set();
+      activeMatches.set(binding,active);
+      for(const id of active)if(!admitted(binding,id)){active.delete(id);changed=true;}
+      for(const id of matches(binding)??[]){
+        const row=rows.get(id);
+        const state=zoneTools?.pointState?zoneTools.pointState(binding.scope,row):row.state;
+        const on=row.domain==='media_player'?state==='playing':
+          (binarySignals.has(row.domain)||row.domain==='script')&&state==='on';
+        if(on===active.has(id))continue;
+        if(on)active.add(id);else active.delete(id);
+        changed=true;
+      }
+    }
+    return changed;
+  }
+  function syncFilter(){
+    masks.clear();uncertain.clear();
+    if(filtered())for(const {binding} of bound)project(binding);
+    syncMatches();
+    if(segment){
+      if(filtered())delete segment.host.dataset.presence;
+      else if(presence.has(selection))segment.host.dataset.presence=presence.get(selection);
+      labelPresence(segment.presenceLabel,selection);
+    }
+    for(const binding of pulses.keys())if(!visiblePulse(binding))pulses.delete(binding);
+  }
   function hitTotal(binding){
     const n=matches(binding)?.size;
     if(n===undefined)return 'offen';
@@ -2322,14 +2364,19 @@ export function renderBrainScene3D(document,scene,options={}){
       const count=hitTotal(binding);
       const title=formatZone(binding.scope.zone_id)+(filtered()?' · '+(count??'offen'):'');
       if(title!==b.textContent)b.textContent=title;
-      if(b.dataset)b.dataset.muted=String(count===0);
+      if(b.dataset){
+        b.dataset.muted=String(count===0);
+        b.dataset.started=String(!!started(binding));
+        b.dataset.running=String(hasRun(binding));
+        if(filtered())delete b.dataset.presence;
+        else if(presence.has(binding))b.dataset.presence=presence.get(binding);
+      }
     }
   }
   function applyDisplay(refresh=true){
     if(refresh){
       leaveRule();
-      masks.clear();
-      if(filtered())for(const {binding} of bound)project(binding);
+      syncFilter();
     }
     visibleIds=matches(focused)??(filtered()&&focused?new Set():null);
     if(visibleIds&&focusDevice&&!focusDevice.members.some(m=>visibleIds.has(m.member_id))){
@@ -2422,8 +2469,8 @@ export function renderBrainScene3D(document,scene,options={}){
       const rows=binding===selection?detailsById:new Map((inv?.rows??[]).map(row=>[row.member_id,row]));
       if(binding!==selection&&(!inv||!['zone_id','revision','snapshot_id'].every(k=>inv.scope?.[k]===binding.scope[k])))continue;
       if(binding.positions.every(p=>rows.get(p.member_id)?.snapshot_id===binding.scope.snapshot_id))regionRows.set(binding,rows);
-      if(filtered())project(binding);
     }
+    syncFilter();
     const toolbar=filterPanel(false);
     if(surface.insertBefore)surface.insertBefore(toolbar,readout);else surface.append(toolbar);
     updateTools();
@@ -2485,10 +2532,11 @@ export function renderBrainScene3D(document,scene,options={}){
       label.style.setProperty('--swatch',color);
       delete label.dataset.favorite;delete label.dataset.large;delete label.dataset.power;delete label.dataset.operable;
       label.dataset.regionKey=shape;label.dataset.muted=String(count===0);
-      label.dataset.presence=presence.get(byID.get(shape))??'unknown';
+      if(filtered())delete label.dataset.presence;
+      else label.dataset.presence=presence.get(byID.get(shape))??'unknown';
       label.dataset.started=String(!!started(byID.get(shape)));
       label.dataset.running=String(hasRun(byID.get(shape)));
-      label.dataset.pulse=String(pulses.has(byID.get(shape)));
+      label.dataset.pulse=String(!!visiblePulse(byID.get(shape)));
     }
     const byMember=new Map(linksFor(focused).map(rule=>[rule.member,rule]));
     for(const {id,x,y,large,radius,starred} of icons){
@@ -2506,7 +2554,7 @@ export function renderBrainScene3D(document,scene,options={}){
         if(!deviceSymbol(mark,kind,true))mark.textContent=info.domain==='device'?'◈':markFor(id).icon;
       }
       const rule=byMember.get(id);
-      mark.dataset.pulse=String(!!rule&&pulses.get(focused)?.id===rule.id);
+      mark.dataset.pulse=String(!!rule&&visiblePulse(focused)?.id===rule.id);
       mark.dataset.started=String(!!rule?.revision&&recent.get(rule.id)?.revision===rule.revision);
       mark.dataset.running=String(scriptActive(detailsById.get(id),focused?.scope.snapshot_id)||
         !!rule?.revision&&running.get(rule.id)?.revision===rule.revision);
@@ -2524,8 +2572,24 @@ export function renderBrainScene3D(document,scene,options={}){
     }
     return null;
   }
+  // A filtered marker may project over a different fold. Use the actual
+  // drawn centre before the mesh, and never redirect a tie to another zone.
+  const overviewHits=[];
+  function pointRegion(x,y){
+    if(!filtered())return null;
+    const rect=canvas.getBoundingClientRect();
+    let best=Infinity,hit=null;
+    for(const point of overviewHits){
+      const d=((point.x-x)*rect.width/2)**2+((point.y-y)*rect.height/2)**2;
+      if(d>point.radius**2)continue;
+      if(d<best-1e-6){best=d;hit=point.shape;}
+      else if(Math.abs(d-best)<1e-6&&hit!==point.shape)hit=false;
+    }
+    return hit;
+  }
   function hitRegion(event,x,y){
-    return labelAt(event)??corticalHit(atlas,frame,x,y);
+    const shape=labelAt(event)??pointRegion(x,y)??corticalHit(atlas,frame,x,y);
+    return !filtered()||matches(byID.get(shape))?.size?shape:null;
   }
   // Fit the intact atlas more compactly, with one frame for drawing and picking.
   // A three-quarter overview exposes both hemispheres instead of letting
@@ -2669,6 +2733,10 @@ export function renderBrainScene3D(document,scene,options={}){
       legend.textContent+=' Blauer Ring: HA meldet eine laufende Regel oder ein laufendes Skript. Die Anzahl kann wartende Läufe enthalten. Hellblau gestrichelt: konfigurierter Pfad einer laufenden Regel. Ausgeführte Schritte sind damit noch offen. Grünes Ende: Ein oder Wiedergabe laut HA, unabhängig vom Start. Helle Punkte und Ring: eine Regel verwendet denselben HA-Auslöser, der Ziel einer anderen Regel ist. Der ausgeführte Zweig bleibt offen.';
       legend.hidden=focused?!focused.captions.length&&!linksFor(focused).length:
         !bound.some(s=>linksFor(s.binding).length);
+      if(filtered()&&!focused){
+        legend.hidden=false;
+        legend.textContent='Punkte zeigen die Filtertreffer aller Zonen, auch ohne Regel. Grün zeigt einen gemeldeten aktiven Zustand, Gold einen HA-Start und Blau eine laufende Regel. Gestrichelte Linien zeigen mögliche Verbindungen. Die Ursache bleibt ohne Nachweis offen.';
+      }
       back.hidden=!focused;
       if(whole)whole.hidden=!focusDevice;
       tip();
@@ -2722,7 +2790,7 @@ export function renderBrainScene3D(document,scene,options={}){
         // readings change. Repaint live markers
         // and pick coordinates every time and never cache a pulse.
         const tone=illuminate(selected,row.rgb);
-        const signature=focus||pulses.has(selected)?null:[row.shape,w,h,scale,...heading,...tone].join('|');
+        const signature=focus||visiblePulse(selected)?null:[row.shape,w,h,scale,...heading,...tone].join('|');
         if(signature&&thumbnail?.key===signature)return thumbnail.frame;
         clear();
         const view=brainCameraFrame(focus?aimAt(devicePose(focus,selected),focus,scale,segment.anchor):regionPose(selected),w/h,heading,scale,row);
@@ -2744,6 +2812,7 @@ export function renderBrainScene3D(document,scene,options={}){
     gl.viewport(0,0,canvas.width,canvas.height);clear();
     frame=brainCameraFrame(aimAt(pose,focusDevice,orbit.zoom,mainAnchor),aspect,orbit.direction(pose.rear),orbit.zoom,region(focused));
     gpu.frame(frame);
+    overviewHits.length=0;
     mainPicker?.begin(frame);
     paintMarks();
     for(const row of atlas){
@@ -2803,12 +2872,31 @@ export function renderBrainScene3D(document,scene,options={}){
       let shown=0;
       for(const {binding} of bound){
         const links=linksFor(binding);
-        if(!display.paths||!links.length)continue;
+        if(!filtered()&&(!display.paths||!links.length))continue;
         const positions=filtered()?pointsFor(binding).filter(p=>admitted(binding,p.member_id)):pointsFor(binding);
         if(!positions.length)continue;
-        const n=brainRuleNetwork(links,positions,recent,running,pulses.get(binding),mainPicker?.collect(binding));
+        if(filtered()){
+          const idle=[],active=[],size=positions.length>40?5:7;
+          for(const point of positions){
+            const on=activeMatches.get(binding)?.has(point.member_id);
+            (on?active:idle).push(point.position);
+            const at=screenPoint(frame,point.position);
+            if(at)overviewHits.push({...at,shape:binding.slot.shape_id,radius:(size+(on?3:0))/2});
+          }
+          draw(idle,[.82,.94,1],size);
+          draw(active,[.45,1,.56],size+3);
+        }
+        if(!links.length||!display.paths&&!filtered())continue;
+        // Paths are optional. Rule starts still belong to the matching
+        // automation point, never to all its configured targets.
+        const n=brainRuleNetwork(links,positions,recent,running,visiblePulse(binding),
+          display.paths?mainPicker?.collect(binding):null);
+        if(!display.paths){
+          if(n.running.length||n.starts.length)signalPoints({...n,lit:[],scripts:[],junctionPoints:[]},6,binding);
+          continue;
+        }
         membership(n,denseOverview);
-        draw(n.targets,[.86,.95,1],denseOverview?2:3,denseOverview ? .4 : 1);
+        if(!filtered())draw(n.targets,[.86,.95,1],denseOverview?2:3,denseOverview ? .4 : 1);
         rulePoints(n,denseOverview?4:6,denseOverview ? .68 : 1);
         if(n.running.length||n.starts.length||n.lit.length||n.scripts.length||n.junctionPoints.length)signals.push({n,binding});
         shown++;
@@ -2868,7 +2956,7 @@ export function renderBrainScene3D(document,scene,options={}){
         exampleNote.hidden=!rehearsal||!display.paths;
         if(exampleNote.textContent!==line)exampleNote.textContent=line;
       }
-      const n=brainRuleNetwork(display.paths?linksFor(focused):[],links,recent,running,pulses.get(focused),collect),radius=links.length>80?11:17;
+      const n=brainRuleNetwork(display.paths?linksFor(focused):[],links,recent,running,visiblePulse(focused),collect),radius=links.length>80?11:17;
       membership(n);handoverLinks(n);signalLinks(n,focused);rulePoints(n,radius);signalPoints(n,radius,focused);
       for(const [eid] of recent){
         const point=placed.get(programMember(eid));
@@ -3227,8 +3315,7 @@ export function renderBrainScene3D(document,scene,options={}){
         const v=saved.display[key];
         if(typeof v===typeof value&&(typeof v!=='string'||v.length<=180))display[key]=v;
       }
-      masks.clear();
-      if(filtered())for(const {binding} of bound)project(binding);
+      syncFilter();
       segment?.filter();
     }
     if(main.point&&!admitted(selection,member_id)||part.point&&!admitted(selection,segmentMember))return false;
@@ -3357,10 +3444,11 @@ export function renderBrainScene3D(document,scene,options={}){
         ()=>mainPicker?.pick(x,y,rect.width,rect.height,event.pointerType==='touch'));
       if(pick)inspectPoint(pick);
     }else{
-      const name=atlas&&labelAt(event);
+      const name=atlas?(labelAt(event)??pointRegion(x,y)):null;
+      if(name===false)return;
       if(!name&&mainPicker?.pick(x,y,rect.width,rect.height,event.pointerType==='touch'))return;
       const shape=atlas?name??corticalHit(atlas,frame,x,y):pickBrainShape(frame,x,y),binding=byID.get(shape);
-      if(binding)inspectZone(binding);
+      if(binding&&(!filtered()||matches(binding)?.size))inspectZone(binding);
     }
   });
   listen(canvas,'webglcontextlost',()=>hold('Brain: 3D-Kontext verloren. Keine aktuelle räumliche Darstellung.'));

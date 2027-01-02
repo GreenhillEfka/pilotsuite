@@ -1,8 +1,8 @@
 # PilotSuite für Home Assistant
 
-> Dokumentation für PilotSuite 0.1.0-alpha.198.
+> Dokumentation für PilotSuite 0.1.0-alpha.200.
 
-- Release: `0.1.0-alpha.198`
+- Release: `0.1.0-alpha.200`
 
 ### Beim erneuten Öffnen
 
@@ -34,7 +34,7 @@ Mit **Ganzes Gerät** holst du die Mitte und die zugehörigen Entitäten wieder 
 
 ### Punkte filtern und beschriften
 
-Mit **Licht**, **Medien** oder **Automationen** grenzt du die Punkte ein. Unter **Mehr** kannst du den Typ mit einem HA-Label und einem Namen kombinieren. **Regelbezüge** zeigt verknüpfte Punkte, **Automationen** die Automationsentitäten. **Alle** löscht die Filter. Die Trefferzahlen beziehen sich auf die verfügbaren Punkte der Zone.
+Mit **Licht**, **Medien** oder **Automationen** grenzt du die Punkte ein. Unter **Mehr** kannst du den Typ mit einem HA-Label und einem Namen kombinieren. **Regelbezüge** zeigt verknüpfte Punkte, **Automationen** die Automationsentitäten. **Alle** löscht die Filter. Die Trefferzahlen beziehen sich auf die verfügbaren Punkte der Zone. Im Gesamt-Brain siehst du bei aktivem Filter auch Treffer ohne Regel. Die Punkte bleiben sichtbar, wenn du die Regelpfade ausblendest. Grün zeigt einen gemeldeten aktiven Zustand wie eingeschaltetes Licht oder Wiedergabe. Ein Tipp auf einen Punkt in der Übersicht führt in die zugehörige Zone. Mit **Alle** kehrt die Präsenzfarbe zurück.
 
 Unter **Einblenden** wählst du Namen, Messwerte, HA-Labels, Regelpfade und Schnellsteuerung einzeln. Bei wenig Platz bleiben die Angaben zum ausgewählten Punkt als Text lesbar. Die Schnellsteuerung steht dann direkt unter dem Bild. Du kannst sie ganz ausblenden. Ein Tipp auf den Entitätspunkt öffnet weiterhin die HA-Karte.
 
@@ -78,6 +78,12 @@ Prüfe unter **Modulplan ansehen** zuerst die vorgeschlagenen Zuordnungen. Eine 
 ### Vom Haus zur Regel
 
 **Alle Zonen** zeigt den Überblick. Tippe auf die gewünschte Kachel oder wähle die Zone direkt im Menü. Unter den Kernwerten der Zone stehen das zugehörige Brain-Segment und die normale Steuerung. **Licht & Schalter ↓** führt vom Zonenkopf zur ersten bedienbaren Licht- oder Schalterkarte. Dabei bleibt der Schaltzustand unverändert. **Alle Habituszonen** führt zum Überblick zurück.
+
+**Lichtgruppe ausschalten …** auf der Hauskachel zeigt vorhandene Gruppen, deren belegte Mitglieder beim Einlesen sämtliche sichtbaren Einzellichter der Zone umfassen. Das ist keine bestätigte Gesamtrolle. Gleichwertige Gruppen bleiben getrennt. Wähle **Ausschalten prüfen**, kontrolliere die Zielmenge und bestätige erst dann bewusst die beabsichtigte Aktion. Bei geänderten Mitgliedern, Zuordnungen oder der Zielidentität muss die Zone neu eingelesen werden. Sind Zielmenge oder Vollständigkeit offen, prüfe die Gruppe in HA. Andere Zonen können mitbetroffen sein; Regeln können ein Licht erneut einschalten. **Gruppe in HA öffnen** öffnet nur die jeweilige Originalkarte.
+
+Ein ausdrücklich zugeordnetes bestehendes Abschluss-Skript kann als separate Aktion geprüft werden. Der Abschluss ist nicht mit der Abschaltung einer ausgewählten Lichtgruppe gleichzusetzen. Die Skriptwirkung bleibt der nativen HA-Konfiguration überlassen.
+
+Die Lichtzählung verwendet eindeutige gemeldete Einzellicht-Entitäten. Native Gruppen werden getrennt angezeigt, nicht als zusätzliche Einzellichter gezählt. Nicht gemeldete oder widersprüchliche Einzellichtzustände bleiben offen. Unter dem Zonenkopf führen **HA-Sammelwerte** zu den vorhandenen Sammelsensoren und zeigen die beim Abruf belegte Quellenabdeckung. Die gemeldeten HA-Werte folgen dem vorhandenen Live-Datenweg; ein neuer Wert allein bestätigt keine neue Quellenabdeckung.
 
 Wähle eine Regellinie im Segment oder im großen Brain. Bei überlagerten Verbindungen wählst du den passenden Eintrag. Die Liste führt zur gleichen Regelkarte. Dort findest du die verfügbaren Helfer und Vergleiche. Mit **Zurück zum Brain** kommst du zur Auswahl zurück. Beim Öffnen wird keine Regel ausgeführt.
 

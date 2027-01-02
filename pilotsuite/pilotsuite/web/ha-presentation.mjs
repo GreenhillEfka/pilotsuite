@@ -1,4 +1,4 @@
-import {zoneModuleNames,zonePages,brainLineRule,controlSetKey,restoreControlSet,showControlGroup,zoneFacts,lightAfterrun,showZoneControls,quickIntent,bindPlayerPress,playerPressMatches,climateIntent,stepLinks,attachDimmer,attachPlayerControls,volumeAvailable} from './ha-zone-controls.mjs';
+import {zoneModuleNames,zonePages,brainLineRule,controlSetKey,restoreControlSet,showControlGroup,zoneFacts,lightAfterrun,showZoneControls,housePreviewIntent,quickIntent,bindPlayerPress,playerPressMatches,climateIntent,stepLinks,attachDimmer,attachPlayerControls,volumeAvailable} from './ha-zone-controls.mjs';
 import {refreshInventoryReport} from './zone-device-inventory-visual.mjs';
 import {cameraView} from './ha-camera.mjs';
 import {profileFor} from './ha-profile.mjs';
@@ -387,6 +387,16 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
         {scope:owner.scope,rows:owner.input.deviceContent.entity_metadata.map(row=>({...row,...brainMemberInfo(owner,row)})),
          devices:grouped.get(owner)}:null;
     };
+    // Use the same accepted, mutable HA reading as the zone card, including
+    // other regions on the overview. Never bind by display name or device.
+    const pointState=(scope,row)=>{
+      const owner=byZone.get(scope.zone_id);
+      if(!owner||owner.scope.revision!==scope.revision||owner.scope.snapshot_id!==scope.snapshot_id)return null;
+      const entry=owner.liveReports.get(row.member_id);
+      if(!entry||entry.row.snapshot_id!==scope.snapshot_id||entry.row.entity_id!==row.entity_id||
+         entry.row.device_id!==row.device_id||owner.deviceLinks.get(entry.link)?.row!==entry.row)return null;
+      return entry.link.stock_member.state;
+    };
     const zonePresence=scope=>{
       const owner=byZone.get(scope?.zone_id);
       if(!owner||owner.scope.revision!==scope.revision||owner.scope.snapshot_id!==scope.snapshot_id)return 'unknown';
@@ -429,7 +439,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
       const all=doc.createElement('option');
       all.value='';all.textContent='Alle Zonen';picker.append(all);
     }
-    let showRulePath=null;
+    let showRulePath=null,launchHouseOriginal=null;
     // A line in another region uses the same zone remount as a region tap.
     // Preserve the overview pose, but never retain an element from the old frame.
     function focusRegion(zoneId,shapeId,line=null){
@@ -466,7 +476,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
     }
     function choose(id){
       if(generationId!==active||stopped||!root.isConnected)return;
-      showRulePath=null;
+      showRulePath=launchHouseOriginal=null;
       dockZone?.(false);dockZone=null;
       const zone=zones.find(z=>z.scope.zone_id===id);
       if(!zone)throw new Error('display');
@@ -509,6 +519,43 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
         root.isConnected&&selected===id&&picker.value===(homePick?'':id);
       const cards=mountedCards(root);
       const {original,originalPoint,pointCheck}=originalControls(doc,zone,cards,current,()=>intent);
+      // A house opener is an explicit navigation gesture, not a new
+      // command owner. Only the exact currently mounted native form may
+      // submit; no other zone's form, action reference or member alias.
+      launchHouseOriginal=(member,role,origin,preview=false)=>{
+        const exact=rows.filter(row=>row.member_id===member.member_id&&row.entity_id===member.entity_id);
+        const bound=()=>current()&&preferences.section==='house'&&exact.length===1&&exact[0]===member&&
+          origin?.isConnected&&origin.getAttribute('aria-busy')!=='true'&&
+          origin.dataset[preview?'housePreviewMember':'houseMember']===member.member_id&&
+          origin.dataset[preview?'housePreviewRole':'houseRole']===role&&
+          origin.closest('.ps-z-house-card')?.dataset.houseZone===id&&
+          !origin.closest('[hidden],[inert]')&&origin.checkVisibility?.()!==false&&
+          (role==='end'&&zone.endScript===member&&member.domain==='script'||
+           role==='light'&&member.domain==='light'&&zone.platforms.get(member.member_id)==='group');
+        if(!bound())return;
+        if(!preview){
+          actions?.releaseHouse?.();
+          return original(member.member_id,origin);
+        }
+        const fresh=()=>housePreviewIntent(zone,facts.get(zone),zones,member,role);
+        const intent=fresh();
+        if(!intent||origin.disabled||!actions?.openEntity)return;
+        // Reuse the existing owner-confirmed HA action preview. The house
+        // label and the read-time group extent do not establish authority.
+        const house={zone_id:id,tag:zone.scope.tag,anchor:zone.scope.anchor,role,
+          member_id:member.member_id,entity_id:member.entity_id,y:origin.getBoundingClientRect().top};
+        origin.focus({preventScroll:true});
+        if(doc.activeElement!==origin)return;
+        actions.openEntity(member,bound,origin,intent.action,{},{
+          name:zone.title+' · '+member.label+' · '+member.entity_id,title:intent.title,state:intent.state,house,
+          // The server owns the original and fresh leaf-set proof. Only
+          // this selected group's existing snapshot member key is sent.
+          ...(role==='light'?{houseLight:{count:intent.count,shared:intent.shared,selection:{
+            ref:result.layout_ref,zone_id:id,label_id:zone.scope.tag,
+            member_id:member.member_id,entity_id:member.entity_id}}}:{}),
+          ready:()=>bound()&&!origin.disabled&&JSON.stringify(fresh())===JSON.stringify(intent)
+        });
+      };
       memberTools(root,zone,result,current,async (fields,opener,active)=>{
         let reply;
         try{
@@ -620,10 +667,56 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
       const entries=new Map(Object.values(local.groups).flat().map(x=>[x.row.member_id,x]));
       const detailVolumes=bindZoneNavigation(doc,root,zone,current,actions,cards,own,nativeRows,ruleRows,
         !!editor&&!!result.layout_ref&&!brainLayout?.zones.length,labels,entries);
-      actions?.membership?.(()=>current()?profile.index:null,row=>{
+      actions?.membership?.(()=>current()?profile.index:null,(row,house=null)=>{
         if(!current()||!/^registry:[a-f0-9]{32}$/.test(row.member_id)||
            rows.filter(m=>m.entity_id===row.entity_id&&m.member_id===row.member_id).length!==1)return null;
         const {zone_id,tag,anchor}=zone.scope;
+        if(house){
+          if(preferences.section!=='house'||house.zone_id!==zone_id||house.tag!==tag||house.anchor!==anchor||
+             house.member_id!==row.member_id||house.entity_id!==row.entity_id)return null;
+          const local=rows.find(r=>r.member_id===row.member_id&&r.entity_id===row.entity_id);
+          if(!(house.role==='end'&&zone.endScript===local&&local?.domain==='script'||
+               house.role==='light'&&local?.domain==='light'&&zone.platforms.get(row.member_id)==='group'))return null;
+          const board=doc.getElementById('ps-zones');
+          const tile=board&&byKey(board,'.ps-z-house-card[data-house-zone]','data-house-zone',zone_id);
+          const preview=()=>Array.from(tile?.querySelectorAll('[data-house-preview-member]')??[]).find(b=>
+            b.dataset.housePreviewMember===row.member_id&&b.dataset.housePreviewRole===house.role);
+          const originalButton=()=>Array.from(tile?.querySelectorAll('[data-house-member]')??[]).find(b=>
+            b.dataset.houseMember===row.member_id&&b.dataset.houseRole===house.role);
+          const target=()=>{const b=preview();return b&&!b.disabled?b:originalButton();};
+          if(!tile?.isConnected||!target())return null;
+          const showAt=(b,y,focus=false)=>{
+            if(!current()||!b?.isConnected||preferences.section!=='house')return;
+            for(let p=b.parentElement;p&&p!==tile;p=p.parentElement)if(p.tagName==='DETAILS')p.open=true;
+            if(focus)b.focus({preventScroll:true});
+            const top=b.getBoundingClientRect().top;
+            if((!focus||doc.activeElement===b)&&Number.isFinite(y)&&Number.isFinite(top))
+              doc.defaultView.scrollBy({top:top-y,behavior:'instant'});
+          };
+          return {key:JSON.stringify(['house',zone_id,tag,anchor,row.entity_id,row.member_id,house.role,local.device_id]),
+            shape:house.y,visit:y=>showAt(target(),y,true),
+            // Preserve the house behind its still-open receipt. The regular
+            // refresh transition holds the old DOM until fresh data arrives;
+            // it retires the old callbacks immediately, not the new receipt.
+            refreshHouse:async origin=>{
+              if(!current()||!origin?.isConnected||!tile.contains(origin))return null;
+              const unfolded=[...board.querySelectorAll('.ps-z-house-card')].filter(card=>
+                card.querySelector('details.ps-z-house-light')?.open).map(card=>card.dataset.houseZone);
+              const transition={origin,pins:profile.pinSelection()};
+              return await read(false,null,transition)?{unfolded}:null;
+            },
+            restoreHouse:unfolded=>{
+              for(const card of board?.querySelectorAll('.ps-z-house-card')??[]){
+                if(!unfolded.includes(card.dataset.houseZone))continue;
+                const fold=card.querySelector('details.ps-z-house-light');
+                if(fold)fold.open=true;
+              }
+              // The preview button may now be disabled; it still anchors
+              // the background. Only an explicit return focuses a usable
+              // control, e.g. the corresponding original HA button.
+              showAt(preview()??originalButton(),house.y);
+            }};
+        }
         const card=cards.get(row.member_id);
         const own=byKey(root,'[data-zone-id]','data-zone-id',zone_id);
         const target=card||(own&&byKey(own,'[data-native-id]','data-native-id',row.entity_id));
@@ -854,6 +947,50 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
             updateStatus();
           },openOriginal:original,cameraFor,ref:result.layout_ref,
           draft,refresh:resume=>read(false,null,null,null,resume),devices,grouped,house:out.result.appView.houseState,host:doc.getElementById?.('ps-zones'),zones,zone,facts,
+          goHouseMember:(owner,row,role,origin,preview=false)=>{
+            const memberKey=preview?'housePreviewMember':'houseMember',roleKey=preview?'housePreviewRole':'houseRole';
+            if(!current()||preferences.section!=='house'||owner!==byZone.get(owner.scope.zone_id)||
+               !owner.input.deviceContent.entity_metadata.includes(row)||!origin?.isConnected||
+               origin.dataset[memberKey]!==row.member_id||origin.dataset[roleKey]!==role||
+               origin.closest('.ps-z-house-card')?.dataset.houseZone!==owner.scope.zone_id||origin.disabled)return;
+            if(owner===zone)return launchHouseOriginal?.(row,role,origin,preview);
+            if(doc.querySelector('[data-dirty-helper="true"]')||editorLink?.canLeave?.()===false){
+              status.textContent='Zonenwechsel zurückgestellt. Schließe zuerst den offenen Regel- oder Helferentwurf ab.';
+              return;
+            }
+            // Rebind the existing session to the chosen zone without
+            // leaving the house. Opening the native form follows that
+            // selection and never triggers a service. Return to this
+            // freshly mounted opener, not a detached previous button.
+            origin.focus({preventScroll:true});
+            const y=origin.getBoundingClientRect().top;
+            const sourceBoard=doc.getElementById('ps-zones');
+            const unfolded=new Set([...sourceBoard.querySelectorAll('.ps-z-house-card')].filter(card=>
+              card.querySelector('details.ps-z-house-light')?.open).map(card=>card.dataset.houseZone));
+            picker.focus({preventScroll:true});
+            if(!current()||doc.activeElement!==picker)return;
+            const nextId=owner.scope.zone_id;
+            choice(nextId);
+            if(selected!==nextId||generationId!==active||doc.hidden||preferences.section!=='house')return;
+            const board=doc.getElementById('ps-zones');
+            for(const card of board?.querySelectorAll('.ps-z-house-card')??[]){
+              if(!unfolded.has(card.dataset.houseZone))continue;
+              const fold=card.querySelector('details.ps-z-house-light');
+              if(fold)fold.open=true;
+            }
+            const tile=board&&byKey(board,'.ps-z-house-card[data-house-zone]','data-house-zone',nextId);
+            const matches=[...tile?.querySelectorAll(preview?'[data-house-preview-member]':'[data-house-member]')??[]].filter(b=>
+              b.dataset[memberKey]===row.member_id&&b.dataset[roleKey]===role&&!b.disabled);
+            if(matches.length!==1)return;
+            const fresh=matches[0];
+            for(let el=fresh.parentElement;el&&el!==tile;el=el.parentElement)
+              if(el.tagName==='DETAILS')el.open=true;
+            fresh.focus({preventScroll:true});
+            if(doc.activeElement!==fresh)return;
+            const top=fresh.getBoundingClientRect().top;
+            if(Number.isFinite(top)&&Number.isFinite(y))doc.defaultView.scrollBy({top:top-y,behavior:'instant'});
+            launchHouseOriginal?.(row,role,fresh,preview);
+          },
           reviewLabels:()=>{if(current())void read(false,null,null,{...zone.scope,pins:profile.pinSelection()});},
           selected:!!chosen,current,labels,index:profile.index,preferences,goBrain,goRule:open,edit:editorLink,actions,format:reportText,visit,
           brain:root.querySelector('.ps-brain-3d'),
@@ -937,7 +1074,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
             }};
           },{host:doc.getElementById('ps-zones')?.querySelector('.ps-zone-segment'),devices,original,originalPoint,
              openRulePath,closeRulePath:()=>{if(current())activity?.closeRulePath?.();},
-             brainDisplay,regionInventory,zonePresence,pin,watchPins:localProfile?.watchPins,helpers:activity?.helpers,openHelper:activity?.openHelper,volumeAvailable:volumePoint,
+             brainDisplay,regionInventory,zonePresence,pointState,pin,watchPins:localProfile?.watchPins,helpers:activity?.helpers,openHelper:activity?.openHelper,volumeAvailable:volumePoint,
              volume:(member,host,part,selected)=>volumePoint(member)?
                attachPlayerControls(host,entries.get(member),actions,
                  ()=>current()&&cards.get(member)?.isConnected&&selected()===member,
@@ -1542,6 +1679,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
     // A native select can commit while focus still belongs to the old pane.
     // Move it to the persistent chooser before retiring that pane.
     if(doc.activeElement!==picker)picker.focus?.({preventScroll:true});
+    if(picker.value!=='')actions?.releaseHouse?.();
     if(choosePane?.(picker.value)||picker.value==='')return;
     preferences.section='detail';choice?.(picker.value);
     const title=doc.getElementById?.('ps-zone-title');

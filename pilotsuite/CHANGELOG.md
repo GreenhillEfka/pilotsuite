@@ -4,6 +4,18 @@
 
 Weitere Änderungen nach dieser Fassung folgen hier.
 
+## [0.1.0-alpha.200] - 2027-01-02
+
+- In **Alle Zonen** zeigt jede Kachel die gemeldete Präsenz und Lichtzustände. Einzellichter zählen je eindeutiger HA-Entität einmal; native Lichtgruppen erscheinen getrennt, offene und widersprüchliche Zustände bleiben erkennbar.
+- Auf der Hauskachel kannst du eine bestehende einlesbare HA-Lichtgruppe prüfen oder ihre Originalkarte öffnen. Bei gleicher sichtbarer Zielmenge bleiben unterschiedliche Gruppen wählbar. Es gibt keine automatisch bestätigte Gesamtrolle. Die Ausschaltvorschau verlangt die bewusste Auswahl und Bestätigung; bei geänderten Zielidentitäten ist ein neuer Zonenabruf nötig.
+- Ein eindeutig zugeordnetes bestehendes Zonenabschluss-Skript bleibt separat erreichbar. Seine Wirkung ergibt sich aus der HA-Konfiguration; Ansehen und Vorschau starten nichts.
+- Unter **HA-Sammelwerte** erreichst du die bereits zugeordneten Sammelsensoren mit ihrer eigenen HA-Meldung und der beim Einlesen belegten Quellenanzahl. Ein fehlender Wert bleibt offen. Originalkarten und Rückwege verwenden dieselbe bestehende Auswahl.
+
+## [0.1.0-alpha.199] - 2027-01-02
+
+- Im Gesamt-Brain zeigt ein Filter passende Entitäten aus allen Zonen, auch ohne Regel und bei ausgeblendeten Pfaden. Ein Tipp auf einen Treffer führt in seine Zone.
+- Ein ausgeblendeter Regelstart und die allgemeine Präsenz färben gefilterte Regionen nicht mehr ein. Grün zeigt den gemeldeten Zustand einer passenden Entität. Die Ursache bleibt getrennt.
+
 ## [0.1.0-alpha.198] - 2027-01-02
 
 - Im Modulplan kannst du mehrere Lichter auswählen und passende HA-Lichtgruppen prüfen. Nur Gruppen mit genau denselben Lichtzielen erscheinen als Treffer. Gleichnamige Gruppen bleiben einzeln wählbar.

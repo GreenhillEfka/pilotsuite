@@ -368,14 +368,15 @@ def _reading_base(layout, rows, marker="habitus_zone"):
             if not all(k in attrs for k in ("min", "max", "step")):
                 continue
             limits = tuple(attrs[k] for k in ("min", "max", "step"))
-        # Only withdraw an output if every zone has a verified anchor and the
-        # exact same registry, device and platform binding in this layout.
-        bound_output = eid.startswith(("light.", "fan.")) and bool(zones[eid]) and all(
+        # A local binary sensor can retain a stale active reading too. Only
+        # withdraw a bound source or output if every zone has a verified anchor
+        # and the exact same registry, device and platform binding in this layout.
+        bound_signal = eid.startswith(("binary_sensor.", "light.", "fan.")) and bool(zones[eid]) and all(
             (zone, tag) in layout.allowed
             and layout.members.get((zone, tag, member, eid)) == (device, platform, unit)
             for zone, tag in zones[eid])
         binding = (member, device, platform, unit, limits, frozenset(zones[eid]),
-                   eid in anchors or bound_output, measurement)
+                   eid in anchors or bound_signal, measurement)
         baseline = _live_reading(eid, binding, state)
         if eid in players and baseline is not None and "media_info" in state:
             baseline["media_info"] = state["media_info"]
@@ -413,8 +414,9 @@ def _live_reading(eid, binding, state):
         return None
     flags = attrs.get("restored", False), attrs.get("assumed_state", False)
     if any(flag is not False for flag in flags):
-        # Verified anchors and their bound outputs use the same neutral
-        # projection in snapshots and events. Never forward uncertain brightness.
+        # Verified anchors and their bound binary sensors and outputs use the
+        # same neutral projection in snapshots and events. Never forward
+        # uncertain brightness or a restored ON/OFF as current activity.
         if (not can_withdraw and not eid.startswith("media_player.")) or not all(type(flag) is bool for flag in flags):
             return None
         value = "unknown"
@@ -1062,6 +1064,35 @@ def selection_proof(link, targets, expected=None, transport_view=None):
                 raise Problem("target_changed")
             proof[field] = [index[k] for k in ids]
     return digest(proof), observation
+
+
+def _house_light_binding(sets, members, key):
+    """Reuse the snapshot's verified local light-set projection, not a role.
+
+    Compare the current exact root/leaf identities, including any membership
+    shared with another zone. No native command is expanded.
+    """
+    zone, tag, root, entity = key
+    identity = members.get(key)
+    if not identity or identity[1] != "group" or not entity.startswith("light."):
+        return None
+    matches = [item for item in sets if item["zone_id"] == zone and item["label_id"] == tag
+               and root in item["groups"]]
+    if len(matches) != 1:
+        return None
+    entry = matches[0]
+    ids = entry["members"]
+    if not ids or len(ids) != entry["total"] or len(ids) != len(set(ids)) or root in ids:
+        return None
+    local = [(k, v) for k, v in members.items() if k[:2] == (zone, tag) and k[2] in ids]
+    if (len(local) != len(ids) or {k[2] for k, _ in local} != set(ids)
+            or any(not k[3].startswith("light.") or not v[1] or v[1] == "group" for k, v in local)):
+        return None
+    endpoints = {key[2:], *(k[2:] for k, _ in local)}
+    # Keep shared-zone warnings honest even when a leaf still has the
+    # selected zone's label after also becoming a member elsewhere.
+    scopes = tuple(sorted((k, v) for k, v in members.items() if k[2:] in endpoints))
+    return (len(ids), scopes)
 
 
 def _confirm_transport(raw, members, layout, group):
@@ -2598,6 +2629,13 @@ class InstalledApp(ha.HomeAssistant):
                                       for e in result["rows"]["entities"]
                                       if "ha-zone-" + str(e.get("id")) in keys}
             layout.direct_sent = set()
+            # This is the existing validated read-time projection. Keep a
+            # private immutable copy on the expiring reader, not a browser-
+            # supplied leaf list and not another inventory.
+            layout.house_light_sets = tuple(
+                dict(zone_id=row["zone_id"], label_id=row["label_id"], total=row["total"],
+                     groups=tuple(row["groups"]), members=tuple(row["members"]))
+                for row in result["rows"].get("light_sets", ()))
             layout.insights = result["rows"].pop("_bindings", {})
             result["eligible"] = [k for k,v in layout.insights.items() if v[2] in ("motion","light")]
             readers[slot] = (layout, structure)
@@ -2743,19 +2781,75 @@ class InstalledApp(ha.HomeAssistant):
         self.plans.pop(user, None)
         return self._dispatch(link, user, args, current)
 
+    def _house_light_action(self, link, user, scope, selection, action):
+        """One house tile's light-off preview, with the original member set.
+
+        Ordinary HA Actions and direct controls do not use this qualifier.
+        """
+        if not isinstance(selection, dict):
+            raise Problem("invalid_request")
+        layout = self._reader(user, scope, selection.get("ref"))
+        chosen = member_view.selection(selection, layout)
+        if not chosen or self.layouts.get(user) is not layout:
+            raise Problem("selection_expired")
+        key, identity = chosen
+        eid = selection["entity_id"]
+        anchor = layout.service_anchors.get(key[:2])
+        if (identity[1] != "group" or not eid.startswith("light.") or not anchor
+                or key[:2] not in layout.allowed or action !=
+                dict(action="light.turn_off", target=dict(entity_id=eid), data={})):
+            raise Problem("invalid_request")
+        expected = _house_light_binding(getattr(layout, "house_light_sets", ()), layout.members, key)
+        if expected is None:
+            raise Problem("target_changed")
+
+        def fresh_view():
+            # Use exactly the existing registry-and-state sample and native
+            # light-set resolver. The current set must equal the *snapshot*
+            # binding even before the first preview, not just its cardinality.
+            raw = ha.read_view(lambda _, kind, **kw: link.ask(kind, **kw), None)
+            view = ha.narrow(raw, self.marker)
+            members = member_view.candidates(view, self.marker)
+            anchors = [row for row in view["entities"] if "ha-zone-" + str(row.get("id")) == key[0]
+                       and row["entity_id"] == anchor and row["labels"] == [self.marker, key[1]]]
+            local = {k: v for k, v in members.items() if k[:2] == key[:2]}
+            if (len(anchors) != 1 or members.get(key) != identity
+                    or _house_light_binding(light_sets(raw, local), members, key) != expected):
+                raise Problem("target_changed")
+            # A house off tile is available only while the selected native
+            # group reports on. Do not retain an action after that changes.
+            states = [row for row in raw["states"] if row["entity_id"] == eid]
+            if len(states) != 1 or states[0].get("state") != "on":
+                raise Problem("target_changed")
+            return raw
+
+        args, proof = validate_action(link, action, transport_view=fresh_view)
+        if self._reader(user, scope, selection["ref"]) is not layout or self.layouts.get(user) is not layout:
+            raise Problem("selection_expired")
+        return args, proof, expected[0]
+
     def _confirm(self, link, user, scope, data):
         saved = self.plans.pop(user, None)
         if not saved or data.keys() != {"ticket","action"}:
             raise Problem("expired")
-        ticket, deadline, prior_scope, fingerprint, proof = saved
+        ticket, deadline, prior_scope, fingerprint, proof, *house = saved
         action = data["action"]
         if digest(action) != fingerprint:
             raise Problem("expired")
         if data.get("ticket") != ticket or prior_scope != scope or now() >= deadline:
             raise Problem("expired")
         link.human(user, owner=True)
-        args, current = validate_action(link, action)
+        if house:
+            selection, count = house[0]
+            args, current, current_count = self._house_light_action(link, user, scope, selection, action)
+            if current_count != count:
+                raise Problem("target_changed")
+        else:
+            args, current = validate_action(link, action)
         link.human(user, owner=True)
+        if house:
+            # Final owner confirmation must not revive a retired reader.
+            self._reader(user, scope, selection["ref"])
         if current != proof or now() >= deadline:
             raise Problem("expired")
         return self._dispatch(link, user, args, current)
@@ -2990,11 +3084,21 @@ class InstalledApp(ha.HomeAssistant):
                 return self._insights(link,user,scope,data)
             if path == "/preview":
                 self.plans.pop(user, None)
-                _, proof = validate_action(link, data)
+                if set(data) == {"house", "action"}:
+                    selection, action = data["house"], data["action"]
+                    _, proof, count = self._house_light_action(link, user, scope, selection, action)
+                    context = ((dict(selection), count),)
+                else:
+                    action = data
+                    _, proof = validate_action(link, action)
+                    context = ()
                 link.human(user, owner=True)
+                if context:
+                    self._reader(user, scope, selection["ref"])
                 ticket = secrets.token_urlsafe(24)
-                self.plans[user] = (ticket, now()+60, scope, digest(data), proof)
-                return dict(status="preview", ticket=ticket, action=data)
+                self.plans[user] = (ticket, now()+60, scope, digest(action), proof, *context)
+                return dict(status="preview", ticket=ticket, action=action,
+                            **({"house_light_count": count} if context else {}))
             if path == "/catalog" and not data:
                 catalog = {name:dict(fields=list((spec.get("fields") or {}).keys()),
                                      target="target" in spec)
