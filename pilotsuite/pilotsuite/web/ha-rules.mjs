@@ -253,6 +253,22 @@ function clockText(zone,r){
         'Derzeit kein gemeinsames Zeitfenster.'):'');
 }
 const intendedDirection=when=>when==='entered'?'light.turn_on':when==='left'?'light.turn_off':null;
+// Both native roots and all distinct leaves must remain the same admitted
+// identities. Neither a changed group nor an equal/overlapping member set
+// becomes a target-only revision.
+function replacementRefs(zone,target,selection,old){
+  if(!old||Object.keys(old).length!==3||!Array.isArray(old.light_targets)||
+     typeof old.entity_id!=='string'||old.entity_id===target)return null;
+  const root=draftMember(zone,old.entity_id),next=draftMember(zone,target);
+  if(!root||root.domain!=='light'||root.member_id!==old.member_id||!next||next.domain!=='light'||root.member_id===next.member_id)return null;
+  const before=selectedLightRefs(zone,old.entity_id,old.light_targets),after=selectedLightRefs(zone,target,selection);
+  if(!before||!after||before.some(a=>after.some(b=>a.member_id===b.member_id||a.entity_id===b.entity_id))||
+     [...before,...after].some(r=>draftMember(zone,r.entity_id)?.member_id!==r.member_id))return null;
+  return {entity_id:root.entity_id,member_id:root.member_id,light_targets:before};
+}
+const retargetRecipe=r=>!!r&&r.action===intendedDirection(r.when)&&
+  typeof r.target==='string'&&r.target.startsWith('light.')&&
+  Object.keys(r).every(k=>['when','minutes','lux','below','target','action','helpers','time_window','time_helpers','time_offset_minutes','music_script'].includes(k));
 export function ruleInput(zone,ref,selection){
   const {targets,sensors}=ruleChoices(zone);
   const target=targets.find(t=>t.target===selection.target&&t.action===selection.action);
@@ -279,11 +295,20 @@ export function ruleInput(zone,ref,selection){
     if(!chosen)throw Error('expired');
     opts.light_targets=chosen;
   }
+  if(Object.hasOwn(selection,'replace_light_target')){
+    const prior=selection.edit;
+    if(!opts.light_targets||!prior||Object.keys(prior).length!==2||
+       !/^automation\.[a-z0-9_]+$/.test(prior.entity_id??'')||!/^([a-f0-9]{64})$/.test(prior.revision??'')||
+       ['presence_source','freeze_time_helpers','recipe_version','color_temperature','color_temp_kelvin'].some(k=>Object.hasOwn(selection,k)))throw Error('expired');
+    const old=replacementRefs(zone,target.target,opts.light_targets,selection.replace_light_target);
+    if(!old)throw Error('expired');
+    opts.replace_light_target=old;
+  }
   if(Object.hasOwn(selection,'time_helpers')){
     // Reject rather than discard another (especially absolute) condition
     // that a future module draft or an older resumed edit offers alongside the pair.
     const supported=['name','target','action','when','minutes','lux','below','helpers','presence_source',
-      'time_helpers','time_offset_minutes','time_window','recipe_version','color_temperature','ref','zone_id','label_id','edit','light_targets'];
+      'time_helpers','time_offset_minutes','time_window','recipe_version','color_temperature','ref','zone_id','label_id','edit','light_targets','replace_light_target'];
     if(when!=='entered'||target.action!=='light.turn_on'||!clockValues(zone,selection.time_helpers)||
        Object.keys(selection).some(k=>!supported.includes(k)))throw Error('invalid_clock');
     opts.time_helpers={...selection.time_helpers};
@@ -423,6 +448,7 @@ function draftMember(zone,id){
   return row;
 }
 function draftKey(zone,view,data){
+  if(Object.hasOwn(data,'replace_light_target'))return null; // No helper handoff/resume may downgrade a locked replacement.
   const {zone_id,tag,anchor}=zone.scope;
   const root=zone.input.scopeAliasInput.preparation.anchor_registry_row;
   if(!/^[a-f0-9]{64}$/.test(view.draft_scope)||!root||root.entity_id!==anchor||
@@ -607,7 +633,7 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
   function updateOffers(){
     let shown=0;
     for(const {hint,role} of hints){
-      hint.hidden=!requestHelper||role==='threshold'&&!lux.value||
+      hint.hidden=!!targetGuard?.replace||!requestHelper||role==='threshold'&&!lux.value||
         role==='brightness'&&targets[target.value]?.action!=='light.turn_on';
       if(!hint.hidden)shown++;
     }
@@ -805,6 +831,13 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
     changeRows.textContent='';
     changeTitle.textContent=editing?'Gemeinsamer Änderungsüberblick · '+editingBase?.id:'Gemeinsamer Entwurf · eine HA-Automation';
     if(editing)el(changeRows,'small','Originalrevision · '+editingBase?.revision);
+    if(targetGuard?.replace){
+      const before=targetGuard.replace;
+      el(changeRows,'p','Nur Zielwechsel · '+before.entity_id+' → '+targetGuard.target);
+      el(changeRows,'p','Bisherige Einzelziele · '+before.light_targets.map(r=>r.entity_id).join(', ')+
+        ' · Neue Einzelziele · '+targetGuard.refs.map(r=>r.entity_id).join(', '));
+      el(changeRows,'small','Dieselbe eigene Automation. Auslöser, Aktion, Helfer, Zeit- und Helligkeitsbedingungen sowie ein gekoppeltes Skript (falls vorhanden) bleiben unverändert. Keine Gruppenzusammensetzung ändern.');
+    }
     if(targetGuard){
       el(changeRows,'p','Gewählte '+(targetGuard.when==='entered'?'EIN-':'AUS-')+'Einzelziele · '+targetGuard.refs.map(r=>r.entity_id).join(', ')+
         ' · Ziel, Auslösewechsel und Aktion sind in diesem Entwurf gebunden. Zur anderen Auswahl ins Lichtmodul zurück.');
@@ -839,24 +872,28 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
     }
     el(changeRows,'p','Alle Einstellungen gehören zu dieser Regel. Nicht geänderte Felder bleiben erhalten. Nur die vorhandene Vorschau und deine Bestätigung dürfen eine Änderung in HA speichern.');
   }
-  function open(item,origin,preset=null,resumed=null,lockedTargets=null){
+  function open(item,origin,preset=null,resumed=null,lockedTargets=null,replaceTarget=null){
     if(saving||!current()||item&&(!canEdit(item)||!binding(item)))return false;
     const r=resumed??item?.recipe;
     const candidate=lockedTargets??resumed?.light_targets;
     const checked=candidate&&selectedLightRefs(zone,r?.target,candidate);
     if(candidate&&(!checked||intendedDirection(r.when)!==r.action))return false;
-    const nextGuard=checked?{target:r.target,when:r.when,action:r.action,source:r.presence_source??'',refs:checked}:null;
+    if(replaceTarget&&(!item||!retargetRecipe(item.recipe)||item.recipe.target!==replaceTarget.entity_id||
+       !replacementRefs(zone,r?.target,checked,replaceTarget)))return false;
+    if(resumed&&Object.hasOwn(resumed,'replace_light_target'))return false;
+    const nextGuard=checked?{target:r.target,when:r.when,action:r.action,source:r.presence_source??'',refs:checked,
+      ...(replaceTarget?{replace:replaceTarget,newMember:draftMember(zone,r.target)?.member_id}:{})}:null;
     if(item&&editing===item&&dirty){
-      if(!editingBound()||(nextGuard&&JSON.stringify(nextGuard)!==JSON.stringify(targetGuard)))return false;
+      if(!editingBound()||((nextGuard||targetGuard?.replace)&&JSON.stringify(nextGuard)!==JSON.stringify(targetGuard)))return false;
       source=origin;panel.open=true;title.focus?.();title.scrollIntoView?.({block:'start'});return true;
     }
     const idx=targets.findIndex(t=>t.target===(r?.target??preset)&&(!r||t.action===r.action));
     if(dirty&&!(doc.defaultView?.confirm?.('Den ungespeicherten Entwurf verwerfen?')))return false;
     editing=item;editingBase=item?binding(item):null;source=origin;targetGuard=nextGuard;
     selections.clear();
-    panel.open=true;dirty=!!resumed;
-    title.textContent=item?'Regel anpassen · '+ruleName(item.row):'Neue HA-Automation';
-    intro.textContent=item?'Diese eigene Regel behält Zone, Wechsel und Ziel. Dauer, Helligkeit und Lichtaktion kannst du ändern.':
+    panel.open=true;dirty=!!resumed;fields.disabled=!!replaceTarget;
+    title.textContent=replaceTarget?'Nur Lichtziel ersetzen · '+ruleName(item.row):item?'Regel anpassen · '+ruleName(item.row):'Neue HA-Automation';
+    intro.textContent=replaceTarget?'Ändere ausschließlich das Ziel dieser bestehenden eigenen Regel. Alle anderen Einstellungen sind nur lesbar; zur Auswahl zurückkehren, wenn ein anderes Ziel gewünscht ist.':item?'Diese eigene Regel behält Zone, Wechsel und Ziel. Dauer, Helligkeit und Lichtaktion kannst du ändern.':
       'Lege den Wechsel, die Wartezeit und das Ziel fest. Die Helligkeitsgrenze ist optional.';
     back.hidden=!origin;reset.hidden=!item;
     when.value=transition.value=r?.when??'entered';when.disabled=!!item||!!targetGuard;
@@ -891,6 +928,25 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
     return item?open(item,origin,null,null,choice.refs):
       open(null,origin,null,{when:choice.when,target:choice.target,action,minutes:'',lux:null,below:null},choice.refs);
   }
+  function canRetarget(item,choice){
+    const old=item?.recipe;
+    if(!choice||!retargetRecipe(old)||!canEdit(item)||!binding(item)||
+       old.target!==choice.replace?.entity_id||old.when!==choice.when||old.action!==intendedDirection(choice.when)||
+       byMember.get(item.row.member_id)?.state!=='on'||
+       draftMember(zone,choice.target)?.member_id!==choice.targetMember)return false;
+    const ref=replacementRefs(zone,choice.target,choice.refs,choice.replace);
+    if(!ref)return false;
+    try{
+      ruleInput(zone,view.layout_ref,{...old,target:choice.target,light_targets:choice.refs,
+        replace_light_target:ref,edit:{entity_id:item.row.entity_id,revision:item.revision}});
+      return true;
+    }catch{return false;}
+  }
+  function openRetarget(item,origin,choice){
+    if(!canRetarget(item,choice))return false;
+    const ref=replacementRefs(zone,choice.target,choice.refs,choice.replace);
+    return open(item,origin,null,{...item.recipe,target:choice.target},choice.refs,ref);
+  }
   function openModule(item,origin,module){
     if(!open(item,origin))return false;
     const section={presence:when,light:target,lux,time:pair?.value?pair:after,mood:music}[module];
@@ -906,8 +962,11 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
     .map(row=>[row.member_id,row.entity_id]));
   function readings(changes){
     if(!current()||!panel.isConnected)return;
-    if(targetGuard&&!saving&&changes.size&&!selectedLightRefs(zone,targetGuard.target,targetGuard.refs)){
-      invalidate();note.textContent='Ein gewähltes Lichtziel ist nicht mehr vollständig belegt. Zur Auswahl zurückkehren und erneut prüfen.';
+    if(targetGuard&&!saving&&changes.size&&(!selectedLightRefs(zone,targetGuard.target,targetGuard.refs)||
+       targetGuard.replace&&(!replacementRefs(zone,targetGuard.target,targetGuard.refs,targetGuard.replace)||
+         draftMember(zone,targetGuard.target)?.member_id!==targetGuard.newMember||
+         byMember.get(editing?.row.member_id)?.state!=='on'))){
+      invalidate();note.textContent='Ein bisheriges oder gewähltes Lichtziel ist nicht mehr vollständig belegt. Zur Auswahl zurückkehren und erneut prüfen.';
     }
     // Keep an invalidated colour preference visible; never turn a stale
     // choice into a colourless draft after a live capability/lock change.
@@ -1019,6 +1078,17 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
     if(targetGuard&&(targetGuard.target!==targets[target.value]?.target||
        targetGuard.action!==targets[target.value]?.action||targetGuard.when!==when.value||
        targetGuard.source!==(trigger?.value??'')||!selectedLightRefs(zone,targetGuard.target,targetGuard.refs)))throw Error('expired');
+    if(targetGuard?.replace){
+      // Read the immutable captured recipe rather than disabled form fields.
+      // Keep native helper IDs (their current readings are preview values).
+      const old=editingBase&&JSON.parse(editingBase.recipe);
+      if(!editing||!retargetRecipe(old)||old.target!==targetGuard.replace.entity_id||
+         byMember.get(editing.row.member_id)?.state!=='on'||draftMember(zone,targetGuard.target)?.member_id!==targetGuard.newMember||
+         !replacementRefs(zone,targetGuard.target,targetGuard.refs,targetGuard.replace))throw Error('expired');
+      const edit={entity_id:editingBase.id,revision:editingBase.revision};
+      return {...ruleInput(zone,view.layout_ref,{...old,target:targetGuard.target,edit,
+        light_targets:targetGuard.refs,replace_light_target:targetGuard.replace}),edit};
+    }
     const helpers=Object.fromEntries(Object.entries(controls).filter(([,pick])=>!pick.parentElement.hidden&&pick.value)
       .map(([role,pick])=>[role,pick.value]));
     const wantsColor=['2','3'].includes(colorMode?.value),version=Number(colorMode?.value);
@@ -1057,8 +1127,8 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
     return cause==='owner_required'?'Nur das HA-Eigentümerkonto kann Regeln anlegen.':
       cause==='unlisted'?'HA meldet die gewählte Aktion nicht mehr. Prüfe das Ziel und die Aktion.':
       cause==='rule_target_review_required'?'Ein möglicher Gegenpfad lässt sich nicht vollständig prüfen. Prüfe die vorhandene Regel und ihre Zweige in Home Assistant. Keine Übernahme.':
-      cause==='rule_target_conflict'?'Eine aktive Regel kann diese Lichtziele beim selben Anwesenheitswechsel gegensätzlich schalten. Prüfe zuerst die bestehenden Regelpfade. Keine Übernahme.':
-      cause==='rule_options_review_required'?'Die Auswahl darf vorhandene Musik-, Uhrzeit- oder Helferverknüpfungen nicht nebenbei entfernen. Prüfe die vorhandene Regel und ihre übrigen Optionen getrennt.':
+      cause==='rule_target_conflict'?(targetGuard?.replace?'Eine aktive Regel kann diese Lichtziele beim selben Anwesenheitswechsel mit einem gleich- oder gegenläufigen Befehl schalten. Prüfe die bestehenden Regelpfade. Keine Übernahme.':'Eine aktive Regel kann diese Lichtziele beim selben Anwesenheitswechsel gegensätzlich schalten. Prüfe zuerst die bestehenden Regelpfade. Keine Übernahme.'):
+      cause==='rule_options_review_required'?(targetGuard?.replace?'Beim reinen Zielwechsel müssen alle übrigen bestätigten Regeln und Optionen unverändert bleiben. Neue Einstellungen getrennt an der Originalregel prüfen. Keine Übernahme.':'Die Auswahl darf vorhandene Musik-, Uhrzeit- oder Helferverknüpfungen nicht nebenbei entfernen. Prüfe die vorhandene Regel und ihre übrigen Optionen getrennt.'):
       cause==='scene_target_review_required'?'Mitglieder, native Szenendefinition oder Gruppenzuordnung sind nicht vollständig in dieser Zone belegt. Bitte zuerst die Original-Szene bzw. Gruppe in HA prüfen. Kein neuer Regelentwurf.':
       ['rule_unavailable','read_unavailable'].includes(cause)?'HA konnte den aktuellen Stand nicht liefern. Prüfe die Regel erneut.':
       cause==='expired'?'Die Vorschau ist abgelaufen oder nicht mehr aktuell. Prüfe die Regel erneut.':
@@ -1091,6 +1161,20 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
       if(!valid(n)||JSON.stringify(input())!==JSON.stringify(data))return;
       if(reply.status!=='rule_preview'||!reply.ticket)throw Error('invalid');
       if(reply.editing!==data.edit?.entity_id)throw Error('expired');
+      if(data.replace_light_target){
+        const old=reply.replace_light_target;
+        const checked=replacementRefs(zone,data.target,reply.light_targets,old);
+        // No legacy or partial echo, no recreation; this is the same rule.
+        const actions=reply.definition?.actions,command=actions?.[0];
+        const action=data.music_script?command?.parallel?.[0]?.sequence?.[0]:command;
+        if(!checked||JSON.stringify(checked)!==JSON.stringify(data.replace_light_target)||
+           reply.recreate!==false||!Array.isArray(actions)||actions.length!==1||
+           action?.action!==data.action||action.target?.entity_id!==data.target||
+           (data.music_script&&(!Array.isArray(command.parallel)||command.parallel.length!==2||
+             command.parallel.some(b=>!Array.isArray(b?.sequence)||b.sequence.length!==1)||
+             command.parallel[1].sequence[0]?.action!=='script.turn_on'||
+             command.parallel[1].sequence[0]?.target?.entity_id!==data.music_script)))throw Error('expired');
+      }else if(Object.hasOwn(reply,'replace_light_target'))throw Error('expired');
       if(data.freeze_time_helpers){
         const window=data.time_window,conditions=reply.definition?.conditions,final=conditions?.at?.(-1);
         if(!data.edit||reply.editing!==data.edit.entity_id||reply.recreate!==false||reply.time_helpers||
@@ -1177,7 +1261,10 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
       if(editing){
         const old=editing.recipe;
         pre.textContent='Bisher · '+parameters(old)+' · '+old.action+'\nEntwurf · '+pre.textContent;
-        consent.textContent=data.freeze_time_helpers?
+        consent.textContent=data.replace_light_target?
+          'Ich möchte nur das Lichtziel dieser eigenen Regel ändern: '+data.replace_light_target.entity_id+' → '+data.target+
+          '. Andere Optionen und native Gruppen bleiben unverändert; die bisherigen und neuen Einzelziele habe ich geprüft.':
+          data.freeze_time_helpers?
           'Ich möchte nur für diese Regel die Zeitvererbung beenden: ab '+data.time_window.after+' bis vor '+data.time_window.before+
           ' Uhr fest, auch wenn ein Helfer später ausfällt. Die Helfer selbst bleiben unverändert.':
           Object.hasOwn(data,'time_offset_minutes')&&data.time_offset_minutes!==(old.time_offset_minutes??0)?
@@ -1185,10 +1272,16 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
             ' Minuten ändern (beim Abruf: ab '+reply.effective_time_values.after+' bis vor '+reply.effective_time_values.before+
             ' Uhr). Die Zeithelfer und anderen Regeln bleiben unverändert; mögliche Überschneidungen mit Ruhezeiten habe ich geprüft.':
           'Ich möchte nur diese eigene Regel in Home Assistant ändern.';
-        save.textContent=data.freeze_time_helpers?'Feste Zeiten in HA speichern':'Änderung in HA speichern';
+        save.textContent=data.replace_light_target?'Nur Lichtziel in HA ersetzen':data.freeze_time_helpers?'Feste Zeiten in HA speichern':'Änderung in HA speichern';
         note.textContent='Änderung an '+editing.row.entity_id+'. Nicht gleichzeitig in HA bearbeiten. Beim Neuladen können Wartezeiten enden.';
       }
       if(data.light_targets)pre.textContent+='\nAuswahl geprüft · '+data.light_targets.map(r=>r.entity_id).join(' · ');
+      if(data.replace_light_target){
+        pre.textContent+='\nBisheriges Ziel · '+data.replace_light_target.entity_id+' · '+data.replace_light_target.light_targets.map(r=>r.entity_id).join(' · ')+
+          '\nNeues Ziel · '+data.target+' · '+data.light_targets.map(r=>r.entity_id).join(' · ')+
+          '\nNur Zielwechsel. Dieselbe Regel; alle anderen Optionen und Gruppen unverändert.';
+        pre.setAttribute('style','max-height:none');
+      }
       if(data.time_helpers&&[2,3].includes(data.recipe_version)){
         // Unlike a simple preview, both guards and the independent color parameters
         // must be readable in page flow before the confirmation (no nested 14rem scroller).
@@ -1217,7 +1310,7 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
       // Only explicit refusals before the HA write allow another manual preview.
       if(['rule_exists','rule_receipt_mismatch','selection_expired','owner_required','expired',
           'unlisted','rule_unavailable','read_unavailable','invalid_request','admin_required'].includes(error.message)){
-        saving=fields.disabled=check.disabled=accept.disabled=false;
+        saving=check.disabled=accept.disabled=false;fields.disabled=!!targetGuard?.replace;
         invalidate();
         note.textContent=failure(error);
       }else note.textContent=uncertain;
@@ -1281,6 +1374,7 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
     if(helper&&!rule.refs.includes(helper))return {rule,helper,field:context.field};
   }
   function handoff(role){
+    if(targetGuard?.replace)return;
     let data;
     try{data=input();}catch{return;}
     const key=draftKey(zone,view,data);
@@ -1289,7 +1383,7 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
     return createdReturn(role,{data,key});
   }
   function offerDraft(host,draft){
-    if(!draft||returnButton)return;
+    if(!draft||returnButton||Object.hasOwn(draft.data??{},'replace_light_target'))return;
     const {key,data,role,id}=draft;
     const matches=data.edit?owned.filter(p=>p.row.entity_id===data.edit.entity_id):[];
     const item=matches[0]??null;
@@ -1316,7 +1410,7 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
     for(const [role,[unit,,,title]] of Object.entries(helperRoles)){
       if(helperAvailability(zone,role,null,choices)!=='offer')continue;
       const hint=button(offers,title+' als Helfer vorbereiten',()=>{
-        if(!requestHelper||saving||!current())return;
+        if(!requestHelper||saving||!current()||targetGuard?.replace)return;
         invalidate();requestHelper(role,handoff(role));
       });
       hint.title='Kein passender Zahlenhelfer mit Einheit '+unit+' für diese Zone gemeldet';
@@ -1324,5 +1418,5 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
     }
     updateOffers();
   }
-  return {open,openModule,openTargetSet,canEdit,readings,offerDraft,fixedHandoff,fixedReturn,canLeave:()=>!saving&&(!dirty||doc.defaultView?.confirm?.('Den ungespeicherten Regelentwurf beim Zonenwechsel verwerfen?')===true),onSimulation:fn=>{projection=fn;},onHelpers,onModules};
+  return {open,openModule,openTargetSet,openRetarget,canRetarget,canEdit,readings,offerDraft,fixedHandoff,fixedReturn,canLeave:()=>!saving&&(!dirty||doc.defaultView?.confirm?.('Den ungespeicherten Regelentwurf beim Zonenwechsel verwerfen?')===true),onSimulation:fn=>{projection=fn;},onHelpers,onModules};
 }

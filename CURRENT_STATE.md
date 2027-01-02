@@ -1,5 +1,60 @@
 # Current state — source version and separate installation evidence
 
+## 2027-01-02 · Alpha 204 · Lichtzielwechsel und Musikvorauswahl
+
+Die veröffentlichte App 0.1.0-alpha.203 mit nativer Begleitfassung
+0.1.74 im Quellstand ist der Bezugsbaum. Die App-Fassung 0.1.0-alpha.204
+mit nativer Begleitfassung 0.1.75 erklärt die vorhandene native
+Musikvorauswahl lesend genauer und ergänzt den begrenzten Lichtzielwechsel.
+Diese Quellmarker belegen keine konkrete Installation oder eine
+separate native Veröffentlichung. Nur exakt belegte wörtliche Controller-Raumkennung und
+eindeutig passender bestehender nativer Saver-Schlüssel können im
+bewussten, revisions- und identitätsgebundenen Review einen
+Raum-Helfer-Kandidaten kennzeichnen. Bekannte konkurrierende
+Zuordnungen, nicht erneut belegte Definition, fehlende lokale
+Prüfkapazität oder Drift bleiben offen; Vollständigkeit fremder
+oder undurchsichtiger Verbraucher wird nicht behauptet. Der native Originalkartenpfad und die getrennte Anzeige
+von Auswahl und gespeichertem Wert bleiben unverändert unter
+dem bestehenden nativen Benutzerkontextvertrag. Die tatsächliche
+dynamische Controller-/Makrozuordnung ist weiterhin nicht bewiesen.
+Der vorhandene native Speicherreview benennt konkret den fehlenden
+Nachweis der aktuell geladenen Skript- oder Vorlagenlogik, die den
+genauen gespeicherten Schlüssel für die Regel tatsächlich liest.
+Eine wörtlich passende Raumkennung, übereinstimmender Speicherwert
+oder gemeldeter Startplan sind kein Beleg dieses Lesewegs. Es wird
+kein zusätzlicher Lesezugriff, Vergleich als Konsumbeweis oder
+Schreibweg eingeführt.
+
+Ein gemeinsamer Sonos-Config-Entry und ein einzelner sichtbarer
+Katalog beweisen keine Zugehörigkeit eines Players zum gleichen
+Haushalt; identische Favoriten-ID oder Titel ebenso wenig.
+Lokale Player-Zuordnungen, geteilte Player und beobachtete
+Zustände bleiben unabhängig von einer nicht belegten
+Katalog-/Player-Haushaltsrelation. Keine Behauptung über konkrete
+Haushaltsstruktur, keine neue Speicherung, kein Musikstart,
+keine Gruppen- oder Geräteaktion.
+
+Für vollständig belegte aktive eigene V1-Präsenzlichtregeln
+besteht außerdem ein ausdrücklicher Zielwechsel am vorhandenen
+Regelpfad. Unter Lichtziele prüfen ist eine neue, bereits vorhandene
+Leuchte bzw. exakt aufgelöste native Gruppe wählbar, wenn ihre
+Blattmenge keine Leuchte des alten Ziels enthält. Vorschau und
+Bestätigung binden die beiden nativen Zielidentitäten, vollständige
+Blattmengen, ursprüngliche Regelrevision und den abgegrenzten
+geladenen Automationsbestand. Nur der einzelne Zielverweis in der
+exakt bestätigten Definition wird geändert; bestehende Regel-ID,
+Name, Auslöser, Zeit-, Helfer- und Musikoptionen bleiben bestehen.
+Die native Rücklesung muss sowohl Definition und Ziele als auch
+den erneuten Bestandsvergleich bestätigen. Ein unklarer Ausgang
+nach dem einmaligen Speichern ist keine Erfolgsmeldung, kein
+automatischer Retry und keine Rücknahme. Unbekannte indirekte
+Verbraucher bleiben eine Grenze, HA bietet hier kein atomisches
+Compare-and-Swap. Kein Gruppenmitglieds-/Zonenankerwechsel,
+keine Farbregelmigration oder Bearbeitung fremder Regeln. Weitere
+Gruppenoptions-, Klima-Referenzwechsel-, Heizprofil- und Musik-Schreibwege
+werden nicht neu freigegeben. Tatsächliche Core-, Supervisor-,
+Rückweg- und Mobilgeräteabnahme bleiben gesondert.
+
 ## 2027-01-02 · Alpha 203 · Nachlauf und native Regelpfade
 
 Die veröffentlichte App 0.1.0-alpha.202 mit nativer Begleitfassung 0.1.73

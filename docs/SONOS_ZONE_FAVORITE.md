@@ -1,5 +1,29 @@
 # Read-only Sonos favorites in a native zone
 
+## Alpha 204 — explicit room candidate and household boundary
+
+A deliberately requested, revision-bound native saver inspection can mark
+one existing room selector as a candidate when the literal current
+controller room key matches exactly one native saver trigger key and no
+known conflicting claim remains after the bounded local review. This is
+not a complete census of opaque or foreign consumers. The native Original opening and
+separate live selection/stored-key recheck keep their existing owner
+and human-user context checks. The room-key match is not proof that
+the dynamic controller template consumes that helper. The review
+explicitly identifies the missing binding: a witnessed loaded native
+script/template read of the exact stored key, independently from
+current selector/saved-value agreement or a reported start plan.
+The catalogue/player household relation remains a separate missing
+authority. No additional read or write path is introduced.
+
+Sonos Core distinguishes households inside a config entry. One visible
+catalogue and identical FV identifiers or titles do not prove the
+player's household. The ordinary local player identity, zone membership
+(including one player shared by zones) and reported player state stay
+separate from an unverified catalogue-to-player household relation.
+No new selection writer, playback/group operation or private source
+binding is granted. The historical native route below is unchanged.
+
 ## Unreleased — Ingress App inspection of native choice persistence
 
 Separate from the historical native inventory route below, the App's owner-only

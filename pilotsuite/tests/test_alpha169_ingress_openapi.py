@@ -117,6 +117,25 @@ class IngressReference(unittest.TestCase):
         self.assertEqual(comparison["properties"]["write_supported"],{"const":False})
         self.assertNotIn("ticket",comparison["properties"])
 
+    def test_light_target_replacement_is_explicit_and_closed(self):
+        schemas=self.doc["components"]["schemas"]
+        ref={"$ref":"#/components/schemas/LightTargetReplacement"}
+        replacement=schemas["LightTargetReplacement"]
+        self.assertFalse(replacement["additionalProperties"])
+        self.assertEqual(set(replacement["required"]),{"entity_id","member_id","light_targets"})
+        self.assertFalse(replacement["properties"]["light_targets"]["items"]["additionalProperties"])
+        draft=schemas["RuleDraft"]
+        self.assertEqual(draft["properties"]["replace_light_target"],ref)
+        branch=next(item["then"] for item in draft["allOf"]
+                    if item.get("if",{}).get("required")==["replace_light_target"])
+        self.assertEqual(set(branch["required"]),{"edit","light_targets"})
+        self.assertEqual({item["required"][0] for item in branch["not"]["anyOf"]},
+                         {"presence_source","recipe_version","color_temperature","freeze_time_helpers"})
+        self.assertEqual({(item["properties"]["when"]["const"],item["properties"]["action"]["const"])
+                          for item in branch["oneOf"]},{("entered","light.turn_on"),("left","light.turn_off")})
+        reply=self.paths["/rule-preview"]["post"]["responses"]["200"]["content"]["application/json"]["schema"]
+        self.assertEqual(reply["properties"]["replace_light_target"],ref)
+
     def test_handler_parity(self):
         actual = {(p, method) for p, methods in self.paths.items() for method in methods}
         self.assertEqual(installed_operations(), actual)
@@ -225,6 +244,38 @@ class IngressReference(unittest.TestCase):
         ticket=self.paths["/execute"]["post"]["requestBody"]["content"]["application/json"]["schema"]["oneOf"][0]
         self.assertFalse(ticket["additionalProperties"])
         self.assertEqual(set(ticket["required"]),{"ticket","action"})
+
+    def test_music_room_candidate_is_optional_closed_read_only_response(self):
+        op=self.paths["/zone-services"]["post"]
+        req=op["requestBody"]["content"]["application/json"]["schema"]
+        self.assertNotIn("room_candidate",str(req))
+        self.assertNotIn("player_household_binding",str(req))
+        reply=op["responses"]["200"]["content"]["application/json"]["schema"]
+        def walk(v):
+            if isinstance(v,dict):
+                if v.get("properties",{}).get("status",{}).get("const")=="music_helpers":yield v
+                for item in v.values():yield from walk(item)
+            elif isinstance(v,list):
+                for item in v:yield from walk(item)
+        rows=list(walk(reply));self.assertEqual(len(rows),1)
+        def choices(v):
+            if isinstance(v,dict):
+                if v.get("properties",{}).get("status",{}).get("const")=="music_choice":yield v
+                for item in v.values():yield from choices(item)
+            elif isinstance(v,list):
+                for item in v:yield from choices(item)
+        music_choice,=choices(reply)
+        self.assertIn("player_household_binding",music_choice["required"])
+        self.assertEqual(music_choice["properties"]["player_household_binding"]["const"],"unresolved")
+        fields=rows[0]["properties"]
+        self.assertEqual(fields["mapping"],{"const":"unresolved"})
+        self.assertEqual(fields["write_supported"],{"const":False})
+        self.assertEqual(fields["native_user_required"],{"const":True})
+        self.assertNotIn("room_candidate",rows[0]["required"])
+        empty,candidate=fields["room_candidate"]["oneOf"]
+        self.assertEqual(empty,{"type":"null"});self.assertFalse(candidate["additionalProperties"])
+        self.assertEqual(set(candidate["required"]),{"member_id","reason"})
+        self.assertEqual(candidate["properties"]["reason"],{"const":"native_saver_key_matches_controller_room"})
 
     def test_post_transport(self):
         for path, methods in self.paths.items():

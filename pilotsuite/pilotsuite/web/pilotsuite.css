@@ -1096,6 +1096,31 @@ body:has(#ps-zones :is(.ps-z-house,.ps-house-settings):not([hidden])) :is(#ps-ju
 .ps-entity-information>summary{cursor:pointer;color:var(--ps-accent);padding:.25rem 0;font-size:.88rem}
 .ps-entity-information[open]{background:var(--ps-panel);padding:.4rem .6rem;border:1px solid var(--ps-line);border-radius:.7rem .7rem .7rem .12rem}
 .ps-entity-information small{display:block}
+/* Native favorite and player option text must not enlarge the zone column. */
+#ps-zones [data-soundcloud-inputs],
+#ps-zones [data-soundcloud-gate],
+#ps-zones [data-soundcloud-rule],
+#ps-zones [data-music-preview],
+#ps-zones [data-music-native-helpers],
+#ps-zones [data-music-helpers-result]{min-width:0;max-width:100%;box-sizing:border-box}
+#ps-zones [data-soundcloud-inputs],#ps-zones [data-soundcloud-rule]{
+  display:grid;grid-template-columns:minmax(0,1fr);align-items:start
+}
+#ps-zones [data-music-preview]>label{display:block;min-width:0;max-width:100%}
+#ps-zones [data-music-preview] select{width:100%;min-width:0;max-width:100%;box-sizing:border-box}
+#ps-zones [data-music-helpers-result] .ps-z-wires{
+  display:grid;grid-template-columns:minmax(0,1fr);min-width:0;overflow-wrap:anywhere
+}
+#ps-zones [data-music-helpers-result] .ps-z-wires button{justify-self:start}
+@media(max-width:480px){
+  #ps-zones [data-soundcloud-inputs],#ps-zones [data-soundcloud-gate]{padding-inline:.15rem}
+  #ps-zones [data-soundcloud-rule],#ps-zones [data-music-helpers-result] .ps-z-wires{
+    padding-inline:.2rem .05rem;margin-inline:0
+  }
+  #ps-zones [data-music-preview][open],#ps-zones [data-music-native-helpers][open],
+  #ps-zones [data-music-helpers-result] .ps-entity-information[open]{padding-inline:.12rem}
+}
+
 .ps-zone-mood{margin:.7rem 0;border:1px solid var(--ps-line);border-radius:.85rem;padding:.75rem}
 
 .ps-helper-set{min-width:0;overflow-wrap:anywhere;border-bottom:1px solid var(--ps-line)}

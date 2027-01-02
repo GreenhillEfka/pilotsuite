@@ -4391,6 +4391,27 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
       const note=append(part,'p','ps-z-meta');
       note.setAttribute('role','status');
       const output=append(part,'div','ps-group-hints');output.dataset.lightTargetResults=when;
+      // Only a complete, current, owned standard anchor rule is a possible
+      // source for an explicit target-only revision. Keep both identities.
+      function replacements(target,refs){
+        if(!edit?.canRetarget||!edit?.openRetarget||!refs)return [];
+        const eligible=[];
+        for(const path of routes){
+          if(!exactDirection(path,when))continue;
+          const rule=brainLineRule(zone,view.rules,zone.scope,path.program.row.entity_id,path.program.startRevision);
+          const old=path.targets[0],prior=rule?.program?.recipe;
+          if(!rule||rule.program!==path.program||rule.state!=='on'||!rule.managed||rule.partial||
+             !prior||prior.target!==old.entity_id||prior.target===target.entity_id||
+             prior.when!==when||prior.action!==action(when)||
+             ['presence_source','recipe_version','color_temperature'].some(k=>Object.hasOwn(prior,k)))continue;
+          const lookup=lightTargetReview(zone,view,old,zones),oldRefs=refsFor(old);
+          if(!lookup||lookup.incomplete||lookup.shared||lookup.opposing||lookup.competing||lookup.tags.length||
+             lookup.scenes.length||!oldRefs||eligible.some(e=>e.rule===rule))continue;
+          const choice={target:target.entity_id,targetMember:target.member_id,when,refs,replace:{...identity(old),light_targets:oldRefs}};
+          if(edit.canRetarget(rule.program,choice))eligible.push({rule,choice});
+        }
+        return eligible;
+      }
       let renderedKey=null;
       function render(){
         if(!current()||!part.isConnected)return;
@@ -4409,7 +4430,9 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
           return !shared(row)&&(chosenIds.has(row.member_id)||set?.total===chosen.length&&
             set.members?.every(r=>chosenIds.has(r.member_id)))&&!!selectedLightRefs(zone,row.entity_id,chosen);
         }):[];
-        const nextKey=JSON.stringify([chosen.map(r=>r.member_id),matches.map(r=>r.member_id)]);
+        const oldCandidates=matches.length===1?replacements(matches[0],selectedLightRefs(zone,matches[0].entity_id,chosen)):[];
+        const nextKey=JSON.stringify([chosen.map(r=>r.member_id),matches.map(r=>r.member_id),
+          oldCandidates.map(({rule,choice})=>[rule.id,rule.revision,choice.replace])]);
         if(renderedKey===nextKey)return;
         renderedKey=nextKey;
         output.replaceChildren();
@@ -4472,6 +4495,19 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
               if(fresh&&!edit.openTargetSet(null,origin,{target:row.entity_id,when,refs:fresh}))
                 note.textContent='Vorhandenen offenen Regelentwurf zuerst prüfen oder verwerfen.';
             }).dataset.lightTargetDraft=row.entity_id;
+            for(const {rule,choice} of oldCandidates){
+              const from=choice.replace.entity_id;
+              const b=make(slot,'Nur Ziel ersetzen · '+rule.id+' · '+from+' → '+row.entity_id,origin=>{
+                const fresh=ready();
+                const currentChoice=fresh&&replacements(row,fresh).find(candidate=>candidate.rule===rule&&
+                  JSON.stringify(candidate.choice)===JSON.stringify(choice));
+                if(!currentChoice){note.textContent='Bisheriges oder neues Lichtziel oder Regelbindung geändert. Auswahl erneut prüfen.';return;}
+                if(!edit.openRetarget(rule.program,origin,currentChoice.choice))
+                  note.textContent='Vorhandenen offenen Regelentwurf zuerst prüfen oder verwerfen.';
+              });
+              b.dataset.lightTargetReplace=rule.id;
+            }
+            if(oldCandidates.length)append(slot,'small','ps-z-meta','Ziel ersetzen ändert ausschließlich die bewusst ausgewählte eigene Regel. Neuen Entwurf nur wählen, wenn eine weitere Regel gewünscht ist.');
           }else append(slot,'small','ps-z-meta','Kein eindeutiger neuer Standardentwurf. Vorhandene Regeln, gleichwertige Gruppen und Sonderpfade zuerst prüfen.');
           append(slot,'small','ps-z-meta','Die neue Vorschau prüft diese genaue Mitgliedsmenge in HA erneut. Ein abweichendes Ziel wird nicht übernommen.');
         }
@@ -6070,8 +6106,8 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
     for(const [intent,caption] of [['ein','Startplan'],['aus','Abgangsplan']]){
       const p=m.plans[intent],favorite=choices.get(p.favorite),coord=p.coordinator;
       append(box,'p','ps-z-meta',caption+' beim Abruf · '+captions.get(p.operation)+
-        (favorite?' · '+favorite.title:p.favoriteOpen?' · Favorit nicht anzeigbar':'')+
-        (coord?' · Koordinator '+captionFor(coord):p.coordinatorOpen?' · Koordinator außerhalb der lokalen Zuordnung':'')+'. Kein Laufnachweis.');
+        (favorite?' · Katalogtreffer: '+favorite.title+' (Haushalt offen)':p.favoriteOpen?' · Favorit nicht anzeigbar':'')+
+        (coord?' · Koordinator laut Plan '+captionFor(coord):p.coordinatorOpen?' · Koordinator außerhalb der lokalen Zuordnung':'')+'. Kein Laufnachweis.');
     }
     const paths=view.moduleRoutes.filter(r=>r.program===rule.program&&r.mediaVia==='controller'&&
       r.mediaIntent==='ein'&&r.from==='presence'&&r.sources.includes(source)&&r.controllerRows.includes(gate));
@@ -6107,7 +6143,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
     if(nativeTime?.paths?.some(p=>p.weekdays_restricted||p.kind==='time-trigger')){
       append(box,'p','ps-z-meta','Vorhandene feste Auslöser und Wochentage bleiben beim Hauszeit-Versatz unverändert. Ruhezeit gilt am tatsächlichen lokalen HA-Tag; dieser Vergleich wertet sie nicht aus.');
     }
-    append(box,'p','ps-z-meta','Der native Controller entscheidet über Gruppen, Favoritenpriorität und weiteres Verhalten. Der gemeinsame Katalog dient als Quelle; die lokale Auswahl hier ändert weder zentrale noch raumbezogene Helfer, Regeln oder Musik.');
+    append(box,'p','ps-z-meta','Der native Controller entscheidet über Gruppen, Favoritenpriorität und weiteres Verhalten. Katalog und lokale Player sind getrennte Quellen. Gemeinsamer Sonos-Haushalt nicht belegt. Hier keine Änderung von Helfern, Regeln oder Musik.');
     const titleCounts=new Map();
     for(const c of catalog.choices)titleCounts.set(c.title,(titleCounts.get(c.title)??0)+1);
     const titleIndex=new Map();
@@ -6119,7 +6155,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
       append(favorite,'option','',c.title+((titleCounts.get(c.title)??0)>1?' · Variante '+n:'')).value=c.key;
     }
     if(catalog.omitted)append(box,'small','ps-z-meta',catalog.omitted+' native Einträge ohne geeigneten Anzeigenamen nicht angeboten.');
-    const target=append(append(box,'label','','Wo · vorhandenes Zonengerät'),'select');target.dataset.musicTarget='';
+    const target=append(append(box,'label','','Möglicher lokaler Player'),'select');target.dataset.musicTarget='';
     append(target,'option','','Zonengerät wählen').value='';
     const rows=new Map(m.players.map(row=>[row.member_id,row]));
     for(const row of m.players){
@@ -6127,7 +6163,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
       append(target,'option','',captionFor(row)+(shared?' · '+shared:'')).value=row.member_id;
     }
     target.disabled=!m.players.length;
-    if(!m.players.length)append(box,'small','ps-z-meta','Kein bestätigter lokaler SoundCloud-Player als Auswahl.');
+    if(!m.players.length)append(box,'small','ps-z-meta','Kein lokaler SoundCloud-Player als Kandidat lesbar. Haushaltsbindung offen.');
     const note=append(box,'p','ps-z-meta','Keine Auswahl gespeichert.');note.dataset.musicDraft='';note.setAttribute('role','status');
     const clear=()=>{favorite.value=target.value='';note.textContent='Keine Auswahl gespeichert.';};
     favorite.value=target.value='';
@@ -6137,10 +6173,10 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
       const c=choices.get(favorite.value),row=rows.get(target.value);
       if(!c||!row){note.textContent='Favorit und Zonengerät für die Vorschau wählen.';return;}
       const entry=view.groups.mood.find(x=>x.row===row),group=entry?.speaker?.()?.group;
-      note.textContent='Entwurf beim nächsten passenden Präsenzstart · '+c.title+' am '+captionFor(row)+
-        (group?(group.members.length>1?' · bei Auswahl bestätigte Gruppe ('+group.members.length+')':' · bei Auswahl einzeln'):' · Gruppenzuordnung offen')+
+      note.textContent='Entwurf · Katalogfavorit '+c.title+' · möglicher Player '+captionFor(row)+
+        (group?(group.members.length>1?' · gemeldete Playergruppe ('+group.members.length+')':' · gemeldet einzeln'):' · Gruppenzuordnung offen')+
         (!known(entry?.value?.state)?' · Gerätestatus offen':'')+
-        '. Weitere Bedingungen und Prioritäten des Controllers gelten weiterhin. Regelziel nicht dadurch bestätigt. Keine Änderung gespeichert.';
+        '. Katalog-/Player-Haushalt nicht belegt. Weitere Bedingungen und Prioritäten gelten. Regelziel nicht bestätigt. Keine Änderung gespeichert.';
     };
     const verification=append(box,'p','ps-z-meta');verification.setAttribute('role','status');
     verification.dataset.musicVerified='';
@@ -6148,7 +6184,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
     const invalidate=()=>{requestNo++;verification.textContent='';};
     const change=()=>{invalidate();update();};
     favorite.onchange=target.onchange=change;
-    if(ref)make(box,'Auswahl erneut mit HA abgleichen',async b=>{
+    if(ref)make(box,'Katalog und Gerät getrennt abgleichen',async b=>{
       const c=choices.get(favorite.value),row=rows.get(target.value);
       if(!c||!row||!current()||!b.isConnected)return;
       const token=++requestNo;
@@ -6156,19 +6192,19 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
         rule:rule.id,member_id:rule.row.member_id,revision:rule.program.startRevision,
         catalog:catalog.revision,binding:m.binding,favorite:c.key,player:row.member_id};
       const alive=()=>current()&&b.isConnected&&token===requestNo&&favorite.value===data.favorite&&target.value===data.player;
-      b.disabled=true;verification.textContent='Regel, Katalog und Zonengerät werden erneut gelesen …';
+      b.disabled=true;verification.textContent='Regel, Katalog und lokale Player-Identität werden getrennt erneut gelesen …';
       try{
         const reply=await serviceRequest('zone-services',data,AbortSignal.timeout(30000));
         if(!alive())return;
         if(!reply||reply.status!=='music_choice'||reply.effect!=='none'||reply.write_supported!==false||
-           reply.native_binding!=='unresolved'||['zone_id','label_id','rule','revision','binding','catalog','favorite','player'].some(k=>reply[k]!==data[k])){
+           reply.native_binding!=='unresolved'||reply.player_household_binding!=='unresolved'||['zone_id','label_id','rule','revision','binding','catalog','favorite','player'].some(k=>reply[k]!==data[k])){
           verification.textContent='Auswahl nicht erneut bestätigt. Bitte Bestand neu einlesen. Keine Änderung.';return;
         }
         const selected=choices.get(reply.plan?.favorite);
-        verification.textContent='Auswahl erneut im nativen Bestand gefunden · '+
+        verification.textContent='Katalog und lokales Gerät getrennt erneut gefunden · Katalog-/Player-Haushalt nicht belegt. '+
           'Beim Abruf ausgewiesener Startplan: '+(captions.get(reply.plan?.operation)??'offen')+
-          (selected?' · '+selected.title:'')+
-          '. Zuordnung zum nativen Favoritenhelfer weiterhin offen; Gruppenangabe aus ursprünglichem Abruf. keine Änderung gespeichert.';
+          (selected?' · Katalogtreffer: '+selected.title:'')+
+          '. Zuordnung zum nativen Favoritenhelfer weiterhin offen; Gruppenangabe aus ursprünglichem Abruf. Keine Änderung gespeichert.';
       }catch{if(alive())verification.textContent='Auswahl nicht erneut bestätigt. Bitte Bestand neu einlesen. Keine Änderung.';}
       finally{if(b.isConnected)b.disabled=false;}
     }).dataset.musicCheck='';
@@ -6213,14 +6249,38 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
                !validRef(c.current)||!validRef(c.remembered))){
             status.textContent='Aktuelle native Speicherbindung nicht eindeutig lesbar. Keine Änderung.';return;
           }
+          // A saver key matching the literal controller room is a possible
+          // source, not a loaded macro binding or a preselected write target.
+          const hint=reply.room_candidate??null;
+          const preferred=hint&&reply.candidates.find(c=>c.member_id===hint.member_id);
+          if(hint!==null&&(!hint||typeof hint!=='object'||Array.isArray(hint)||Object.keys(hint).length!==2||
+             hint.reason!=='native_saver_key_matches_controller_room'||preferred?.option_role!=='inherit-option')){
+            status.textContent='Aktuelle native Speicherbindung nicht eindeutig lesbar. Keine Änderung.';return;
+          }
           status.textContent='Native Speicherautomation für diese Helfer erkannt. Dynamische Controller-Raumzuordnung weiterhin offen; keine automatische Übernahme.';
+          const gap=append(result,'div','ps-z-meta');
+          gap.dataset.musicControllerGap='unproven';
+          append(gap,'strong','','Fehlende native Bindungsbelege');
+          append(gap,'div','','Controller-Nutzung nicht belegt: Die aktuell geladene Skript- oder Vorlagenlogik, die genau diesen gespeicherten Schlüssel für die Regel liest, ist nicht nachgewiesen. Ein passender Raumschlüssel, übereinstimmende Speicherwerte oder ein gemeldeter Startplan ersetzen den Leseweg nicht.');
+          append(gap,'div','','Sonos-Haushaltsbindung separat nicht belegt: Der Katalog ist keinem Player-Haushalt sicher zugeordnet.');
+          if(preferred)append(result,'small','ps-z-meta','Vorauswahl, gespeicherter Wert, Startplan und aktuelle Wiedergabe am Player sind getrennte Aussagen.');
           const sorted=reply.candidates.slice().sort((a,b)=>
             Number(b.option_role==='default-option')-Number(a.option_role==='default-option')||
+            Number(b===preferred)-Number(a===preferred)||
             Number(b.zone_label)-Number(a.zone_label)||a.entity_id.localeCompare(b.entity_id));
+          const remaining=preferred?sorted.filter(c=>c!==preferred&&c.option_role!=='default-option'):[];
+          let other=null;
           for(const row of sorted){
-            const part=append(result,'section','ps-z-wires');
+            if(remaining.includes(row)&&!other){
+              other=append(result,'details','ps-entity-information');
+              append(other,'summary','','Weitere native Auswahlhelfer · '+remaining.length);
+            }
+            const part=append(remaining.includes(row)?other:result,'section','ps-z-wires');
+            if(row===preferred)part.dataset.musicRoomCandidate=row.member_id;
             append(part,'strong','',row.option_role==='default-option'?'Zentrale Vorauswahl · mehrere Räume können davon abhängen':
-                row.zone_label?'Vorauswahl mit Zonenlabel · native Zuordnung prüfen':'Vorauswahl ohne belegte Zonenbindung');
+                row===preferred?'Vermutlicher eigener Zonenwert':
+                  row.zone_label?'Vorauswahl mit Zonenlabel · native Zuordnung prüfen':'Vorauswahl ohne belegte Zonenbindung');
+            if(row===preferred)append(part,'small','ps-z-meta','Speicherkennung passt zur Raumkennung der Regel. Controller-Nutzung und ausschließliche Zonenbindung offen.');
             append(part,'div','ps-z-meta',row.entity_id);
             append(part,'div','','Auswahl · '+label(row.current)+' · Speicher gemeldet · '+label(row.remembered));
             append(part,'small','ps-z-meta',row.agrees?'Werte beim Abruf übereinstimmend; kein Neustart-Nachweis.':

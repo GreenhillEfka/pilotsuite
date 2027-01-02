@@ -25,7 +25,7 @@ import ha_camera
 import ha_time_policy
 import ha_reference_roles
 import ha_macro_roles
-from ha_rules import BLUEPRINT_REVIEW_TIMEOUT, Rules, blueprint_source, _automation_revision_review
+from ha_rules import BLUEPRINT_REVIEW_TIMEOUT, Rules, blueprint_source, _automation_revision_review, replacement_light_snapshot
 from ha_zone_helpers import ZoneHelpers, group_summaries, light_sets, reuse_inventory
 from http.client import HTTPException
 from ha_user_data import Problem
@@ -1979,7 +1979,10 @@ def _music_snapshot(raw, view):
         return None
     catalog = dict(revision=version, choices=options, omitted=len(items)-len(options))
     # Only existing admitted, directly SoundCloud-classified Sonos players.
-    # Local choices are *candidates*, not the controller's inferred destination.
+    # A config entry can contain several Sonos households. Core's standard
+    # player registry/state does not attest its household here. Entry
+    # equality only correlates inventory candidates, never a catalogue-
+    # to-player binding (nor does a matching favorite ID or group report).
     players = {}
     for row in view["entities"]:
         eid = row["entity_id"]
@@ -2040,13 +2043,24 @@ def _music_configuration(initial, current):
     return current
 
 
-def _music_preview(media_calls, catalog, tag):
+def _music_preview(media_calls, catalog, tag, private=None):
     if catalog is None or not tag:
         return None
     starts = {(pair, tuple(refs)) for _, pair, intent, refs in media_calls if intent=="ein"}
     if len(starts) != 1:
         return None
     (controller, room), refs = next(iter(starts))
+    preview = _music_bound_room(catalog, tag, controller, room, refs)
+    # Private selected-review sidecar only. Room and native saver keys never
+    # become snapshot fields or caller-supplied lookup parameters.
+    if preview is not None and private is not None:
+        private["preview"]=(controller, room, refs, preview["binding"])
+    return preview
+
+
+def _music_bound_room(catalog, tag, controller, room, refs):
+    if catalog is None or not tag:
+        return None
     if (room not in catalog["plans"] or len(refs) != 2
             or controller not in catalog["controllers"] or not all(r in catalog["controls"] for r in refs)):
         return None
@@ -2063,7 +2077,6 @@ def _music_preview(media_calls, catalog, tag):
                     sorted(ident for _,tags,ident in catalog["players"].values() if tag in tags)])
     return dict(catalog=catalog["catalog"]["revision"], binding=binding,
                 plans=catalog["plans"][room], players=targets)
-
 
 def _discard_music(rows):
     rows.pop("music_catalog",None)
@@ -2122,7 +2135,7 @@ def _favorite_saver(config):
     return references,match[1]
 
 
-def _favorite_helper_review(raw,configs,tag,catalog):
+def _favorite_helper_review(raw,configs,tag,catalog,*,room_key=None,marker=None):
     """Recognise only native direct-user persistence. A saver key is NOT a
     proof of a room's dynamic controller mapping. No service data is returned.
     Candidate name and zone label alone never become that mapping."""
@@ -2169,7 +2182,17 @@ def _favorite_helper_review(raw,configs,tag,catalog):
             return {"kind":"unknown","favorite":None}
         key=catalog["native_ids"].get(native)
         return {"kind":"favorite" if key else "missing_catalog","favorite":key}
-    result=[];identities=[]
+    result=[];identities=[];room_candidate=None
+    saver_identity=binding(rule,"automation")
+    saver_uid=states[rule]["attributes"].get("id")
+    native_saver=(isinstance(saver_uid,str) and saver_uid and saver_uid==config.get("id")==saver_identity[2]
+                  and sum(s.get("attributes",{}).get("id")==saver_uid for s in raw["states"]
+                          if s["entity_id"].startswith("automation.") and isinstance(s.get("attributes"),dict))==1)
+    # Even an ambiguous/disabled anchor's explicit label claim can prevent
+    # preferring an external helper. It never grants a new zone membership.
+    zone_claims={t for r in raw["entities"] if r["entity_id"].startswith("binary_sensor.")
+                 and isinstance(r.get("labels"),list) and marker in r["labels"]
+                 for t in r["labels"] if isinstance(t,str) and t!=marker}
     for key,eid in sorted(selectors.items()):
         identity=binding(eid,"input_select");state=live(eid)
         if identity is None or state is None:return None
@@ -2192,12 +2215,49 @@ def _favorite_helper_review(raw,configs,tag,catalog):
         result.append(dict(entity_id=eid,member_id="registry:"+identity[1],
               option_role="inherit-option" if share else "default-option",
               zone_label=tag in identity[4],current=choice,remembered=remembered,agrees=consistent))
-        identities.append((key,identity,opts,value,memory.get(key)))
+        identities.append((key,identity,opts,value,key in memory,memory.get(key)))
+        # A literal saver trigger ID is only a possible match to the
+        # configured room. Do not equate it with the executor's loaded
+        # dynamic template or admit a foreign/shared/anchor/device binding.
+        if (native_saver and room_key is not None and key==room_key and share and marker
+                and marker not in identity[4] and identity[6] is None
+                and set(identity[4]).intersection(zone_claims)<={tag}):
+            room_candidate={"member_id":"registry:"+identity[1],
+                            "reason":"native_saver_key_matches_controller_room"}
     if sum(r["option_role"]=="default-option" for r in result)!=1:
         return None
     proof=digest([binding(rule,"automation"),digest(config),binding(store,"input_text"),
-                  catalog["catalog"]["revision"],tag,identities])
-    return dict(review=proof,candidates=result,mapping="unresolved",native_user_required=True,write_supported=False)
+                  catalog["catalog"]["revision"],tag,identities,room_candidate])
+    return dict(review=proof,candidates=result,room_candidate=room_candidate,mapping="unresolved",
+                native_user_required=True,write_supported=False)
+
+
+def _music_room_rule(raw,view,marker,pair,entity_id,member_id):
+    # A proposal is anchored in the same exact native rule, not its name.
+    # This stricter optional proof does not revoke the existing neutral review
+    # on older snapshots lacking the native registry identity.
+    if pair not in valid_anchors(view,marker):
+        return None
+    projected=[r for r in view["entities"] if r["entity_id"]==entity_id]
+    rows=[r for r in raw["entities"] if r["entity_id"]==entity_id]
+    states=[r for r in raw["states"] if r["entity_id"]==entity_id]
+    if len(projected)!=1 or len(rows)!=1 or len(states)!=1 or projected[0]["labels"]!=[pair[1]]:
+        return None
+    row,state=rows[0],states[0]
+    attrs=state.get("attributes")
+    uid=attrs.get("id") if isinstance(attrs,dict) else None
+    if (row.get("id")!=member_id.removeprefix("registry:") or row.get("platform")!="automation"
+            or not isinstance(uid,str) or not uid or row.get("unique_id")!=uid
+            or sum(r.get("platform")=="automation" and r.get("unique_id")==uid
+                   for r in raw["entities"] if r["entity_id"].startswith("automation."))!=1
+            or sum(s.get("attributes",{}).get("id")==uid for s in raw["states"]
+                   if s["entity_id"].startswith("automation.") and isinstance(s.get("attributes"),dict))!=1
+            or row.get("hidden_by",True) is not None or row.get("disabled_by",True) is not None
+            or state.get("state") not in ("on","off")
+            or any(attrs.get(flag,False) is not False for flag in ("restored","assumed_state"))):
+        return None
+    return uid,digest([row.get(k) for k in ("id","platform","unique_id","labels","area_id","device_id",
+                       "modified_at","created_at","config_entry_id","hidden_by","disabled_by")]+[state["state"]])
 
 
 def _sun_bounds(value):
@@ -2444,7 +2504,7 @@ def _soundcloud_afterrun(config, local, qualified, visited, media_calls):
     return results[0] if len(results)==1 else None
 
 
-def configured_flow(config, local, *, managed=False, controller_scope=None, label_targets=None, music_catalog=None, music_tag=None):
+def configured_flow(config, local, *, managed=False, controller_scope=None, label_targets=None, music_catalog=None, music_tag=None, music_private=None):
     """Project literal configuration links, never template results, traces or action data."""
     from ha_rules import HELPERS, NUMBER_ID, helper_links, _helper_template, rule_options, color_condition, color_version
     options = rule_options(config, local) if managed is True else None
@@ -2594,6 +2654,11 @@ def configured_flow(config, local, *, managed=False, controller_scope=None, labe
             room, intent = d.get("raum"), d.get("aktion")
             sensor, gate = d.get("automatik_prasenz"), d.get("automatik_freigabe")
             if isinstance(room,str) and re.fullmatch(r"[a-z0-9_]{1,128}",room):
+                # Record only a negative conflict claim in the explicit
+                # private review, even if a shared/foreign input prevents
+                # the ordinary positive native-music projection.
+                if intent=="ein" and music_private is not None:
+                    music_private["claims"].add(room)
                 if (intent == "ein" and isinstance(sensor,str) and sensor.startswith("binary_sensor.")
                         and isinstance(gate,str) and gate.startswith("input_boolean.")
                         and {sensor,gate} <= role_ids and {sensor,gate} <= local):
@@ -2843,7 +2908,7 @@ def configured_flow(config, local, *, managed=False, controller_scope=None, labe
         if afterrun is not None:
             result["soundcloud_afterrun"] = afterrun
     if not step_limit_hit and "use_blueprint" not in config:
-        preview = _music_preview(media_calls, music_catalog, music_tag)
+        preview = _music_preview(media_calls, music_catalog, music_tag, music_private)
         if preview is not None:
             result["music_preview"] = preview
     # A configured blueprint selector is an association, not a resolved
@@ -4069,7 +4134,7 @@ def _reuse_review(initial_raw, initial, raw, view, marker, configs, programs, cu
     return [dict(zone_id=z,label_id=t,**review) for (z,t),review in sorted(final.items())]
 
 
-def zone_programs(link, marker, managed=lambda _: False, *, source=None, observe=None, review=False, reuse=False):
+def zone_programs(link, marker, managed=lambda _: False, *, source=None, observe=None, review=False, reuse=False, music_rooms=None):
     """Bound the read to admitted registry entries. Recheck identity after reading configs."""
     def fetch(rules=None):
         # Only the four independent registry lists overlap. Take the native
@@ -4380,9 +4445,11 @@ def zone_programs(link, marker, managed=lambda _: False, *, source=None, observe
                 # Observe the same bounded walk without adding anything to the
                 # program, its references, revision, or execution contract.
                 targets = set() if "use_blueprint" not in cfg else None
+                private = {"claims":set()} if music_rooms is not None else None
                 programs[eid] = dict(configured_flow(cfg,local,managed=owned,
                     controller_scope=(controllers,qualified),label_targets=targets,
-                    music_catalog=music_catalog,music_tag=tags[0] if len(tags)==1 else None),managed=owned)
+                    music_catalog=music_catalog,music_tag=tags[0] if len(tags)==1 else None,
+                    music_private=private),managed=owned)
                 if owned and any(step.get("clock_link") for step in programs[eid]["steps"]):
                     # Only the owner-only native_time_rules carries clock references.
                     # Never expand a zone member or event stream to reach a house helper.
@@ -4456,6 +4523,8 @@ def zone_programs(link, marker, managed=lambda _: False, *, source=None, observe
                     programs[eid]["blueprint_inputs"] = inputs_by_rule[eid]
                     if eid in roles_by_rule:
                         programs[eid]["blueprint_roles"] = roles_by_rule[eid]
+                if music_rooms is not None and private and private["claims"]:
+                    music_rooms[eid]=private
             except (TypeError, ValueError, RecursionError):
                 continue
     # The narrowed snapshot deliberately omits current. Check consistency
@@ -4513,6 +4582,11 @@ def zone_programs(link, marker, managed=lambda _: False, *, source=None, observe
     if models:
         view["_timing_models"] = models
     if initial_raw is not None:
+        # Same already authorized inventory pair; native identities never
+        # leave the short-lived owner reader, and no new read is required.
+        light_before=replacement_light_snapshot(initial_raw,member_view.candidates(fixed_initial,marker))
+        light_after=replacement_light_snapshot(raw,zone_members)
+        view["_rule_light_identities"]={eid:stamp for eid,stamp in light_after.items() if light_before.get(eid)==stamp}
         # Owner-only, same two ordinary inventories/config reads. An active
         # local census omitted by the existing snapshot budget cannot qualify.
         scoped_configs={eid:cfg for eid,cfg in configs.items() if eid in programs}
@@ -4971,6 +5045,7 @@ class InstalledApp(ha.HomeAssistant):
             layout.insights = result["rows"].pop("_bindings", {})
             layout.trace_timer_identities = result["rows"].pop("_trace_timer_identities", {})
             layout.fixed_timer_paths = result["rows"].pop("_fixed_timer_paths", {})
+            layout.rule_light_identities = result["rows"].pop("_rule_light_identities", {})
             result["eligible"] = [k for k,v in layout.insights.items() if v[2] in ("motion","light")]
             layout.timing_models = result["rows"].pop("_timing_models", [])
             if layout.timing_models:
@@ -5154,6 +5229,7 @@ class InstalledApp(ha.HomeAssistant):
                 rows.pop("native_time_rules", None)
                 rows.pop("_native_climate_rules",None)
                 rows.pop("_fixed_timer_paths",None)
+                rows.pop("_rule_light_identities",None)
                 for program in rows.get("programs",{}).values():
                     program.pop("fixed_timer_path",None)
                 rows.pop("house_context", None)
@@ -5718,7 +5794,7 @@ class InstalledApp(ha.HomeAssistant):
         return dict(status="music_choice",zone_id=pair[0],label_id=pair[1],rule=data["rule"],
           revision=data["revision"],binding=data["binding"],catalog=data["catalog"],
           favorite=data["favorite"],player=data["player"],effect="none",write_supported=False,
-          native_binding="unresolved",plan=plan)
+          native_binding="unresolved",player_household_binding="unresolved",plan=plan)
 
     def _music_helpers(self,link,user,scope,data):
         fields={"mode","zone_id","label_id","ref","rule","member_id","revision","binding","catalog"}
@@ -5736,14 +5812,22 @@ class InstalledApp(ha.HomeAssistant):
                 or proof[:2]!=(data["binding"],data["catalog"])):
             raise Problem("selection_expired")
         link.human(user,owner=True)
+        rooms={}
         rows=zone_programs(link,self.marker,self.rules.managed,
-               reuse=True,source=lambda uid,timeout: blueprint_source(self.key,uid,timeout))
+               reuse=True,source=lambda uid,timeout: blueprint_source(self.key,uid,timeout),music_rooms=rooms)
         if pair not in valid_anchors(rows,self.marker) or _music_choices(rows).get(key)!=proof:
             raise Problem("selection_expired")
+        # Known second literal room users invalidate a preferred candidate;
+        # this is not a census of every dynamic or unprojected consumer.
+        room=rooms.get(data["rule"],{}).get("preview")
+        if (not room or room[3]!=proof[0]
+                or sum(room[1] in other["claims"] for other in rooms.values())!=1):
+            room=None
         def raw_view():return ha.read_view(lambda _,kind,**args:link.ask(kind,**args),None)
         before=raw_view()
-        states={r["entity_id"]:r for r in before["states"]}
+        view_before=ha.narrow(before,self.marker)
         def saver_ids(raw):
+            states={r["entity_id"]:r for r in raw["states"]}
             return sorted(r["entity_id"] for r in raw["entities"] if r["entity_id"].startswith("automation.")
                     and isinstance(r.get("labels"),list) and "sound_cloud" in r["labels"]
                     and r.get("disabled_by",True) is None and r.get("hidden_by",True) is None
@@ -5751,29 +5835,84 @@ class InstalledApp(ha.HomeAssistant):
         ids=saver_ids(before)
         if not 1<=len(ids)<=32:
             raise Problem("selection_expired")
+        selected=data["rule"]
+        selected_identity=_music_room_rule(before,view_before,self.marker,pair,selected,data["member_id"]) if room else None
+        # Reuse the proved active-local rule roster from the timing model.
+        # A local rule which was not a room claim could become one while
+        # the saver is read. Check the same already admitted local rules,
+        # not a new whole-house or script/template census.
+        local_scope=ha_insights.timing_rule_scope(before,view_before,self.marker,pair[0]) if selected_identity else None
+        local_revisions={eid:rows["programs"].get(eid,{}).get("revision") for eid in (local_scope or {})}
+        scan_ids=sorted(set(ids)|{selected}|set(local_scope or {})) if selected_identity else ids
+        if (local_scope is None or len(scan_ids)>32
+                or any(not isinstance(rev,str) or not re.fullmatch(r"[a-f0-9]{64}",rev)
+                       for rev in local_revisions.values())):
+            # Never expand the existing bounded census or claim a candidate
+            # if a complete local definition set was not already projected.
+            selected_identity=None
+            scan_ids=ids
         def saver_configs():
             out={}
             deadline=now()+5
-            for i in range(0,len(ids),16):
-                batch=ids[i:i+16]
+            for i in range(0,len(scan_ids),16):
+                batch=scan_ids[i:i+16]
                 values=link.automation_revision_configs(batch,deadline)
                 if set(values)!=set(batch):raise Problem("selection_expired")
                 for eid,value in values.items():
                     cfg=value.get("config") if isinstance(value,dict) else None
-                    if not isinstance(cfg,dict):raise Problem("selection_expired")
+                    if not isinstance(cfg,dict) and (eid in ids or eid==selected):
+                        raise Problem("selection_expired")
                     out[eid]=cfg
             return out
+        def local_unchanged(raw,view,configs):
+            if local_scope is None or ha_insights.timing_rule_scope(raw,view,self.marker,pair[0])!=local_scope:
+                return False
+            try:
+                return all(isinstance(configs.get(eid),dict)
+                           and configs[eid].get("id")==local_scope[eid]["native_id"]
+                           and digest(configs[eid])==revision
+                           for eid,revision in local_revisions.items())
+            except (TypeError,ValueError,RecursionError):
+                return False
+        def reviewed_room(raw,view,configs,catalog):
+            if selected_identity is None:
+                return None
+            identity=_music_room_rule(raw,view,self.marker,pair,selected,data["member_id"])
+            cfg=configs.get(selected)
+            try:
+                unchanged=(identity==selected_identity and isinstance(cfg,dict)
+                           and cfg.get("id")==selected_identity[0] and digest(cfg)==data["revision"])
+            except (TypeError,ValueError,RecursionError):
+                unchanged=False
+            if not unchanged:
+                raise Problem("selection_expired")
+            # Confirm the existing private start reference against current
+            # catalogue/controller/inputs/player identities on both reads.
+            preview=_music_bound_room(catalog,pair[1],*room[:3])
+            if not preview or preview["binding"]!=proof[0]:
+                raise Problem("selection_expired")
+            return room[1]
         configs=saver_configs()
-        catalog_before=_music_snapshot(before,ha.narrow(before,self.marker))
+        catalog_before=_music_snapshot(before,view_before)
         if not catalog_before or catalog_before["catalog"]["revision"]!=data["catalog"]:
             raise Problem("selection_expired")
-        prior=_favorite_helper_review(before,configs,pair[1],catalog_before)
+        room_before=reviewed_room(before,view_before,configs,catalog_before)
         latest_configs=saver_configs()
         after=raw_view()
-        states={r["entity_id"]:r for r in after["states"]}
-        catalog_after=_music_configuration(catalog_before,_music_snapshot(after,ha.narrow(after,self.marker)))
+        view_after=ha.narrow(after,self.marker)
+        catalog_after=_music_configuration(catalog_before,_music_snapshot(after,view_after))
         if not catalog_after:raise Problem("selection_expired")
-        current=_favorite_helper_review(after,latest_configs,pair[1],catalog_after)
+        room_after=reviewed_room(after,view_after,latest_configs,catalog_after)
+        room_key=(room_before if room_before is not None and room_before==room_after
+                  and local_unchanged(before,view_before,configs)
+                  and local_unchanged(after,view_after,latest_configs) else None)
+        # Keep the existing neutral saver review if the optional local
+        # census cannot prove a stable candidate. Both saver reports use
+        # exactly the same qualified-or-open room fact, not a stale hint.
+        prior=_favorite_helper_review(before,{eid:configs[eid] for eid in ids},pair[1],catalog_before,
+                                      room_key=room_key,marker=self.marker)
+        current=_favorite_helper_review(after,{eid:latest_configs[eid] for eid in ids},pair[1],catalog_after,
+                                        room_key=room_key,marker=self.marker)
         if not prior or current!=prior or saver_ids(after)!=ids:
             raise Problem("selection_expired")
         link.human(user,owner=True)
@@ -5781,7 +5920,8 @@ class InstalledApp(ha.HomeAssistant):
             raise Problem("selection_expired")
         if not hasattr(layout,"music_helper_reviews"):
             layout.music_helper_reviews={}
-        review_token=digest([proof[0],proof[1],data["rule"],data["revision"],current["review"]])
+        candidate_scope=digest([local_scope,local_revisions,selected_identity]) if current["room_candidate"] else None
+        review_token=digest([proof[0],proof[1],data["rule"],data["revision"],current["review"],candidate_scope])
         layout.music_helper_reviews[key]=review_token
         return dict(current,status="music_helpers",zone_id=pair[0],label_id=pair[1],
                     review=review_token,catalog=data["catalog"],binding=data["binding"])

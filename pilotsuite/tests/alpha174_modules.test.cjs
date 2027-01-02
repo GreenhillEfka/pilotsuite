@@ -14,7 +14,7 @@ const rule=(rev,...steps)=>({revision:rev.repeat(64),managed:false,partial:false
 const anchor='binary_sensor.anchor',lamp='light.desk',lux='sensor.sun',scene='scene.late';
 const presence=step('trigger','state',anchor,{from:'on',to:'off',declared:{role:'duration',value:5}});
 const light=step('action','light.turn_off',lamp);
-async function mount({programs={},enabled=[],extra=[],devices=[],areas=[],houseFixture,refreshFixture,sensorGroups=[],incomplete=false,hints=false,helperHints=[],automationHints,lightSets,labelTargets=[],labelTargetsLimited=false,view='rules',sensor='0',lampState='on',anchorState='off',added=[],scope='a',draft,withBrain=false,entityPreview,reuseReview,allowHelperEditor=false,prepareTiles,serviceRequest}={}){
+async function mount({programs={},enabled=[],extra=[],devices=[],areas=[],houseFixture,refreshFixture,sensorGroups=[],incomplete=false,hints=false,helperHints=[],automationHints,lightSets,labelTargets=[],labelTargetsLimited=false,view='rules',sensor='0',lampState='on',anchorState='off',added=[],scope='a',draft,withBrain=false,entityPreview,reuseReview,allowHelperEditor=false,prepareTiles,serviceRequest,ruleRequest}={}){
   const {prepareHaZones,acceptReadings}=await import(web+'ha-zone-data.mjs');
   const {showZoneControls,zoneFacts}=await import(web+'ha-zone-controls.mjs');
   const {bindRules}=await import(web+'ha-rules.mjs');
@@ -40,7 +40,7 @@ async function mount({programs={},enabled=[],extra=[],devices=[],areas=[],houseF
       return {zone_id:'ha-zone-'+entities[0].id,label_id,member_id:'registry:'+row.id,kind:'presence',total:2,reported};
     }),helper_hints,automation_hints:automationHints?.(entities),light_sets:lightSets?.(entities),reuse_review:reuseReview?.(entities)},'snapshot');
   const zone=zones.find(z=>z.scope.anchor===anchor),facts=new Map(zones.map(z=>[z,zoneFacts(z)]));
-  const doc={getElementById:id=>id==='ps-rules'?editor:null,createElement:tag=>({
+  const doc={getElementById:id=>id==='ps-rules'?editor:id==='ps-rule-receipt'?receipt:null,createElement:tag=>({
     tag,dataset:{},children:[],ownerDocument:doc,attributes:{},setAttribute(k,v){this.attributes[k]=v;},
     removeAttribute(k){delete this.attributes[k];},get isConnected(){return this===host||this===editor||!!this.parentElement?.isConnected;},
     append(...nodes){for(const node of nodes){this.children.push(node);node.parentElement=this;}},
@@ -49,9 +49,9 @@ async function mount({programs={},enabled=[],extra=[],devices=[],areas=[],houseF
     querySelector(s){return find(this,n=>s===n.tag||s==='.'+n.className);},
     querySelectorAll(s){return s==='[data-live-caption]'?all(this).filter(n=>n.dataset.liveCaption!==undefined):
       s==='[data-direct-member]'?all(this).filter(n=>n.dataset.directMember):[];},
-    get valueAsNumber(){return Number(this.value);},checkValidity(){return true;}
+    get valueAsNumber(){return Number(this.value);},get selectedOptions(){return this.children.filter(n=>n.value===this.value);},checkValidity(){return true;}
   })};
-  const host=doc.createElement('main'),editor=doc.createElement('details'),calls=[];
+  const host=doc.createElement('main'),editor=doc.createElement('details'),receipt=doc.createElement('p'),calls=[];
   const brain=withBrain?doc.createElement('section'):null;
   if(brain){
     Object.defineProperty(brain,'isConnected',{value:true});
@@ -82,7 +82,7 @@ async function mount({programs={},enabled=[],extra=[],devices=[],areas=[],houseF
   }
   let active=true;
   const current=()=>active,visit=el=>{doc.focus=el;return true;},refresh=refreshFixture??(()=>assert.fail());
-  const edit=bindRules(doc,zone,{layout_ref:'scope',draft_scope:scope.repeat(64)},current,null,visit,refresh,()=>assert.fail());
+  const edit=bindRules(doc,zone,{layout_ref:'scope',draft_scope:scope.repeat(64)},current,null,visit,refresh,ruleRequest??(()=>assert.fail()));
   const live=showZoneControls({host,zones,zone,facts,house:houseFixture?.(zone),index:memberIndex(zones),labels:new Map(),current,edit,visit,ref:'scope',refresh,draft,
     selected:withBrain,brain,goBrain:()=>true,
     showMember:id=>calls.push(['member',id]),goRule:id=>calls.push(['rule',id]),
@@ -2315,4 +2315,181 @@ test('AP16: tatsächlich vorhandene Bedingungen, Zweige und opake Ablaufkategori
       assert.equal(actual.includes(category),expected.includes(category),category);
     assert.deepEqual(q.calls,[]);
   }
+});
+
+
+const ap18Fixture=(options={})=>{
+  const before='light.old',first='light.new_a',second='light.new_b',group='light.new_group',
+    ruleId='automation.owned',otherId='automation.legacy',timer='input_number.minutes',
+    threshold='input_number.lux',brightness='input_number.brightness',music='script.music';
+  const trigger=step('trigger','state',anchor,{from:'off',to:'on',helper:timer,references:[anchor,timer]});
+  const condition=step('condition','numeric_state',lux,{helper:threshold,references:[lux,threshold]});
+  const time=step('condition','time',null,{after:'22:00:00',before:'06:00:00'});
+  const branch=step('action','parallel',null);
+  const target=step('action','light.turn_on',before,{helper:brightness,references:[before,brightness],branch:['Parallel 1']});
+  const audio=step('action','script.turn_on',music,{branch:['Parallel 2']});
+  const managed={...rule('a',trigger,condition,time,branch,target,audio),edges:[[0,1],[1,2],[2,3],[3,4],[3,5]],managed:true};
+  const programs={[ruleId]:managed,...(options.programs??{})};
+  const extra=[[before,'off'],[first,'off'],[second,'on'],[group,'on'],
+    [timer,'7',{unit_of_measurement:'min'}],[threshold,'45',{unit_of_measurement:'lx'}],[brightness,'65',{unit_of_measurement:'%'}],[music,'off']];
+  const prepareTiles=rows=>{
+    for(const row of rows)if([before,first,second].includes(row.entity_id))row.light_kind='leaf';
+    else if(row.entity_id===group){row.light_kind='group';row.platform='group';row.value_origin='group';}
+  };
+  const lightSets=rows=>{
+    const ref=id=>'registry:'+rows.find(r=>r.entity_id===id).id;
+    return [{zone_id:'ha-zone-'+rows[0].id,label_id:'room',total:2,groups:[ref(group)],members:[ref(first),ref(second)]}];
+  };
+  return {before,first,second,group,ruleId,otherId,timer,threshold,brightness,music,
+    opts:{view:'light',extra,prepareTiles,lightSets,...options,programs,enabled:options.enabled??[ruleId]}};
+};
+const chooseAP18=(f,ids,when='entered')=>{
+  const section=attr(f.panel,'lightTargetDirection',when);
+  for(const n of all(section).filter(n=>n.dataset.lightTargetChoice!==undefined)){
+    const checked=ids.some(id=>f.row(id).member_id===n.dataset.lightTargetChoice);
+    if(n.checked!==checked){n.checked=checked;n.onchange();}
+  }
+  return section;
+};
+
+test('AP18: bewusster Zielwechsel derselben eigenen V1-Regel, Optionen aus der unveränderten Rezeptbasis und alter/neuer Zielbeleg',async()=>{
+  const requests=[],x=ap18Fixture();
+  let malformed='none',refresh=0;
+  const f=await mount({...x.opts,refreshFixture:()=>++refresh,ruleRequest:async(path,data)=>{
+    requests.push([path,data]);
+    if(path==='rule-create')return {status:'rule_updated',entity_id:x.ruleId};
+    const command={action:data.action,target:{entity_id:data.target}},script={action:'script.turn_on',target:{entity_id:data.music_script}};
+    const reply={status:'rule_preview',ticket:'synthetic',editing:x.ruleId,recreate:false,legacy_count:0,
+      definition:{alias:'Bestand',actions:[{parallel:[{sequence:[command]},{sequence:[script]}]}]},
+      light_targets:data.light_targets,target_review:{kind:'group',members:data.light_targets.map(r=>r.entity_id)},
+      replace_light_target:structuredClone(data.replace_light_target),helper_values:{duration:7,threshold:45,brightness:65}};
+    if(malformed==='missing')delete reply.replace_light_target;
+    if(malformed==='wrong')reply.replace_light_target.member_id='registry:'+'f'.repeat(32);
+    if(malformed==='recreate')reply.recreate=true;
+    if(malformed==='action')command.target.entity_id=x.before;
+    return reply;
+  }});
+  const candidate=f.zone.programs.find(p=>p.row.entity_id===x.ruleId);
+  assert.ok(candidate.recipe,JSON.stringify(candidate.moduleSteps));
+  const section=chooseAP18(f,[x.first,x.second]);
+  const match=attr(section,'lightTargetMatch',x.group);
+  assert.ok(match);
+  const b=attr(match,'lightTargetReplace',x.ruleId);
+  assert.ok(attr(match,'lightTargetDraft',x.group),'new rule stays separately explicit');
+  assert.ok(b,words(match));b.onclick();assert.ok(f.editor.open);
+  const fields=find(f.editor,n=>n.tag==='fieldset'),check=button(f.editor,'Regel prüfen');
+  assert.equal(fields.disabled,true);assert.match(words(f.editor),/Nur Lichtziel ersetzen.*Nur Zielwechsel · light.old → light.new_group/s);
+  assert.match(words(f.editor),/Unverändert · Helfer input_number.minutes/);
+  assert.match(words(f.editor),/Unverändert · sensor.sun · unter Helfer input_number.lux/);
+  assert.match(words(f.editor),/Unverändert · HA-Ortszeit · ab 22:00 bis vor 06:00/);
+  assert.match(words(f.editor),/Unverändert · script.music/);
+  assert.equal(f.edit.open(candidate,null),false,'normal dirty edit must not downgrade replacement');
+  assert.deepEqual(requests,[]);
+  // Disabled controls may not accidentally replace a bound parameter.
+  const dur=find(fields,n=>n.type==='number');dur.value='999';
+  for(const fault of ['missing','wrong','recreate','action','none']){
+    malformed=fault;await check.onclick();
+    const [path,data]=requests.at(-1),old={entity_id:x.before,member_id:f.row(x.before).member_id,
+      light_targets:[{entity_id:x.before,member_id:f.row(x.before).member_id}]};
+    assert.equal(path,'rule-preview');
+    assert.deepEqual(data.replace_light_target,old);
+    assert.deepEqual(data.light_targets,[x.first,x.second].map(entity_id=>({entity_id,member_id:f.row(entity_id).member_id})));
+    assert.deepEqual(data.edit,{entity_id:x.ruleId,revision:'a'.repeat(64)});
+    assert.equal(data.target,x.group);assert.equal(data.minutes,7);assert.equal(data.lux,lux);assert.equal(data.below,45);
+    assert.deepEqual(data.helpers,{duration:x.timer,threshold:x.threshold,brightness:x.brightness});
+    assert.deepEqual(data.time_window,{after:'22:00',before:'06:00'});assert.equal(data.music_script,x.music);
+    const save=all(f.editor).find(n=>n.tag==='button'&&['In HA anlegen und aktivieren','Nur Lichtziel in HA ersetzen'].includes(n.textContent));
+    assert.equal(save.hidden,fault!=='none',fault);
+  }
+  const save=button(f.editor,'Nur Lichtziel in HA ersetzen'),accept=find(f.editor,n=>n.type==='checkbox');
+  assert.ok(save&&!save.hidden&&save.disabled);
+  await save.onclick();assert.equal(requests.length,5,'without confirm no request');
+  accept.checked=true;accept.onchange();await save.onclick();
+  assert.deepEqual(requests.at(-1),['rule-create',{ticket:'synthetic',edit:true}]);assert.equal(refresh,1);
+  assert.deepEqual(f.calls,[]);
+});
+
+test('AP18: Fremdregel, deaktivierte Regel, überlappende oder veraltete Zielbelege sind kein Zielwechsel',async()=>{
+  const first=ap18Fixture(),ruleId=first.ruleId;
+  for(const [caption,options] of [
+    ['foreign',{programs:{[ruleId]:{...first.opts.programs[ruleId],managed:false}}}],
+    ['disabled',{enabled:[]}],
+    ['incomplete',{incomplete:true}]
+  ]){
+    const x=ap18Fixture(options),f=await mount(x.opts),section=chooseAP18(f,[x.first,x.second]);
+    assert.ok(!attr(section,'lightTargetReplace',ruleId),caption);
+  }
+  const x=ap18Fixture(),calls=[];
+  const f=await mount({...x.opts,ruleRequest:async(...a)=>{calls.push(a);return {};}});
+  const section=chooseAP18(f,[x.first,x.second]);
+  const b=attr(section,'lightTargetReplace',x.ruleId);assert.ok(b);
+  b.onclick();const check=button(f.editor,'Regel prüfen');
+  f.change(x.before,'unavailable');
+  assert.ok(!attr(section,'lightTargetReplace',x.ruleId));await check.onclick();assert.deepEqual(calls,[]);
+  const p=f.zone.programs.find(p=>p.row.entity_id===x.ruleId);
+  const refs=id=>({entity_id:id,member_id:f.row(id).member_id});
+  const newRefs=[refs(x.first),refs(x.second)],old={...refs(x.before),light_targets:[refs(x.before)]};
+  assert.equal(f.edit.canRetarget(p,{target:x.group,when:'entered',refs:newRefs,replace:old}),false);
+  assert.equal(f.edit.canRetarget(p,{target:x.group,when:'left',refs:newRefs,replace:old}),false);
+  assert.equal(f.edit.canRetarget(p,{target:x.group,when:'entered',refs:newRefs,replace:{...refs(x.group),light_targets:newRefs}}),false);
+  assert.deepEqual(f.calls,[]);
+});
+
+
+test('AP18: AUS-Gruppenziel zu Einzellicht, veraltete Antwort und getrennte EIN-Auswahl',async()=>{
+  const base=ap18Fixture(),ruleId=base.ruleId;
+  const program={...rule('a',step('trigger','state',anchor,{from:'on',to:'off',minutes:5}),
+    step('action','light.turn_off',base.group)),managed:true};
+  const x=ap18Fixture({programs:{[ruleId]:program}});
+  const requests=[];let resolve;
+  const f=await mount({...x.opts,ruleRequest:async(path,data)=>{
+    requests.push([path,data]);return requests.length===1?new Promise(r=>resolve=r):{};
+  }});
+  const section=chooseAP18(f,[x.before],'left');
+  assert.equal(attr(attr(f.panel,'lightTargetDirection','entered'),'lightTargetChoice',f.row(x.before).member_id).checked,false);
+  const match=attr(section,'lightTargetMatch',x.before);
+  const change=attr(match,'lightTargetReplace',ruleId);assert.ok(change,words(match));change.onclick();
+  const check=button(f.editor,'Regel prüfen'),pending=check.onclick();
+  const [path,data]=requests[0];
+  assert.equal(path,'rule-preview');
+  assert.equal(data.action,'light.turn_off');assert.equal(data.when,'left');assert.equal(data.minutes,5);
+  assert.equal(data.target,x.before);assert.equal(data.replace_light_target.entity_id,x.group);
+  assert.deepEqual(data.replace_light_target.light_targets.map(r=>r.entity_id),[x.first,x.second]);
+  assert.match(words(f.editor),/Bisherige Einzelziele · light.new_a, light.new_b · Neue Einzelziele · light.old/);
+  const reply={status:'rule_preview',ticket:'synthetic',editing:ruleId,recreate:false,legacy_count:0,
+    definition:{alias:'Bestand',actions:[{action:data.action,target:{entity_id:data.target}}]},
+    light_targets:data.light_targets,replace_light_target:data.replace_light_target};
+  // A new native source loss during a pending reply invalidates either
+  // end of the draft; the pending response cannot grant a write ticket.
+  f.change(x.before,'unavailable');resolve(reply);await pending;
+  assert.ok(all(f.editor).find(n=>n.tag==='button'&&n.textContent==='In HA anlegen und aktivieren').hidden);
+  assert.deepEqual(requests.map(([p])=>p),['rule-preview']);assert.deepEqual(f.calls,[]);
+  f.change(x.before,'off',2);
+  // Automations' enabled state is a snapshot field, not a liveBinary
+  // delta. Directly mutate the retained binding to test the stale guard.
+  f.zone.input.scopeAliasInput.preparation.registry_member_links.find(r=>r.entity_id===ruleId).stock_member.state='off';
+  await check.onclick();assert.equal(requests.length,1,'no preview when existing rule disabled');
+});
+
+test('AP18: linked clock/offset remains an exact part of the target-only payload; unsupported modes cannot smuggle an edit',async()=>{
+  const x=ap18Fixture(),f=await mount(x.opts);
+  const {ruleInput,ruleWalk}=await import(web+'ha-rules.mjs');
+  const pair={after:'input_datetime.start',before:'input_datetime.end'};
+  f.zone.timeDraft={sources:new Map([[1,{entity_id:pair.after,kind:'clock',value:'22:00:00'}],
+    [2,{entity_id:pair.before,kind:'clock',value:'06:00:00'}]])};
+  const refs=id=>({entity_id:id,member_id:f.row(id).member_id});
+  const fields={when:'entered',action:'light.turn_on',target:x.group,minutes:3,lux:null,below:null,
+    time_helpers:pair,time_offset_minutes:-30,edit:{entity_id:x.ruleId,revision:'a'.repeat(64)},
+    light_targets:[refs(x.first),refs(x.second)],replace_light_target:{...refs(x.before),light_targets:[refs(x.before)]}};
+  const result=ruleInput(f.zone,'scope',fields);
+  assert.deepEqual(result.time_helpers,pair);assert.equal(result.time_offset_minutes,-30);
+  assert.deepEqual(result.replace_light_target,fields.replace_light_target);
+  assert.equal(ruleWalk(f.zone,fields,{transition:'entered',elapsed:3,light:0,time:'21:31'}).status,'would_run');
+  assert.equal(ruleWalk(f.zone,fields,{transition:'entered',elapsed:3,light:0,time:'21:29'}).status,'outside');
+  for(const delta of [{edit:undefined},{recipe_version:2},{color_temperature:{}},{freeze_time_helpers:pair},{presence_source:anchor},
+    {replace_light_target:{...refs(x.group),light_targets:fields.light_targets}},
+    {replace_light_target:{...refs(x.first),light_targets:[refs(x.first)]}}])
+    assert.throws(()=>ruleInput(f.zone,'scope',{...fields,...delta}));
+  f.zone.timeDraft.sources.get(1).value='unknown';
+  assert.throws(()=>ruleInput(f.zone,'scope',fields));
 });

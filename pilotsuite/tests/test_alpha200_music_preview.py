@@ -190,6 +190,7 @@ class ChoiceCheck(unittest.TestCase):
         out=self.verify(request)
         self.assertEqual(out["status"],"music_choice",out)
         self.assertEqual(out["native_binding"],"unresolved")
+        self.assertEqual(out["player_household_binding"],"unresolved")
         self.assertEqual(out["effect"],"none")
         self.assertFalse(out["write_supported"])
         self.assertNotIn("ticket",out)
@@ -232,6 +233,7 @@ class ChoiceCheck(unittest.TestCase):
         self.assertEqual(out["status"],"music_choice")
         self.assertEqual(out["plan"]["operation"],"blocked")
         self.assertEqual(out["native_binding"],"unresolved")
+        self.assertEqual(out["player_household_binding"],"unresolved")
 
     def test_owner_permission_is_exclusive_before_and_after(self):
         req=self.choice()
@@ -406,3 +408,309 @@ class FavoriteHelperOriginal(unittest.TestCase):
         raw_state(self.client,A)["attributes"]["items"]["FV:1/1"]="Changed"
         self.assertNotEqual(self.read_review(req)["status"],"music_helpers")
         self.assertFalse(self.client.writes)
+
+
+class MusicHouseholdBoundary(unittest.TestCase):
+    choice=ChoiceCheck.choice
+    verify=ChoiceCheck.verify
+    def setUp(self):
+        ChoiceCheck.setUp(self)
+        self.addCleanup(lambda:self.assertEqual(self.client.writes,[]))
+
+    def test_same_entry_possible_other_household_and_untrusted_marker_never_confirm(self):
+        # Both hypothetical Sonos households can contain FV:1/1 and Twin.
+        # Standard Core player identity carries no household relation here;
+        # equal entry or a free state attribute cannot supply it.
+        raw_row(self.client,Q)["labels"]=[TAG,"sound_cloud"]
+        raw_state(self.client,M)["attributes"]["household_id"]="fictional_house_a"
+        raw_state(self.client,Q)["attributes"]["household_id"]="fictional_house_b"
+        raw_state(self.client,A)["attributes"]["household_id"]="fictional_house_a"
+        req=self.choice()
+        for player in (M,Q):
+            member="registry:"+raw_row(self.client,player)["id"]
+            out=self.verify(dict(req,player=member))
+            self.assertEqual(out["status"],"music_choice",out)
+            self.assertEqual(out["player_household_binding"],"unresolved")
+            self.assertEqual(out["native_binding"],"unresolved")
+            self.assertEqual(out["effect"],"none")
+            self.assertNotIn("fictional_house",str(out))
+        raw_row(self.client,Q)["config_entry_id"]="other_catalog_entry"
+        req=self.choice()
+        self.assertNotEqual(self.verify(dict(req,player="registry:"+raw_row(self.client,Q)["id"]))["status"],"music_choice")
+
+    def test_one_move_two_valid_zones_still_one_identity_not_household_proof(self):
+        raw=self.client.home
+        raw["labels"].append({"label_id":"other_zone","name":"Other"})
+        raw["areas"].append(dict(area_id="other_area"))
+        def add(eid,n,platform,uid,labels,state,attrs,area="other_area"):
+            raw["entities"].append(dict(entity_id=eid,id=f"{n:032x}",platform=platform,unique_id=uid,labels=labels,
+                                       disabled_by=None,hidden_by=None,area_id=area))
+            raw["states"].append(dict(entity_id=eid,state=state,attributes=attrs,last_reported=datetime.now(UTC).isoformat()))
+        add("binary_sensor.other_anchor",401,"template","other-anchor",["habitus_zone","other_zone"],"off",{"device_class":"occupancy"})
+        add("binary_sensor.other_motion",402,"test","other-motion",["other_zone"],"on",{"device_class":"motion"})
+        add("input_boolean.other_gate",403,"input_boolean","other-gate",["other_zone"],"on",{})
+        other_rule="automation.other_music"
+        add(other_rule,404,"automation","other-music",["other_zone"],"on",{"id":"other-music"})
+        other_room="fixture_other_room"
+        cfg=deepcopy(self.client.rules[R]);cfg["id"]="other-music"
+        cfg["trigger"]["entity_id"]="binary_sensor.other_motion"
+        cfg["action"]["data"].update(raum=other_room,automatik_prasenz="binary_sensor.other_motion",automatik_freigabe="input_boolean.other_gate")
+        self.client.rules[other_rule]=cfg
+        raw_state(self.client,N)["attributes"]["plaene"][other_room]=deepcopy(raw_state(self.client,N)["attributes"]["plaene"][ROOM])
+        raw_row(self.client,M)["labels"]=[TAG,"other_zone","sound_cloud"]
+        snap=self.case.request("/snapshot")
+        player="registry:"+raw_row(self.client,M)["id"]
+        for rule,tag in ((R,TAG),(other_rule,"other_zone")):
+            program=snap["rows"]["programs"][rule]
+            preview=program["music_preview"]
+            self.assertEqual(preview["players"],[player])
+            pair=next(p for p in self.case.app.layouts[stock.USER].allowed if p[1]==tag)
+            req=dict(mode="music-choice",ref=snap["layout_ref"],zone_id=pair[0],label_id=tag,rule=rule,
+                     member_id="registry:"+raw_row(self.client,rule)["id"],revision=program["revision"],
+                     binding=preview["binding"],catalog=snap["rows"]["music_catalog"]["revision"],
+                     favorite=snap["rows"]["music_catalog"]["choices"][0]["key"],player=player)
+            reply=self.verify(req)
+            self.assertEqual(reply["status"],"music_choice",reply)
+            self.assertEqual(reply["player_household_binding"],"unresolved")
+            self.assertEqual(reply["player"],player)
+        self.assertEqual(raw_state(self.client,M)["state"],"playing")
+
+    def test_two_visible_catalogues_same_entry_no_guess(self):
+        c=self.client
+        x=dict(raw_row(c,A),entity_id="sensor.same_entry_other_house",id="f"*32,unique_id="other-catalog")
+        s=dict(deepcopy(raw_state(c,A)),entity_id=x["entity_id"],last_reported=datetime.now(UTC).isoformat())
+        c.home["entities"].append(x);c.home["states"].append(s)
+        rows=snapshot(c)
+        self.assertNotIn("music_catalog",rows)
+        self.assertNotIn("music_preview",rows["programs"][R])
+
+
+class FavoriteRoomCandidate(unittest.TestCase):
+    """AP17: equality of literal native keys permits only an optional hint."""
+    choice=ChoiceCheck.choice
+    setup_review=FavoriteHelperOriginal.setup_review
+    read_review=FavoriteHelperOriginal.read_review
+    invoke_original=FavoriteHelperOriginal.invoke_original
+
+    def setUp(self):
+        FavoriteHelperOriginal.setUp(self)
+        self.addCleanup(lambda:self.assertEqual(self.client.writes,[]))
+        raw_row(self.client,R)["unique_id"]="music-fixture"
+        raw_row(self.client,self.saver)["unique_id"]="native_saver"
+        self.client.rules[self.saver]["triggers"][1]["id"]=ROOM
+        raw_state(self.client,self.saved)["state"]='{"central":"FV:1/1","'+ROOM+'":""}'
+        self.expected=dict(member_id=self.local_member,reason="native_saver_key_matches_controller_room")
+
+    def get_candidate(self,req=None):
+        report=self.read_review(req or self.setup_review())
+        self.assertEqual(report["status"],"music_helpers",report)
+        self.assertEqual(report["mapping"],"unresolved")
+        self.assertEqual(report["native_user_required"],True)
+        self.assertEqual(report["write_supported"],False)
+        self.assertNotIn(ROOM,str(report))
+        self.assertNotIn("FV:1/",str(report))
+        self.assertNotIn("effective",report)
+        return report
+
+    def add_other_zone(self):
+        self.client.home["labels"].append({"label_id":"other_zone","name":"Other"})
+        self.client.home["areas"].append(dict(area_id="other_area"))
+        eid="binary_sensor.other_anchor"
+        self.client.home["entities"].append(dict(entity_id=eid,platform="template",unique_id="other_anchor",
+            id="e"*32,labels=["habitus_zone","other_zone"],area_id="other_area",disabled_by=None,hidden_by=None))
+        self.client.home["states"].append(dict(entity_id=eid,state="off",attributes={"device_class":"occupancy"}))
+
+    def test_exact_key_hint_no_new_snapshot_reads_explicit_bounded_selected_rule_recheck(self):
+        req=self.setup_review()
+        self.client.commands.clear()
+        report=self.get_candidate(req)
+        self.assertEqual(report["room_candidate"],self.expected)
+        self.assertEqual(next(r for r in report["candidates"] if r["member_id"]==self.local_member)["current"]["kind"],"inherit")
+        self.assertEqual(next(r for r in report["candidates"] if r["member_id"]==self.central_member)["current"]["kind"],"favorite")
+        selected=[c for c in self.client.commands if c["type"]=="automation/config" and c["entity_id"]==R]
+        self.assertEqual(len(selected),3) # ordinary recheck plus exactly two explicit revision reads
+        self.assertEqual(self.invoke_original(req,report),dict(status="verified",entity_id=self.local))
+        self.client.commands.clear()
+        snap=self.case.request("/snapshot")
+        self.assertNotIn("room_candidate",str(snap))
+        self.assertNotIn(ROOM,str(snap))
+        selected=[c for c in self.client.commands if c["type"]=="automation/config" and c["entity_id"]==R]
+        self.assertEqual(len(selected),1)
+        self.assertFalse(any(c["type"].startswith("history/") or c["type"]=="call_service" for c in self.client.commands))
+
+    def test_central_current_own_current_memory_and_plan_stay_separate(self):
+        req=self.setup_review()
+        old=self.get_candidate(req)
+        raw_state(self.client,self.saved)["state"]='{"central":"FV:1/1","'+ROOM+'":"FV:1/2"}'
+        report=self.get_candidate(req)
+        self.assertEqual(report["room_candidate"],self.expected)
+        C,L=[next(x for x in report["candidates"] if x["entity_id"]==eid) for eid in (self.central,self.local)]
+        self.assertEqual(C["current"],C["remembered"])
+        self.assertEqual(L["current"]["kind"],"inherit") # old own value still stored
+        self.assertEqual(L["remembered"]["kind"],"favorite")
+        self.assertNotEqual(L["remembered"]["favorite"],C["remembered"]["favorite"])
+        self.assertFalse(L["agrees"])
+        self.assertNotEqual(self.invoke_original(req,old)["status"],"verified")
+        self.assertEqual(self.invoke_original(req,report)["status"],"verified")
+        # Simulate a later deliberate native user choice; no App call.
+        raw_state(self.client,self.local)["state"]="Twin · FV:1/2"
+        read=self.get_candidate(req)
+        L=next(x for x in read["candidates"] if x["entity_id"]==self.local)
+        self.assertTrue(L["agrees"]);self.assertEqual(L["current"],L["remembered"])
+        # Missing own key is distinct from invalid/missing-catalog FV or a
+        # deliberately empty stored value, not evidence for actual fallback.
+        raw_state(self.client,self.local)["state"]="Zentrale Vorauswahl"
+        for saved,kind in [({},'not_saved'),({ROOM:''},'empty'),({ROOM:'FV:9/9'},'missing_catalog'),({ROOM:None},'unknown')]:
+            raw_state(self.client,self.saved)["state"]=__import__('json').dumps(dict(saved,central="FV:1/1"))
+            row=next(x for x in self.get_candidate(req)["candidates"] if x["entity_id"]==self.local)
+            self.assertEqual(row["remembered"]["kind"],kind)
+            self.assertEqual(row["current"]["kind"],"inherit")
+
+    def test_equal_display_name_or_zone_label_without_exact_key_no_hint(self):
+        self.client.rules[self.saver]["triggers"][1]["id"]="other_key"
+        raw_row(self.client,self.local).update(labels=["sound_cloud",TAG],name=ROOM)
+        report=self.get_candidate()
+        self.assertIsNone(report["room_candidate"])
+        self.assertTrue(next(x for x in report["candidates"] if x["entity_id"]==self.local)["zone_label"])
+
+    def test_default_role_cannot_be_room_hint_even_if_key_matches(self):
+        triggers=self.client.rules[self.saver]["triggers"]
+        triggers[0]["id"],triggers[1]["id"]=ROOM,"other_key"
+        self.assertIsNone(self.get_candidate()["room_candidate"])
+
+    def test_direct_foreign_or_multiple_zone_claim_blocks_preference_but_keeps_review(self):
+        self.add_other_zone()
+        for tags in (["sound_cloud","other_zone"],["sound_cloud",TAG,"other_zone"]):
+            raw_row(self.client,self.local)["labels"]=tags
+            report=self.get_candidate()
+            self.assertIsNone(report["room_candidate"])
+            self.assertIn(self.local_member,[r["member_id"] for r in report["candidates"]])
+
+    def test_unqualified_native_saver_or_selected_rule_id_no_hint(self):
+        for eid,value in [(self.saver,"wrong-saver-id"),(R,"wrong-rule-id")]:
+            row=raw_row(self.client,eid);original=row["unique_id"];row["unique_id"]=value
+            with self.subTest(eid=eid):
+                self.assertIsNone(self.get_candidate()["room_candidate"])
+            row["unique_id"]=original
+
+    def test_known_other_native_rule_with_same_room_withholds_preference(self):
+        eid="automation.second_room"
+        raw=self.client.home
+        raw["entities"].append(dict(raw_row(self.client,R),entity_id=eid,id="f"*32,unique_id="second-room"))
+        raw["states"].append(dict(raw_state(self.client,R),entity_id=eid,attributes={"id":"second-room"}))
+        self.client.rules[eid]=dict(deepcopy(self.client.rules[R]),id="second-room")
+        self.assertIsNone(self.get_candidate()["room_candidate"])
+
+    def test_known_shared_or_unqualified_literal_room_claim_withholds_preference(self):
+        self.add_other_zone()
+        eid="automation.shared_room"
+        raw=self.client.home
+        raw["entities"].append(dict(raw_row(self.client,R),entity_id=eid,id="f"*32,unique_id="shared-room",
+                                    labels=[TAG,"other_zone"]))
+        raw["states"].append(dict(raw_state(self.client,R),entity_id=eid,attributes={"id":"shared-room"}))
+        self.client.rules[eid]=dict(deepcopy(self.client.rules[R]),id="shared-room")
+        # A shared rule is not a positively qualified single-zone music
+        # preview. Its literal start claim is nevertheless a conflict.
+        self.assertIsNone(self.get_candidate()["room_candidate"])
+
+    def test_census_bound_preserves_existing_neutral_review(self):
+        raw=self.client.home
+        for i in range(31):
+            eid="automation.extra_saver_scope_"+str(i)
+            uid="extra-scope-"+str(i)
+            raw["entities"].append(dict(raw_row(self.client,self.saver),entity_id=eid,id=f"{4096+i:032x}",unique_id=uid))
+            raw["states"].append(dict(raw_state(self.client,self.saver),entity_id=eid,attributes={"id":uid}))
+            self.client.rules[eid]={"id":uid,"mode":"single","triggers":[],"actions":[]}
+        req=self.setup_review()
+        self.client.commands.clear()
+        report=self.get_candidate(req)
+        self.assertIsNone(report["room_candidate"])
+        self.assertEqual(sum(c["type"]=="automation/config" and c["entity_id"]==R for c in self.client.commands),1)
+
+    def test_changed_selected_rule_revision_before_or_during_optional_census_expires(self):
+        for hit in (2,3):
+            config=deepcopy(self.client.rules[R])
+            req=self.setup_review()
+            original=self.client.send
+            count=0
+            def change(raw):
+                nonlocal count
+                data=__import__('json').loads(raw)
+                if data.get("type")=="automation/config" and data.get("entity_id")==R:
+                    count+=1
+                    if count==hit:self.client.rules[R]=dict(config,description="changed during review")
+                original(raw)
+            self.client.send=change
+            try:
+                self.assertNotEqual(self.read_review(req)["status"],"music_helpers",(hit,count))
+                self.assertGreaterEqual(count,hit)
+            finally:
+                self.client.send=original
+                self.client.rules[R]=config
+
+    def test_absent_to_explicit_null_storage_invalidates_original_receipt(self):
+        req=self.setup_review()
+        raw_state(self.client,self.saved)["state"]='{"central":"FV:1/1"}'
+        old=self.get_candidate(req)
+        raw_state(self.client,self.saved)["state"]='{"central":"FV:1/1","'+ROOM+'":null}'
+        self.assertNotEqual(self.invoke_original(req,old)["status"],"verified")
+        new=self.get_candidate(req)
+        local=next(c for c in new["candidates"] if c["member_id"]==self.local_member)
+        self.assertEqual(local["remembered"]["kind"],"unknown")
+        self.assertNotEqual(old["review"],new["review"])
+
+    def test_local_rule_census_and_revisions_rechecked_during_explicit_saver_read(self):
+        # Before the saver reads, a different literal local room may be
+        # harmless. Adding a local rule or converting that rule to the same
+        # room during the selected config recheck must remove preference.
+        raw=self.client.home
+        def add_related(eid,room):
+            raw["entities"].append(dict(raw_row(self.client,R),entity_id=eid,id="f"*32,unique_id="local-rival"))
+            raw["states"].append(dict(raw_state(self.client,R),entity_id=eid,attributes={"id":"local-rival"}))
+            cfg=deepcopy(self.client.rules[R]);cfg["id"]="local-rival";cfg["action"]["data"]["raum"]=room
+            self.client.rules[eid]=cfg
+        eid="automation.local_rival"
+        for existing in (False,True):
+            if existing:add_related(eid,"different_room")
+            req=self.setup_review()
+            original=self.client.send; hits=0
+            def change(raw_msg):
+                nonlocal hits
+                data=__import__('json').loads(raw_msg)
+                if data.get("type")=="automation/config" and data.get("entity_id")==R:
+                    hits+=1
+                    if hits==2:
+                        if existing:self.client.rules[eid]["action"]["data"]["raum"]=ROOM
+                        else:add_related(eid,ROOM)
+                original(raw_msg)
+            self.client.send=change
+            try:
+                report=self.get_candidate(req)
+                self.assertIsNone(report["room_candidate"])
+                self.assertGreaterEqual(hits,2)
+            finally:
+                self.client.send=original
+                raw["entities"][:]=[r for r in raw["entities"] if r["entity_id"]!=eid]
+                raw["states"][:]=[r for r in raw["states"] if r["entity_id"]!=eid]
+                self.client.rules.pop(eid,None)
+
+    def test_second_active_saver_and_changed_key_reject_stale_native_original(self):
+        req=self.setup_review(); old=self.get_candidate(req)
+        self.client.rules[self.saver]["triggers"][1]["id"]="new_key"
+        self.assertNotEqual(self.invoke_original(req,old)["status"],"verified")
+        self.assertIsNone(self.get_candidate(req)["room_candidate"])
+        self.client.rules[self.saver]["triggers"][1]["id"]=ROOM
+        other="automation.second_saver"
+        raw=self.client.home
+        raw["entities"].append(dict(raw_row(self.client,self.saver),entity_id=other,id="f"*32,unique_id="second-saver"))
+        raw["states"].append(dict(raw_state(self.client,self.saver),entity_id=other,attributes={"id":"second-saver"}))
+        self.client.rules[other]=dict(deepcopy(self.client.rules[self.saver]),id="second-saver")
+        self.assertNotEqual(self.read_review(req)["status"],"music_helpers")
+        self.assertNotEqual(self.invoke_original(req,old)["status"],"verified")
+
+    def test_catalogue_and_identity_drift_after_initial_review_never_retargets(self):
+        req=self.setup_review(); old=self.get_candidate(req)
+        raw_row(self.client,self.local)["modified_at"]="2027-01-02T00:01:00Z"
+        self.assertNotEqual(self.invoke_original(req,old)["status"],"verified")
+        raw_state(self.client,A)["attributes"]["items"]["FV:1/2"]="Changed"
+        self.assertNotEqual(self.read_review(req)["status"],"music_helpers")
