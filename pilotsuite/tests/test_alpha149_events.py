@@ -311,11 +311,11 @@ class EventRevision(unittest.TestCase):
         self.assertNotIn("readings", self.request("/events", {"ref": second["layout_ref"]}))
         self.assertFalse(self.client.writes)
 
-    def test_181_anchor_withdrawal_is_not_a_general_binary_sensor_fallback(self):
+    def test_181_anchor_withdrawal_is_not_an_unbound_binary_sensor_fallback(self):
         anchor = next(r for r in self.client.home["states"] if r["entity_id"] == "binary_sensor.anchor")
         anchor.update(last_updated="2026-01-01T09:00:00Z")
         anchor["attributes"]["restored"] = True
-        member = self.add_member("binary_sensor.side", "e", "on", {"device_class": "occupancy"})
+        member = self.add_member("binary_sensor.side", "e", "on", {"device_class": "occupancy"}, labels=["other"])
         view = self.request("/snapshot")
         self.change(anchor, "2026-01-01T09:00:01Z", "off", assumed_state=True)
         self.change(member, "2026-01-01T09:00:01Z", "off", restored=True)
@@ -331,6 +331,64 @@ class EventRevision(unittest.TestCase):
                   new_state=dict(member, attributes={"restored": True}, last_updated="2026-01-01T09:00:06Z"))
         self.assertEqual(self.events.summary()["signal"], cursor)
         self.assertNotIn("readings", self.request("/events", {"ref": view["layout_ref"]}))
+        self.assertFalse(self.client.writes)
+
+    def test_200_bound_motion_retires_restored_state_in_the_existing_live_stream(self):
+        member = self.add_member("binary_sensor.motion", "e", "on", {"device_class": "motion"})
+        unrelated = self.add_member("binary_sensor.other", "f", "on", {"device_class": "motion"}, labels=["other"])
+        view = self.request("/snapshot")
+        ref, cursor = view["layout_ref"], view["events"]["signal"]
+        with patch.object(self.events.changed, "wait", side_effect=AssertionError):
+            for i, flag in enumerate(("restored", "assumed_state"), 1):
+                stamp = f"2026-01-01T09:0{i}:02Z"
+                self.change(unrelated, stamp, "off", **{flag: True})
+                before = self.events.summary()
+                self.assertEqual(before["signal"], cursor)
+                self.change(member, stamp, "off", **{flag: True, "friendly_name": "omit-me"})
+                self.assertNotEqual(self.events.summary()["signal"], cursor)
+                request = {"ref": ref, "after": cursor}
+                result = self.request("/events", request)
+                expected = [dict(entity_id=member["entity_id"], member_id="registry:"+"e"*32,
+                                 device_id=None, state="unknown", attributes={}, last_updated=stamp)]
+                self.assertEqual(result["readings"], expected)
+                self.assertEqual(before["snapshot_revision"], result["events"]["snapshot_revision"])
+                self.assertFalse(result["starts"] or result["running"])
+                self.change(member, f"2026-01-01T09:0{i}:01Z", "on")
+                self.change(member, stamp, "on")
+                self.assertEqual(self.request("/events", request)["readings"], expected)
+                cursor = result["events"]["signal"]
+                self.change(member, f"2026-01-01T09:0{i}:03Z", "on")
+                fresh = self.request("/events", {"ref": ref, "after": cursor})
+                self.assertEqual([r["state"] for r in fresh["readings"]], ["on"])
+                cursor = fresh["events"]["signal"]
+        # A non-boolean flag or foreign event identity is not a trusted withdrawal.
+        self.change(member, "2026-01-01T09:03:01Z", "on", restored=1)
+        self.change(member, "2026-01-01T09:03:02Z", "on", assumed_state=None)
+        self.send("state_changed", entity_id=member["entity_id"], old_state=member,
+                  new_state=dict(unrelated, attributes={"restored": True}, last_updated="2026-01-01T09:03:03Z"))
+        self.assertEqual(self.events.summary()["signal"], cursor)
+        self.assertFalse(self.request("/events", {"ref": ref}).get("readings"))
+        self.assertFalse(self.client.writes)
+
+    def test_200_motion_unknown_snapshot_and_withdrawal_require_every_exact_zone_binding(self):
+        motion = self.add_member("binary_sensor.motion", "b", "on", {"device_class": "motion", "restored": True}, device="dev1")
+        self.client.home["labels"].append({"label_id": "Room"})
+        self.add_member("binary_sensor.room", "d", "off", {"device_class": "occupancy"}, labels=["habitus_zone", "Room"])
+        self.client.home["entities"][-2]["labels"].append("Room")
+        view = self.request("/snapshot")
+        layout = self.app.layouts[stock.USER]
+        eid = motion["entity_id"]
+        first, second = [k for k in layout.members if k[-1] == eid]
+        def baseline():
+            return gateway._reading_base(layout, self.client.home)[eid][2]
+        self.assertEqual(baseline()["state"], "unknown")
+        with patch.dict(layout.allowed, {first[:2]: layout.allowed[first[:2]]}, clear=True):
+            self.assertIsNone(baseline())
+        with patch.dict(layout.members, {second: (None, "binary_sensor", None)}):
+            self.assertIsNone(baseline())
+        self.change(motion, "2026-01-01T09:00:01Z", "on", device_class="motion")
+        report, = self.request("/events", {"ref": view["layout_ref"]})["readings"]
+        self.assertEqual((report["entity_id"], report["member_id"], report["state"]), (eid, "registry:"+"b"*32, "on"))
         self.assertFalse(self.client.writes)
 
     def test_184_script_state_is_local_ordered_and_never_a_rule_run(self):

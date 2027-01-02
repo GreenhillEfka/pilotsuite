@@ -1618,3 +1618,216 @@ test('Zone heading tracks the local controllable reports, including a closed swi
   assert.equal(jump.hidden,true);
   assert.deepEqual(calls,[]);
 });
+
+async function houseTileFixture({duplicate=false,unknown=false,incomplete=false,shared=false}={}){
+  const {prepareHaZones,acceptReadings}=await import(web+'ha-zone-data.mjs');
+  const {showZoneControls,zoneFacts,houseLightChoices}=await import(web+'ha-zone-controls.mjs');
+  const labels=['habitus_zone','a','b'].map(label_id=>({label_id,name:label_id}));
+  const states=[],entities=[],doc=documentForZone(),host=doc.host;
+  const calls=[],navigation=[];
+  const idOf=id=>'registry:'+entities.find(e=>e.entity_id===id).id;
+  function add(entity_id,tags,state,attrs={},group=false){
+    const id=(entities.length+1).toString(16).padStart(32,'0');
+    entities.push({entity_id,id,labels:tags,hidden_by:null,disabled_by:null,...(group?{value_origin:'group'}:{})});
+    states.push({entity_id,state,last_updated:'2027-01-02T10:00:00Z',attributes:attrs});
+  }
+  add('binary_sensor.a',['habitus_zone','a'],'on',{device_class:'occupancy'});
+  add('binary_sensor.b',['habitus_zone','b'],'off',{device_class:'occupancy'});
+  const leaves=Array.from({length:7},(_,i)=>'light.a_'+i);
+  leaves.forEach((eid,i)=>add(eid,shared&&i===0?['a','b']:['a'],'on'));
+  add('light.one_b',['b'],'on');
+  add('light.group_7',['a'],'on',{friendly_name:'Testgruppe'},true);
+  add('light.group_5',['a'],'on',{friendly_name:'Testgruppe'},true);
+  if(duplicate)add('light.twin_7',['a'],'off',{friendly_name:'Testgruppe'},true);
+  add('light.group_b',['b'],'on',{friendly_name:'Testgruppe'},true);
+  add('script.end_a',['a'],'off',{friendly_name:'Abschluss'});
+  add('script.unbound',['a'],'off',{friendly_name:'Abschluss'});
+  add('script.end_b',['b'],'off',{friendly_name:'Abschluss'});
+  const zoneId=t=>'ha-zone-'+entities.find(e=>e.entity_id==='binary_sensor.'+t).id;
+  const set=(tag,groups,members)=>({zone_id:zoneId(tag),label_id:tag,total:members.length,groups:groups.map(idOf),members:members.map(idOf)});
+  const light_sets=[
+    ...unknown?[]:[set('a',['light.group_7',...duplicate?['light.twin_7']:[]],leaves)],
+    set('a',['light.group_5'],leaves.slice(0,5)),set('b',['light.group_b'],shared?[leaves[0],'light.one_b']:['light.one_b'])
+  ];
+  const zone_ends=['a','b'].map(t=>({zone_id:zoneId(t),label_id:t,entity_id:'script.end_'+t,member_id:idOf('script.end_'+t)}));
+  const {zones}=prepareHaZones({labels,entities,areas:[],devices:[],states,light_sets,zone_ends,incomplete},'s1');
+  const zone=zones[0],facts=new Map(zones.map(z=>[z,zoneFacts(z)]));
+  const preferences={section:'house',module:'light',defaults:new Map()};
+  let active=true;
+  const activity=showZoneControls({host,zones,zone,facts,selected:true,current:()=>active,labels:new Map(),
+    brain:doc.createElement('div'),format:v=>v.state,preferences,ref:'fixture',
+    goHouseMember:(z,row,role,b,preview)=>calls.push([z.scope.zone_id,row,role,b,preview]),
+    goZone:id=>navigation.push(id),visit:el=>{doc.focus=el;return true;},actions:{
+      openEntity:()=>assert.fail('only presentation owns preview binding'),openQuick:()=>assert.fail('native open is not an execution')}});
+  const tile=t=>walk(host).find(n=>n.dataset.houseZone===zoneId(t));
+  const original=(t,key)=>walk(tile(t)).find(n=>n.dataset.houseMember===idOf(key));
+  const list=t=>walk(tile(t)).filter(n=>n.dataset.houseRole==='light');
+  const preview=(t,key)=>walk(tile(t)).find(n=>n.dataset.housePreviewMember===idOf(key));
+  return {zones,zone,facts,preview,choices:houseLightChoices(zone,facts.get(zone),zones),host,doc,calls,navigation,activity,
+    tile,original,list,idOf,zoneId,preferences,retire:()=>{active=false;},
+    change:(entity_id,state)=>activity.readings(acceptReadings(zones,[{entity_id,state,member_id:idOf(entity_id),device_id:null,
+      attributes:{},last_updated:'2027-01-02T10:00:01Z'}]))};
+}
+test('Hauskachel vergleicht 7 statt 5 Leuchtziele, hält Auswahl und Abschluss getrennt',async()=>{
+  const f=await houseTileFixture(),card=f.tile('a'),navigate=cls(card,'ps-z-tile'),fold=cls(card,'ps-z-house-light');
+  assert.equal(card.tag,'article');assert.equal(navigate.tag,'button');
+  assert.ok(!walk(navigate).some(n=>n!==navigate&&n.tag==='button'));
+  assert.equal(fold.children[0].textContent,'Lichtgruppe ausschalten …');
+  assert.deepEqual(f.choices.map(({total,full})=>[total,full]),[[7,true],[5,false]]);
+  assert.equal(f.list('a').length,1);assert.equal(f.list('a')[0].dataset.houseMember,f.idOf('light.group_7'));
+  assert.equal(f.original('a','light.group_5'),undefined);
+  assert.ok(f.original('a','script.end_a'));assert.ok(!f.original('a','script.unbound'));
+  assert.deepEqual(f.calls,[]);assert.equal(f.preferences.section,'house');
+  f.original('a','light.group_7').onclick();
+  f.original('b','script.end_b').onclick();
+  assert.deepEqual(f.calls.map(([z,row,role])=>[z,row.entity_id,role]),
+    [[f.zoneId('a'),'light.group_7','light'],[f.zoneId('b'),'script.end_b','end']]);
+  assert.deepEqual(f.navigation,[]);assert.equal(f.preferences.section,'house');
+  const same=f.original('a','light.group_7');
+  f.change('light.group_7','unknown');
+  assert.match(walk(card).map(n=>n.textContent).join(' '),/Aktuell · Zustand offen/);
+  assert.equal(f.original('a','light.group_7'),same);assert.equal(f.calls.length,2);
+  f.retire();f.original('b','script.end_b').onclick();assert.equal(f.calls.length,2);
+});
+test('Hauskachel hat keine stille Gesamtrolle bei gleichwertigen Gruppen, unvollständigen oder geteilten Angaben',async()=>{
+  for(const options of [{duplicate:true},{unknown:true},{incomplete:true},{shared:true}]){
+    const f=await houseTileFixture(options),text=walk(f.tile('a')).map(n=>n.textContent).join(' ');
+    assert.deepEqual(f.calls,[]);
+    if(options.duplicate){
+      assert.deepEqual(new Set(f.list('a').map(n=>n.dataset.houseMember)),new Set([f.idOf('light.group_7'),f.idOf('light.twin_7')]));
+      assert.match(text,/Keine bestätigte Gesamtrolle/);
+      assert.match(text,/light\.group_7/);assert.match(text,/light\.twin_7/);
+    }else if(options.shared){
+      assert.match(text,/andere Zonen betroffen möglich/);
+    }else{
+      assert.match(text,/Keine vollständige Gesamtlichtgruppe belegt/);
+      assert.equal(cls(f.tile('a'),'ps-z-house-light').children[0].textContent,'Lichter prüfen …');
+    }
+    assert.ok(f.list('a').every(n=>n.textContent==='Gruppe in HA öffnen'));
+  }
+});
+
+test('Hausvorschau verlangt bewusstes Ziel, bekannte Gruppe ein oder gebundenes Skript aus',async()=>{
+  const f=await houseTileFixture();
+  const a=f.preview('a','light.group_7'),script=f.preview('b','script.end_b');
+  assert.ok(a&&!a.disabled);assert.ok(script&&!script.disabled);
+  assert.ok(!f.preview('a','light.group_5'));assert.ok(!f.preview('a','script.unbound'));
+  assert.deepEqual(f.calls,[]);
+  a.onclick();script.onclick();
+  assert.deepEqual(f.calls.map(([z,row,role,,preview])=>[z,row.entity_id,role,preview]),
+    [[f.zoneId('a'),'light.group_7','light',true],[f.zoneId('b'),'script.end_b','end',true]]);
+  f.change('light.group_7','off');f.change('script.end_b','on');
+  assert.ok(a.disabled);assert.ok(script.disabled);
+  a.onclick();script.onclick();assert.equal(f.calls.length,2);
+  assert.equal(f.preview('a','light.group_7'),a);
+  const uncertain=await houseTileFixture({unknown:true});
+  assert.equal(uncertain.preview('a','light.group_7'),undefined);
+  assert.ok(uncertain.original('a','light.group_7'));
+});
+
+// A and B are separate lights, while the two HA groups can legitimately
+// disagree (any/all semantics). Group observations never prove leaf state.
+async function houseCountFixture({bState='off',groupOnly=false,noLeaves=false,unresolved=false,shared=false,incomplete=false,empty=false}={}){
+  const {prepareHaZones,acceptReadings}=await import(web+'ha-zone-data.mjs');
+  const {showZoneControls,zoneFacts,houseSummary}=await import(web+'ha-zone-controls.mjs');
+  const labels=['habitus_zone','a','b'].map(label_id=>({label_id,name:label_id}));
+  const entities=[],states=[],doc=documentForZone(),host=doc.host;
+  function add(entity_id,tags,state,attributes={},isGroup=false){
+    const id=(entities.length+1).toString(16).padStart(32,'0');
+    entities.push({entity_id,id,labels:tags,hidden_by:null,disabled_by:null,...(isGroup?{value_origin:'group'}:{})});
+    states.push({entity_id,state,last_updated:'2027-01-02T10:00:00Z',attributes});
+  }
+  add('binary_sensor.a',['habitus_zone','a'],'on',{device_class:'occupancy'});
+  add('binary_sensor.b',['habitus_zone','b'],'off',{device_class:'occupancy'});
+  if(!empty){
+    // The groups' labels are identical to the lights', or their leaves
+    // only belong to the other zone and cannot establish local coverage.
+    const tags=shared?['a','b']:['a'];
+    const leafTags=groupOnly?['b']:tags;
+    if(!noLeaves){add('light.a',leafTags,'on');add('light.b',leafTags,bState);}
+    add('light.any',tags,'on',{friendly_name:'Gruppe'},true);
+    add('light.all',tags,'off',{friendly_name:'Gruppe'},true);
+    add('switch.aux',['a'],'on');
+  }
+  const nativeId=id=>entities.find(e=>e.entity_id===id)?.id;
+  const member=id=>'registry:'+nativeId(id);
+  const zoneId=t=>'ha-zone-'+nativeId('binary_sensor.'+t);
+  const light_sets=!empty&&!groupOnly&&!noLeaves&&!unresolved&&bState==='off'?(shared?['a','b']:['a']).map(t=>({
+    zone_id:zoneId(t),label_id:t,groups:['light.any','light.all'].map(member),members:['light.a','light.b'].map(member),total:2
+  })):[];
+  const {zones}=prepareHaZones({labels,entities,areas:[],devices:[],states,light_sets,incomplete},'s1');
+  const zone=zones[0],facts=new Map(zones.map(z=>[z,zoneFacts(z)]));
+  const calls=[];
+  const activity=showZoneControls({host,zones,zone,facts,selected:true,current:()=>true,labels:new Map(),
+    brain:doc.createElement('div'),format:v=>v.state,preferences:{section:'house',module:'light',defaults:new Map()},
+    ref:'fixture',goHouseMember:(...args)=>calls.push(args),visit:()=>true,actions:{
+      openEntity:()=>assert.fail('no action from summary'),openQuick:()=>assert.fail('no action from summary')}});
+  let stamp=0;
+  return {host,zones,facts,calls,summary:()=>houseSummary(zones,facts),
+    tile:t=>walk(host).find(n=>n.dataset.houseZone===zoneId(t)),
+    total:()=>cls(host,'ps-z-house').children[1].textContent,
+    uncertainty:()=>cls(host,'ps-z-house').children[2].textContent,
+    count:t=>cls(walk(host).find(n=>n.dataset.houseZone===zoneId(t)),'ps-z-light-count').textContent,
+    update:(entity_id,state)=>activity.readings(acceptReadings(zones,[{entity_id,state,member_id:member(entity_id),device_id:null,
+      attributes:{},last_updated:'2027-01-02T10:00:'+String(++stamp).padStart(2,'0')+'Z'}]))};
+}
+
+test('Haus und Zone zählen nur eindeutige Einzellichter; Any/All-Gruppen bleiben separat, auch bei Live-Wechsel',async()=>{
+  const f=await houseCountFixture();
+  assert.equal(f.summary().lights,1);
+  assert.equal(f.summary().missing,0);
+  assert.equal(f.summary().groups,2);
+  assert.match(f.total(),/1 Einzellicht an/);
+  assert.match(f.count('a'),/Einzellichter · 1 an · 1 aus.*2 Gruppen separat/);
+  const buttons=walk(f.tile('a')).filter(n=>n.dataset.houseRole||n.dataset.housePreviewRole);
+  assert.ok(buttons.length);
+  f.update('light.all','on');f.update('light.any','off');
+  assert.equal(f.summary().lights,1);
+  assert.match(f.count('a'),/Einzellichter · 1 an · 1 aus/);
+  f.update('light.b','unavailable');
+  assert.equal(f.summary().lights,1);assert.equal(f.summary().missing,1);
+  assert.match(f.count('a'),/Einzellichter · 1 an · 1 offen/);
+  assert.match(f.uncertainty(),/Einzellichtzustand offen bei 1/);
+  f.update('light.a','off');f.update('light.b','on');
+  assert.equal(f.summary().lights,1);assert.equal(f.summary().missing,0);
+  assert.match(f.count('a'),/Einzellichter · 1 an · 1 aus/);
+  f.update('light.any','unknown');
+  assert.match(f.count('a'),/Gruppenstatus offen bei 1/);
+  assert.deepEqual(walk(f.tile('a')).filter(n=>n.dataset.houseRole||n.dataset.housePreviewRole),buttons);
+  assert.deepEqual(f.calls,[]);
+});
+
+test('Gruppen allein belegen keine Einzellichter, fehlende Gruppenziele und unvollständiges Inventar bleiben offen',async()=>{
+  const only=await houseCountFixture({groupOnly:true});
+  assert.equal(only.summary().lights,1);
+  assert.match(only.count('a'),/Keine Einzellichtmeldung.*2 Gruppen separat.*Gruppenziele beim Abruf offen bei 2/);
+  assert.match(only.count('b'),/Einzellichter · 1 an · 1 aus/);
+  assert.match(only.uncertainty(),/Gruppenziele beim Abruf offen bei 2/);
+  const none=await houseCountFixture({noLeaves:true});
+  assert.match(none.total(),/Keine Einzellichtmeldung.*2 Gruppen separat/);
+  assert.match(none.count('a'),/Keine Einzellichtmeldung.*Gruppenziele beim Abruf offen bei 2/);
+  assert.equal(none.summary().lights,0);assert.equal(none.summary().missing,0);
+  const missing=await houseCountFixture({bState:'unavailable'});
+  assert.equal(missing.summary().lights,1);assert.equal(missing.summary().missing,1);
+  assert.match(missing.count('a'),/1 an · 1 offen.*Gruppenziele beim Abruf offen bei 2/);
+  const unresolved=await houseCountFixture({unresolved:true});
+  assert.match(unresolved.count('a'),/1 an · 1 aus.*Gruppenziele beim Abruf offen bei 2/);
+  const empty=await houseCountFixture({empty:true,incomplete:true});
+  assert.match(empty.total(),/Keine Einzellichtmeldung/);
+  assert.match(empty.count('a'),/Keine Einzellichtmeldung.*Lichtdaten unvollständig/);
+  assert.match(empty.uncertainty(),/Lichtdaten unvollständig/);
+  for(const f of [only,none,missing,unresolved,empty])assert.deepEqual(f.calls,[]);
+});
+
+test('Geteilte Licht-ID und geteilte Gruppe im Haus nur einmal, live in beiden Zonen',async()=>{
+  const f=await houseCountFixture({shared:true});
+  assert.equal(f.summary().lights,1);assert.equal(f.summary().groups,2);
+  for(const t of ['a','b'])assert.match(f.count(t),/Einzellichter · 1 an · 1 aus.*2 Gruppen separat/);
+  f.update('light.a','off');
+  assert.equal(f.summary().lights,0);assert.equal(f.summary().missing,0);
+  for(const t of ['a','b'])assert.match(f.count(t),/Einzellichter · 0 an · 2 aus/);
+  f.update('light.b','on');
+  assert.equal(f.summary().lights,1);
+  for(const t of ['a','b'])assert.match(f.count(t),/Einzellichter · 1 an · 1 aus/);
+  assert.deepEqual(f.calls,[]);
+});

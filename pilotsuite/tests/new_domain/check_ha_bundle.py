@@ -119,7 +119,7 @@ def bundle(tmp):
     assert {p.name for p in (tmp/"web").iterdir()} == set(rt.ASSET_FILES)
     assert assets["/"] == assets["/index.html"]
     check_brain_assets(assets, copied)
-    assert rt.VERSION == config["version"] == "0.1.0-alpha.199"
+    assert rt.VERSION == config["version"] == "0.1.0-alpha.200"
     assert rt.VERSION in config["breaking_versions"]
     assert ('name="application-version" content="'+rt.VERSION+'"').encode() in assets["/"].body
     for status in (rt.HEALTH, rt.READINESS):
@@ -171,7 +171,10 @@ def household():
         entity_id=["light.wall","sensor.t0"])
     add("light.wall",["z00"],"z00","on",brightness=1,friendly_name="Wand")
     add("automation.evening",["z00"],"z00","on",id="a1",friendly_name="Abendlicht")
-    add("script.finish",["z00"],"z00","off",friendly_name="Abschluss")
+    # Native HA script identity and consistent native counter. The direct
+    # App deliberately refuses to infer script activity from a domain name.
+    add("script.finish",["z00"],"z00","off",friendly_name="Abschluss",current=0)
+    entities[-1]["platform"] = "script"
     add("sensor.unrelated",[],None,"OMIT_ME")
     player, = [e for e in entities if e["entity_id"]=="media_player.portable"]
     player.update(device_id="portable",labels=["z00"])
@@ -228,8 +231,28 @@ def check(tmp):
     active.setUp()
     try:
         direct=program_case(active)
+        # Legacy narrowing and the installed projection must agree on every
+        # original field. Installed Brain labels are additional, independently
+        # expected direct-source metadata in this exact synthetic household:
+        # zone anchors are not member targets; the portable device has two
+        # direct labels, its sole entity only z00. No arbitrary fields allowed.
+        from copy import deepcopy
+        expected = deepcopy(data["rows"])
+        raw = household()
+        names = {row["label_id"]: row["name"] for row in raw["labels"]}
+        direct_labels = {row["entity_id"]: row["labels"] for row in raw["entities"]}
+        for row in expected["entities"]:
+            assert "brain_labels" not in row
+            labels = direct_labels[row["entity_id"]]
+            if "habitus_zone" not in labels:
+                row["brain_labels"] = [dict(label_id=tag, name=names[tag]) for tag in labels]
+        assert [row["id"] for row in expected["devices"]] == ["portable"]
+        device, = expected["devices"]
+        assert "brain_labels" not in device
+        device["brain_labels"] = [
+            dict(label_id="z00", name="Raum 00"), dict(label_id="z01", name="Raum 01")]
         for key in ("entities","states","labels","areas","devices"):
-            assert direct["rows"][key]==data["rows"][key]
+            assert direct["rows"][key] == expected[key], key
         assert "OMIT_ME" not in json.dumps(direct)
         data=direct
     finally:
@@ -246,10 +269,18 @@ const {composeSelectedStockZonePane}=await import(web+'stock-selected-zone-pane.
 const {default:{plan}}=await import(web+'native-habitus-layout.js');
 const supplied=JSON.parse(readFileSync(0,'utf8'));
 const doc=makeStockPresentationDocument();
+const createElement=doc.createElement.bind(doc);
+// The real house report pager binds listeners on freshly created children,
+// not just the supplied root/form/picker. Keep ordinary real EventTarget
+// dispatch in the offline document rather than suppressing those handlers.
+doc.createElement=tag=>{
+  const e=createElement(tag),events=new EventTarget();
+  e.addEventListener=events.addEventListener.bind(events);
+  e.removeEventListener=events.removeEventListener.bind(events);
+  e.dispatchEvent=events.dispatchEvent.bind(events);return e;
+};
 const make=tag=>{
-  const e=doc.createElement(tag),events=new EventTarget();
-  e.addEventListener=events.addEventListener.bind(events);e.dispatchEvent=events.dispatchEvent.bind(events);
-  doc.body.append(e);return e;
+  const e=doc.createElement(tag);doc.body.append(e);return e;
 };
 doc.addEventListener=()=>{};doc.activeElement=doc.body;
 const root=make('main'),status=make('p'),picker=make('select');
@@ -290,14 +321,27 @@ const bindings=input.zones.map(z=>{
 assert.equal(bindings.filter(b=>b.temperature.report_status==='reported').length,13);
 assert.equal(bindings.filter(b=>b.relative_humidity.report_status==='reported').length,10);
 assert.equal(bindings.filter(b=>b.relative_humidity.configuration_status==='not_configured').length,3);
+const walk=node=>[node,...node.children.flatMap(walk)];
+const singleClass=(node,name)=>{
+  const found=walk(node).filter(e=>e.className.split(' ').includes(name));
+  assert.equal(found.length,1,name);return found[0];
+};
 for(const i of [0,1,0]){
   picker.value=picker.children[i].value;picker.dispatchEvent(new Event('change'));
   assert.ok(status.textContent.includes('Raum 0'+i),status.textContent);
-  assert.match(root.textContent,/Tragbarer Testlautsprecher/);
-  assert.match(root.textContent,/0 °C/);
+  const local=singleClass(root,'ps-presentation-root__selected');
+  const overview=singleClass(root,'ps-presentation-root__house');
+  const scopes=new Set(walk(local).map(e=>e.getAttribute('data-zone-id')).filter(Boolean));
+  assert.deepEqual([...scopes],[picker.value],'only the explicitly selected zone in the detail pane');
+  assert.equal(walk(local).filter(e=>e.getAttribute('data-rule-id')==='automation.evening').length,i===0?1:0);
+  assert.match(local.textContent,/Tragbarer Testlautsprecher/);
+  assert.ok(local.textContent.includes(i+' °C'));
   assert.doesNotMatch(root.textContent,/OMIT_ME/);
-  if(i===0)assert.match(root.textContent,/Regelpfad/);
-  else assert.doesNotMatch(root.textContent,/automation\.evening/);
+  // The house overview intentionally retains all zone reports. Test foreign
+  // rule absence in the actual selected pane, not in the entire app.
+  assert.match(overview.textContent,/automation\.evening/);
+  if(i===0)assert.match(local.textContent,/Regelpfad/);
+  else assert.doesNotMatch(local.textContent,/automation\.evening/);
 }
 app.stop();
 console.log('PASS synthetic Python to packaged UI — 13 zones, 13 T, 10 RH, 3 unset, 1 shared player, A-B-A');

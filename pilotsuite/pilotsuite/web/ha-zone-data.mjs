@@ -1062,11 +1062,12 @@ export function prepareHaZones({labels,entities,areas,devices,states,programs,br
     const safe=e=>({entity_id:e.entity_id,id:e.id,labels:[tag],disabled_by:null,hidden_by:null});
     const members=rows.map(e=>{
       const s=stateIndex.get(e.entity_id),sample=reading(s);
-      // A restored output has no current state to show or act on. Keep only
-      // its stamped, neutral position for the next strictly newer live event.
-      if(!sample.state&&(['light','fan'].includes(domain(e.entity_id))||
+      // A restored binary sensor or output has no current state to show or
+      // act on. Keep only its stamped neutral position for the next strictly
+      // newer live event; do not promote it to a control or automation run.
+      if(!sample.state&&(['binary_sensor','light','fan'].includes(domain(e.entity_id))||
          domain(e.entity_id)==='timer'&&e.value_origin==='timer')&&readingStamp(s.last_updated)!==null){
-        const flags=[s.attributes?.restored??false,s.attributes?.assumed_state??false];
+        const flags=['restored','assumed_state'].map(k=>s.attributes&&Object.hasOwn(s.attributes,k)?s.attributes[k]:false);
         if(flags.includes(true)&&flags.every(v=>typeof v==='boolean'))sample.state='unknown';
       }
       return {id:e.entity_id,...sample};

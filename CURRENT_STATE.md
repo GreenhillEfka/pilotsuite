@@ -1,5 +1,14 @@
 # Current state — public baseline and a separate candidate
 
+## 2027-01-02 · Alpha 200 (Kandidat)
+
+- In **Alle Zonen** zeigt jede Kachel die gemeldete Präsenz und Lichtzustände. Einzellichter zählen je eindeutiger HA-Entität einmal; native Lichtgruppen erscheinen getrennt, offene und widersprüchliche Zustände bleiben erkennbar.
+- Auf der Hauskachel kannst du eine bestehende einlesbare HA-Lichtgruppe prüfen oder ihre Originalkarte öffnen. Bei gleicher sichtbarer Zielmenge bleiben unterschiedliche Gruppen wählbar. Es gibt keine automatisch bestätigte Gesamtrolle. Die Ausschaltvorschau verlangt die bewusste Auswahl und Bestätigung; bei geänderten Zielidentitäten ist ein neuer Zonenabruf nötig.
+- Ein eindeutig zugeordnetes bestehendes Zonenabschluss-Skript bleibt separat erreichbar. Seine Wirkung ergibt sich aus der HA-Konfiguration; Ansehen und Vorschau starten nichts.
+- Unter **HA-Sammelwerte** erreichst du die bereits zugeordneten Sammelsensoren mit ihrer eigenen HA-Meldung und der beim Einlesen belegten Quellenanzahl. Ein fehlender Wert bleibt offen. Originalkarten und Rückwege verwenden dieselbe bestehende Auswahl.
+
+Dieser Eintrag beschreibt die vorgesehene Kandidatenfunktion. Exakter CI-Lauf, Veröffentlichung, Store-Angebot, Installation und Zielsystem-Abnahme sind getrennt nachzuweisen. Historische Veröffentlichungs- und Installationsbelege bleiben unverändert.
+
 ## 2027-01-02 · Alpha 199
 
 - Im Gesamt-Brain zeigt ein Filter passende Entitäten aus allen Zonen, auch ohne Regel und bei ausgeblendeten Pfaden. Ein Tipp auf einen Treffer führt in seine Zone.

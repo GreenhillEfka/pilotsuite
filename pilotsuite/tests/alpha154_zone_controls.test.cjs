@@ -41,8 +41,8 @@ test('Anwesenheit stammt vom Anker, 0 lx bleibt sichtbar, geteiltes Licht in bei
   const {zones,zoneFacts}=await fixture();
   const [a,b]=zones.map(zoneFacts);
   assert.equal(a.presence,'off');assert.equal(b.presence,null);
-  assert.deepEqual(a.lights,{on:1,off:0,unknown:1});
-  assert.deepEqual(b.lights,{on:1,off:1,unknown:0});
+  assert.deepEqual(a.lights,{on:1,off:0,unknown:1,groups:0,groupMissing:0,unresolvedGroups:0,incomplete:false,conflicts:0});
+  assert.deepEqual(b.lights,{on:1,off:1,unknown:0,groups:0,groupMissing:0,unresolvedGroups:0,incomplete:false,conflicts:0});
   assert.equal(a.lux,'0 lx');assert.equal(b.lux,null);
   assert.equal(a.groups.light[0].row.entity_id,'light.shared');
   assert.equal(a.groups.light[0].row.member_id,b.groups.light[0].row.member_id);
@@ -100,7 +100,7 @@ test('Brain zeigt bestätigte lokale Bezüge ohne falsche Kante trotz Teilzuordn
 test('Im Haus zählt eine gemeinsam genutzte Leuchte einmal, unbekannte Präsenz bleibt offen',async()=>{
   const {zones,zoneFacts,houseSummary}=await fixture();
   const summary=houseSummary(zones,new Map(zones.map(z=>[z,zoneFacts(z)])));
-  assert.deepEqual(summary,{present:0,unknown:1,lights:1,missing:1});
+  assert.deepEqual(summary,{present:0,unknown:1,lights:1,off:1,missing:1,groups:0,groupMissing:0,unresolvedGroups:0,incomplete:false});
 });
 
 test('Styx behält ganze Belegzeilen und datierte Zeitgrenzen mit ihrer Abdeckung',async()=>{
@@ -366,7 +366,7 @@ test('Ein Einstieg für Habituszonen, die gewählte Zone öffnet separat ohne zw
     assert.equal(summary.hidden,false);
     assert.equal(context.textContent,'Alle Zonen');
     assert.equal(navItems[1].children[1].hidden,true);
-    assert.equal(grid.children.some(b=>b.getAttribute('aria-current')==='true'),false);
+    assert.equal(grid.children.some(card=>card.children[0].getAttribute('aria-current')==='true'),false);
     assert.equal(grid.hidden,false);
     assert.equal(detail.hidden,true);
     assert.equal(back.hidden,true);
@@ -375,19 +375,19 @@ test('Ein Einstieg für Habituszonen, die gewählte Zone öffnet separat ohne zw
   };
   overview();
   skip.onclick();assert.equal(focused.textContent,'Habituszonen');
-  grid.children[0].onclick();
+  grid.children[0].children[0].onclick();
   assert.equal(navItems[1].children[1].hidden,false);
   assert.equal(context.textContent,zone.title);
   navItems[1].children[1].onclick();assert.equal(focused.id,'ps-zone-title');
   back.onclick();overview();
-  grid.children[0].onclick();
+  grid.children[0].children[0].onclick();
   assert.equal(grid.hidden,true);
   assert.equal(summary.hidden,true);
   assert.equal(detail.hidden,false);
   assert.equal(back.hidden,false);
   assert.equal(focused.id,'ps-zone-title');
   assert.deepEqual(current(),['Habituszonen']);
-  back.onclick();overview();assert.equal(focused,grid.children[0]);
+  back.onclick();overview();assert.equal(focused,grid.children[0].children[0]);
   click('Habituszonen');overview();
   assert.equal(focused.textContent,'Habituszonen');
   for(const name of ['Szenen','Automationen','Lernen & Styx','Brain']){

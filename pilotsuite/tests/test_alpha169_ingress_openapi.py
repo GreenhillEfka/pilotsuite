@@ -90,6 +90,36 @@ class IngressReference(unittest.TestCase):
                     walk(child)
         walk(self.doc)
 
+    def test_qualified_house_preview_no_broad_action_or_countless_reply(self):
+        preview=self.paths["/preview"]["post"]
+        ordinary, house=preview["requestBody"]["content"]["application/json"]["schema"]["oneOf"]
+        self.assertEqual(ordinary,{"$ref":"#/components/schemas/Action"})
+        self.assertFalse(house["additionalProperties"])
+        self.assertEqual(set(house["required"]),{"house","action"})
+        qualification=house["properties"]["house"]
+        self.assertEqual(qualification["allOf"][0],{"$ref":"#/components/schemas/Member"})
+        self.assertEqual(qualification["allOf"][1]["properties"]["entity_id"]["pattern"],r"^light\.[a-z0-9_]+$")
+        self.assertEqual(house["properties"]["action"],{"$ref":"#/components/schemas/HouseLightOff"})
+        action=self.doc["components"]["schemas"]["HouseLightOff"]
+        self.assertFalse(action["additionalProperties"])
+        self.assertEqual(set(action["required"]),{"action","target","data"})
+        self.assertEqual(action["properties"]["action"],{"const":"light.turn_off"})
+        target=action["properties"]["target"]
+        self.assertEqual(target["required"],["entity_id"])
+        self.assertFalse(target["additionalProperties"])
+        self.assertFalse(action["properties"]["data"]["additionalProperties"])
+        ordinary_reply, house_reply=preview["responses"]["200"]["content"]["application/json"]["schema"]["oneOf"]
+        self.assertNotIn("house_light_count",ordinary_reply["properties"])
+        self.assertEqual(ordinary_reply["not"],{"required":["house_light_count"]})
+        self.assertNotIn("additionalProperties",ordinary_reply)
+        self.assertIn("house_light_count",house_reply["required"])
+        count=house_reply["properties"]["house_light_count"]
+        self.assertEqual((count["type"],count["minimum"],count["maximum"]),("integer",1,255))
+        self.assertEqual(house_reply["properties"]["action"],house["properties"]["action"])
+        ticket=self.paths["/execute"]["post"]["requestBody"]["content"]["application/json"]["schema"]["oneOf"][0]
+        self.assertFalse(ticket["additionalProperties"])
+        self.assertEqual(set(ticket["required"]),{"ticket","action"})
+
     def test_post_transport(self):
         for path, methods in self.paths.items():
             if "post" not in methods:

@@ -298,3 +298,41 @@ test('Live report updates the value and its status together, even after missing 
   assert.equal(value.textContent,'105 lx');assert.equal(state,'supplied');
   assert.equal(status.textContent,'Meldung geliefert');
 });
+
+// Native binary input is a display-only member. A valid uncertainty report is
+// neutral even for a shared sensor; it must not claim any new automation run.
+test('Native motion keeps an unknown stamped baseline and restores only with a newer admitted report',async()=>{
+  const {prepareHaZones,acceptReadings}=await import(web+'ha-zone-data.mjs');
+  const {brainRuleNetwork}=await import(web+'brain-scene-renderer.mjs');
+  const {zoneFacts,quickIntent}=await import(web+'ha-zone-controls.mjs');
+  const ids=['binary_sensor.a','binary_sensor.b','binary_sensor.motion','binary_sensor.peer',
+    'automation.a','automation.b','light.a','light.b'];
+  const entities=ids.map((entity_id,i)=>({entity_id,id:id(i+1),hidden_by:null,disabled_by:null,
+    labels:i<2?['habitus_zone',i?'b':'a']:i===2?['a','b']:[i===5||i===7?'b':'a']}));
+  const programs=Object.fromEntries(['a','b'].map(tag=>['automation.'+tag,{revision:'a'.repeat(64),partial:false,managed:false,
+    steps:[{kind:'trigger',label:'state',entity:ids[2],references:[ids[2]]},
+      {kind:'action',label:'light.turn_on',entity:'light.'+tag,references:['light.'+tag]}],edges:[[0,1]]}]));
+  const setup=flags=>prepareHaZones({labels:['habitus_zone','a','b'].map(label_id=>({label_id})),entities,areas:[],devices:[],programs,
+    states:ids.map((entity_id,i)=>({entity_id,state:i>=6?'off':'on',last_updated:ts(0),attributes:i<2?{device_class:'presence'}:i===2?{device_class:'motion',...flags}:i===3?{device_class:'motion'}:{}}))},'one').zones;
+  const networkFor=zone=>{
+    const binding=zone.liveReports.get('registry:'+id(3));assert.ok(binding);
+    const facts=zoneFacts(zone),entry=facts.groups.presence.find(e=>e.row===binding.row);assert.ok(entry);assert.equal(quickIntent(entry),null);
+    const [rule]=facts.rules;assert.equal(rule.id,'automation.'+zone.scope.tag);assert.ok(rule.refs.includes(binding.row));
+    assert.equal(rule.samples.get(binding.row),entry.value);
+    const points=[rule.row,...rule.refs].map(({member_id},i)=>({descriptor:{member_id},position:[i,0,0]}));
+    return ()=>{const n=brainRuleNetwork(facts.rules,points,new Map());assert.deepEqual(n.runLinks.concat(n.running,n.starts),[]);return n.stateLinks.length;};
+  };
+  for(const flags of [{},{restored:true},{assumed_state:true}]){
+    const zones=setup(flags),networks=zones.map(networkFor);
+    const check=count=>assert.deepEqual(networks.map(run=>run()),[count,count]);
+    check(Object.keys(flags).length?0:2);
+    const sample={member_id:'registry:'+id(3),entity_id:ids[2],device_id:null,state:'unknown',attributes:{},last_updated:ts(2)};
+    assert.equal(acceptReadings(zones,[sample]).size,1);check(0);
+    for(const bad of [{last_updated:ts(1)},{last_updated:ts(2)},{entity_id:ids[3]},{attributes:{restored:true},last_updated:ts(3)}]){
+      assert.equal(acceptReadings(zones,[{...sample,state:'on',...bad}]).size,0);check(0);
+    }
+    assert.equal(acceptReadings(zones,[{...sample,state:'on',last_updated:ts(4)}]).size,1);check(2);
+  }
+  for(const flags of [{restored:1},{restored:true,assumed_state:null},{assumed_state:'true'}])
+    assert.ok(setup(flags).every(zone=>!zone.liveReports.has('registry:'+id(3))));
+});

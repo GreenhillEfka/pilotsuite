@@ -340,3 +340,145 @@ test('direct updates retain the confirmed view only for the same member binding 
     assert.match(host.children[0].textContent,/abgeschlossen/);
   }
 });
+
+function houseFixture({domain='light',catalogState,member,offered=true,owner=true,previewReply,executeReply,refresh}={}){
+  const eid=domain==='light'?'light.group':'script.zone_end',action=domain==='light'?'light.turn_off':'script.turn_on';
+  const role=domain==='light'?'light':'end',state=domain==='light'?'on':'off';
+  const row={entity_id:eid,member_id:'registry:group',domain};
+  let bound=true,ready=true;
+  const f=fixture((route,spec)=>{
+    if(route==='catalog')return {status:'catalog',entities:{[eid]:{name:'Gruppe',member:member??row.member_id,state:catalogState??state}},
+      can_execute:owner,actions:offered?{[action]:{fields:[]}}:{},events:{connected:true,count:1,since:0}};
+    if(route==='preview'){
+      const actual=domain==='light'?spec.action:spec;
+      if(previewReply)return previewReply(actual);
+      return {status:'preview',action:actual,ticket:'one',...(domain==='light'?{house_light_count:7}:{})};
+    }
+    if(route==='execute'&&executeReply)return executeReply(spec);
+  },refresh);
+  const origin=f.el('origin'),house={zone_id:'z',tag:'tag',anchor:'anchor',member_id:row.member_id,entity_id:eid,role,y:20};
+  const guide={name:'Zone · '+eid,title:'Native Gruppe / Skript prüfen. Umfang nur beim Einlesen.',state,house,ready:()=>ready,
+    ...(domain==='light'?{houseLight:{count:7,shared:true,selection:{ref:'reader',zone_id:house.zone_id,
+      label_id:house.tag,member_id:row.member_id,entity_id:eid}}}:{})};
+  const launch=()=>f.app.openEntity(row,()=>bound,origin,action,{},guide);
+  return {...f,launch,row,action,origin,guide,leave:()=>{bound=false;},stale:()=>{ready=false;}};
+}
+test('house actions contain one exact listed native target and require explicit confirmation',async()=>{
+  for(const domain of ['light','script']){
+    const f=houseFixture({domain});
+    await f.launch();
+    assert.equal(f.el('tools').classList['ps-house-guided'],true);
+    const spec={action:f.action,target:{entity_id:f.row.entity_id},data:{}};
+    assert.deepEqual(f.calls,[['catalog',{}],['preview',domain==='light'?{house:f.guide.houseLight.selection,action:spec}:spec]]);
+    assert.match(f.el('preview').textContent,domain==='light'?/Erneut geprüft: 7 Lichtziele.*Keine bestätigte Gesamtrolle.*andere Zonen/:/Umfang nur beim Einlesen/);
+    await Promise.all([f.el('confirm').onclick(),f.el('confirm').onclick()]);
+    assert.deepEqual(f.calls.at(-1),['execute',{ticket:'one',action:{action:f.action,target:{entity_id:f.row.entity_id},data:{}}}]);
+    assert.equal(f.calls.length,3);
+  }
+});
+test('house guide declines unavailable member, changed reading, missing service and non-owner',async()=>{
+  for(const options of [{catalogState:'unknown'},{catalogState:'off'},{member:'registry:replacement'},
+     {offered:false},{owner:false},{domain:'script',catalogState:'on'}]){
+    const f=houseFixture(options);await f.launch();
+    assert.deepEqual(f.calls.map(([route])=>route),['catalog']);
+    assert.equal(f.el('confirm').hidden,true);
+    await f.el('confirm').onclick();assert.equal(f.calls.length,1);
+  }
+});
+test('house guide cancellation, stale view, hidden view, modified scope and expiry never execute',async()=>{
+  const now=Date.now;
+  try{for(const condition of ['cancel','state','scope','hidden','edited','expired']){
+    let ms=1000;Date.now=()=>ms;
+    const f=houseFixture();await f.launch();assert.equal(f.el('confirm').hidden,false);
+    if(condition==='cancel'){f.el('cancel').onclick();assert.equal(f.doc.activeElement,f.origin);}
+    if(condition==='state')f.stale();
+    if(condition==='scope')f.leave();
+    if(condition==='hidden'){f.doc.hidden=true;f.doc.dispatchEvent(new Event('visibilitychange'));}
+    if(condition==='edited')f.el('target').value='{"entity_id":"light.other"}';
+    if(condition==='expired')ms+=60000;
+    await f.el('confirm').onclick();assert.deepEqual(f.calls.map(([route])=>route),['catalog','preview'],condition);
+  }}finally{Date.now=now;}
+});
+test('late house preview after state change or cancellation cannot revive confirmation',async()=>{
+  for(const cancel of [false,true]){
+    let finish;
+    const f=houseFixture({previewReply:spec=>new Promise(resolve=>{finish=()=>resolve({status:'preview',action:spec,ticket:'one',house_light_count:7});})});
+    const pending=f.launch();await Promise.resolve();assert.equal(typeof finish,'function');
+    if(cancel)f.el('cancel').onclick();else f.stale();
+    finish();await pending;
+    assert.equal(f.el('confirm').hidden,true);
+    await f.el('confirm').onclick();assert.deepEqual(f.calls.map(([route])=>route),['catalog','preview']);
+  }
+});
+
+test('own changing HA report retires the house confirmation immediately without replay',async()=>{
+  const f=houseFixture();await f.launch();assert.equal(f.el('confirm').hidden,false);
+  f.stale();f.app.houseStateChanged();
+  assert.equal(f.el('confirm').hidden,true);assert.match(f.el('notice').textContent,/Zonen aktualisieren/);
+  await f.el('confirm').onclick();assert.deepEqual(f.calls.map(([route])=>route),['catalog','preview']);
+  f.el('cancel').onclick();assert.equal(f.doc.activeElement,f.origin);
+});
+
+test('house cancel restores captured position through exact locator even when opener stays enabled',async()=>{
+  const f=houseFixture(),visited=[];
+  f.app.membership(()=>null,(row,house)=>{
+    assert.deepEqual(row,f.row);assert.deepEqual(house,f.guide.house);
+    return {key:'house',visit:y=>visited.push(y)};
+  });
+  await f.launch();f.el('cancel').onclick();
+  assert.deepEqual(visited,[20]);
+  assert.deepEqual(f.calls.map(([r])=>r),['catalog','preview']);
+});
+test('confirmed house receipt refreshes in place, then only explicit return focuses exact fresh control',async()=>{
+  const restored=[],visits=[];
+  const f=houseFixture({refresh:()=>assert.fail('generic blanking refresh forbidden for this house receipt')});
+  let fresh=false;
+  f.app.membership(()=>null,(row,house)=>{
+    assert.deepEqual(row,f.row);assert.deepEqual(house,f.guide.house);
+    return fresh?{key:'house',shape:20,restoreHouse:unfolded=>restored.push(unfolded),visit:y=>visits.push(y)}:
+      {key:'house',shape:20,refreshHouse:async origin=>{
+        assert.equal(origin,f.origin);fresh=true;return {unfolded:['z','other']};
+      }};
+  });
+  await f.launch();await f.el('confirm').onclick();await Promise.resolve();
+  assert.deepEqual(restored,[['z','other']]);assert.deepEqual(visits,[]);
+  assert.equal(f.el('return').textContent,'Zurück zur Hausübersicht');
+  f.el('return').onclick();assert.deepEqual(visits,[20]);
+  assert.deepEqual(f.calls.map(([r])=>r),['catalog','preview','execute']);
+});
+
+test('qualified house light must never fall back to ordinary preview',async()=>{
+  for(const mutate of [g=>delete g.houseLight,g=>{g.houseLight.count=0;},g=>{g.houseLight.count=7.5;},
+     g=>{g.houseLight.selection.zone_id='foreign';},g=>{g.houseLight.selection.entity_id='light.other';},
+     g=>{g.houseLight.selection.member_id='registry:other';},g=>{g.houseLight.selection.extra='unexpected';}]){
+    const f=houseFixture();mutate(f.guide);await f.launch();
+    assert.deepEqual(f.calls,[]);
+  }
+  // Mutation of the caller's selection after launch cannot replace the
+  // exact captured request; only the chosen native group is previewed.
+  const f=houseFixture();const pending=f.launch();
+  f.guide.houseLight.selection.entity_id='light.changed';
+  await pending;assert.equal(f.calls[1][1].house.entity_id,f.row.entity_id);
+  assert.equal(f.el('confirm').hidden,false);
+});
+test('qualified preview rejects bare, changed or invalid returned counts and never retries',async()=>{
+  for(const count of [undefined,6,8,7.1,0,256,'7',null]){
+    const f=houseFixture({previewReply:spec=>({status:'preview',action:spec,ticket:'one',...(count!==undefined?{house_light_count:count}:{})})});
+    await f.launch();assert.equal(f.el('confirm').hidden,true);
+    assert.match(f.el('notice').textContent,/Zonen aktualisieren/);
+    await f.el('confirm').onclick();assert.deepEqual(f.calls.map(([r])=>r),['catalog','preview']);
+    assert.ok(f.calls[1][1].house);
+  }
+});
+test('qualified reader or group retirement reports a refresh and does not issue another action',async()=>{
+  for(const reason of ['target_changed','selection_expired']){
+    const pre=houseFixture({previewReply:()=>{throw Error(reason);}});
+    await pre.launch();assert.equal(pre.el('confirm').hidden,true);
+    assert.match(pre.el('notice').textContent,/Zonen aktualisieren/);
+    assert.deepEqual(pre.calls.map(([r])=>r),['catalog','preview']);
+    const confirm=houseFixture({executeReply:()=>({status:reason})});
+    await confirm.launch();await confirm.el('confirm').onclick();await confirm.el('confirm').onclick();
+    assert.match(confirm.el('notice').textContent,/Zonen aktualisieren/);
+    assert.deepEqual(confirm.calls.map(([r])=>r),['catalog','preview','execute']);
+  }
+});
