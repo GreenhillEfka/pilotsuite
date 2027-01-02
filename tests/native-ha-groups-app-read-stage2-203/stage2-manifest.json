@@ -1,0 +1,46 @@
+{
+  "stage": "STAGE2_GATEWAY_BACKEND_NOT_EXECUTED",
+  "scope": "four concrete backend variants, not UI or the full adapter",
+  "core_commit": "88cf139e2cae5a6b00e7c4ee747b0cf28178b572",
+  "core_tree": "f8acf2f6ed4339d4d5f0892394c280404efd0252",
+  "public_product_commit": "ee4728bb5260d1be2e6fbc58bc007f4dda0ab049",
+  "public_product_tree": "7897bc42bf1ba805d665f4ea9238aa1d332de97e",
+  "stage1_verified_commit": "638fbdd041fa435246b3d917cdcc80fe5e68d9df",
+  "stage1_run_id": 53312811254,
+  "stage1_job_id": 165103601690,
+  "stage1_driver_sha256": "857a6e3bfc480368cf6c4761673ba8bacd5e6fca2203b0d7792979829724ff49",
+  "stage1_manifest_sha256": "93fb969ce99eac311f1099d4ea5d4a6fc4ee68bcd18dbb1c1fea42beb90e8c64",
+  "files": {
+    "test_native_group_gateway_subset.py": "a6acfb8e52ef8281eca86d0cb005ce016d4ea56f3d0aec9e2d1f3fd75617316f",
+    "stage2_app_worker.py": "0bb9c8fd15a2c796932af22cf13641aa02a02bfe26622062abace5f5e9aacd9a",
+    "product-source-gateway.json": "4be75d376c6a84269eb5aa423d734949b08a307e4c4c61c405926cdc3933793a"
+  },
+  "cases": [
+    {
+      "gate": "N06",
+      "variant": "direct",
+      "pytest_id": "tests/components/group/test_native_group_gateway_subset.py::test_stage2_n06_actual_gateway_literal_consumer[direct]",
+      "evidence_file": "N06-direct.json"
+    },
+    {
+      "gate": "N06",
+      "variant": "same_rule",
+      "pytest_id": "tests/components/group/test_native_group_gateway_subset.py::test_stage2_n06_actual_gateway_literal_consumer[same_rule]",
+      "evidence_file": "N06-same_rule.json"
+    },
+    {
+      "gate": "N09",
+      "variant": "read",
+      "pytest_id": "tests/components/group/test_native_group_gateway_subset.py::test_stage2_n09_actual_gateway_read_no_operational_effect[read]",
+      "evidence_file": "N09-read.json"
+    },
+    {
+      "gate": "N09",
+      "variant": "fixture_consumer",
+      "pytest_id": "tests/components/group/test_native_group_gateway_subset.py::test_stage2_n09_actual_gateway_read_no_operational_effect[fixture_consumer]",
+      "evidence_file": "N09-fixture_consumer.json"
+    }
+  ],
+  "full_app_variants_qualified": [],
+  "full_app_variants_still_open": 66
+}
