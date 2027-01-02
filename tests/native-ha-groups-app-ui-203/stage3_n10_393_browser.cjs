@@ -3,7 +3,7 @@
 // fabricated registry response. Only the Supervisor ingress boundary is
 // represented by test transport, as in the repository's genuine host tests.
 const assert=require('node:assert/strict'),{createHash}=require('node:crypto'),fs=require('node:fs/promises'),p=require('node:path');
-const {spawn}=require('node:child_process'),{createInterface}=require('node:readline');
+const {spawn}=require('node:child_process');
 const {HostBoundary}=require('./n10_host_boundary.cjs');
 const {NativeHTTP}=require('./n10_native_http.cjs');
 const {publicOutcome}=require('./n10_public_outcome.cjs');
@@ -11,20 +11,10 @@ const assets=new Set(Object.keys(require('./product-source-n10.json').asset_mapp
 const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
 const root=__dirname,dir=p.resolve(process.argv[2]||'stage3-proof');
 const prefix='/api/hassio_ingress/ps-group-ui-fixture/';
+const {fixtureChannel}=require('./n10_fixture_ipc.cjs');
 function child(exe,script,marker,env){
  const proc=spawn(exe,['-B',p.join(root,script)],{env,stdio:['pipe','pipe','inherit']});
- const queue=[],waiters=[];
- createInterface({input:proc.stdout}).on('line',line=>{
-  if(!line.startsWith(marker))return;
-  const data=JSON.parse(line.slice(marker.length));
-  if(waiters.length)waiters.shift().resolve(data);else queue.push(data);
- });
- proc.on('exit',()=>waiters.splice(0).forEach(w=>w.reject(Error('fixture exited before proof'))));
- const read=()=>queue.length?Promise.resolve(queue.shift()):new Promise((resolve,reject)=>{
-  const w={resolve:v=>{clearTimeout(timer);resolve(v)},reject},timer=setTimeout(()=>reject(Error('fixture timeout')),180000);
-  waiters.push(w);
- });
- return {proc,read,ask:async data=>{proc.stdin.write(JSON.stringify(data)+'\n');return read()}};
+ return fixtureChannel(proc,marker,{core:marker==='STAGE3_CORE:'});
 }
 const width=393;
 async function key(locator){await locator.waitFor({state:'visible'});await locator.focus();
@@ -281,10 +271,11 @@ const wait=async pred=>{const deadline=Date.now()+15000;while(!await pred()){
   // Do not print raw errors, login/HTTP bodies, traces or browser sessions.
   diagnosticError=err;process.exitCode=2;
  }finally{
+  const coreReport=core?.report();
   try{await ctx?.close();await browser?.close();}catch{completed=false;process.exitCode=2;}
-  for(const f of [app,core])if(f?.proc.exitCode===null){
+  for(const f of [app,core])if(f?.proc.pid&&f.proc.exitCode===null&&f.proc.signalCode===null){
     f.proc.stdin.end();await new Promise(ok=>{const time=setTimeout(()=>{f.proc.kill('SIGKILL');ok();},7000);f.proc.once('exit',()=>{clearTimeout(time);ok();});});
   }
-  await fs.writeFile(p.join(dir,'outcome.json'),JSON.stringify(publicOutcome({phase,complete:completed,denied,error:diagnosticError}),null,2),{flag:'wx',mode:0o600});
+  await fs.writeFile(p.join(dir,'outcome.json'),JSON.stringify(publicOutcome({phase,complete:completed,denied,error:diagnosticError,core:coreReport}),null,2),{flag:'wx',mode:0o600});
  }
 })().catch(()=>{console.error('N10 fixture test did not produce safe outcome');process.exitCode=2;});

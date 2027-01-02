@@ -70,3 +70,27 @@ been performed in this checkout. A genuine host startup can still demand a
 new precisely qualified read; if so the exact failing phase and safe
 blocker category are reported, and no new permissions are implied. The
 previous 24+7+4 successes are not represented as a successful N10.
+
+## Follow-up to the observed Core-start blocker
+
+Initial isolated UI run 53319510717 / job 165124787255 on test-only
+`9c1e25c513c7891ef5a6ae6df3d44e44ba5cfed2` reached `core_start` but did not
+produce a native fixture Ready proof (`BLOCKED_NOT_QUALIFIED`). Because the
+former public summary was deliberately non-diagnostic at that phase, the
+actual exception is not available; no cause is claimed. This narrow delta
+reports an enumerated Core startup phase, optional fixed fixture-role label,
+exception class and child-IPC failure class. No original exception text,
+paths, values, native IDs, logs, token, screenshot or session material leaves
+the ephemeral runner. The readiness check explicitly requires the native
+frontend/http/api/websocket/config components to have loaded and the real
+native group component to be set up before creating the artificial groups.
+The existing native group config flow, real entry registration and all N10
+read boundaries remain unchanged. Core Ready/Audit is allowed only after the
+corresponding fixture milestone, and early child exit/spawn error/invalid
+message/deadline is terminal, even if it happens before the first waiter.
+
+The follow-up must be a single exact test-only commit directly after
+`9c1e25c513c7891ef5a6ae6df3d44e44ba5cfed2`; manifest preflight still proves
+all earlier test files and pinned public source identity unchanged except
+this enumerated correction. Core execution remains to be demonstrated in
+isolated CI, and all 66 full cases remain open.

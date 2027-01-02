@@ -14,19 +14,26 @@ import socket
 import sys
 import tempfile
 
-from homeassistant import loader, config_entries
-from homeassistant.auth.const import GROUP_ID_ADMIN
-from homeassistant.config_entries import SIGNAL_CONFIG_ENTRY_CHANGED
-from homeassistant.bootstrap import async_from_config_dict
-from homeassistant.components import frontend
-from homeassistant.components.network import network
-from homeassistant.const import __version__, EVENT_CALL_SERVICE, EVENT_STATE_CHANGED
-from homeassistant.core import HomeAssistant, callback
-from homeassistant.data_entry_flow import FlowResultType
-from homeassistant.helpers import area_registry as ar, entity_registry as er, label_registry as lr
-from homeassistant.helpers.dispatcher import async_dispatcher_connect
+from n10_core_diagnostic import core as witness
+witness.mark('imports')
+try:
+    from homeassistant import loader, config_entries
+    from homeassistant.auth.const import GROUP_ID_ADMIN
+    from homeassistant.config_entries import SIGNAL_CONFIG_ENTRY_CHANGED
+    from homeassistant.bootstrap import async_from_config_dict
+    from homeassistant.components import frontend
+    from homeassistant.components.network import network
+    from homeassistant.const import __version__, EVENT_CALL_SERVICE, EVENT_STATE_CHANGED
+    from homeassistant.core import HomeAssistant, callback
+    from homeassistant.data_entry_flow import FlowResultType
+    from homeassistant.helpers import area_registry as ar, entity_registry as er, label_registry as lr
+    from homeassistant.helpers.dispatcher import async_dispatcher_connect
 
-from stage3_isolation import isolated
+    from stage3_isolation import isolated
+    from homeassistant.setup import async_setup_component
+except BaseException as exc:
+    witness.fail(exc)
+    raise
 
 SLUG="fixture_ps_group_ui"
 MOTION={"device_class":"motion"}
@@ -39,19 +46,24 @@ def send(data):
     print("STAGE3_CORE:"+json.dumps(data,ensure_ascii=True,default=str),flush=True)
 
 
-async def native_group(hass,registry,kind,title,leaves,**options):
+async def native_group(hass,registry,kind,title,leaves,*,role,**options):
+    witness.mark("group_flow_menu",role)
     before={entry.entry_id for entry in hass.config_entries.async_entries("group")}
     flow=await hass.config_entries.flow.async_init("group",context={"source":config_entries.SOURCE_USER})
     assert flow["type"] is FlowResultType.MENU
+    witness.mark("group_flow_form")
     flow=await hass.config_entries.flow.async_configure(flow["flow_id"],{"next_step_id":kind})
     assert flow["type"] is FlowResultType.FORM and flow["step_id"]==kind
+    witness.mark("group_flow_submit")
     result=await hass.config_entries.flow.async_configure(flow["flow_id"],{
         "name":title,"entities":[leaf.entity_id for leaf in leaves],"hide_members":False,**options})
     assert result["type"] is FlowResultType.CREATE_ENTRY,result
+    witness.mark("group_entry_loaded")
     await hass.async_block_till_done()
     entries=[entry for entry in hass.config_entries.async_entries("group") if entry.entry_id not in before]
     assert len(entries)==1
-    entry=entries[0]; rows=er.async_entries_for_config_entry(registry,entry.entry_id)
+    entry=entries[0]; assert entry.state is config_entries.ConfigEntryState.LOADED
+    rows=er.async_entries_for_config_entry(registry,entry.entry_id)
     assert len(rows)==1 and rows[0].unique_id==entry.entry_id
     assert hass.states.get(rows[0].entity_id) is not None
     return entry,rows[0]
@@ -65,36 +77,45 @@ def leaf(hass,registry,area,tag,kind,name,value,attrs):
 
 
 async def seed(hass):
+    witness.mark("fixture_labels","none")
     labels=lr.async_get(hass);areas=ar.async_get(hass);registry=er.async_get(hass)
     marker=labels.async_create("Habitus Zone").label_id
     lux_tag=labels.async_create("PilotSuite Außenhelligkeit").label_id
     assert marker=="habitus_zone" and lux_tag=="pilotsuite_aussenhelligkeit"
     rooms=[]
     for suffix in ("one","two"):
+        witness.mark("fixture_labels","none")
         zone=labels.async_create("PS synthetic "+suffix).label_id
         area=areas.async_create("PS synthetic "+suffix,labels={zone})
         def make(kind,name,state,attrs):
             return leaf(hass,registry,area.id,zone,kind,"ps_lab_"+suffix+"_"+name,state,attrs)
+        witness.mark("fixture_sources","presence")
         a,b,c=[make("binary_sensor",name,state,MOTION) for name,state in
                (("presence_a","on"),("presence_b","off"),("presence_candidate","off"))]
-        pe,p=await native_group(hass,registry,"binary_sensor","PS Lab Presence "+suffix,[a,b],all=False)
+        pe,p=await native_group(hass,registry,"binary_sensor","PS Lab Presence "+suffix,[a,b],role="presence",all=False)
+        witness.mark("zone_reference","presence")
         registry.async_update_entity(p.entity_id,area_id=area.id,
                                      labels={marker,zone},device_class="occupancy")
+        witness.mark("fixture_sources","temperature")
         ta,tb=[make("sensor",name,state,TEMP) for name,state in (("temperature_a","18"),("temperature_b","24"))]
+        witness.mark("fixture_sources","humidity")
         ha,hb=[make("sensor",name,state,RH) for name,state in (("humidity_a","40"),("humidity_b","60"))]
-        te,t=await native_group(hass,registry,"sensor","PS Lab Temperature "+suffix,[ta,tb],type="mean",ignore_non_numeric=True)
-        he,h=await native_group(hass,registry,"sensor","PS Lab Humidity "+suffix,[ha,hb],type="mean",ignore_non_numeric=True)
+        te,t=await native_group(hass,registry,"sensor","PS Lab Temperature "+suffix,[ta,tb],role="temperature",type="mean",ignore_non_numeric=True)
+        he,h=await native_group(hass,registry,"sensor","PS Lab Humidity "+suffix,[ha,hb],role="humidity",type="mean",ignore_non_numeric=True)
+        witness.mark("zone_reference","none")
         for group in (t,h):registry.async_update_entity(group.entity_id,area_id=area.id,labels={zone})
         areas.async_update(area.id,temperature_entity_id=t.entity_id,humidity_entity_id=h.entity_id)
         rooms.append(dict(label=zone,area=area.id,display="PS Lab Presence "+suffix,
                           zone_id="ha-zone-"+p.id,presence=p.entity_id,presence_entry=pe.entry_id,
                           presence_registry=p.id,presence_leaves=[a.entity_id,b.entity_id,c.entity_id],
                           temperature=t.entity_id,humidity=h.entity_id))
+    witness.mark("fixture_sources","house_lux")
     first=rooms[0]
     a=leaf(hass,registry,first["area"],first["label"],"sensor","ps_lab_lux_a","20",LUX)
     b=leaf(hass,registry,first["area"],first["label"],"sensor","ps_lab_lux_b","60",LUX)
-    e,g=await native_group(hass,registry,"sensor","PS Lab Outdoor Lux",[a,b],type="mean",ignore_non_numeric=True)
+    e,g=await native_group(hass,registry,"sensor","PS Lab Outdoor Lux",[a,b],role="house_lux",type="mean",ignore_non_numeric=True)
     # Exact existing HA zone authorization required by the actual Original route.
+    witness.mark("house_reference","house_lux")
     registry.async_update_entity(g.entity_id,area_id=first["area"],labels={first["label"],lux_tag})
     await hass.async_block_till_done()
     assert float(hass.states.get(g.entity_id).state)==40
@@ -125,8 +146,10 @@ def snapshot(hass,registry):
 
 
 async def main():
-    isolated()
+    witness.mark("isolation","none");isolated()
+    witness.mark("versions")
     assert __version__=="2026.12.3" and version("home-assistant-frontend")=="20261125.7"
+    witness.mark("core_initialize")
     with tempfile.TemporaryDirectory(prefix="ps-native-group-ui-") as temp:
         async def no_external_adapters():return []
         network.async_load_adapters=no_external_adapters
@@ -138,26 +161,43 @@ async def main():
                 "http":{"server_host":"127.0.0.1","server_port":port},
                 "api":{},"websocket_api":{},"config":{},"frontend":{}}
         try:
+            witness.mark("core_bootstrap")
             assert await async_from_config_dict(config,hass) is hass
+            witness.mark("bootstrap_components")
+            assert {"frontend","http","api","websocket_api","config"}<=hass.config.components
+            witness.mark("native_panel")
             frontend.async_register_built_in_panel(hass,"app",frontend_url_path=SLUG,
                       sidebar_title="Fixture PilotSuite App",sidebar_icon="mdi:brain",
                       require_admin=True,config={"addon":SLUG},update=True)
+            witness.mark("native_owner")
             owner=await hass.auth.async_create_user("isolated-ui-owner",group_ids=[GROUP_ID_ADMIN])
             assert owner.is_owner and owner.is_admin and not owner.system_generated
+            witness.mark("fixture_login")
             provider=next(p for p in hass.auth.auth_providers if p.type=="homeassistant")
             username="isolated-ui-fixture";password=token_urlsafe(24)
             await provider.async_add_auth(username,password)
             credential=await provider.async_get_or_create_credentials({"username":username})
             await hass.auth.async_link_user(owner,credential)
             if (onboarding:=hass.data.get("onboarding")) is not None:onboarding.onboarded=True
+            witness.mark("service_auth")
             service=await hass.auth.async_create_system_user("isolated-ui-reader",group_ids=[GROUP_ID_ADMIN])
             token=hass.auth.async_create_access_token(await hass.auth.async_create_refresh_token(service))
+            witness.mark("core_started")
             await hass.async_start();await hass.async_block_till_done()
+            witness.mark("native_http")
             from homeassistant.components.http.config import async_get_and_load_store
             store=await async_get_and_load_store(hass)
             if store.pending is not None:await store.async_promote_pending()
             assert not Path(temp,"custom_components").exists()
-            rooms,lux,registry=await seed(hass);before=snapshot(hass,registry);events=[]
+            # Load the native group integration explicitly before constructing
+            # the artificial entries. Prior native tests established its real
+            # entry setup; no config group or options operation is mocked.
+            witness.mark("group_component")
+            assert await async_setup_component(hass,"group",{})
+            await hass.async_block_till_done()
+            rooms,lux,registry=await seed(hass)
+            witness.mark("snapshot","none");before=snapshot(hass,registry);events=[]
+            witness.mark("event_monitor")
             @callback
             def watch(e):
                 events.append({"type":e.event_type,"entity_id":e.data.get("entity_id")})
@@ -173,15 +213,25 @@ async def main():
             def entry_change(change,entry):
                 events.append({"type":"config_entry_dispatcher","entry_id":entry.entry_id})
             async_dispatcher_connect(hass,SIGNAL_CONFIG_ENTRY_CHANGED,entry_change)
+            witness.mark("seed_ready")
             send(dict(port=port,slug=SLUG,owner=owner.id,token=token,browser={"username":username,"password":password},
                       rooms=rooms,lux=lux,allowed_entities=[r.entity_id for r in registry.entities.values()]))
             while line:=await asyncio.to_thread(sys.stdin.readline):
+                witness.mark("native_audit")
                 assert json.loads(line)=={"operation":"audit"}
                 await hass.async_block_till_done()
                 after=snapshot(hass,registry)
                 send(dict(before=before,after=after,events=events,
                           remaining_flows=[r["flow_id"] for r in hass.config_entries.options.async_progress()]))
+        except BaseException as exc:
+            # Capture the original phase/class before shutdown can mask it.
+            witness.fail(exc)
+            raise
         finally:await hass.async_stop()
 
 
-if __name__=="__main__":asyncio.run(main())
+if __name__=="__main__":
+    try:asyncio.run(main())
+    except BaseException as exc:
+        witness.fail(exc)
+        raise
