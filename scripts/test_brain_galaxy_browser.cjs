@@ -40,6 +40,14 @@ async function main() {
       const text = value => page.getByText(value,{exact:true});
       const link = name => page.getByRole('link',{name,exact:true});
       const heading = name => page.getByRole('heading',{name,exact:true});
+      const waitForBrainReturnFocus=async()=>{
+        // The workspace already has a frame-based focus fallback. A visible
+        // heading/hash can precede that frame. Require exactly the original
+        // focus condition within the existing page timeout, not a sleep.
+        await page.locator('#ps-view-title').waitFor();
+        await page.waitForFunction(()=>document.activeElement?.id==='ps-view-title');
+        assert.equal(await page.evaluate(() => document.activeElement?.id || document.activeElement?.outerHTML.slice(0,200)),'ps-view-title');
+      };
       const refresh = () => page.getByRole('button',{name:'HA-Stand neu lesen'}).press('Enter');
       try {
         await page.goto(base);
@@ -400,8 +408,7 @@ async function main() {
         assert.deepEqual(await denied.json(),{source_status:'invalid_selection',zones:[]});
         await page.getByRole('link',{name:'Zur Übersicht',exact:true}).click();
         await page.waitForURL(base+(mode==='Ingress'?'#ps-native-zones':'#ps-cockpit'));
-        await page.locator('#ps-view-title').waitFor();
-        assert.equal(await page.evaluate(() => document.activeElement?.id || document.activeElement?.outerHTML.slice(0,200)),'ps-view-title');
+        await waitForBrainReturnFocus();
         if(screen === 'mobile') {
           assert.equal(await sidebar.isVisible(),false);
           await toggle.tap();
@@ -467,6 +474,58 @@ async function main() {
         await page.waitForURL(base+'brain#habitus');
         await text('Ebene 1 · Zonen im 3D-Brain').waitFor();
         await page.evaluate(() => window.scrollTo(0,0));
+
+        if(mode==='root'&&screen==='desktop'){
+          // Deterministically model a browser which loses the earliest
+          // title.focus() and only runs the already-existing fallback later.
+          // Keep the genuine native focus API for subsequent calls; hold
+          // frames until the test explicitly releases them. No fixed sleeps.
+          await page.addInitScript(()=>{
+            if(location.hash!=='#logic-visualization')return;
+            const nativeFocus=HTMLElement.prototype.focus, nativeFrame=window.requestAnimationFrame.bind(window);
+            const state={missed:0,held:0,released:false,flushed:0},queue=[];
+            window.__psDelayedReturn=state;
+            HTMLElement.prototype.focus=function(...args){
+              if(this.id==='ps-view-title'&&!state.missed){state.missed=1;return;}
+              return nativeFocus.apply(this,args);
+            };
+            window.requestAnimationFrame=callback=>nativeFrame(time=>{
+              if(state.missed&&!state.released){queue.push(callback);state.held++;return;}
+              callback(time);
+            });
+            state.release=()=>{
+              state.released=true;
+              for(const callback of queue.splice(0))nativeFrame(time=>{try{callback(time);}finally{state.flushed++;}});
+            };
+          });
+          const holdBrainReturn=async()=>{
+            await page.getByRole('link',{name:'Zur Übersicht',exact:true}).click();
+            await page.waitForURL(base+'#ps-cockpit');
+            await page.locator('#ps-view-title').waitFor();
+            await page.waitForFunction(()=>window.__psDelayedReturn?.missed===1&&window.__psDelayedReturn.held>0);
+            assert.equal(await page.evaluate(()=>document.activeElement===document.body),true,'heading is visible before a delayed real focus');
+          };
+          // Positive: release the real fallback, require the exact focus.
+          await holdBrainReturn();
+          await page.evaluate(()=>window.__psDelayedReturn.release());
+          await waitForBrainReturnFocus();
+          // Negative: if the real fallback never runs, the SAME condition
+          // must fail at the existing timeout; do not make a heading-only
+          // wait sufficient. If the person meanwhile focuses another
+          // control, releasing old frames must not steal that focus.
+          await page.goto(base+'brain');
+          await page.getByRole('heading',{name:'Logikvisualisierung',exact:true}).waitFor();
+          await holdBrainReturn();
+          await assert.rejects(waitForBrainReturnFocus(),/Timeout/);
+          assert.equal(await page.evaluate(()=>document.activeElement===document.body),true);
+          const newFocus=page.locator('.ps-menu-toggle');
+          await newFocus.focus();
+          await page.evaluate(()=>window.__psDelayedReturn.release());
+          await page.waitForFunction(()=>window.__psDelayedReturn.flushed===window.__psDelayedReturn.held);
+          assert.equal(await newFocus.evaluate(el=>document.activeElement===el),true,'a later focus choice must not be overwritten');
+          assert.deepEqual(writes,[]);assert.deepEqual(errors,[]);
+          console.log('root desktop: delayed real focus, missing focus rejects, later user focus retained');
+        }
 
         console.log(`${mode} ${screen}: PASS, ${reads.length} reads, no writes`);
       } finally {await page.close();}

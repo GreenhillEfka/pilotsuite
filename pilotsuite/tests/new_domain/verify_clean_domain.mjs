@@ -2308,13 +2308,18 @@ const pins = [
   ],
   [
     "../../pilotsuite/web/workspace.js",
-    463880,
-    "4876327be220f98b618fc67866fa2d272d90d6042390f2fe66c1c66f532754e0"
+    464201,
+    "1ae32f232673093257dc2eb3ebe5fa46b0fd434a57687421b4ee59f123130be4"
   ],
   [
     "../../../scripts/test_project_wiki_browser.cjs",
     9076,
     "09c296e1150fc15c52fb37733f377bdfec49aac99da117d7befcdb0e92aa7b72"
+  ],
+  [
+    "../../../scripts/test_brain_galaxy_browser.cjs",
+    35087,
+    "bbb70ccac1f30162f8d6ae0782092a8351b999cd9590fcd4039a2745b649b494"
   ]
 ];
 const texts = new Map();
@@ -2324,7 +2329,7 @@ for (const [file, bytes, sha] of pins) {
   assert.equal(createHash('sha256').update(b).digest('hex'), sha, file);
   texts.set(file, b.toString('utf8'));
 }
-assert.equal(pins.length, 416);
+assert.equal(pins.length, 417);
 
 // Existing same-app web ES import strings stay relative. This checks only
 // the declared URL arithmetic at an invented non-root path, not HA ingress,

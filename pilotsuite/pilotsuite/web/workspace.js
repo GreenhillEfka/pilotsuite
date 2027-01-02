@@ -8,7 +8,7 @@
  const A=(text,view)=>{const a=E('a',text);a.href='#ps-'+view;return a;};
  let prefs=M.preferences(null);try{prefs=M.preferences(JSON.parse(localStorage.getItem('pilotsuite.workspace.v1')||'null'));}catch{}
  let view=prefs.view,busy=false,plan=null,planZone=null,verification=null,verificationZone=null,docKey='',cardKey='';
- let detailRead=null,noticeZone,pendingConfigNavigation=null,settingsConfigLink=null;
+ let detailRead=null,noticeZone;
  const names={cockpit:'Habituszonen',config:'Zone bearbeiten',documentation:'Zonendokumentation'};
  const dirty=()=>busy||!!plan||zoneFormOpen||selectionBusy||!!selectionDraft?.dirty||lightEditing||audioEditing;
  let lightEditing=false,audioEditing=false;
@@ -1048,6 +1048,8 @@
   // bypass navigate/dirty or turn an unsaved edit into automatic navigation.
   return selectionBusy===true&&!busy&&!plan&&!zoneFormOpen&&!selectionDraft?.dirty&&!lightEditing&&!audioEditing&&!contextEditing;
  }
+ // State belonging only to the passive configuration navigation helpers.
+ let pendingConfigNavigation=null,settingsConfigLink=null;
  const configWaitMessage='Zonenbestand wird gelesen. Einstellungen werden danach geöffnet.';
  function cancelPendingConfigNavigation(){
   if(!pendingConfigNavigation)return;
@@ -1058,6 +1060,21 @@
   // selectionBusy alone also describes native writes and local edits.
   return selectionReadActive===true&&passiveSelectionBusy()&&!zoneToggleBusy&&!zoneSaving&&
     !nativeFacade&&!nativeConnecting&&!nativeRecovery&&!nativeSession&&!borrowedPending;
+ }
+ function queueConfigNavigation(event,a,next,enter){
+  if(event.isTrusted===true&&a===settingsConfigLink&&next==='config'&&view!==next&&!Object.hasOwn(nativeRoutes,view)&&passiveConfigRead()&&!appUtility){
+   // Retain exactly one deliberate config-link action while the current
+   // GET completes. No other navigation, write or draft guard is relaxed.
+   const from=view,hash=location.hash,generation=contextGeneration,zone=selectionZone,focused=document.activeElement,
+     serial=nativeOpenSerial,borrowed=borrowedGeneration;
+   const current=()=>a===settingsConfigLink&&a.isConnected&&!a.hidden&&!sidebar.hidden&&sidebar.contains(a)&&a.hash==='#ps-config'&&
+     view===from&&location.hash===hash&&contextGeneration===generation&&selectionZone===zone&&
+     document.activeElement===focused&&!document.hidden&&!appUtility&&serial===nativeOpenSerial&&borrowed===borrowedGeneration&&
+     !nativeFacade&&!nativeConnecting&&!nativeRecovery&&!nativeSession&&!borrowedPending;
+   pendingConfigNavigation={current,enter};
+   say(configWaitMessage);return true;
+  }
+  return false;
  }
  function resumePendingConfigNavigation(){
   const pending=pendingConfigNavigation;
@@ -5327,18 +5344,6 @@
      if(opensDocumentation&&!operatorPreview)readBrief();
     }
    };
-   if(event.isTrusted===true&&a===settingsConfigLink&&next==='config'&&view!==next&&!Object.hasOwn(nativeRoutes,view)&&passiveConfigRead()&&!appUtility){
-    // Retain exactly one deliberate config-link action while the current
-    // GET completes. No other navigation, write or draft guard is relaxed.
-    const from=view,hash=location.hash,generation=contextGeneration,zone=selectionZone,focused=document.activeElement,
-      serial=nativeOpenSerial,borrowed=borrowedGeneration;
-    const current=()=>a===settingsConfigLink&&a.isConnected&&!a.hidden&&!sidebar.hidden&&sidebar.contains(a)&&a.hash==='#ps-config'&&
-      view===from&&location.hash===hash&&contextGeneration===generation&&selectionZone===zone&&
-      document.activeElement===focused&&!document.hidden&&!appUtility&&serial===nativeOpenSerial&&borrowed===borrowedGeneration&&
-      !nativeFacade&&!nativeConnecting&&!nativeRecovery&&!nativeSession&&!borrowedPending;
-    pendingConfigNavigation={current,enter};
-    say(configWaitMessage);return;
-   }
    if(view==='native-rules'&&(ruleTarget||next==='native-settings'&&sidebar.contains(a))&&nativePanel&&nativeFacade?.panelContract?.mode==='native'){
     // Revalidate the mounted rule editor and actor after its leave decision.
     const panel=nativePanel,facade=nativeFacade,connection=facade.connection,actor=facade.user?.id,admin=facade.user?.is_admin,
@@ -5354,7 +5359,7 @@
     const leave=()=>{if(!entered&&current()){entered=true;enter();}};
     if(guard){const narrow=sidebar.contains(a)&&smallScreen.matches;if(narrow)setMenu(false);guard(narrow?toggle:a,leave);}
     else if(!panel.shadowRoot.querySelector('[data-rule-saving],[data-rule-draft]'))leave();
-   }else enter();
+   }else if(next!=='config'||!queueConfigNavigation(event,a,next,enter))enter();
    return;
   }
   const href=a?.getAttribute('href'),sidebarUtility=a&&sidebar.contains(a),maintenanceSection=
@@ -5376,8 +5381,8 @@
  function keepRuleHistoryDraft(){
   if(view==='native-rules')for(const card of nativePanel?.shadowRoot?.querySelectorAll('[data-rule-draft]')??[])card.keepNativeHistoryDraft?.();
  }
+ window.addEventListener('popstate',cancelPendingConfigNavigation);
  window.addEventListener('popstate',event=>{
-  cancelPendingConfigNavigation();
   // A utility shares its underlying workspace hash. Restoring it after a
   // different normal sidebar route must also restore that underlying view.
   const destination=route(location.hash);
@@ -5409,8 +5414,8 @@
    const restored=nativeLocation(view);markNativeRoute(view,restored);void openNativeView(view,restored);
   }
  });
+ window.addEventListener('hashchange',cancelPendingConfigNavigation);
  window.addEventListener('hashchange',()=>{
-  cancelPendingConfigNavigation();
   const next=route(location.hash);
   // popstate restored the matching utility before this hashchange. Navigating
   // again would close Diagnose and lose the utility's history entry.
@@ -5427,7 +5432,8 @@
   if(document.hidden)clearStockView();
   else if(!appUtility)void openNativeView(view);
  });
- window.addEventListener('pagehide',()=>{cancelPendingConfigNavigation();retireDirectOriginal();retireBorrowedFacade();cancelNativePopupAuth();cancelNativeRecovery();forgetNativeSession();});
+ window.addEventListener('pagehide',()=>{retireDirectOriginal();retireBorrowedFacade();cancelNativePopupAuth();cancelNativeRecovery();forgetNativeSession();});
+ window.addEventListener('pagehide',()=>{cancelPendingConfigNavigation();});
  window.addEventListener('beforeunload',event=>{if(dirty()){event.preventDefault();event.returnValue='';}});
  search.addEventListener('input',()=>{cardKey='';renderCards();});matchMedia('(prefers-color-scheme: dark)').addEventListener('change',appearance);
  $('refresh').addEventListener('click',()=>{detailRead=null;},true);
