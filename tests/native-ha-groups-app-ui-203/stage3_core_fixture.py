@@ -31,6 +31,7 @@ try:
     from stage3_isolation import isolated
     from homeassistant.setup import async_setup_component
     from native_bootstrap_witness import observed_bootstrap
+    from native_group_fixture_schema import fixture_group_inputs,verify_pinned_group_schema
 except BaseException as exc:
     witness.fail(exc)
     raise
@@ -47,7 +48,19 @@ def send(data):
 
 
 async def native_group(hass,registry,kind,title,leaves,*,role,**options):
-    witness.mark("group_flow_menu",role)
+    witness.mark("group_schema_plan",role)
+    verify_pinned_group_schema(Path(bootstrap.__file__).resolve().parent/"components/group/config_flow.py")
+    member_ids=[leaf.entity_id for leaf in leaves]
+    create,configure,expected=fixture_group_inputs(kind,title,member_ids,options)
+    def member_identity():
+        found=[]
+        for leaf in leaves:
+            row=registry.async_get(leaf.entity_id)
+            assert row is not None and row.id==leaf.id and row.hidden_by is None and row.disabled_by is None
+            found.append((row.id,row.entity_id,row.area_id,tuple(sorted(row.labels)),row.hidden_by,row.disabled_by))
+        return found
+    original_members=member_identity()
+    witness.mark("group_flow_menu")
     before={entry.entry_id for entry in hass.config_entries.async_entries("group")}
     flow=await hass.config_entries.flow.async_init("group",context={"source":config_entries.SOURCE_USER})
     assert flow["type"] is FlowResultType.MENU
@@ -55,18 +68,51 @@ async def native_group(hass,registry,kind,title,leaves,*,role,**options):
     flow=await hass.config_entries.flow.async_configure(flow["flow_id"],{"next_step_id":kind})
     assert flow["type"] is FlowResultType.FORM and flow["step_id"]==kind
     witness.mark("group_flow_submit")
-    result=await hass.config_entries.flow.async_configure(flow["flow_id"],{
-        "name":title,"entities":[leaf.entity_id for leaf in leaves],"hide_members":False,**options})
-    assert result["type"] is FlowResultType.CREATE_ENTRY,result
+    result=await hass.config_entries.flow.async_configure(flow["flow_id"],create)
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["data"]=={} and result["title"]==title and result["options"]=={"group_type":kind,**create}
+    assert not any(f["flow_id"]==flow["flow_id"] for f in hass.config_entries.flow.async_progress())
     witness.mark("group_entry_loaded")
     await hass.async_block_till_done()
     entries=[entry for entry in hass.config_entries.async_entries("group") if entry.entry_id not in before]
     assert len(entries)==1
-    entry=entries[0]; assert entry.state is config_entries.ConfigEntryState.LOADED
+    entry=entries[0];assert entry.state is config_entries.ConfigEntryState.LOADED
     rows=er.async_entries_for_config_entry(registry,entry.entry_id)
-    assert len(rows)==1 and rows[0].unique_id==entry.entry_id
-    assert hass.states.get(rows[0].entity_id) is not None
-    return entry,rows[0]
+    assert len(rows)==1 and rows[0].unique_id==entry.entry_id and rows[0].platform=="group"
+    row=rows[0];identity=(entry.entry_id,row.id,row.entity_id,row.unique_id,row.config_entry_id)
+    assert row.config_entry_id==entry.entry_id and hass.states.get(row.entity_id) is not None
+    assert entry.options=={"group_type":kind,**create}
+    assert member_identity()==original_members
+    if configure is not None:
+        # Only artificial fixture preparation, before snapshot/event monitoring.
+        # Native create does not expose ignore_non_numeric; native Options does.
+        # All members are newly seeded and visible, so the native hide_members
+        # false callback must be a no-op on their visibility/registry identity.
+        witness.mark("group_options_form")
+        opt=await hass.config_entries.options.async_init(entry.entry_id)
+        assert opt["type"] is FlowResultType.FORM and opt["step_id"]==kind and not opt.get("errors")
+        witness.mark("group_options_submit")
+        done=await hass.config_entries.options.async_configure(opt["flow_id"],user_input=configure)
+        assert done["type"] is FlowResultType.CREATE_ENTRY and done["data"]==expected
+        witness.mark("group_options_reload")
+        await hass.async_block_till_done()
+        witness.mark("group_options_readback")
+        entry=hass.config_entries.async_get_entry(identity[0]);assert entry is not None and entry.state is config_entries.ConfigEntryState.LOADED
+        rows=er.async_entries_for_config_entry(registry,entry.entry_id);assert len(rows)==1
+        row=rows[0]
+        assert (entry.entry_id,row.id,row.entity_id,row.unique_id,row.config_entry_id)==identity
+        assert not any(f["flow_id"]==opt["flow_id"] for f in hass.config_entries.options.async_progress())
+    witness.mark("group_ready")
+    assert entry.data=={} and entry.title==title and entry.options==expected
+    assert member_identity()==original_members
+    assert {e.entry_id for e in hass.config_entries.async_entries("group")}==before|{entry.entry_id}
+    state=hass.states.get(row.entity_id)
+    assert state is not None and list(state.attributes["entity_id"])==member_ids
+    if kind=="sensor":
+        observed=hass.states.get(member_ids[0]);other=hass.states.get(member_ids[1]);assert observed is not None and other is not None
+        assert float(state.state)==(float(observed.state)+float(other.state))/2
+    else:assert state.state=="on"
+    return entry,row
 
 
 def leaf(hass,registry,area,tag,kind,name,value,attrs):
@@ -197,6 +243,8 @@ async def main():
             assert await async_setup_component(hass,"group",{})
             await hass.async_block_till_done()
             rooms,lux,registry=await seed(hass)
+            # No fixture setup Options flow may be left once read-only observation begins.
+            assert not hass.config_entries.options.async_progress()
             witness.mark("snapshot","none");before=snapshot(hass,registry);events=[]
             witness.mark("event_monitor")
             @callback

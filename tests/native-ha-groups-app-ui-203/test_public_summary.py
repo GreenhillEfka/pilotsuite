@@ -87,3 +87,31 @@ class NativeBootstrapObservation(unittest.TestCase):
             root=Path(d);(root/'n10-private').mkdir();p=root/'n10-private/outcome.json';p.write_text(json.dumps({'status':'BLOCKED_NOT_QUALIFIED','phase':'core_start','blocker':'core_fixture_startup_failed','diagnostic_command':'not_reported','core_diagnostic':{'phase':'bootstrap_core_config_requirements','role':'none','failure':'pin_or_assertion','ipc':'process_exit'},'full_app_gate':False}))
             a=result(root,(24,7,4),'n10_393','not_reached',2)
             self.assertEqual(a['core_diagnostic']['phase'],'bootstrap_core_config_requirements');self.assertEqual(a['full_app_variants_still_open'],66)
+
+
+from native_group_fixture_schema import fixture_group_inputs
+class NativeGroupFixtureSchema(unittest.TestCase):
+    def test_numeric_create_never_submits_options_only_field(self):
+        ids=['sensor.ps_lab_one_temperature_a','sensor.ps_lab_one_temperature_b']
+        create,configure,expected=fixture_group_inputs('sensor','PS Lab Temperature one',ids,{'type':'mean','ignore_non_numeric':True})
+        self.assertEqual(create,{'name':'PS Lab Temperature one','entities':ids,'hide_members':False,'type':'mean'})
+        self.assertEqual(configure,{'entities':ids,'hide_members':False,'type':'mean','ignore_non_numeric':True})
+        self.assertEqual(expected,{'group_type':'sensor',**create,'ignore_non_numeric':True})
+        self.assertNotIn('name',configure);self.assertNotIn('ignore_non_numeric',create)
+        self.assertIsNot(create['entities'],configure['entities']);self.assertIsNot(create['entities'],ids)
+    def test_binary_uses_real_create_schema_without_separate_options_flow(self):
+        ids=['binary_sensor.ps_lab_one_presence_a','binary_sensor.ps_lab_one_presence_b']
+        create,configure,expected=fixture_group_inputs('binary_sensor','PS Lab Presence one',ids,{'all':False})
+        self.assertEqual(configure,None);self.assertEqual(create,{'name':'PS Lab Presence one','entities':ids,'hide_members':False,'all':False})
+        self.assertEqual(expected,{'group_type':'binary_sensor',**create})
+    def test_numeric_fixture_never_silently_changes_method_visibility_or_opts(self):
+        ids=['sensor.ps_lab_lux_a','sensor.ps_lab_lux_b']
+        for options in ({'type':'mean'},{'type':'mean','ignore_non_numeric':False},{'type':'max','ignore_non_numeric':True},{'type':'mean','ignore_non_numeric':True,'hide_members':True},{'type':'mean','ignore_non_numeric':1}):
+            with self.assertRaises(AssertionError):fixture_group_inputs('sensor','PS Lab Outdoor Lux',ids,options)
+        for bad in ([ids[0],ids[0]],[ids[0],'sensor.foreign'],'sensor.ps_lab_lux_a',['binary_sensor.ps_lab_a','binary_sensor.ps_lab_b']):
+            with self.assertRaises(AssertionError):fixture_group_inputs('sensor','PS Lab Outdoor Lux',bad,{'type':'mean','ignore_non_numeric':True})
+    def test_new_fixture_setup_diagnostics_are_closed_public_labels(self):
+        with TemporaryDirectory() as d:
+            root=Path(d);(root/'n10-private').mkdir();p=root/'n10-private/outcome.json';p.write_text(json.dumps({'status':'BLOCKED_NOT_QUALIFIED','phase':'core_start','blocker':'core_fixture_startup_failed','diagnostic_command':'not_reported','core_diagnostic':{'phase':'group_options_readback','role':'temperature','failure':'pin_or_assertion','ipc':'process_exit'},'full_app_gate':False}))
+            a=result(root,(24,7,4),'n10_393','not_reached',2)
+            self.assertEqual(a['core_diagnostic']['phase'],'group_options_readback');self.assertEqual(a['full_app_variants_still_open'],66)

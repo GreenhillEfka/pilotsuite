@@ -145,3 +145,43 @@ this local source and coroutine-tracer work. All 66 full cases remain open.
 The new test-only delta must form one commit directly after
 `8a2b60a5d7898d270db60930bf008cb2556f76d8`. The old workflow, UI/read/wire
 boundaries and previous 24+7+4 qualifications are otherwise unchanged.
+
+## Native sensor group fixture schema correction
+
+Isolated attempt 53322330784 on `6d00dffad8aa0089509b01ce013fa663ffeb7c11`
+now passed Core bootstrap and reported `group_flow_submit`, `temperature`,
+`other_error`, `process_exit`. A concrete mismatch is established by the
+pinned native Group source (`group/config_flow.py` blob
+`3f878d43e7ad80ce7e44ea0901bbb6e15a279d17`, lines 112–142, 260–264 and
+320–323): the **create** sensor schema extends the basic form only with
+`type`. `ignore_non_numeric` belongs to **options**, not the create form.
+The earlier fixture supplied it to create. The successful Stage2 fixture
+used a native existing ConfigEntry with the options mapping directly; the
+pinned upstream tests separately exercise create and Options payloads
+(`tests/components/group/test_config_flow.py`, blob
+`c70f0c0667ac3589a9aca61a9d46f48f112c92bb`, lines 51–58, 80–115 and
+242–294). The exact official schema proves the fixture mismatch; a private
+exception message was not retained publicly.
+
+The corrected artificial setup uses the genuine native create flow with
+only the accepted fields, then sets `ignore_non_numeric=True` via the actual
+native Options flow **only during setup of the newly created artificial
+sensor group, before the audited read-only window begins**. This retains
+the intended preexisting native mean-group semantics, not an easier default
+configuration. Binary presence groups still use native create only. The
+fixture checks exact returned/persisted options, unchanged config-entry,
+registry and entity identities, member ordering, unchanged visible/enabled
+member role and area assignments, actual native mean/Boolean result and
+closed setup flows. In particular, the native hide-members callback must not
+change these explicitly selected initially visible synthetic sources. None
+of these options calls is accessible from the installed product, native host
+or Gateway guard, or supported in the audited read-only window.
+
+No existing protocol permissions, workflow/dependency pins, tests, original
+N10 acceptance, actual browser assertions, or privacy gates are relaxed.
+The fixed new pre-setup phase labels permit a safe blocker if native Options
+setup or verification fails, without arbitrary exception data. This
+follow-up must be one test-only commit directly after
+`6d00dffad8aa0089509b01ce013fa663ffeb7c11`. Native execution of this revised
+setup and 393px browser observation has not yet been performed locally; all
+66 full app gates remain open.
