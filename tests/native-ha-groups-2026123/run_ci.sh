@@ -44,7 +44,7 @@ env -i HOME="$LAB_ROOT/provision-home" PATH="$venv/bin:$PATH" LANG=C.UTF-8 \
   "$venv/bin/python" -B -m pip install --no-input --no-cache-dir \
   --index-url https://pypi.org/simple \
   --constraint "$core/homeassistant/package_constraints.txt" \
-  --editable "$core" --editable "$core/packages/pytest-homeassistant"
+  anyio==4.16.0 --editable "$core" --editable "$core/packages/pytest-homeassistant"
 "$venv/bin/python" -B -m pip check
 
 # PEP 660 build may generate these two exact metadata directories in the

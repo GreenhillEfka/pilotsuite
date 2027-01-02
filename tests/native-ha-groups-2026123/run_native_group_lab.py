@@ -121,6 +121,7 @@ def validate_interpreter_data(d,core):
     allowed=set(M["pinned_distributions"])
     eps=d["pytest11"]
     need(all(normalized(e["distribution"]) in allowed for e in eps),"Unqualified auto-loaded pytest11 plugin installed")
+    need(all(e["name"]=="anyio" and e["value"]=="anyio.pytest_plugin" for e in eps if normalized(e["distribution"])=="anyio"),"Unexpected AnyIO pytest entrypoint")
     wanted=M["bootstrap_entrypoint"]
     bootstrap=[e for e in eps if normalized(e["distribution"])=="pytest-homeassistant" and e["name"]==wanted["name"] and e["value"]==wanted["value"]]
     need(len(bootstrap)==1,"Exact upstream pytest-homeassistant bootstrap entrypoint missing")

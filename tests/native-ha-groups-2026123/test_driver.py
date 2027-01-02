@@ -90,6 +90,7 @@ class Gate(unittest.TestCase):
           dict(good,bootstrap="/unrelated/pytest_homeassistant/bootstrap.py"),
           dict(good,versions=dict(good["versions"],pytest="0.0")),
           dict(good,pytest11=good["pytest11"]+[{"distribution":"unknown","name":"extra","value":"extra"}]),
+          dict(good,pytest11=good["pytest11"]+[{"distribution":"anyio","name":"anyio","value":"other"}]),
           dict(good,pytest11=[]),
         ):
             with self.assertRaises(lab.Blocked):lab.validate_interpreter_data(bad,core)
