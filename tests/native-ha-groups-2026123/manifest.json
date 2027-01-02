@@ -1,0 +1,80 @@
+{
+  "scope": "Native upstream Core fixture qualification only; no PilotSuite options writer",
+  "core_version": "2026.12.3",
+  "minimum_python": [
+    3,
+    14,
+    2
+  ],
+  "test_dir": "tests/components/group",
+  "files": [
+    {
+      "file": "test_pilotsuite_native_group_contract.py",
+      "sha256": "1128e815f9fef8e4e3d6a7d5a9cb1d39c7e419af9c1173f5708f3d8d0b73fc84",
+      "cases": [
+        "test_read_abort_and_fresh_native_suggestions",
+        "test_visible_member_change_exact_readback_and_reload_events",
+        "test_visibility_callback_changes_newly_selected_not_removed_member",
+        "test_and_distinguishes_absent_state_unknown_and_unavailable",
+        "test_old_flow_is_not_authoritative_after_other_editor_changes_options",
+        "test_numeric_same_set_reorder_changes_first_available_value",
+        "test_membership_reload_can_reach_native_transition_consumers"
+      ]
+    },
+    {
+      "file": "test_pilotsuite_native_group_read_contract.py",
+      "sha256": "af27075af3a533ff980ea135d12a5a0e69f4eb90625d753748c9fd6004cc5fb8",
+      "cases": [
+        "test_n01_n03_serialized_schema_same_name_and_optional_provenance[historical-migration-to-explicit-true]",
+        "test_n01_n03_serialized_schema_same_name_and_optional_provenance[current-omitted-is-not-suggested]",
+        "test_n01_n03_serialized_schema_same_name_and_optional_provenance[explicit-false]",
+        "test_n01_n03_serialized_schema_same_name_and_optional_provenance[explicit-true]",
+        "test_n02_n07_admin_lost_during_own_options_form",
+        "test_n05_member_visibility_revision_differs_from_group_entry_revision",
+        "test_n06_n07_n09_ephemeral_preview_lifecycle_and_indirect_native_consumer",
+        "test_n08_n11_native_preview_partial_inputs_and_distinct_methods[mean-partial]",
+        "test_n08_n11_native_preview_partial_inputs_and_distinct_methods[mean-strict]",
+        "test_n08_n11_native_preview_partial_inputs_and_distinct_methods[mean-complete]",
+        "test_n08_n11_native_preview_partial_inputs_and_distinct_methods[max-not-mean]",
+        "test_n08_n11_native_preview_partial_inputs_and_distinct_methods[no-measurement]",
+        "test_n08_n11_native_preview_partial_inputs_and_distinct_methods[any-partial-off-is-not-absence-proof]",
+        "test_n08_n11_native_preview_partial_inputs_and_distinct_methods[any-one-on]",
+        "test_n08_n11_native_preview_partial_inputs_and_distinct_methods[all-insufficient]",
+        "test_n02_n05_native_entry_unloaded_is_not_current_live_group"
+      ]
+    },
+    {
+      "file": "test_pilotsuite_native_group_retained_visibility.py",
+      "sha256": "bf30a4c599d4031ad0f93e95ca515eb1e7d009c978ec6cf7e1efcfa0b495a311",
+      "cases": [
+        "test_retained_manual_and_other_group_hidden_members_are_exposed_and_roster_revert_does_not_restore"
+      ]
+    }
+  ],
+  "expected_native_cases": 24,
+  "app_variants_not_executed_by_driver": 66,
+  "core_test_package_root": "packages/pytest-homeassistant",
+  "bootstrap_entrypoint": {
+    "name": "pytest_homeassistant",
+    "value": "pytest_homeassistant.bootstrap",
+    "file": "packages/pytest-homeassistant/pytest_homeassistant/bootstrap.py"
+  },
+  "pinned_distributions": {
+    "homeassistant": "2026.12.3",
+    "pytest-homeassistant": "0.0.0",
+    "pytest": "9.2.0",
+    "pytest-aiohttp": "1.1.1",
+    "pytest-asyncio": "1.5.0",
+    "pytest-freezer": "0.4.9",
+    "pytest-socket": "0.8.1",
+    "pytest-xdist": "3.8.0",
+    "requests-mock": "1.12.1",
+    "respx": "0.23.1",
+    "syrupy": "7.0.2",
+    "freezegun": "1.5.5",
+    "paho-mqtt": "2.1.0",
+    "bleak-retry-connector": "4.7.1"
+  },
+  "verified_upstream_commit": "88cf139e2cae5a6b00e7c4ee747b0cf28178b572",
+  "verified_upstream_release": "https://github.com/home-assistant/core/releases/tag/2026.12.3"
+}
