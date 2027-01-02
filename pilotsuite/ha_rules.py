@@ -138,6 +138,56 @@ def _color_from_condition(step, target, kelvin, version):
 CLOCK_ID = re.compile(r"input_datetime\.[a-z0-9_]{1,192}")
 
 
+def _color_review(raw, rows, local, states, target, color, tag):
+    proof=[]
+    native={r["entity_id"]:r for r in raw["entities"]}
+    manual=color["manual_guard"]
+    lamp_row,guard_row=native[target],native[manual]
+    lamp_state,guard_state=states[target],states[manual]
+    lamp_report=next(s for s in rows["states"] if s["entity_id"]==target)
+    info=lamp_report.get("attributes",{}).get("color_info")
+    # Same exact, local, native leaf as the current colour projection;
+    # additionally require a genuine device and direct one-zone label
+    # and bind both raw native registry identities to this preview.
+    for eid,r in ((target,lamp_row),(manual,guard_row)):
+        identity=ha._color_identity(r)
+        if (r.get("labels") is None or tag not in r["labels"] or local[eid]["labels"]!=[tag]
+                or identity is None or sum(ha._color_identity(x)==identity for x in raw["entities"])!=1):
+            raise Problem("selection_expired")
+        proof.append([eid,*identity,r.get("config_entry_id")])
+    if (not lamp_row.get("device_id") or not any(d["id"]==lamp_row["device_id"] for d in raw["devices"])
+            or lamp_row.get("platform") in ("group","template")
+            or not info or "color_temp" not in info.get("modes",[]) or info.get("effect_active") is not False
+            or info.get("kelvin")!=[color["min_kelvin"],color["max_kelvin"]]
+            or lamp_state.get("attributes",{}).get("effect") not in (None,"off")
+            or guard_row.get("platform")!="input_boolean" or guard_row.get("device_id") is not None
+            or guard_state.get("state")!="off"):
+        raise Problem("selection_expired")
+    # Changed state/limits or hand-over during a pending preview must
+    # not be silently accepted; the native run guard acts independently.
+    proof.append(["kelvin",info,lamp_state["state"],lamp_state.get("last_updated"),
+                       guard_state.get("last_updated")])
+    return proof
+
+
+def _combined_color_stamp(raw, local, states, target, color, proof):
+    # For the newly combined path revalidate exact registry/device identity
+    # and report availability after the one confirmed native update as well.
+    guard=color["manual_guard"]
+    raw_entities={r["entity_id"]:r for r in raw["entities"]}
+    native_device=raw_entities[target].get("device_id")
+    devices=[d for d in raw["devices"] if d.get("id")==native_device]
+    if len(devices)!=1 or any(devices[0].get(flag) is not None for flag in ("disabled_by","hidden_by")):
+        raise Problem("selection_expired")
+    for eid in (target,guard):
+        if any(states[eid].get("attributes",{}).get(k,False) is not False for k in ("restored","assumed_state")):
+            raise Problem("selection_expired")
+    rows=[[eid,local[eid]["id"],raw_entities[eid].get("device_id"),raw_entities[eid].get("labels")]
+          for eid in (target,guard)]
+    device={k:devices[0].get(k) for k in ("id","identifiers","connections","disabled_by","hidden_by")}
+    return signature([proof,rows,device])
+
+
 def _clock_pair(pair):
     return (isinstance(pair,dict) and set(pair)=={"after","before"}
             and all(isinstance(eid,str) and CLOCK_ID.fullmatch(eid) for eid in pair.values())
@@ -158,6 +208,58 @@ def _clock_guard(pair,key):
         " and state_attr(a, 'has_date') is false and state_attr(b, 'has_date') is false"
         " and not state_attr(a, 'restored') and not state_attr(b, 'restored')"
         " and not state_attr(a, 'assumed_state') and not state_attr(b, 'assumed_state') }}"))
+
+
+def valid_clock_shift(value):
+    return type(value) is int and -720<=value<=720
+
+
+def shifted_window(values, offset):
+    result={}
+    for k,t in values.items():
+        m=(int(t[:2])*60+int(t[3:5])+offset)%1440
+        result[k]=f"{m//60:02}:{m%60:02}"
+    return result
+
+
+def _clock_shift(pair,key,offset):
+    """Fixed HA-local civil-minute gate. No timestamp arithmetic or trigger."""
+    assert _clock_pair(pair) and valid_clock_shift(offset) and offset
+    a,b=pair["after"],pair["before"]
+    return dict(condition="template", value_template=(
+        "{# PilotSuite Modulzeit " + key + " " + str(offset) + " " + a + " " + b + " #}"
+        "{% set a = '" + a + "' %}{% set b = '" + b + "' %}"
+        "{% set u = states(a) %}{% set v = states(b) %}"
+        "{% set clock = '^(?:[01][0-9]|2[0-3]):[0-5][0-9]:00$' %}"
+        "{% if u is match(clock) and v is match(clock) and u != v"
+        " and state_attr(a, 'has_time') is true and state_attr(b, 'has_time') is true"
+        " and state_attr(a, 'has_date') is false and state_attr(b, 'has_date') is false"
+        " and not state_attr(a, 'restored') and not state_attr(b, 'restored')"
+        " and not state_attr(a, 'assumed_state') and not state_attr(b, 'assumed_state') %}"
+        "{% set start = (u[:2] | int * 60 + u[3:5] | int + ("+str(offset)+")) % 1440 %}"
+        "{% set end = (v[:2] | int * 60 + v[3:5] | int + ("+str(offset)+")) % 1440 %}"
+        "{% set t = now() %}{% set m = t.hour * 60 + t.minute %}"
+        "{{ (m - start) % 1440 < (end - start) % 1440 }}{% else %}{{ false }}{% endif %}"))
+
+
+def clock_shift_options(step):
+    if not isinstance(step,dict) or set(step)!={"condition","value_template"} or step.get("condition")!="template":
+        return None
+    content=step.get("value_template")
+    if not isinstance(content,str):
+        return None
+    matched=re.match(r"^\{# PilotSuite Modulzeit ([a-f0-9]{64}) (-?[0-9]{1,3}) (input_datetime\.[a-z0-9_]{1,192}) (input_datetime\.[a-z0-9_]{1,192}) #\}",content)
+    if matched is None:
+        return None
+    key,minute,a,b=matched.groups()
+    pair=dict(after=a,before=b);offset=int(minute)
+    if not offset or not valid_clock_shift(offset) or not _clock_pair(pair) or _clock_shift(pair,key,offset)!=step:
+        return None
+    return dict(time_helpers=pair,clock_key=key,time_offset_minutes=offset)
+
+
+def _clock_conditions(pair,key,offset=0):
+    return [_clock_guard(pair,key),_clock_shift(pair,key,offset) if offset else dict(condition="time",**pair)]
 
 
 def clock_binding(raw, pair, prior=None):
@@ -198,8 +300,12 @@ def clock_binding(raw, pair, prior=None):
 def _valid_options(options, when, action):
     if "time_helpers" in options:
         if (when!="entered" or action!="light.turn_on" or not _clock_pair(options["time_helpers"])
-                or set(options)-{"time_helpers","clock_key"}):
+                or set(options)-{"time_helpers","clock_key","time_offset_minutes","recipe_version","color_temperature","time_window"}
+                or ("time_window" in options and "color_temperature" not in options)):
             return False
+    if "time_offset_minutes" in options and ("time_helpers" not in options or
+            not valid_clock_shift(options["time_offset_minutes"])):
+        return False
     version=options.get("recipe_version")
     if "recipe_version" in options or "color_temperature" in options:
         if (type(version) is not int or version not in (2,3) or not _valid_color(options.get("color_temperature"),version)
@@ -234,7 +340,7 @@ def _steps(anchor, when, target, action, minutes, lux, below, helpers, options):
         command["data"] = {"brightness_pct": _helper_template("brightness", helpers["brightness"])}
     if "time_helpers" in options:
         pair = options["time_helpers"]
-        conditions.extend([_clock_guard(pair,options["clock_key"]),dict(condition="time",**pair)])
+        conditions.extend(_clock_conditions(pair,options["clock_key"],options.get("time_offset_minutes",0)))
     if "time_window" in options:
         # HA evaluates local [after, before) when the trigger fires, including overnight.
         window = options["time_window"]
@@ -278,17 +384,27 @@ def _declaration(config, local):
             conditions=conditions[:-1]
         elif "color_temp_kelvin" in command.get("data",{}):
             return None
+        # A fixed absolute gate, if present, follows the native pair and
+        # precedes the colour guard. Remove each exact declaration in reverse
+        # order; the final reconstruction below rejects any omitted condition.
         if conditions and conditions[-1].get("condition") == "time":
             window={k:conditions[-1][k] for k in ("after","before")}
-            if _clock_pair(window):
-                match=re.match(r"^\{# PilotSuite Uhrzeit ([a-f0-9]{64}) #\}",conditions[-2]["value_template"])
-                if not match:
-                    return None
-                options.update(time_helpers=window,clock_key=match[1])
-                conditions=conditions[:-2]
-            else:
+            if not _clock_pair(window):
                 options["time_window"]={k:value[:5] for k,value in window.items()}
                 conditions=conditions[:-1]
+        shifted=clock_shift_options(conditions[-1]) if conditions else None
+        if shifted is not None:
+            options.update(shifted)
+            conditions=conditions[:-2]
+        elif conditions and conditions[-1].get("condition") == "time":
+            window={k:conditions[-1][k] for k in ("after","before")}
+            if not _clock_pair(window):
+                return None
+            match=re.match(r"^\{# PilotSuite Uhrzeit ([a-f0-9]{64}) #\}",conditions[-2]["value_template"])
+            if not match:
+                return None
+            options.update(time_helpers=window,clock_key=match[1])
+            conditions=conditions[:-2]
         anchor, target, action = trigger["entity_id"], command["target"]["entity_id"], command["action"]
         when = "entered" if trigger["to"] == "on" else "left"
         minutes = trigger.get("for", {}).get("minutes", 0)
@@ -320,6 +436,25 @@ def _declaration(config, local):
         return None
     expected = _steps(anchor, when, target, action, minutes, lux, below, helpers, options)
     return (helpers, options) if all(config[k] == v for k, v in expected.items()) else None
+
+
+def _without_clock(config):
+    # Caller separately recognizes the exact pair and full recipe first.
+    conditions=config["conditions"]
+    i=int(conditions[0].get("condition")=="numeric_state")
+    return dict(config,conditions=[*conditions[:i],*conditions[i+2:]])
+
+
+def _without_color(config,options):
+    if not options.get("recipe_version"):
+        return config
+    command=config["actions"][0]
+    data={k:v for k,v in command.get("data",{}).items() if k!="color_temp_kelvin"}
+    pure={k:v for k,v in command.items() if k!="data"}
+    if data:
+        pure["data"]=data
+    suffix=COLOR_SUFFIXES[options["recipe_version"]]
+    return dict(config,description=config["description"][:-len(suffix)],conditions=config["conditions"][:-1],actions=[pure])
 
 
 def helper_links(config, local):
@@ -703,6 +838,163 @@ def _scoped_target_review(key, raw, local, members, layout, zone, tag, target, a
     return proof,{"kind":"scene" if scene else "group","members":sorted(leaves),"effects_complete":False}
 
 
+
+def _opposed_light_selection(configs,raw,editing,anchor,transition,target,selected):
+    """Recognize a bounded, literal competing branch conservatively.
+
+    A matching direct command may still have additional conditions. This is
+    a reason to require separate review, never a proof that it will execute.
+    Opaque targets and templates remain outside the provable set.
+    """
+    states={r["entity_id"]:r for r in raw["states"]}
+    rows={r["entity_id"]:r for r in raw["entities"]}
+    wanted={r["entity_id"] for r in selected}|{target}
+    opposite="light.turn_off" if transition=="on" else "light.turn_on"
+    before="off" if transition=="on" else "on"
+    def known_targets(eid,seen=None):
+        if not isinstance(eid,str) or not eid.startswith("light."):return set()
+        seen=set() if seen is None else seen
+        if eid in seen or len(seen)>=256:return set()
+        seen.add(eid)
+        result={eid}
+        attrs=states.get(eid,{}).get("attributes")
+        if rows.get(eid,{}).get("platform")!="group" or not isinstance(attrs,dict):
+            return result
+        ids=attrs.get("entity_id")
+        if (isinstance(ids,list) and 1<=len(ids)<=128 and all(isinstance(v,str) for v in ids)
+                and len(set(ids))==len(ids) and attrs.get("group_entities",ids)==ids):
+            for member in ids:result|=known_targets(member,seen)
+        return result
+    def listed(value,match):
+        return value==match or (isinstance(value,list) and 1<=len(value)<=128
+                and all(isinstance(v,str) for v in value) and match in value)
+    def matching_trigger(t):
+        return (isinstance(t,dict) and t.get("enabled",True) is True
+             and t.get("trigger",t.get("platform"))=="state" and listed(t.get("entity_id"),anchor)
+             and listed(t.get("to"),transition) and listed(t.get("from",before),before)
+             and not listed(t.get("not_to"),transition) and not listed(t.get("not_from"),before))
+    def possible(actions, budget, depth=0):
+        """A literal direct opposition, and unconditional sequential stop.
+        Conditional branches can establish possible opposition without
+        proving their predicates. A conditional stop cannot suppress a
+        subsequent potentially reachable command. An exhausted bound is
+        incompleteness, not proof of disjointness.
+        """
+        if depth>16:
+            raise Problem("rule_target_review_required")
+        if not isinstance(actions,list):
+            return False,False
+        for step in actions:
+            budget[0]-=1
+            if budget[0]<0:
+                raise Problem("rule_target_review_required")
+            if not isinstance(step,dict) or step.get("enabled",True) is not True:
+                continue
+            if "stop" in step:
+                return False,True
+            if step.get("action",step.get("service"))==opposite:
+                binding=step.get("target")
+                if isinstance(binding,dict) and set(binding)=={"entity_id"}:
+                    seq=binding["entity_id"]
+                    if isinstance(seq,str):seq=[seq]
+                    if (isinstance(seq,list) and 1<=len(seq)<=128 and all(isinstance(eid,str) for eid in seq)
+                            and any(wanted & known_targets(eid) for eid in seq)):
+                        return True,False
+            if isinstance(step.get("sequence"),list):
+                found,stopped=possible(step["sequence"],budget,depth+1)
+                if found or stopped:
+                    return found,stopped
+            branches=step.get("choose")
+            if isinstance(branches,list):
+                for branch in branches:
+                    budget[0]-=1
+                    if budget[0]<0:
+                        raise Problem("rule_target_review_required")
+                    if isinstance(branch,dict) and branch.get("enabled",True) is True:
+                        found,_=possible(branch.get("sequence"),budget,depth+1)
+                        if found:
+                            return True,False
+                found,_=possible(step.get("default"),budget,depth+1)
+                if found:
+                    return True,False
+            if "if" in step:
+                for key in ("then","else"):
+                    found,_=possible(step.get(key),budget,depth+1)
+                    if found:
+                        return True,False
+            if isinstance(step.get("parallel"),list):
+                for branch in step["parallel"]:
+                    found,_=possible([branch],budget,depth+1)
+                    if found:
+                        return True,False
+        return False,False
+    for rid,cfg in configs.items():
+        if rid==editing or states.get(rid,{}).get("state")!="on" or not isinstance(cfg,dict):
+            continue
+        triggers=cfg.get("triggers",cfg.get("trigger"))
+        if isinstance(triggers,dict):triggers=[triggers]
+        actions=cfg.get("actions",cfg.get("action"))
+        if isinstance(actions,dict):actions=[actions]
+        if (isinstance(triggers,list) and len(triggers)<=128 and any(matching_trigger(t) for t in triggers)
+                and possible(actions,[4096])[0]):
+            return True
+    return False
+
+
+def _selected_light_refs(value, when, action):
+    """The module supplies exact expected leaves, never a service target list."""
+    if (not isinstance(value,list) or not 1<=len(value)<=255
+            or (when,action) not in (("entered","light.turn_on"),("left","light.turn_off"))
+            or not all(isinstance(r,dict) and set(r)=={"entity_id","member_id"}
+                       and isinstance(r["entity_id"],str) and re.fullmatch(r"light\.[a-z0-9_]{1,192}",r["entity_id"])
+                       and isinstance(r["member_id"],str) and re.fullmatch(r"registry:[a-f0-9]{32}",r["member_id"]) for r in value)
+            or len({r["member_id"] for r in value})!=len(value)
+            or len({r["entity_id"] for r in value})!=len(value)):
+        raise Problem("invalid_request")
+    return sorted(value,key=lambda r:r["entity_id"])
+
+
+def _selected_light_proof(raw, local, members, layout, zone, tag, target, refs, target_review):
+    """Compare the exact currently resolved target with the prior module pick.
+
+    Only existing qualified leaves in this one zone. A new roster (even
+    equal-sized), a native vendor aggregate, an unavailable or replaced
+    light cannot acquire authority from the previous module selection.
+    """
+    ids=[r["entity_id"] for r in refs]
+    if target_review is None:
+        if ids!=[target] or local.get(target,{}).get("light_kind")!="leaf":
+            raise Problem("selection_expired")
+    elif (target_review.get("kind")!="group" or target_review.get("members")!=ids
+            or local.get(target,{}).get("platform")!="group"):
+        raise Problem("selection_expired")
+    states={r["entity_id"]:r for r in raw["states"]}
+    entries={r["entity_id"]:r for r in raw["entities"]}
+    devices={r["id"]:r for r in raw["devices"]}
+    areas={r["area_id"]:r for r in raw["areas"]}
+    root=entries[target]
+    proof=[[target,{k:root.get(k) for k in ("id","platform","unique_id","config_entry_id","device_id","area_id","labels")}]]
+    for ref in refs:
+        eid=ref["entity_id"]
+        row=local.get(eid,{})
+        native=entries.get(eid,{})
+        st=states.get(eid,{})
+        attrs=st.get("attributes")
+        k=(zone,tag,ref["member_id"],eid)
+        if (row.get("light_kind")!="leaf" or row.get("labels")!=[tag] or ref["member_id"]!="registry:"+str(row.get("id"))
+                or k not in members or members[k]!=layout.members.get(k)
+                or st.get("state") not in ("on","off") or not isinstance(attrs,dict)
+                or any(attrs.get(flag,False) is not False for flag in ("restored","assumed_state"))):
+            raise Problem("selection_expired")
+        device=devices.get(native.get("device_id"),{})
+        if device and (device.get("hidden_by") is not None or device.get("disabled_by") is not None):
+            raise Problem("selection_expired")
+        area=areas.get(native.get("area_id") or device.get("area_id"),{})
+        proof.append([eid,native.get("id"),native.get("platform"),native.get("unique_id"),native.get("config_entry_id"),
+                      native.get("labels"),native.get("device_id"),native.get("area_id"),
+                      device.get("labels"),device.get("area_id"),area.get("labels")])
+    return signature(proof)
+
 class Rules:
     def __init__(self, directory, *, group_summaries=None):
         self.directory = directory
@@ -744,7 +1036,7 @@ class Rules:
             raise Problem("invalid_request")
         required = {"ref","zone_id","label_id","when","target","action","minutes","lux","below"}
         presence = fields.get("presence_source")
-        if (set(fields)-{"edit","helpers","time_window","time_helpers","freeze_time_helpers","music_script","presence_source","recipe_version","color_temperature"} != required
+        if (set(fields)-{"edit","helpers","time_window","time_helpers","time_offset_minutes","freeze_time_helpers","music_script","presence_source","recipe_version","color_temperature","light_targets"} != required
                 or ("presence_source" in fields and (not isinstance(presence, str)
                     or not re.fullmatch(r"binary_sensor\.[a-z0-9_]{1,192}", presence)))):
             raise Problem("invalid_request")
@@ -760,7 +1052,10 @@ class Rules:
                 or (lux is not None and (not isinstance(lux,str) or not lux.startswith("sensor.")
                     or type(below) is not int or not 1<=below<=200000))):
             raise Problem("invalid_request")
-        options = {k: fields[k] for k in ("time_window","time_helpers", "music_script","recipe_version","color_temperature") if k in fields}
+        selected_lights=_selected_light_refs(fields["light_targets"],when,action) if "light_targets" in fields else None
+        if selected_lights is not None and presence and not edit:
+            raise Problem("invalid_request")
+        options = {k: fields[k] for k in ("time_window","time_helpers","time_offset_minutes", "music_script","recipe_version","color_temperature") if k in fields}
         if not _valid_options(options, when, action):
             raise Problem("invalid_request")
         freeze = fields.get("freeze_time_helpers")
@@ -773,7 +1068,8 @@ class Rules:
         script = target if action == "script.turn_on" else music
         color = options.get("color_temperature")
         manual = color["manual_guard"] if color else None
-        if color and not COLOR_ID.fullmatch(target):
+        if color and (not COLOR_ID.fullmatch(target) or "time_helpers" in options and selected_lights is not None
+                and (len(selected_lights)!=1 or selected_lights[0]["entity_id"]!=target)):
             raise Problem("invalid_request")
         helpers = fields.get("helpers", {})
         if ("helpers" in fields and (not isinstance(helpers, dict) or not helpers or not helpers.keys() <= HELPERS.keys()
@@ -854,33 +1150,13 @@ class Rules:
                     raise Problem("selection_expired")
                 identities.append([role, eid, unique, unit, state, states[eid].get("last_updated")])
             identities.append([eid,row["id"],row.get("device_id"),row.get("platform"),sorted(row["labels"])])
+        color_stamp=None
         if color:
-            native={r["entity_id"]:r for r in raw["entities"]}
-            lamp_row,guard_row=native[target],native[manual]
-            lamp_state,guard_state=states[target],states[manual]
-            lamp_report=next(s for s in rows["states"] if s["entity_id"]==target)
-            info=lamp_report.get("attributes",{}).get("color_info")
-            # Same exact, local, native leaf as the current colour projection;
-            # additionally require a genuine device and direct one-zone label
-            # and bind both raw native registry identities to this preview.
-            for eid,r in ((target,lamp_row),(manual,guard_row)):
-                identity=ha._color_identity(r)
-                if (r.get("labels") is None or tag not in r["labels"] or local[eid]["labels"]!=[tag]
-                        or identity is None or sum(ha._color_identity(x)==identity for x in raw["entities"])!=1):
-                    raise Problem("selection_expired")
-                identities.append([eid,*identity,r.get("config_entry_id")])
-            if (not lamp_row.get("device_id") or not any(d["id"]==lamp_row["device_id"] for d in raw["devices"])
-                    or lamp_row.get("platform") in ("group","template")
-                    or not info or "color_temp" not in info.get("modes",[]) or info.get("effect_active") is not False
-                    or info.get("kelvin")!=[color["min_kelvin"],color["max_kelvin"]]
-                    or lamp_state.get("attributes",{}).get("effect") not in (None,"off")
-                    or guard_row.get("platform")!="input_boolean" or guard_row.get("device_id") is not None
-                    or guard_state.get("state")!="off"):
-                raise Problem("selection_expired")
-            # Changed state/limits or hand-over during a pending preview must
-            # not be silently accepted; the native run guard acts independently.
-            identities.append(["kelvin",info,lamp_state["state"],lamp_state.get("last_updated"),
-                               guard_state.get("last_updated")])
+            reviewed_color=_color_review(raw,rows,local,states,target,color,tag)
+            identities.extend(reviewed_color)
+            if pair:
+                color_stamp=_combined_color_stamp(raw,local,states,target,color,reviewed_color)
+                identities.append(["combined_color",color_stamp])
         domain,service = action.split(".")
         services = link.ask("get_services")
         if (not isinstance(services.get(domain,{}).get(service),dict)
@@ -936,17 +1212,34 @@ class Rules:
         cfg = {"alias":f"PilotSuite · {name[:60]} · {label} · {target[:70]}",
                "description":"PilotSuite · Bestätigte Zonenregel · "+tag+COLOR_SUFFIXES.get(options.get("recipe_version"),""), **steps, "mode":"single"}
         preview = {"helper_values": helper_values} if helpers else {}
+        offset=options.get("time_offset_minutes",0)
         if pair:
             preview.update(time_helpers=pair,time_values=time_values)
+            if "time_offset_minutes" in options:
+                preview.update(time_offset_minutes=offset,effective_time_values=shifted_window(time_values,offset))
         if color:
             preview.update(recipe_version=options["recipe_version"],color_temperature=color)
+            if color_stamp is not None:
+                preview["_combined_color_stamp"]=color_stamp
         legacy = sorted((eid,row["id"],states[eid].get("state")) for eid,row in local.items()
                         if eid.startswith("automation."))
         target_proof,target_review=_scoped_target_review(app.key,raw,local,members,layout,zone,tag,target,action)
+        if selected_lights is not None:
+            if states[anchor].get("state") not in ("on","off"):
+                raise Problem("selection_expired")
+            selection_proof=_selected_light_proof(raw,local,members,layout,zone,tag,target,selected_lights,target_review)
+            identities.append(["selected_light_targets",selection_proof])
+            preview["light_targets"]=selected_lights
+            preview["_selected_light_stamp"]=selection_proof
         focus=_literal_independence(cfg,raw)
         # Compound scenes, derived sources and opaque helpers retain the full
         # census. This deliberately does not relax module-helper confirmations.
-        rule_census=_automation_revision_review(raw,link,focus=focus,protected=(editing,) if editing else ())
+        reviewed={} if selected_lights is not None else None
+        rule_census=_automation_revision_review(raw,link,focus=focus,protected=(editing,) if editing else (),
+                                                reviewed_configs=reviewed)
+        if selected_lights is not None and _opposed_light_selection(
+                reviewed,raw,editing,trigger_entity,trigger["to"],target,selected_lights):
+            raise Problem("rule_target_conflict")
         if target_review:
             preview["target_review"]=target_review
         if editing:
@@ -962,8 +1255,33 @@ class Rules:
             # complete V1 light declaration can migrate, under the same UID;
             # no existing media branch can disappear in the migration.
             old_options=rule_options(old,local)
+            if selected_lights is not None:
+                # The selected-light review secures endpoints, not removal
+                # of a previous independently configured module. Existing
+                # music, clock and helper relationships must not disappear as
+                # a side effect of a group/selection edit.
+                if (old_options is None or old_options.get("music_script")!=options.get("music_script")
+                        or ("time_window" in old_options and not (pair or "time_window" in options))
+                        or ("time_helpers" in old_options and not (pair or freeze))
+                        or not set(helper_links(old,local))<=set(helpers)):
+                    raise Problem("rule_options_review_required")
             # Older clients must not silently erase the native clock pair.
             old_pair=old_options.get("time_helpers") if old_options else None
+            old_offset=old_options.get("time_offset_minutes",0) if old_options else 0
+            if old_offset and ("time_offset_minutes" not in options or pair!=old_pair):
+                # Old clients may never silently erase the offset or freeze its base hours.
+                raise Problem("selection_expired")
+            if offset!=old_offset:
+                # A shift is a separate, explicit change of the SAME linked pair only.
+                # Fixed times, external conditions and independent quiet periods are not shifted.
+                if not old_pair or pair!=old_pair:
+                    raise Problem("selection_expired")
+                i=int(old["conditions"][0].get("condition")=="numeric_state")
+                if i!=int(lux is not None):
+                    raise Problem("invalid_request")
+                replacement=dict(old,conditions=[*old["conditions"][:i],*cfg["conditions"][i:i+2],*old["conditions"][i+2:]])
+                if replacement!=dict(cfg,id=uid,alias=old["alias"]):
+                    raise Problem("invalid_request")
             if freeze and freeze!=old_pair:
                 raise Problem("selection_expired")
             if old_pair:
@@ -981,8 +1299,39 @@ class Rules:
                     if replacement!=dict(cfg,id=uid,alias=old["alias"]):
                         raise Problem("invalid_request")
                     preview.update(freeze_time_helpers=old_pair,time_values=old_values)
-            if pair and (old_options is None or old_options.get("music_script") or old_options.get("recipe_version")):
+            if pair and (old_options is None or old_options.get("music_script")):
                 raise Problem("selection_expired")
+            old_color=old_options.get("color_temperature") if old_options else None
+            before_fixed=old_options.get("time_window") if old_options else None
+            after_fixed=options.get("time_window")
+            if old_pair and old_color and (not pair or not color):
+                # No combined rule may downgrade through a freeze/older client.
+                raise Problem("selection_expired")
+            if pair and color:
+                # The optional absolute time gate is an independent AND restriction,
+                # never shifted or silently discarded or replaced in a combined edit.
+                if before_fixed is not None and after_fixed!=before_fixed:
+                    raise Problem("selection_expired")
+                wanted=dict(cfg,id=uid,alias=old["alias"])
+                if not old_pair:
+                    # Add only the pair at offset zero to an existing colour rule;
+                    # preserve the Kelvin curve, existing absolute guard and other fields.
+                    if not old_color or _without_clock(wanted)!=old:
+                        raise Problem("invalid_request")
+                elif color!=old_color or options.get("recipe_version")!=old_options.get("recipe_version"):
+                    if pair!=old_pair or offset!=old_offset or before_fixed!=after_fixed or (
+                            _without_color(wanted,options)!=_without_color(old,old_options)):
+                        raise Problem("invalid_request")
+                elif pair!=old_pair:
+                    if _without_clock(wanted)!=_without_clock(old):
+                        raise Problem("invalid_request")
+                elif after_fixed!=before_fixed:
+                    # A new explicit absolute guard may be added separately.
+                    # Never remove a previously configured absolute restriction.
+                    i=int(lux is not None)+2
+                    if before_fixed is not None or after_fixed is None or dict(wanted,
+                            conditions=[*wanted["conditions"][:i],*wanted["conditions"][i+1:]])!=old:
+                        raise Problem("invalid_request")
             old_description=old.get("description")
             old_version=color_version(old_description)
             if (color and (old_options is None or "music_script" in old_options or previous.get("action")!="light.turn_on")
@@ -994,6 +1343,8 @@ class Rules:
             if (prev.get("entity_id")!=trigger_entity or prev.get("from")!=trigger["from"] or prev.get("to")!=trigger["to"]
                     or previous.get("target")!={"entity_id":target}
                     or old_description!=prior_prefix):
+                raise Problem("selection_expired")
+            if selected_lights is not None and previous.get("action")!=action:
                 raise Problem("selection_expired")
             cfg["alias"]=old["alias"]
             if dict(cfg,id=uid)==old:
@@ -1015,7 +1366,7 @@ class Rules:
         return draft, signature([uid,cfg,identities,legacy,rule_census,target_proof,recreate])
 
     @staticmethod
-    def _verified_binding(app, user, link, fields, expected, labels):
+    def _verified_binding(app, user, link, fields, expected, labels, selected_light_stamp=None, combined_color_stamp=None):
         """Check identity and both HA definitions after editing or around labelling.
 
         Missing state may mean the initial reload is pending. Every other
@@ -1039,7 +1390,8 @@ class Rules:
         if "time_helpers" in fields:
             pair=fields["time_helpers"]
             proof,_,_=clock_binding(raw,pair,getattr(layout,"time_sources",()))
-            if expected["conditions"][-2:]!=[_clock_guard(pair,proof),dict(condition="time",**pair)]:
+            i=int(fields["lux"] is not None)
+            if expected["conditions"][i:i+2]!=_clock_conditions(pair,proof,fields.get("time_offset_minutes",0)):
                 raise Problem("rule_receipt_mismatch")
         if "freeze_time_helpers" in fields:
             _,values,_=clock_binding(raw,fields["freeze_time_helpers"],getattr(layout,"time_sources",()))
@@ -1057,6 +1409,27 @@ class Rules:
                 or signature(link.ask("automation/config", entity_id=eid).get("config")) != signature(expected)
                 or signature(config_request(app.key, uid)) != signature(expected)):
             raise Problem("rule_receipt_mismatch")
+        if "time_helpers" in fields and "color_temperature" in fields:
+            local={r["entity_id"]:r for r in rows["entities"] if zone[1] in r["labels"]}
+            members=candidates(rows,app.marker)
+            states={s["entity_id"]:s for s in rows["states"]}
+            target,color=fields["target"],fields["color_temperature"]
+            for member_eid in (target,color["manual_guard"]):
+                if member_eid not in local:
+                    raise Problem("rule_receipt_mismatch")
+                member_key=(*zone,"registry:"+local[member_eid]["id"],member_eid)
+                if member_key not in members or members[member_key]!=layout.members.get(member_key):
+                    raise Problem("rule_receipt_mismatch")
+            proof=_color_review(raw,rows,local,states,target,color,zone[1])
+            if _combined_color_stamp(raw,local,states,target,color,proof)!=combined_color_stamp:
+                raise Problem("rule_receipt_mismatch")
+        if "light_targets" in fields:
+            local={r["entity_id"]:r for r in rows["entities"] if zone[1] in r["labels"]}
+            members=candidates(rows,app.marker)
+            refs=_selected_light_refs(fields["light_targets"],fields["when"],fields["action"])
+            _,target_review=_scoped_target_review(app.key,raw,local,members,layout,*zone,fields["target"],fields["action"])
+            if _selected_light_proof(raw,local,members,layout,*zone,fields["target"],refs,target_review)!=selected_light_stamp:
+                raise Problem("rule_receipt_mismatch")
         link.human(user, owner=True)
         return eid, registry_id
 
@@ -1069,6 +1442,8 @@ class Rules:
                 link.human(user,owner=True)
                 ticket=secrets.token_urlsafe(24)
                 self.pending[user]=(ticket,scope,monotonic()+120,dict(data),proof)
+                draft.pop("_selected_light_stamp",None)
+                draft.pop("_combined_color_stamp",None)
                 return dict(status="rule_preview",ticket=ticket,**draft)
             if (not previous or set(data) not in ({"ticket"},{"ticket","recreate"},{"ticket","edit"})
                     or ("recreate" in data and data["recreate"] is not True)
@@ -1091,6 +1466,8 @@ class Rules:
             if monotonic()>=previous[2]:
                 raise Problem("expired")
             expected=dict(cfg,id=uid)
+            stamp=draft.get("_selected_light_stamp")
+            color_stamp=draft.get("_combined_color_stamp")
             if "editing" in draft:
                 # The stock HA endpoint has no conditional update. Re-read
                 # directly before the single confirmed write. On uncertainty,
@@ -1119,7 +1496,7 @@ class Rules:
                         return {"status":"rule_uncertain"}
                     # A matching document and registry row alone cannot
                     # certify a disabled, restored or replaced live rule.
-                    binding = self._verified_binding(app, user, link, fields, expected, [fields["label_id"]])
+                    binding = self._verified_binding(app, user, link, fields, expected, [fields["label_id"]], stamp,color_stamp)
                     if (not binding or binding[0] != eid or
                             (fields["zone_id"], fields["label_id"], "registry:"+binding[1], eid)
                             not in app.layouts[user].members):
@@ -1146,7 +1523,7 @@ class Rules:
                 for pause in (0,.25,.5,1,1.5):
                     if pause:
                         sleep(pause)
-                    before = self._verified_binding(app, user, link, fields, expected, [])
+                    before = self._verified_binding(app, user, link, fields, expected, [], stamp,color_stamp)
                     if before is None:
                         continue
                     eid, _ = before
@@ -1154,7 +1531,7 @@ class Rules:
                         break
                     labels = [fields["label_id"]]
                     link.ask("config/entity_registry/update", entity_id=eid, labels=labels)
-                    if self._verified_binding(app, user, link, fields, expected, labels) != before:
+                    if self._verified_binding(app, user, link, fields, expected, labels, stamp,color_stamp) != before:
                         break
                     # A new receipt must not grant ownership on partial success.
                     if draft["recreate"]:

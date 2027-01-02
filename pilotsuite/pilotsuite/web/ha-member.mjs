@@ -419,19 +419,27 @@ export function homeKitModule(host,destination,local){
 
 // A deliberate click in the currently selected owner house context. No
 // fetching when rendering, no source selection by name, and no retry on drift.
-export function mountHistoryComparison(parent,candidate,layoutRef,current){
+export function mountHistoryComparison(parent,candidate,layoutRef,current,zoneContext=null){
+  const zonal=zoneContext!==null;
+  const contextKeys=['zone_id','label_id','area_id','role'];
+  if(zonal&&(!zoneContext||Object.keys(zoneContext).length!==contextKeys.length||
+     !contextKeys.every(k=>typeof zoneContext[k]==='string'&&zoneContext[k]&&zoneContext[k]===candidate?.[k])||
+     !(zoneContext.role==='temperature'?['°C','°F'].includes(candidate?.unit):
+       zoneContext.role==='humidity'&&candidate?.unit==='%')))return null;
   if(candidate?.kind!=='aggregate'||candidate.sources_complete!==true||
      !Array.isArray(candidate.source_ids)||candidate.source_ids.length<2||candidate.source_ids.length>8||
      typeof layoutRef!=='string'||!layoutRef||typeof current!=='function')return null;
   const doc=parent.ownerDocument,box=doc.createElement('section'),button=doc.createElement('button'),
     notice=doc.createElement('p'),output=doc.createElement('div');
-  box.dataset.houseComparison='';button.type='button';button.textContent='Quellenverlauf vergleichen · 2 Stunden';
+  if(zonal)box.dataset.zoneComparison=zoneContext.role;
+  else box.dataset.houseComparison='';
+  button.type='button';button.textContent=zonal?'Konfigurierten Quellenverlauf vergleichen · 2 Stunden':'Quellenverlauf vergleichen · 2 Stunden';
   notice.setAttribute('role','status');
   box.append(button,notice,output);parent.append(box);
   const selected={...candidate,source_ids:[...candidate.source_ids]};
-  const selection={entity_id:selected.entity_id,member_id:selected.member_id,revision:selected.revision};
+  const selection={...(zonal?zoneContext:{}),entity_id:selected.entity_id,member_id:selected.member_id,revision:selected.revision};
   const attached=()=>box.isConnected&&button.isConnected&&current()&&
-    Object.keys(selection).every(k=>candidate[k]===selection[k])&&
+    Object.keys(selection).every(k=>candidate[k]===selection[k])&&(!zonal||candidate.unit===selected.unit)&&
     candidate.kind===selected.kind&&candidate.sources_complete===true&&
     Array.isArray(candidate.source_ids)&&candidate.source_ids.join('\n')===selected.source_ids.join('\n');
   button.onclick=async()=>{
@@ -445,11 +453,11 @@ export function mountHistoryComparison(parent,candidate,layoutRef,current){
       const data=await fetch('./history',{method:'POST',credentials:'same-origin',mode:'same-origin',
         referrerPolicy:globalThis.location?.protocol==='http:'?'strict-origin':'',
         headers:{'X-PilotSuite-View':'zones','Content-Type':'application/json'},
-        body:JSON.stringify({ref:layoutRef,comparison:selection}),redirect:'error',cache:'no-store',
+        body:JSON.stringify({ref:layoutRef,[zonal?'zone_comparison':'comparison']:selection}),redirect:'error',cache:'no-store',
         signal:AbortSignal.any([controller.signal,AbortSignal.timeout(45000)])});
       const result=await data.json();
       if(!attached()||controller.signal.aborted||doc.activeElement!==button)return;
-      if(!data.ok)throw new Error('history_unavailable');
+      if(!data.ok||zonal&&result?.unit!==selected.unit)throw new Error('history_unavailable');
       output.append(renderSourceComparison(doc,result,selected));
       notice.textContent='Quellenvergleich geladen.';
     }catch{if(attached()&&!controller.signal.aborted)notice.textContent='Verlauf nicht bestätigt. Bitte Auswahl und Quelle aktualisieren.';}

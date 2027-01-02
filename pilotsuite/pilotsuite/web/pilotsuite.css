@@ -1591,6 +1591,7 @@ body:has(#ps-zones :is(.ps-z-house,.ps-house-settings):not([hidden])) :is(#ps-ju
 #ha-tools.ps-house-guided #ha-return{min-height:44px;font-size:.86rem}
 
 #ps-zones .ps-z-house-preview{width:100%;text-align:start;font-weight:650}
+#ps-zones .ps-z-house-presence{width:100%;text-align:start;font-weight:650;border-color:var(--ps-unknown);color:var(--ps-unknown)}
 
 #ps-zones .ps-module-setup{margin-block:0 .45rem}
 #ps-zones .ps-module-setup>summary{white-space:normal;overflow-wrap:anywhere;min-width:0}
@@ -1613,6 +1614,10 @@ body:has(#ps-zones :is(.ps-z-house,.ps-house-settings):not([hidden])) :is(#ps-ju
 #ps-zones .ps-house-setting[hidden],#ps-zones .ps-house-settings[hidden]{display:none}
 #ps-zones .ps-house-context{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,15rem),1fr));gap:.5rem;min-width:0}
 #ps-zones .ps-house-source{display:grid;gap:.3rem;min-width:0;padding:.6rem;border:1px solid var(--ps-line);border-radius:.65rem;overflow-wrap:anywhere}
+#ps-zones .ps-macro-review,#ps-zones .ps-macro-review [data-macro-candidates]{display:grid;grid-template-columns:minmax(0,1fr);min-width:0;gap:.45rem}
+#ps-zones .ps-macro-review label{display:grid;grid-template-columns:minmax(0,1fr);min-width:0;gap:.2rem}
+#ps-zones .ps-macro-review :is(select,button){min-width:0;max-width:100%;width:100%;white-space:normal;overflow-wrap:anywhere}
+#ps-zones .ps-macro-review [data-macro-matches]{min-width:0;overflow-wrap:anywhere}
 #ps-zones .ps-house-source p{margin:0}#ps-zones .ps-house-source[data-source-status=observed]>p{font-weight:700}
 #ps-zones :is([data-house-setting],[data-time-house-jump],[data-weather-house-jump],[data-settings-return]){min-height:44px;max-width:100%;overflow-wrap:anywhere;white-space:normal}
 

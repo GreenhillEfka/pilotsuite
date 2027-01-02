@@ -48,6 +48,54 @@ class IngressReference(unittest.TestCase):
         cls.doc = json.loads(REFERENCE.read_text(encoding="utf-8"))
         cls.paths = cls.doc["paths"]
 
+    def test_macro_role_review_is_read_only_closed_and_explicit(self):
+        op=self.paths["/zone-services"]["post"]
+        self.assertEqual(op["x-pilotsuite-kind"],"read")
+        req=[r for r in op["requestBody"]["content"]["application/json"]["schema"]["oneOf"]
+             if r["properties"]["mode"].get("const")=="macro-roles"]
+        self.assertEqual(len(req),1)
+        self.assertFalse(req[0]["additionalProperties"])
+        self.assertEqual(set(req[0]["required"]),{"mode","zone_id","label_id","ref","selection","review"})
+        res=[r for r in op["responses"]["200"]["content"]["application/json"]["schema"]["oneOf"]
+             if r["properties"].get("status",{}).get("const")=="macro-role-review"][0]
+        self.assertFalse(res["additionalProperties"])
+        for flag in ("persistent","write_supported","template_semantics_proven","all_consumers_proven"):
+            self.assertEqual(res["properties"][flag],{"const":False})
+        self.assertNotIn("ticket",res["properties"])
+
+    def test_zone_climate_history_request_is_separate_and_closed(self):
+        history=self.paths["/history"]["post"]
+        ordinary,zone,house=history["requestBody"]["content"]["application/json"]["schema"]["oneOf"]
+        self.assertEqual(ordinary,{"$ref":"#/components/schemas/Member"})
+        self.assertEqual(set(zone["required"]),{"ref","zone_comparison"})
+        self.assertFalse(zone["additionalProperties"])
+        selection=zone["properties"]["zone_comparison"]
+        self.assertFalse(selection["additionalProperties"])
+        self.assertEqual(set(selection["required"]),{"zone_id","label_id","area_id","entity_id","member_id","revision","role"})
+        self.assertEqual(selection["properties"]["role"],{"enum":["temperature","humidity"]})
+        self.assertEqual(set(house["required"]),{"ref","comparison"})
+        reply=next(v for v in history["responses"]["200"]["content"]["application/json"]["schema"]["oneOf"]
+                   if v["properties"]["status"]=={"const":"history_comparison"})
+        self.assertEqual(set(reply["properties"]["unit"]["enum"]),{"lx","°C","°F","%"})
+        self.assertEqual(history["x-pilotsuite-kind"],"read")
+
+    def test_presence_review_shared_zone_evidence_is_read_only(self):
+        op=self.paths["/zone-services"]["post"]
+        self.assertEqual(op["x-pilotsuite-kind"],"read")
+        reply=next(r for r in op["responses"]["200"]["content"]["application/json"]["schema"]["oneOf"]
+                   if r["properties"].get("status",{}).get("const")=="presence_source_review")
+        for field in ("anchor","selection","existing","added","omitted"):
+            row=reply["properties"][field]
+            if field!="anchor":row=row["items"]
+            self.assertEqual(row,{"$ref":"#/components/schemas/PresenceReviewRow"})
+        schema=self.doc["components"]["schemas"]["PresenceReviewRow"]
+        self.assertFalse(schema["additionalProperties"])
+        self.assertIn("shared",schema["required"])
+        self.assertIn("other_zones",schema["required"])
+        self.assertEqual(schema["properties"]["other_zones"]["maxItems"],128)
+        self.assertEqual(reply["properties"]["write_supported"],{"const":False})
+        self.assertEqual(reply["properties"]["all_consumers_proven"],{"const":False})
+
     def test_handler_parity(self):
         actual = {(p, method) for p, methods in self.paths.items() for method in methods}
         self.assertEqual(installed_operations(), actual)
@@ -92,7 +140,7 @@ class IngressReference(unittest.TestCase):
 
     def test_qualified_house_preview_no_broad_action_or_countless_reply(self):
         preview=self.paths["/preview"]["post"]
-        ordinary, reference, house, helper, climate=preview["requestBody"]["content"]["application/json"]["schema"]["oneOf"]
+        ordinary, climate_reference, reference, house, helper, climate=preview["requestBody"]["content"]["application/json"]["schema"]["oneOf"]
         self.assertFalse(reference["additionalProperties"])
         self.assertEqual(set(reference["required"]), {"house_reference","action"})
         action=reference["properties"]["action"]
@@ -134,6 +182,14 @@ class IngressReference(unittest.TestCase):
         self.assertEqual(target["required"],["entity_id"])
         self.assertFalse(target["additionalProperties"])
         self.assertFalse(action["properties"]["data"]["additionalProperties"])
+        selection=climate_reference["properties"]["climate_reference"]
+        self.assertEqual(selection,{"$ref":"#/components/schemas/ClimateReferenceSelection"})
+        self.assertFalse(climate_reference["additionalProperties"])
+        self.assertEqual(climate_reference["properties"]["action"]["properties"]["action"],
+                         {"const":"reference.bind_zone_climate"})
+        schema=self.doc["components"]["schemas"]["ClimateReferenceSelection"]
+        self.assertEqual(set(schema["required"]),{"ref","zone_id","label_id","area_id","role","selection"})
+        self.assertEqual(schema["properties"]["role"],{"enum":["temperature","humidity"]})
         ordinary_reply, house_reply=preview["responses"]["200"]["content"]["application/json"]["schema"]["oneOf"]
         self.assertEqual(ordinary_reply["properties"]["module_climate"], climate["properties"]["module_climate"])
         self.assertEqual(set(ordinary_reply["properties"]["thermostat"]["required"]),

@@ -1,8 +1,218 @@
 # PilotSuite für Home Assistant
 
-> Dokumentation für PilotSuite 0.1.0-alpha.201.
+> Dokumentation für PilotSuite 0.1.0-alpha.202.
 
-- Release: `0.1.0-alpha.201`
+- Release: `0.1.0-alpha.202`
+
+## Alpha 202: Zonenmodule gezielt verknüpfen
+
+Die folgende Ergänzung beschreibt Alpha 202 auf Grundlage von Alpha 201.
+Bedienung und Freigabe hängen von der tatsächlich geladenen Version und
+den aktuellen HA-Rechten ab.
+
+### Haus: Bestand gezielt prüfen
+
+**Hauseinstellungen → Makro-Verträge**: Wähle zuerst **Bestandsdeklarationen
+prüfen**. Nur in aktuellen zugelassenen HA-Regeln beobachtete, wörtliche
+Importkandidaten und eine mögliche Dauer-Variable erscheinen; nicht allein nach
+Namen zugeordnet. Mit **Ausgewählte Makro-Rollen vergleichen** entsteht eine
+flüchtige Kopie der Regelstruktur. Der Vergleich benutzt die vorhandenen
+strengen öffentlichen Deklarationsmatcher und zeigt nur zusätzliche
+strukturelle Treffer. Eine erfolgreiche Strukturprüfung ist kein Nachweis
+des geladenen Makrokörpers, seiner Semantik oder Wirkung. Die App speichert
+diese Auswahl nicht, liest keine Datei anhand eines Aliasnamens, führt kein
+Makro aus und erweitert keine Helferberechtigung. Bei unklarer Zuordnung,
+geänderter Regelstruktur oder fehlender Owner-Autorisierung neu prüfen oder
+das Original ansehen; eigene native Makros nicht für die Anzeige umbenennen.
+[Technischer Vertrag](../docs/MACRO_ROLE_REVIEW.md).
+
+Ein offener Präsenzhinweis in **Alle Zonen** führt zur richtigen Zonenansicht
+**Präsenzmeldung & Quellen**. Dort stehen der native Anker, seine bekannten
+Einzelquellen und die belegten lokalen Regelbezüge nebeneinander. Eine
+AUS-Meldung des Ankers bei widersprüchlichen und nicht vollständig
+gemeldeten Eingängen ist keine bestätigte Entwarnung. **Zurück zum Präsenzhinweis
+im Haus** erhält den Rückweg. Dieser Schritt ändert weder Anker, Timer,
+Melder noch Automationen und ergänzt keine Brain-Wirkungslinie.
+
+Unter **Auswirkungen am bestehenden Anker prüfen** erscheinen im
+Bestands- und Auswahlvergleich bei belegten gemeinsamen Meldern weitere
+native Zonenzuordnungen aus dem zugelassenen aktuellen Inventar.
+**Mehreren Zonen zugeordnet** heißt nicht, dass der Sensor andere
+Anwesenheitsregeln tatsächlich auslöst oder dort gerade verwendet wird.
+Eine lokal sichtbare Quelle ist auch nicht zwingend exklusiv. Wenn
+weitere Bezüge nicht eindeutig auflösbar sind, bleiben sie als
+Prüfhinweis offen. Die ursprüngliche Regel und Gruppenzusammensetzung
+werden nicht geändert; kein zusätzlicher Brain-Wirkungsbeleg.
+
+### Licht und seine Zeit-/Messbedingungen
+
+Öffne in der Zone unter Licht **Einrichtung · Bestand prüfen → Lichtziele EIN
+und AUS getrennt prüfen**. Präsenzbeginn und -ende haben unabhängige
+Einzellicht-Auswahlen. Eine vorhandene native Gruppe erscheint nur, wenn die
+belegte Mitgliedsmenge genau passt. Geteilte, virtuelle, unklare oder nicht
+aktuell gemeldete Einzelziele sind kein neuer automatisch qualifizierter
+Pfad. Aus der Auswahl kannst du einen dafür geeigneten eigenen Regelentwurf
+prüfen; beim Bestätigen werden Zielmenge, native Identitäten und bekannte
+Regelverknüpfungen erneut kontrolliert. Gleichzeitige konfigurierte
+Gegenbefehle auf dieselben Ziele und denselben Anwesenheitswechsel werden
+soweit wörtlich belegbar erkannt, bei Mehrfachtriggern und direkten
+verschachtelten Sequenzen, choose/default, if/then/else und parallelen
+Aktionsfolgen ebenfalls. Die Zielauswahl nennt qualifizierte mögliche
+Gegenbefehle und ihre Regeln direkt am betroffenen Ziel. Ein bedingter
+Gegenbefehl beweist noch keine tatsächliche Ausführung; die Bedingungen
+werden nicht geraten. Bei ausgeschöpftem Tiefen- oder Aktionsbudget bleibt
+die Prüfung ausdrücklich unvollständig. Nicht lesbare fremde Templates,
+Blueprints, Szenen und Sonderregeln bleiben offen. Keine Gruppe wird
+automatisch angelegt, ersetzt oder erweitert. Der Entwurf darf bestehende
+Helfer-, Musik- oder Zeitbezüge nicht unbemerkt entfernen.
+
+Unter **Zeitbezug** einer geeigneten eigenen einfachen Licht-Einschaltregel
+kann ein bereits verifiziertes Paar Zeithelfer einer unveränderten Hausphase
+bewusst referenziert werden. **Versatz dieser Lichtregel (Minuten)** verschiebt
+beide Ortszeitgrenzen gleichmäßig, −720 bis +720 ganze Minuten; nur diese
+Regel wird ergänzt. Ein Modulversatz aus dem Hausentwurf kann hierfür
+ausdrücklich übernommen werden. HA bleibt Zeitquelle, die originalen
+Helferwerte ändern sich nicht. Mitternacht und die örtliche Uhrzeit bleiben
+sichtbar. Bei einem bereits verschobenen Paar erst bewusst 0 Minuten
+speichern, bevor die festen Zeiten ausdrücklich übernommen und damit
+die direkte Bindung beendet werden.
+
+Für ein eindeutig identifiziertes geeignetes Einzellicht kann dieses eigene
+Rezept mit der bereits nachgewiesenen festen Kelvin-Vorgabe oder der
+Kelvin-Tageskurve kombiniert werden. Nur bei passenden nativen Kelvin-
+Grenzen, freiem manuellem Farbschutz und exakt belegter eigener Regel.
+Das feste absolute Zeitfenster der Farbregel bleibt neben dem dynamisch
+gebundenen/verschobenen Zeithelferpaar als eigene UND-Bedingung erhalten,
+zusätzlich zum nativen Farbschutz. Der Farbwert gehört in dieselbe
+Licht-Einschaltaktion, nicht in eine zweite Automation. Vorschau und
+Rücklesen bewahren die anderen belegten Regelbestandteile; Änderungen an
+Farbgrenzen, Identität, Licht-/Helferzustand oder Schutzsperre können eine
+frühere Vorschau ungültig machen. Ein unklarer Rücklesestand ist kein
+Erfolg und darf nicht erneut geschrieben werden. Rückkehr zu 0 Minuten
+verschiebt nur dieses Paar zurück; das absolute Zeitfenster und die
+Farbkurve bleiben erhalten. Anders als bei der einfachen Regel wird die
+Übernahme reiner fester Zeiten in diesem kombinierten Farbpfad nicht
+angeboten. Keine Übernahme von Kelvin
+für Gruppen allein aus einer behaupteten Fähigkeit, keine gleichzeitige
+Musikkombination, keine allgemeine Zeitplan-Migration oder automatische
+Änderung fester Sonnen- und Schutzregeln. Die native Template-Ausführung
+ist separat auf der Ziel-Core-Version zu prüfen.
+
+Im Lichtkontext zeigt PilotSuite den aktuellen Vergleich mit der belegten
+Schaltschwelle in der richtigen Richtung. **Gleich** ist kein neuer
+Schwelldurchgang. Native Schätzung, gemessene Innenhelligkeit, Raumreferenz,
+Zieldeckung, Soll-/Istprozente und der Dimmwert einer AUS-Leuchte haben
+unterschiedliche Bedeutung. Fehlende Tageslichtschätzung, manuelle
+Sperren, Nebenleuchten und andere Bedingungen können eine Pause erklären.
+Die Ansicht begründet keine neue Messung oder behauptete
+Reglerausführung. Bei unklarer aktueller Wirkung bitte Originalbedingung
+und Laufbeleg separat prüfen.
+
+### Klima: vorhandene Bereichsreferenz gezielt ergänzen
+
+Im Klimamodul zeigt **Freie HA-Referenz erstmalig zuordnen** nur eine
+bislang leere native Temperatur- oder Feuchterolle im ausdrücklich
+zugeordneten HA-Ankerbereich. Wähle eine passende einzelne vorhandene
+Messstelle oder eine vollständig belegte native Sammelentität. Als Herkunft einer Messstelle zählt ein direktes natives
+Zonenlabel oder ein eindeutig belegtes Label ihres tatsächlichen,
+registrierten physischen Geräts, wenn kein direktes Zonenlabel vorliegt
+und die Gerätezuordnungen einschließlich ihrer Entitäten exklusiv in
+dieselbe Zone fallen. Der Anker selbst braucht weiterhin seine bestätigte
+Zuordnung. Gleichnamige, nur am gleichen Ort registrierte oder gemeinsam
+genutzte/mehrdeutige Geräte sind kein Ersatzbeleg. Keine Labels werden
+aus der Anzeige ergänzt oder geändert. Für eine
+zulässige Gruppe werden Originalwert und aktuelle belegte Einzelquellen
+(separat, jeweils höchstens drei Stunden alt) angezeigt. Unklare
+Gruppenabdeckung sperrt die Prüfung; keine neue Mittelwertformel oder
+Quellengruppenänderung.
+
+**Erstzuordnung in HA prüfen** zeigt exakt die gewählte freie Rolle und
+Quelle sowie den Hinweis auf nicht vollständig auflösbare Verbraucher.
+**Genau diese freie HA-Referenz zuordnen** ist eine einzelne bewusst
+bestätigte Änderung des nativen Bereichsregisters. Erst eine eindeutige
+Quittung und ein frisches Rücklesen derselben Rolle, Entity-Identität und
+Area bestätigen die Zuordnung. Kein Austausch vorhandener Referenzen,
+keine Änderung von Thermostaten, Gruppenzusammensetzung oder
+Automationen; die geänderte Referenz kann von anderen nativen Verbrauchern
+genutzt werden. Die Prüfschritte sind keine garantierte atomare
+Vergleichsoperation. Bei unklarer Rückmeldung neu einlesen und das
+HA-Original prüfen, niemals automatisch erneut zuordnen.
+
+**Luftvergleich · Feuchte innen und außen** bleibt die native Meldung.
+Zusätzlich wird die tatsächlich gemeldete Zeitspanne der vier
+Modelleingänge (ältester bis jüngster), getrennt vom Alter beim Abruf
+und der nativen Aussage, gezeigt. Unterschiedliche Zeitpunkte lassen
+sich nicht als gleichzeitige Messung ausgeben. Keine neue Schwelle,
+Schimmelentwarnung oder Lüftungssteuerung aus einer fehlenden oder
+veralteten Quelle.
+
+Im Abschnitt **Zonentemperatur/Zonenluftfeuchte · Messstellenentwurf** ist
+für eine bereits konfigurierte native HA-Zonenreferenz ein eigener
+**Quellenverlauf** verfügbar, sofern die heutige registrierte group- oder
+min_max-Entität 2 bis 8 eindeutig belegte Einzelmessstellen desselben
+Typs und derselben nativen Einheit im Ankerbereich umfasst. Der freie
+Messstellenentwurf darüber ist unabhängig und bestimmt diese Graphik nicht.
+Der Abruf läuft erst auf ausdrückliche Auswahl; die Referenz und die
+aktuelle Quellenidentität müssen auch nach dem Abruf noch passen.
+
+Der Vergleich zeigt die letzten zwei Stunden in Fünf-Minuten-Fenstern.
+Je Quelle gilt deren letzte tatsächliche Meldung im Fenster; Mittelwert
+(gleich gewichtet) und Min–Max-Band nur bei allen Quellen, höchstens zwei
+Minuten Messzeitabstand und ohne gemeldete Lücke im Fenster. Einzelpunkte
+und fehlende Meldungen bleiben sichtbar; kein Fortschreiben veralteter
+Werte, keine aufgefüllten Lücken und keine Umrechnung gemischter Einheiten.
+Die separate originale HA-Recorder-Aufzeichnung der Sammelentität ist
+nicht dieser berechnete Quellenvergleich. Es ist kein Zeitmittel, keine
+Behauptung der damaligen Gruppenmitgliedschaft und keine neue Heiz- oder
+Lüftungsentscheidung. Die min_max-Variante ist hier rein lesend; sie
+erweitert nicht die bestehende Referenz-Erstzuordnung.
+
+### Klima: tägliches Sollwertprofil prüfen
+
+Im Klimamodul unter der Zeitvorschau **Solltemperatur · Einzelthermostat
+und Tagesprofil** ausdrücklich ein aktuell im Heizmodus gemeldetes
+qualifiziertes Einzelgerät auswählen. Die Entwurfsprüfung ist an den
+Owner, den aktuellen Zonenbezug und genau dieses native Gerät gebunden.
+Sie vergleicht den gemeldeten eigenen Geräte-Sollwert sowie die nativen
+Grenzen, Einheit und Schrittgröße. Soweit nur die HA-Bedienkonvention
+für das Raster verfügbar ist, ist das keine Hardwarepräzisionszusage.
+Eine Raum-Temperaturreferenz wird nicht zum Istwert des gewählten
+Thermostats umgedeutet. **Thermostat und bisherigen Verlauf öffnen**
+zeigt den nativen Geräteverlauf unabhängig vom Profil.
+
+Trage für die Hausphasen, die du im Modul tatsächlich verwenden möchtest,
+hypothetische Sollwerte ein. Die Phasen können wie im Haus übernommen
+oder für dieses Modul verschoben werden. Ohne gewählte Hausphase bleibt
+nur der Bestands-/Grenzenvergleich. Leere Felder bedeuten kein Sollwert;
+bei sich überlappenden Phasen wird keine Priorität geraten, nicht
+abgedeckte Phasen bleiben offen. Optional kannst du ein hypothetisches
+Handbeispiel mit absolutem Anfang und Ende sowie einen absoluten
+Schutzzeitraum angeben. Der Schutzraum untersagt in der Vorschau die
+Profilaktion, auch wenn eine verschobene Phase sonst passen würde. Das
+Handbeispiel ist kein Nachweis echter manueller Bedienung, kein
+automatischer Rücklauf und kein neuer Regler.
+
+Die Vorschau beschreibt einen nominalen Tag in HA-Ortszeit, keinen
+realen Temperaturverlauf. Sie zeigt Teilintervalle mit Profilwert,
+Handbeispiel, Schutz oder offenem Entwurfswert getrennt; beim gewählten
+Beispieldatum sind mehrdeutige/nicht vorhandene Grenzen an der
+Zeitumstellung zu beachten. Die getrennte Gerätekarte zeigt tatsächliche
+HA-Meldungen. Eine neu gemeldete Geräteidentität oder ein geänderter
+Sollwert macht eine alte Vorschau überholt.
+
+**Bestandsabgleich · nur zuletzt geprüfte native Regeln** kann wörtliche
+Sollwertaktionen und enge einfache Zeitbefehle der ausgewählten
+Originalregel mit deklarierter Regelbedingung erkennen. Der native
+Regelparameter ist nicht automatisch ein nachgewiesener Sollwert in der
+aktuellen Thermostateinheit. Weitere wörtliche oder nicht eindeutig
+adressierte Aktionen werden als mögliche Konflikte erklärt. Die
+Prüfung ist nicht vollständig und liest diese Originale in der Vorschau
+nicht erneut: Skripte, Geräteprogramme, indirekte Ziele, Wochenpläne
+und unbekannte Bedingungen bleiben offen. **Originalregel prüfen** öffnet
+den belegten nativen Kontext; keine zweite Regel, kein Löschvorschlag.
+Es gibt keinen dauerhaften Speicher-, Zeithelfer- oder Thermostat-
+Schreibweg in diesem Profil; keine tatsächliche Heizplanung, keine
+behauptete manuelle Übernahme oder zukünftige Sollwertausführung.
 
 ## Alpha 201: ein Modulplan pro Zone
 

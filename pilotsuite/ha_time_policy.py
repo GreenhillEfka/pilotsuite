@@ -189,7 +189,7 @@ def _zone_policy(zone,base):
         return out
     raise ValueError("invalid zone policy")
 
-def resolve_time_policy(sources,draft,*,timezone_name=None):
+def resolve_time_policy(sources,draft,*,timezone_name=None,empty_inspection=False):
     """Pure hypothetical plan. HA's reported sensor, not this function, owns now.
 
     A source is expressly selected, never assigned by a guessed name. Module
@@ -200,8 +200,12 @@ def resolve_time_policy(sources,draft,*,timezone_name=None):
             or draft.keys()-{"phases","zone","module","sample_date","exception","house_bounds"}):
         raise ValueError("invalid draft")
     phases=draft["phases"]
-    if not isinstance(phases,list) or not 1<=len(phases)<=len(PHASES):
+    if not isinstance(phases,list) or not (1<=len(phases)<=len(PHASES) or empty_inspection and not phases):
         raise ValueError("select native phases")
+    if not phases and (draft.get("zone",{"mode":"inherit"})!={"mode":"inherit"} or
+            draft["module"] not in ({"mode":"inherit"},{"mode":"inherit","base":"house"}) or
+            "exception" in draft or draft.get("house_bounds")):
+        raise ValueError("inspection without phase")
     by_member={r["member_id"]:r for r in sources}
     if len(by_member)!=len(sources):raise ValueError("duplicate native source")
     base,refs,bases={}, {}, {}
@@ -438,13 +442,33 @@ def native_rule_evidence(configs,programs,view,marker,sources,solar_fields=None)
                     else:partial=True
                 paths.append(record)
             elif condition=="template":
-                # Sole exception: the exact receipt-backed validity check
-                # directly before an explicitly projected clock pair.
+                # Only receipt-backed, exactly projected PilotSuite clock conditions.
+                from ha_rules import clock_shift_options
                 steps=p.get("steps",[])
                 i=int(path[1])+1 if len(path)==2 and path[0]=="conditions" and path[1].isdigit() else -1
-                if not (p.get("managed") is True and 0<i<len(steps)-1
-                        and steps[i].get("clock_guard") is True and steps[i+1].get("clock_link") is True):
+                if p.get("managed") is not True or not 0<i<len(steps):
                     partial=True
+                elif (steps[i].get("color_guard") is True and p.get("recipe_version") in (2,3) and i==len(steps)-2):
+                    # The verified hand/colour gate is not a time clause.
+                    # Its own constraints remain on the rule and in Brain.
+                    pass
+                elif steps[i].get("clock_guard") is True and i<len(steps)-1 and steps[i+1].get("clock_link") is True:
+                    pass
+                elif i>1 and steps[i-1].get("clock_guard") is True and steps[i].get("clock_link") is True:
+                    option=clock_shift_options(v)
+                    if not option or steps[i].get("clock_offset_minutes")!=option["time_offset_minutes"]:
+                        partial=True
+                    else:
+                        bounds={}
+                        for direction,key in option["time_helpers"].items():
+                            source=sources_by_id.get(key)
+                            if source and source["kind"]=="clock":
+                                bounds[direction]={k:source[k] for k in ("entity_id","member_id","revision")}
+                            else:partial=True
+                        if len(bounds)==2:
+                            paths.append(dict(path="/".join(path),kind="time-condition",bounds=bounds,
+                                clock_offset_minutes=option["time_offset_minutes"],weekdays_restricted=False))
+                else:partial=True
             if len(paths)>prior_paths and logic:
                 paths[-1]["logic"]=list(logic)
             if len(paths)>=96:
@@ -460,4 +484,140 @@ def native_rule_evidence(configs,programs,view,marker,sources,solar_fields=None)
                 zone,_=anchors[tag]
                 result.append(dict(zone_id=zone,label_id=tag,rule_id=eid,revision=p["revision"],
                     paths=paths,partial=partial or p.get("partial") is True,status="snapshot"))
+    return result
+
+
+def temperature_profile(policy, spec, control, valid_value, *, sample_date=None):
+    """One read-only nominal-day scalar heat target drawing, not a scheduler.
+
+    Overlaps, uncovered periods and absolute protections never acquire a guessed
+    value. A hypothetical manual interval is a separate series, not native state.
+    """
+    if (not isinstance(spec,dict) or not {"member_id","entity_id","unit","targets"}<=spec.keys()
+            or not spec.keys()<={"member_id","entity_id","unit","targets","manual","protection"}
+            or spec["unit"]!=control["unit"] or control["mode"]!="heat"
+            or not isinstance(spec["targets"],dict) or not spec["targets"].keys()<=
+                {r["phase"] for r in policy["house"]}
+            or not all(valid_value(v,control) for v in spec["targets"].values())):
+        raise ValueError("invalid temperature draft")
+    targets=spec["targets"]
+    manual=spec.get("manual")
+    protection=spec.get("protection")
+    def checked_window(value,keys):
+        if not isinstance(value,dict) or set(value)!=keys:raise ValueError("invalid absolute window")
+        return pieces(interval(value["after"],value["before"]))
+    if "manual" in spec:
+        manual_pieces=checked_window(manual,{"after","before","temperature"})
+        if not valid_value(manual["temperature"],control):raise ValueError("invalid manual setpoint")
+    else:manual_pieces=[]
+    protected=checked_window(protection,{"after","before"}) if "protection" in spec else []
+    phase_pieces=[(r["phase"],pieces(interval(r["after"],r["before"]))) for r in policy["effective"]]
+    breaks=sorted({0,DAY,*[b for _,parts in phase_pieces for pair in parts for b in pair],
+                   *[b for pair in manual_pieces+protected for b in pair]})
+    inside=lambda v,p:any(a<=v<b for a,b in p)
+    timeline=[]
+    for a,b in zip(breaks,breaks[1:]):
+        phases=sorted({p for p,windows in phase_pieces if inside(a,windows)})
+        base=("overlap" if len(phases)>1 else "gap" if not phases else
+              "unset" if phases[0] not in targets else "target")
+        is_protected=inside(a,protected)
+        manual_active=inside(a,manual_pieces)
+        value=targets[phases[0]] if base=="target" else None
+        # No profile writes during an absolute protection or manual takeover.
+        # The manual line describes only the explicit hypothetical value.
+        timeline.append(dict(start_second=a,end_second=b,phases=phases,base_status=base,
+            profile_target=value,protected=is_protected,manual_target=manual["temperature"] if manual_active else None,
+            hypothetical_target=(None if is_protected else manual["temperature"] if manual_active else value)))
+    dst=[]
+    if sample_date is not None:
+        day=date.fromisoformat(sample_date);tz=ZoneInfo(policy["timezone"])
+        for name,value in (("manual",manual),("protection",protection)):
+            if value is not None:
+                a,b=clock(value["after"]),clock(value["before"])
+                for bound,n,when in (("after",a,day),("before",b,day+timedelta(days=int(a>b)))):
+                    mark=endpoint(when,n,tz)
+                    if mark!="normal":dst.append(dict(kind=mark,window=name,bound=bound,date=when.isoformat()))
+    return dict(member_id=spec["member_id"],entity_id=spec["entity_id"],control=dict(control),
+        timeline=timeline,absolute_dst=dst,nominal_day_seconds=DAY,
+        hypothetical=True,persistent=False,write_supported=False)
+
+
+def climate_rule_evidence(scanned, configs, programs, view, thermostats, marker, sources):
+    """Bounded snapshot evidence only, never a proof of absence of a controller.
+
+    Expose recognized literal set-temperature actions only for the selected local
+    device and an exact scoped original. Indirect/group/template targets remain
+    unproven. Simple top-level native time triggers are evidence of commands, not
+    ownership of a weekly schedule, duration, heating or last execution.
+    """
+    if not thermostats:return {}
+    from brain_layout import valid_anchors
+    tags={tag:zone for zone,tag in valid_anchors(view,marker)}
+    rows={r["entity_id"]:r for r in view["entities"]}
+    result={eid:dict(direct=[],other_literal_count=0,unresolved_target_count=0,
+                    status="snapshot_partial",all_writers_proven=False) for eid in thermostats}
+    clock_sources={r["entity_id"]:r for r in sources if r["kind"]=="clock"}
+    for rid,cfg in (scanned or {}).items():
+        if not isinstance(cfg,dict):continue
+        stack=[cfg];actions=[];count=0
+        while stack and len(actions)<64 and count<4096:
+            count+=1;v=stack.pop()
+            if isinstance(v,list):stack.extend(v);continue
+            if not isinstance(v,dict):continue
+            if v.get("enabled",True) is not True:continue
+            if v.get("action",v.get("service"))=="climate.set_temperature":actions.append(v)
+            for k in ("actions","action","sequence","choose","default","if","then","else","parallel","repeat"):
+                if isinstance(v.get(k),(dict,list)):stack.append(v[k])
+        if stack:
+            for e in result.values():e["unresolved_target_count"]+=1
+        for action in actions:
+            target=action.get("target")
+            value=target.get("entity_id") if isinstance(target,dict) and set(target)=={"entity_id"} else None
+            ids=[value] if isinstance(value,str) else value if isinstance(value,list) and all(isinstance(s,str) for s in value) else []
+            if not ids or any(not re.fullmatch(r"climate\.[a-z0-9_]{1,192}",eid) for eid in ids):
+                for e in result.values():e["unresolved_target_count"]+=1
+                continue
+            for eid in set(ids).intersection(result):
+                row=rows.get(eid,{})
+                local_tags=[t for t in row.get("labels",()) if t in tags]
+                native=programs.get(rid)
+                rule=rows.get(rid,{})
+                if (len(local_tags)!=1 or rule.get("labels") is None or local_tags[0] not in rule["labels"]
+                        or rid not in configs or not native or native.get("revision")!=digest(cfg)):
+                    result[eid]["other_literal_count"]+=1;continue
+                if any(r["rule_id"]==rid for r in result[eid]["direct"]):continue
+                direct=dict(rule_id=rid,revision=native["revision"],status="literal_reference",commands=[],guard=None)
+                result[eid]["direct"].append(direct)
+                if len(result[eid]["direct"])>64:result[eid]["direct"].pop();continue
+                triggers=cfg.get("triggers",cfg.get("trigger"));top=cfg.get("actions",cfg.get("action"));conds=cfg.get("conditions",cfg.get("condition",[]))
+                params=action.get("data")
+                if (ids!=[eid] or top!=[action] or not isinstance(triggers,list) or not 1<=len(triggers)<=16 or
+                        not isinstance(params,dict) or set(params)!={"temperature"} or type(params["temperature"]) not in (int,float)
+                        or not -273.15<=params["temperature"]<=1e6 or not isinstance(conds,list) or len(conds)>1):continue
+                # Only a single literal off-guard is characterized; arbitrary
+                # logical branches and additional actions stay original-only.
+                guard=conds[0] if conds else None
+                if guard is not None:
+                    g=guard.get("entity_id") if isinstance(guard,dict) else None
+                    if (not isinstance(g,str) or not g.startswith("input_boolean.") or local_tags[0] not in rows.get(g,{}).get("labels",()) or
+                            guard!={"condition":"state","entity_id":g,"state":"off"}):continue
+                    direct["guard"]=g
+                commands=[]
+                for t in triggers:
+                    if (not isinstance(t,dict) or t.get("trigger",t.get("platform"))!="time" or
+                            {"trigger","platform"}<=t.keys() or not t.keys()<={"trigger","platform","at","id","alias"}):break
+                    at=t.get("at");at=at if isinstance(at,list) else [at]
+                    if not 1<=len(at)<=16:break
+                    command=[]
+                    for v in at:
+                        try:command.append({"clock":display(clock(v))})
+                        except ValueError:
+                            source=clock_sources.get(v) if isinstance(v,str) else None
+                            if not source or not source.get("value"):break
+                            command.append({k:source[k] for k in ("entity_id","member_id","revision","value")})
+                    if len(command)!=len(at):break
+                    commands+=command
+                else:
+                    if len(commands)<=32:
+                        direct.update(status="literal_time_command",commands=[dict(at=c,temperature=params["temperature"]) for c in commands])
     return result

@@ -314,3 +314,200 @@ class ClockPair(TestCase):
         self.assertNotEqual(self.call('/rule-preview',data)['status'],'rule_preview')
         self.assertEqual(self.sim.db[uid],expected)
         self.assertFalse(self.sim.client.writes)
+
+    def test_shifted_rule_keeps_exact_owner_pair_and_roundtrip_current_offset(self):
+        self.fields.update(time_offset_minutes=30)
+        p=self.save()
+        self.assertEqual(p['time_values'],dict(after='22:00',before='06:00'))
+        self.assertEqual(p['effective_time_values'],dict(after='22:30',before='06:30'))
+        self.assertEqual(p['time_offset_minutes'],30)
+        self.assertEqual(ha_rules.clock_shift_options(p['definition']['conditions'][-1])['time_helpers'],PAIR)
+        self.s[A]['state']='23:45:00'
+        snap=self.call('/snapshot')
+        rule=snap['rows']['programs'][RULE]
+        self.assertTrue(rule['managed'])
+        self.assertFalse(rule['partial'])
+        self.assertTrue(rule['steps'][1]['clock_guard'])
+        self.assertEqual(rule['steps'][2]['clock_offset_minutes'],30)
+        self.assertTrue(rule['steps'][2]['clock_link'])
+        self.assertNotIn(A,str(rule))
+        path=next(r for r in snap['rows']['native_time_rules'] if r['rule_id']==RULE)
+        self.assertFalse(path['partial'])
+        self.assertEqual(path['paths'][0]['clock_offset_minutes'],30)
+        self.assertEqual(path['paths'][0]['bounds']['after']['entity_id'],A)
+        self.assertEqual(next(r['value'] for r in snap['rows']['time_sources'] if r['entity_id']==A),'23:45:00')
+        self.assertEqual(self.sim.posts,[p['rule_id']])
+        self.assertFalse(self.sim.client.writes)
+
+    def test_shift_and_reset_only_the_same_native_pair_no_old_client_default_no_freeze_bypass(self):
+        p=self.save()
+        uid=p['rule_id']
+        original=deepcopy(self.sim.db[uid])
+        others={k:deepcopy(v) for k,v in self.sim.client.rules.items() if k!=RULE}
+        writes=[]
+        def update(key,rule,change=None):
+            self.assertEqual(rule,uid)
+            if change is not None:
+                writes.append(rule)
+                self.sim.db[rule]=self.sim.client.rules[RULE]=dict(change,id=rule)
+            return self.sim.db[rule]
+        with patch('ha_rules.config_request',side_effect=update):
+            for shift in (-45,720,0):
+                snap=self.call('/snapshot')
+                old=snap['rows']['programs'][RULE]
+                data=dict(self.fields,ref=snap['layout_ref'],time_offset_minutes=shift,
+                          edit={'entity_id':RULE,'revision':old['revision']})
+                if writes:
+                    for omitted in ({k:v for k,v in data.items() if k!='time_offset_minutes'},
+                                    {**{k:v for k,v in data.items() if k not in ('time_offset_minutes','time_helpers')},
+                                     'freeze_time_helpers':PAIR,'time_window':{'after':'22:00','before':'06:00'}}):
+                        self.assertNotEqual(self.call('/rule-preview',omitted)['status'],'rule_preview')
+                for change in (dict(minutes=1),dict(time_helpers=dict(PAIR,before='input_datetime.early'))):
+                    self.assertNotEqual(self.call('/rule-preview',dict(data,**change))['status'],'rule_preview')
+                preview=self.verify(data)
+                self.assertEqual(preview['time_offset_minutes'],shift)
+                self.assertEqual(preview['rule_id'],uid)
+                req=dict(ticket=preview['ticket'],edit=True)
+                self.assertEqual(self.call('/rule-create',req)['status'],'rule_updated')
+                self.assertEqual(self.call('/rule-create',req)['status'],'expired')
+                current=self.call('/snapshot')['rows']['programs'][RULE]
+                self.assertTrue(current['managed'])
+                self.assertFalse(current['partial'])
+                self.assertEqual(self.sim.db[uid]['triggers'],original['triggers'])
+                self.assertEqual(self.sim.db[uid]['actions'],original['actions'])
+                self.assertEqual({k:v for k,v in self.sim.client.rules.items() if k!=RULE},others)
+        self.assertEqual(writes,[uid]*3)
+        self.assertEqual(self.sim.db[uid],original)
+        self.assertEqual(self.sim.posts,[uid])
+        self.assertFalse(self.sim.client.writes)
+
+    def test_shift_does_not_convert_a_fixed_quiet_period_or_unrecognized_template(self):
+        fixed={k:v for k,v in self.fields.items() if k!='time_helpers'}
+        draft=self.verify(dict(fixed,time_window=dict(after='21:00',before='05:00')))
+        self.assertEqual(self.call('/rule-create',dict(ticket=draft['ticket']))['status'],'rule_created')
+        snap=self.call('/snapshot')
+        data=dict(self.fields,ref=snap['layout_ref'],time_offset_minutes=60,
+                  edit={'entity_id':RULE,'revision':snap['rows']['programs'][RULE]['revision']})
+        self.assertNotEqual(self.call('/rule-preview',data)['status'],'rule_preview')
+        self.assertEqual(self.sim.db[draft['rule_id']],dict(draft['definition'],id=draft['rule_id']))
+        self.assertFalse(self.sim.client.writes)
+
+    def test_shift_rejects_bad_schema_and_changed_binding_at_confirm(self):
+        data=dict(self.fields,time_offset_minutes=60)
+        for delta in (dict(time_offset_minutes=721),dict(time_offset_minutes=-721),
+                      dict(time_offset_minutes=True),dict(time_offset_minutes=1.5),
+                      dict(time_offset_minutes='60'),dict(time_offset_minutes=None),
+                      dict(time_helpers=None),dict(action='light.turn_off'),
+                      dict(time_window=dict(after='20:00',before='23:00')),
+                      dict(music_script='script.elsewhere')):
+            with self.subTest(delta=delta):
+                self.assertNotEqual(self.call('/rule-preview',dict(data,**delta))['status'],'rule_preview')
+        for obj,change in ((self.e[A],{'unique_id':'swap'}),(self.s[A],{'state':'21:00:00'}),
+                           (self.s[B],{'state':'unknown'}),(self.sim.client.users[0],{'is_owner':False})):
+            with self.subTest(change=change):
+                ticket=self.verify(data)['ticket']
+                req=dict(ticket=ticket)
+                with patch.dict(obj,change):
+                    self.assertNotEqual(self.call('/rule-create',req)['status'],'rule_created')
+                self.assertEqual(self.call('/rule-create',req)['status'],'expired')
+        self.assertFalse(self.sim.posts)
+        self.assertFalse(self.sim.client.writes)
+
+    def test_shift_only_exact_canonical_declaration_not_an_arbitrary_template(self):
+        p=self.verify(dict(self.fields,time_offset_minutes=30))
+        cfg=dict(p['definition'],id=p['rule_id'])
+        self.assertEqual(ha_rules.rule_options(cfg,set(self.e))['time_offset_minutes'],30)
+        for change in ('guard','offset','remove','reference','math','extra'):
+            bad=deepcopy(cfg)
+            cond=bad['conditions'][-1]
+            if change=='guard': bad['conditions'][-2]['value_template']='{{ true }}'
+            if change=='offset': cond['value_template']=cond['value_template'].replace(' 30 input_', ' 31 input_',1)
+            if change=='remove':bad['conditions'].pop(0)
+            if change=='reference':cond['value_template']=cond['value_template'].replace(A,'input_datetime.other',1)
+            if change=='math':cond['value_template']=cond['value_template'].replace('% 1440 <','% 1440 <=')
+            if change=='extra':cond['alias']='Not canonical'
+            self.assertIsNone(ha_rules.rule_options(bad,set(self.e)),change)
+
+    def test_shift_hidden_house_sources_on_role_loss(self):
+        self.fields.update(time_offset_minutes=-30)
+        self.save()
+        with patch.dict(self.sim.client.users[0],is_owner=False,group_ids=['system-admin']):
+            rows=self.call('/snapshot')['rows']
+            item=rows['programs'][RULE]
+            self.assertTrue(item['partial'])
+            self.assertNotIn(A,str(item))
+            self.assertNotIn(B,str(item))
+            self.assertNotIn('time_sources',rows)
+            self.assertNotIn('native_time_rules',rows)
+
+    def test_shift_late_source_change_uncertain_no_new_rule_or_retry(self):
+        p=self.verify(dict(self.fields,time_offset_minutes=30))
+        original=ha_rules.config_request
+        def changed(key,uid,config=None):
+            value=original(key,uid,config)
+            if config is not None:self.s[A]['state']='20:00:00'
+            return value
+        with patch('ha_rules.config_request',side_effect=changed):
+            req=dict(ticket=p['ticket'])
+            self.assertIn(self.call('/rule-create',req)['status'],{'rule_saved_unverified','rule_uncertain'})
+            self.assertEqual(self.call('/rule-create',req)['status'],'expired')
+        self.assertEqual(self.sim.posts,[p['rule_id']])
+        self.assertFalse(self.sim.client.writes)
+
+    def test_existing_absolute_top_level_or_negated_quiet_gate_cannot_be_dropped(self):
+        p=self.save()
+        uid=p['rule_id']
+        pristine=deepcopy(self.sim.db[uid])
+        fixed=dict(condition='time',after='07:00:00',before='21:00:00')
+        for quiet in (fixed,dict(condition='not',conditions=[fixed]),
+                      dict(condition='state',entity_id='input_boolean.quiet_hours',state='off')):
+            with self.subTest(quiet=quiet):
+                modified=deepcopy(pristine)
+                modified['conditions'].insert(0,deepcopy(quiet))
+                self.sim.db[uid]=self.sim.client.rules[RULE]=modified
+                self.assertIsNone(ha_rules.rule_options(modified,set(self.e)))
+                snap=self.call('/snapshot')
+                old=snap['rows']['programs'][RULE]
+                data=dict(self.fields,ref=snap['layout_ref'],time_offset_minutes=30,
+                          edit={'entity_id':RULE,'revision':old['revision']})
+                self.assertNotEqual(self.call('/rule-preview',data)['status'],'rule_preview')
+                no_pair={k:v for k,v in data.items() if k not in ('time_helpers','time_offset_minutes')}
+                self.assertNotEqual(self.call('/rule-preview',no_pair)['status'],'rule_preview')
+                self.assertEqual(self.sim.db[uid],modified)
+        self.assertEqual(self.sim.posts,[uid])
+        self.assertFalse(self.sim.client.writes)
+
+    def test_absolute_sibling_quiet_period_stays_native_and_revision_changes_retire_shift_ticket(self):
+        other=self.sim.client.rules['automation.evening']
+        other['conditions']=[dict(condition='not',conditions=[
+            dict(condition='time',after='22:30:00',before='06:15:00',weekday=['mon','tue'])])]
+        before=deepcopy(other)
+        snap=self.call('/snapshot')
+        evidence=next(r for r in snap['rows']['native_time_rules'] if r['rule_id']=='automation.evening')
+        fixed=evidence['paths'][0]
+        self.assertEqual(fixed['bounds'],dict(after={'clock':'22:30:00'},before={'clock':'06:15:00'}))
+        self.assertTrue(fixed['weekdays_restricted'])
+        self.assertEqual(fixed['logic'],[dict(operator='not',path='conditions/0')])
+        self.assertNotIn('clock_offset_minutes',fixed)
+        self.fields.update(ref=snap['layout_ref'],time_offset_minutes=120)
+        pending=self.verify()['ticket']
+        other['conditions'][0]['conditions'][0]['after']='23:00:00'
+        self.assertNotEqual(self.call('/rule-create',dict(ticket=pending))['status'],'rule_created')
+        self.assertFalse(self.sim.posts)
+        other.clear();other.update(deepcopy(before))
+        p=self.save()
+        self.assertEqual(self.sim.client.rules['automation.evening'],before)
+        new=self.call('/snapshot')
+        self.assertEqual(next(r for r in new['rows']['native_time_rules'] if r['rule_id']=='automation.evening'),evidence)
+        rule_id=p['rule_id']
+        self.assertEqual(self.sim.posts,[rule_id])
+        def update(key,uid,change=None):
+            self.assertEqual(uid,rule_id)
+            if change is not None:self.sim.db[uid]=self.sim.client.rules[RULE]=dict(change,id=uid)
+            return self.sim.db[uid]
+        with patch('ha_rules.config_request',side_effect=update):
+            reset=self.verify(dict(self.fields,ref=new['layout_ref'],time_offset_minutes=0,
+                  edit={'entity_id':RULE,'revision':new['rows']['programs'][RULE]['revision']}))
+            self.assertEqual(self.call('/rule-create',dict(ticket=reset['ticket'],edit=True))['status'],'rule_updated')
+        self.assertEqual(self.sim.client.rules['automation.evening'],before)
+        self.assertFalse(self.sim.client.writes)

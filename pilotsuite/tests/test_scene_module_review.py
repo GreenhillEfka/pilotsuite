@@ -151,3 +151,127 @@ class ScopedSceneReview(TestCase):
         attrs['group_entities']=['light.side']
         self.assertNotEqual(self.call('/rule-create',{'ticket':d['ticket']})['status'],'rule_created')
         self.assertEqual(self.sim.posts,[])
+
+
+class SelectedLightTargets(TestCase):
+    def setUp(self):
+        sim=stock.RuleTests();sim.setUp()
+        self.sim=sim;self.addCleanup(sim.doCleanups)
+        self.call=sim.call
+        raw=self.raw=sim.client.home
+        self.group="light.wall"
+        self.ids=["light.chosen_a","light.chosen_b","light.third"]
+        for n,eid in enumerate(self.ids,1801):
+            raw["entities"].append(dict(id=f"{n:032x}",entity_id=eid,platform="hue",unique_id=f"leaf-{n}",
+                 labels=["z00"],disabled_by=None,hidden_by=None,area_id="z00"))
+            raw["states"].append(dict(entity_id=eid,state="on",attributes={"is_hue_group":False}))
+        self.rows={r["entity_id"]:r for r in raw["entities"]}
+        self.states={r["entity_id"]:r for r in raw["states"]}
+        self.rows[self.group].update(platform="group",unique_id="native-group")
+        self.attrs=self.states[self.group]["attributes"]
+        self.attrs.update(entity_id=self.ids[:2])
+        self.fields=dict(sim.spec,ref=self.call("/snapshot")["layout_ref"],target=self.group,action="light.turn_on",
+                         light_targets=[self.reference(eid) for eid in self.ids[:2]])
+
+    def reference(self,id):
+        return dict(entity_id=id,member_id="registry:"+self.rows[id]["id"])
+
+    def preview(self,**changes):
+        return self.call("/rule-preview",dict(self.fields,**changes))
+
+    def test_exact_membership_new_rule_once_and_no_expanded_native_command(self):
+        for direction,action in (("entered","light.turn_on"),("left","light.turn_off")):
+            reply=self.preview(when=direction,action=action)
+            self.assertEqual(reply["status"],"rule_preview",reply)
+            self.assertNotIn("_selected_light_stamp",reply)
+            self.assertEqual(reply["light_targets"],self.fields["light_targets"])
+            self.assertEqual(reply["target_review"]["members"],self.ids[:2])
+            self.assertEqual(reply["definition"]["actions"][0]["target"],{"entity_id":self.group})
+            self.assertEqual(reply["definition"]["actions"][0]["action"],action)
+        self.assertEqual(self.sim.posts,[])
+        result=self.call("/rule-create",dict(ticket=reply["ticket"]))
+        self.assertEqual(result["status"],"rule_created",result)
+        self.assertEqual(self.call("/rule-create",dict(ticket=reply["ticket"]))["status"],"expired")
+        self.assertEqual(len(self.sim.posts),1)
+        self.assertEqual(self.sim.client.writes,[])
+
+    def test_roster_already_changed_before_preview_and_later_changed_protect_selection(self):
+        self.attrs["entity_id"]=[self.ids[0],self.ids[2]]
+        self.assertNotEqual(self.preview()["status"],"rule_preview")
+        self.attrs["entity_id"]=self.ids[:2]
+        ticket=self.preview()
+        self.assertEqual(ticket["status"],"rule_preview")
+        self.attrs["entity_id"]=[self.ids[1],self.ids[2]]
+        self.assertNotEqual(self.call("/rule-create",dict(ticket=ticket["ticket"]))["status"],"rule_created")
+        self.assertEqual(self.sim.posts,[])
+
+    def test_nonleaf_unavailable_shared_and_stale_identity_rejected(self):
+        from unittest.mock import patch
+        a=self.ids[0]
+        cases=[
+            (self.rows[a],dict(platform="template")),(self.rows[a],dict(id="a"*32)),
+            (self.rows[a],dict(labels=["z00","z01"])),(self.states[a],dict(state="unavailable")),
+            (self.states[a]["attributes"],dict(restored=True)),(self.states[a]["attributes"],dict(is_hue_group=True)),
+            (self.attrs,dict(group_entities=self.ids[1:]))
+        ]
+        for row,change in cases:
+            with self.subTest(change=change), patch.dict(row,change):
+                self.assertNotEqual(self.preview()["status"],"rule_preview")
+        for overrides in (dict(light_targets=[self.reference(self.ids[0])]*2),
+                          dict(light_targets=[self.reference(self.group)]),
+                          dict(light_targets=[dict(self.reference(a),member_id="registry:"+"8"*32)]),
+                          dict(when="entered",action="light.turn_off"),dict(presence_source="binary_sensor.other")):
+            self.assertNotEqual(self.preview(**overrides)["status"],"rule_preview")
+        self.assertEqual(self.sim.posts,[])
+
+    def test_single_leaf_only_never_group_inferred(self):
+        a,b=self.ids[:2]
+        reply=self.preview(target=a,light_targets=[self.reference(a)])
+        self.assertEqual(reply["status"],"rule_preview",reply)
+        self.assertEqual(reply["light_targets"],[self.reference(a)])
+        self.assertNotIn("target_review",reply)
+        self.assertNotEqual(self.preview(target=a,light_targets=[self.reference(b)])["status"],"rule_preview")
+        self.assertEqual(self.sim.posts,[])
+
+    def test_group_changes_after_native_write_receipt_not_issued(self):
+        import ha_rules
+        from unittest.mock import patch
+        d=self.preview()
+        self.assertEqual(d["status"],"rule_preview")
+        original=ha_rules.config_request.side_effect
+        def during(key,uid,config=None):
+            value=original(key,uid,config)
+            if config is not None:self.attrs["entity_id"]=[self.ids[0],self.ids[2]]
+            return value
+        with patch("ha_rules.config_request",side_effect=during):
+            result=self.call("/rule-create",dict(ticket=d["ticket"]))
+        self.assertEqual(result["status"],"rule_saved_unverified")
+        self.assertFalse((self.sim.access.app.rules.directory/d["rule_id"]).exists())
+        self.assertEqual(self.call("/rule-create",dict(ticket=d["ticket"]))["status"],"expired")
+        self.assertEqual(len(self.sim.posts),1)
+
+    def test_existing_owned_target_and_direction_keep_same_uid_and_readback(self):
+        from unittest.mock import patch
+        d=self.preview()
+        self.assertEqual(d["status"],"rule_preview")
+        self.assertEqual(self.call("/rule-create",dict(ticket=d["ticket"]))["status"],"rule_created")
+        old=deepcopy(self.sim.db[d["rule_id"]])
+        snap=self.call("/snapshot")
+        e=dict(entity_id="automation.fresh",revision=snap["rows"]["programs"]["automation.fresh"]["revision"])
+        self.fields.update(edit=e,ref=snap["layout_ref"],minutes=8)
+        self.assertNotEqual(self.preview(action="light.turn_off")["status"],"rule_preview")
+        self.assertNotEqual(self.preview(target=self.ids[0],light_targets=[self.reference(self.ids[0])])["status"],"rule_preview")
+        edited=self.preview()
+        self.assertEqual(edited["status"],"rule_preview",edited)
+        self.assertEqual(edited["rule_id"],d["rule_id"])
+        self.assertEqual(edited["definition"]["actions"],old["actions"])
+        posts=[]
+        def save(key,uid,config=None):
+            if config is not None:
+                posts.append(uid);self.sim.db[uid]=self.sim.client.rules["automation.fresh"]=dict(config,id=uid)
+            return self.sim.db[uid]
+        with patch("ha_rules.config_request",side_effect=save):
+            self.assertEqual(self.call("/rule-create",dict(ticket=edited["ticket"],edit=True))["status"],"rule_updated")
+        self.assertEqual(posts,[d["rule_id"]])
+        self.assertEqual(self.sim.db[d["rule_id"]]["actions"],old["actions"])
+        self.assertEqual(self.sim.db[d["rule_id"]]["triggers"][0]["for"]["minutes"],8)

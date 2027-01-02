@@ -333,3 +333,49 @@ class AnchorSources(TestCase):
         self.assertEqual(result["consumer_status"],"changed")
         self.assertEqual(result["consumers"],[])
         self.assertFalse(result["write_supported"])
+
+
+    def test_existing_shared_anchor_sources_report_only_verified_other_zone_assignments(self):
+        # This is an existing native membership, never an eligible new shared
+        # input. An unrelated ordinary label is not an additional Habituszone.
+        self.raw["labels"].append(dict(label_id="qa_misc",name="QA unrelated ordinary tag"))
+        row=self.rows["binary_sensor.shared"]
+        row["labels"].append("qa_misc")
+        self.states["binary_sensor.anchor"]["attributes"]["entity_id"]=[self.direct,"binary_sensor.shared"]
+        self.read()
+        native=deepcopy(self.raw); rules=deepcopy(self.c.client.rules)
+        result=self.call(selection=[self.pick(self.direct),self.pick(self.other)])
+        self.assertEqual(result["status"],"presence_source_review")
+        existing={r["entity_id"]:r for r in result["existing"]}
+        self.assertTrue(existing["binary_sensor.shared"]["local"])
+        self.assertTrue(existing["binary_sensor.shared"]["shared"])
+        second=next(r for r in self.snapshot["rows"]["reference_roles"] if r["label_id"]=="unrelated")
+        self.assertEqual(existing["binary_sensor.shared"]["other_zones"],[
+            {"zone_id":second["zone_id"],"label_id":second["label_id"]}])
+        self.assertFalse(existing[self.direct]["shared"])
+        self.assertEqual(existing[self.direct]["other_zones"],[])
+        self.assertEqual(result["omitted"],[existing["binary_sensor.shared"]])
+        self.assertTrue(all(not r["shared"] and r["other_zones"]==[] for r in result["selection"]))
+        self.assertFalse(result["write_supported"])
+        self.assertFalse(result["all_consumers_proven"])
+        self.assertIsNone(result["configured_group_operator"])
+        self.assertEqual(self.raw,native);self.assertEqual(self.c.client.rules,rules)
+        self.assertNotEqual(self.call(selection=[self.pick("binary_sensor.shared")])["status"],"presence_source_review")
+
+    def test_shared_baseline_other_zone_must_remain_current_during_read(self):
+        from unittest.mock import patch
+        import json
+        self.states["binary_sensor.anchor"]["attributes"]["entity_id"]=[self.direct,"binary_sensor.shared"]
+        self.read()
+        send=self.c.client.send; hits=[]
+        def intercept(raw):
+            m=json.loads(raw)
+            if m["type"]=="config/entity_registry/list":
+                hits.append(1)
+                if len(hits)==2:self.rows["binary_sensor.other_anchor"]["hidden_by"]="user"
+            return send(raw)
+        with patch.object(self.c.client,"send",side_effect=intercept):
+            result=self.call()
+        self.assertEqual(len(hits),2)
+        self.assertNotEqual(result["status"],"presence_source_review")
+        self.assertFalse(self.c.client.writes)

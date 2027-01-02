@@ -453,7 +453,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
       const all=doc.createElement('option');
       all.value='';all.textContent='Alle Zonen';picker.append(all);
     }
-    let showRulePath=null,launchHouseOriginal=null;
+    let showRulePath=null,launchHouseOriginal=null,launchHousePresence=null;
     // A line in another region uses the same zone remount as a region tap.
     // Preserve the overview pose, but never retain an element from the old frame.
     function focusRegion(zoneId,shapeId,line=null){
@@ -490,7 +490,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
     }
     function choose(id){
       if(generationId!==active||stopped||!root.isConnected)return;
-      showRulePath=launchHouseOriginal=null;
+      showRulePath=launchHouseOriginal=launchHousePresence=null;
       dockZone?.(false);dockZone=null;
       const zone=zones.find(z=>z.scope.zone_id===id);
       if(!zone)throw new Error('display');
@@ -1003,6 +1003,23 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
             updateStatus();
           },openOriginal:original,cameraFor,ref:result.layout_ref,
           draft,refresh:resume=>read(false,null,null,null,resume),devices,grouped,house:out.result.appView.houseState,host:doc.getElementById?.('ps-zones'),zones,zone,facts,
+          goHousePresence:(owner,origin)=>{
+            if(!current()||preferences.section!=='house'||owner!==byZone.get(owner.scope.zone_id)||
+               !origin?.isConnected||origin.hidden||origin.dataset.housePresenceZone!==owner.scope.zone_id||
+               origin.closest('.ps-z-house-card')?.dataset.houseZone!==owner.scope.zone_id)return;
+            if(doc.querySelector('[data-dirty-helper="true"]')||editorLink?.canLeave?.()===false){
+              status.textContent='Zonenwechsel zurückgestellt. Schließe zuerst den offenen Regel- oder Helferentwurf ab.';return;
+            }
+            const nextId=owner.scope.zone_id;
+            picker.focus({preventScroll:true});if(!current()||doc.activeElement!==picker)return;
+            choice(nextId);
+            if(selected!==nextId||generationId!==active||doc.hidden||preferences.section!=='house')return;
+            const board=doc.getElementById('ps-zones');
+            const tile=board&&byKey(board,'.ps-z-house-card[data-house-zone]','data-house-zone',nextId);
+            const matches=[...tile?.querySelectorAll('[data-house-presence-zone]')??[]].filter(b=>
+              b.dataset.housePresenceZone===nextId&&!b.hidden);
+            if(matches.length===1)launchHousePresence?.(matches[0]);
+          },
           goHouseMember:(owner,row,role,origin,preview=false)=>{
             const memberKey=preview?'housePreviewMember':'houseMember',roleKey=preview?'housePreviewRole':'houseRole';
             if(!current()||preferences.section!=='house'||owner!==byZone.get(owner.scope.zone_id)||
@@ -1058,6 +1075,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
             choice(next);visit(doc.getElementById('ps-zone-title'));
           }});
         draft=null;
+        launchHousePresence=activity?.openHousePresence;
         dockZone=activity?.dock;
         if(offerOverview&&activity)choosePane=value=>{
           if(value!==''&&value!==id)return false;

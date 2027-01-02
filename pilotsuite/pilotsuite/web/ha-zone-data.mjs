@@ -2,7 +2,7 @@
 // Registry data outside the declared group and arbitrary state attributes
 // are deliberately dropped before the presentation is given any input.
 import {cardLabels} from './ha-member.mjs';
-import {mediaOptions,colorChannels} from './ha-profile.mjs';
+import {mediaOptions,colorChannels,isDerivedOrigin} from './ha-profile.mjs';
 import {prepareStockScopeAliases} from './stock-scope-aliases.mjs';
 
 const text=x=>typeof x==='string' && x.trim()===x && x.length>0;
@@ -325,8 +325,17 @@ function linkedClock(scope,eid,detail,draft,rules){
   const index=detail.steps.findIndex(s=>s?.clock_link===true);
   if(index<2)return null;
   const hit=rules.filter(r=>r?.zone_id===scope.zone_id&&r.label_id===scope.tag&&r.status==='snapshot'&&
-    r.rule_id===eid&&r.revision===detail.revision&&r.partial===false&&r.paths?.length===1);
-  const path=hit.length===1?hit[0].paths[0]:null;
+    r.rule_id===eid&&r.revision===detail.revision&&r.partial===false&&Array.isArray(r.paths));
+  if(hit.length!==1)return null;
+  const paths=hit[0].paths,path=paths.find(p=>p?.path==='conditions/'+(index-1));
+  const absolute=detail.steps[index+1]?.label==='time'?detail.steps[index+1]:null;
+  if(paths.length!==(absolute?2:1)||paths[0]!==path)return null;
+  if(absolute){
+    const fixed=paths[1];
+    if(![2,3].includes(detail.recipe_version)||fixed?.kind!=='time-condition'||fixed.logic||
+       fixed.weekdays_restricted!==false||fixed.path!=='conditions/'+index||Object.hasOwn(fixed,'clock_offset_minutes')||
+       ['after','before'].some(k=>fixed.bounds?.[k]?.clock!==absolute[k]))return null;
+  }
   if(path?.kind!=='time-condition'||path.weekdays_restricted!==false||path.logic||
      path.path!=='conditions/'+(index-1))return null;
   const pair={};
@@ -336,24 +345,31 @@ function linkedClock(scope,eid,detail,draft,rules){
        !/^(?:[01]\d|2[0-3]):[0-5]\d:00$/.test(s.value))return null;
     pair[key]=s.entity_id;
   }
-  return pair.after===pair.before?null:pair;
+  if(pair.after===pair.before)return null;
+  const gate=detail.steps[index],offset=path.clock_offset_minutes;
+  if(Object.hasOwn(path,'clock_offset_minutes')!==Object.hasOwn(gate,'clock_offset_minutes')||
+     (offset!==undefined&&(!Number.isInteger(offset)||!offset||Math.abs(offset)>720||gate.clock_offset_minutes!==offset)))return null;
+  return offset===undefined?pair:{...pair,time_offset_minutes:offset};
 }
 
 export function managedRecipe(detail,anchor,groups=[],clockPair=null){
   if(detail?.managed!==true||detail.partial!==false||!Array.isArray(detail.steps)||!Array.isArray(detail.edges))return null;
   if(detail.steps.some(s=>s?.clock_guard||s?.clock_link)){
-    const steps=detail.steps,i=steps.length-3,guard=steps[i],gate=steps[i+1];
+    const steps=detail.steps,i=steps.findIndex(s=>s?.clock_guard===true),guard=steps[i],gate=steps[i+1],offset=clockPair?.time_offset_minutes;
+    const shifted=offset!==undefined;
+    if(shifted&&(!Number.isInteger(offset)||!offset||Math.abs(offset)>720||gate?.clock_offset_minutes!==offset)||
+       !shifted&&Object.hasOwn(gate??{},'clock_offset_minutes'))return null;
     if(!clockPair||![1,2].includes(i)||detail.edges.length!==steps.length-1||
        !detail.edges.every((e,n)=>Array.isArray(e)&&e.length===2&&e[0]===n&&e[1]===n+1)||
-       guard?.clock_guard!==true||guard.label!=='template'||gate?.clock_link!==true||gate.label!=='time'||
+       guard?.clock_guard!==true||guard.label!=='template'||gate?.clock_link!==true||gate.label!==(shifted?'template':'time')||
        ![guard,gate].every(s=>s.kind==='condition'&&s.entity===null&&Array.isArray(s.references)&&
-         !s.references.length&&Object.keys(s).length===5)||
-       steps.some((s,n)=>n!==i&&n!==i+1&&(s.clock_guard||s.clock_link))||
-       Object.hasOwn(detail,'recipe_version')||Object.hasOwn(detail,'color_temperature'))return null;
-    const reduced=[...steps.slice(0,i),steps.at(-1)];
-    const base=managedRecipe({...detail,steps:reduced,edges:detail.edges.slice(0,i)},anchor,groups);
-    return base?.when==='entered'&&base.action==='light.turn_on'&&!base.music_script&&!base.time_window?
-      {...base,time_helpers:{...clockPair}}:null;
+         !s.references.length&&Object.keys(s).length===(shifted&&s===gate?6:5))||
+       steps.some((s,n)=>n!==i&&n!==i+1&&(s.clock_guard||s.clock_link)))return null;
+    const reduced=[...steps.slice(0,i),...steps.slice(i+2)];
+    const base=managedRecipe({...detail,steps:reduced,edges:reduced.slice(1).map((_,n)=>[n,n+1])},anchor,groups);
+    return base?.when==='entered'&&base.action==='light.turn_on'&&!base.music_script&&(!base.time_window||[2,3].includes(base.recipe_version))?
+      {...base,time_helpers:{after:clockPair.after,before:clockPair.before},
+       ...(shifted?{time_offset_minutes:offset}:{})}:null;
   }
   if(Object.hasOwn(detail,'recipe_version')||Object.hasOwn(detail,'color_temperature')){
     const c=detail.color_temperature,steps=detail.steps,guard=steps.at(-2),action=steps.at(-1);
@@ -814,7 +830,8 @@ function nativePrograms(scope,input,programs,aggregates,unreportedLux,liveReport
           if(step.kind==='trigger'&&(step.entity===scope.anchor||members.some(m=>
               aggregates.get(m)?.kind==='presence'||m.domain==='binary_sensor'&&
               ['motion','occupancy','presence'].includes(m.device_class))))roles.add('presence');
-          const caption=step.clock_link===true&&clockPair?'HA-Zeithelfer · ab '+clockPair.after+' · vor '+clockPair.before:timeCaption(step);
+          const caption=step.clock_link===true&&clockPair?'HA-Zeithelfer · ab '+clockPair.after+' · vor '+clockPair.before+
+            (clockPair.time_offset_minutes?' · '+(clockPair.time_offset_minutes>0?'+':'')+clockPair.time_offset_minutes+' Min. HA-Ortszeit':''):timeCaption(step);
           if((step.clock_link||step.clock_guard)&&!clockPair)partial=true;
           const timed=!!caption||step.kind==='condition'&&step.label==='time';
           if(timed)roles.add('time');
@@ -1365,6 +1382,40 @@ function lightSets(scope,rows,platforms,sets){
   return comparison;
 }
 
+// Resolve the selection against the very same admitted native light set.
+// Unknown, virtual and group entities cannot masquerade as single leaves.
+// The stored HA rule still names one exact target (leaf or native group).
+export function selectedLightRefs(zone,target,selection){
+  if(zone?.incomplete!==false||!Array.isArray(selection)||!selection.length||selection.length>255)return null;
+  const {scope,input}=zone,rows=input.deviceContent.entity_metadata;
+  const links=input.scopeAliasInput.preparation.registry_member_links;
+  const get=id=>{
+    const candidates=rows.filter(r=>r.entity_id===id&&r.domain==='light'&&r.snapshot_id===scope.snapshot_id);
+    if(candidates.length!==1)return null;
+    const row=candidates[0],exact=links.filter(l=>l.entity_id===id&&l.member_id===row.member_id);
+    return exact.length===1&&/^registry:[a-f0-9]{32}$/.test(row.member_id)&&
+      exact[0].registry_row?.id===row.member_id.slice(9)&&['on','off'].includes(exact[0].stock_member?.state)?row:null;
+  };
+  const expected=new Map();
+  for(const item of selection){
+    if(!item||Object.keys(item).length!==2||typeof item.entity_id!=='string'||expected.has(item.member_id))return null;
+    const row=get(item.entity_id);
+    if(!row||row.member_id!==item.member_id||zone.lightKinds?.get(row.member_id)!=='leaf')return null;
+    expected.set(row.member_id,row);
+  }
+  const root=get(target);
+  if(!root)return null;
+  if(zone.lightKinds.get(root.member_id)==='leaf'){
+    if(expected.size!==1||!expected.has(root.member_id))return null;
+  }else if(zone.platforms.get(root.member_id)==='group'){
+    const set=zone.lightSets?.get(root);
+    if(!set?.entries?.includes(root)||!Array.isArray(set.members)||set.total!==expected.size||
+       set.members.length!==expected.size||new Set(set.members).size!==set.members.length||
+       set.members.some(row=>expected.get(row.member_id)!==row))return null;
+  }else return null;
+  return [...expected.values()].map(({entity_id,member_id})=>({entity_id,member_id})).sort((a,b)=>a.entity_id<b.entity_id?-1:a.entity_id>b.entity_id?1:0);
+}
+
 const reuseKinds=new Map([['presence','binary_sensor'],['lux','sensor'],['temperature','sensor'],
   ['humidity','sensor'],['climate','climate'],['presence_helper','input_boolean'],['timer','timer'],
   ['duration','input_number'],['duration_seconds','input_number'],['threshold','input_number'],['brightness','input_number']]);
@@ -1534,7 +1585,19 @@ function zoneAirReport(rows,scope,metadata,registry,states,context){
   const [source,observed,read,expiry,stamp]=times.map(Date.parse);
   if(stamp!==observed||source>observed||observed>read||read>=expiry||
      expiry>observed+300000||expiry>source+10800000)return null;
-  return {effect:r.effect,pp:Math.abs(r.difference_pp),source,observed,read,expiry};
+  let latest=null,spanUs=null;
+  const hasLatest=Object.hasOwn(r,'latest_source_at'),hasSpan=Object.hasOwn(r,'source_span_us');
+  if(hasLatest||hasSpan){
+    if(!hasLatest||!hasSpan||readingStamp(r.latest_source_at)===null||
+       !Number.isSafeInteger(r.source_span_us)||r.source_span_us<0||r.source_span_us>10800000000)return null;
+    latest=Date.parse(r.latest_source_at);spanUs=r.source_span_us;
+    // Publication truncates timestamps to milliseconds. The exact native
+    // duration can differ from their difference by <1 ms, NOT a data-quality tolerance.
+    if(latest<source||latest>observed||Math.abs(spanUs-(latest-source)*1000)>=1000)return null;
+  }
+  // Old snapshots can retain the native statement, never pretend a missing
+  // span is zero or that a fresh model implies simultaneous measurements.
+  return {effect:r.effect,pp:Math.abs(r.difference_pp),source,latest,spanUs,observed,read,expiry};
 }
 
 function zoneReferenceRole(rows,scope){
@@ -1559,7 +1622,103 @@ export function timePolicyDraft(sources){
   return {sources:admitted,house:new Map(),houseBounds:new Map(),zones:new Map(),revision:0};
 }
 
-export function prepareHaZones({labels,entities,areas,devices,states,programs,music_catalog,brain_label_targets,brain_label_targets_limited,automation_hints,helper_hints,hints_incomplete,hint_limits,hint_diagnostics,anchor_review_available,sensor_groups,light_sets,zone_ends,reuse_review,house_weather,time_sources,native_time_rules,house_context,reference_roles,zone_air,discovery_areas:relations,incomplete=false},snapshot_id,marker='habitus_zone'){
+// Owner-projected admission is deliberately independent of a device's
+// temperature/humidity reading. Only an explicitly null native Area field
+// and exact local registry candidate can acquire a first reference ticket.
+function zoneClimateReferences(raw,scope,area,metadata,reporters,platforms,brainMembers){
+  if(!Array.isArray(raw)||!area)return null;
+  const matches=raw.filter(r=>r?.zone_id===scope.zone_id&&r.label_id===scope.tag);
+  if(matches.length!==1||matches[0].area_id!==area.area_id)return null;
+  const model=matches[0],local=new Map(metadata.map(r=>[r.entity_id,r]));
+  const sameArea=new Map(reporters.map(r=>[r.entity_id,r]));
+  const roles=new Map(),fields={temperature:'temperature_entity_id',humidity:'humidity_entity_id'};
+  const ref=(eid,kind)=>{
+    const row=local.get(eid),native=sameArea.get(eid);
+    return row?.domain==='sensor'&&row.snapshot_id===scope.snapshot_id&&row.device_class===kind&&
+      native?.member_id===row.member_id&&native.registry_id===row.member_id.slice(9)&&native.area_id===area.area_id?row:null;
+  };
+  // The effective member labels cannot distinguish a direct from a device
+  // label. Reuse the separately proven original registry label projection.
+  const sourceOrigin=row=>{
+    const labels=brainMembers.get(row)?.brainLabels;
+    if(labels?.entity?.some(item=>item.id===scope.tag))return 'direct';
+    if(Array.isArray(labels?.entity)&&row.device_id&&labels.device?.some(item=>item.id===scope.tag))return 'device';
+    return null;
+  };
+  for(const [role,field] of Object.entries(fields)){
+    const info=model[role],free=Object.hasOwn(area,field)&&area[field]===null;
+    if(!info||!['unbound','configured','unknown'].includes(info.status)||
+       !Array.isArray(info.candidates)||info.candidates.length>256)return null;
+    if(info.status!=='unbound'){
+      // An existing (including unavailable or unresolved) native reference
+      // is never a replacement candidate. Unknown is never a free field.
+      if(info.candidates.length)return null;
+      roles.set(role,{status:info.status,candidates:[]});continue;
+    }
+    if(!free)return null;
+    const ids=new Set(),mids=new Set(),candidates=[];
+    for(const c of info.candidates){
+      if(!c||!/^sensor\.[a-z0-9_]{1,192}$/.test(c.entity_id)||!/^registry:[a-f0-9]{32}$/.test(c.member_id)||
+         !/^[a-f0-9]{64}$/.test(c.revision)||!['sensor','group'].includes(c.kind)||
+         !(role==='temperature'?['°C','°F'].includes(c.unit):c.unit==='%')||
+         !Array.isArray(c.source_ids)||c.source_ids.length>128||new Set(c.source_ids).size!==c.source_ids.length||
+         ids.has(c.entity_id)||mids.has(c.member_id))return null;
+      const row=ref(c.entity_id,role);
+      if(!row||row.member_id!==c.member_id)return null;
+      const sources=c.source_ids.map(eid=>ref(eid,role));
+      if(c.kind==='group'){
+        if(platforms.get(row.member_id)!=='group'||sources.length<2||sources.some(r=>!r||r===row))return null;
+      }else if(sources.length||platforms.get(row.member_id)==='group')return null;
+      ids.add(c.entity_id);mids.add(c.member_id);
+      candidates.push({...c,row,sources,origin:sourceOrigin(row),sourceOrigins:new Map(sources.map(r=>[r.member_id,sourceOrigin(r)]))});
+    }
+    roles.set(role,{status:info.status,candidates});
+  }
+  return {area_id:area.area_id,roles};
+}
+// A native area reference and its explicitly admitted current group
+// membership own this comparison. It is not the free checkbox draft, a
+// reconstructed historical roster, or a new connection to a thermostat.
+function zoneClimateHistory(raw,scope,area,metadata,reporters,platforms,stateIndex){
+  const result=new Map(),fields={temperature:'temperature_entity_id',humidity:'humidity_entity_id'};
+  if(!Array.isArray(raw)||!area)return result;
+  const matches=raw.filter(c=>c?.zone_id===scope.zone_id||c?.label_id===scope.tag);
+  if(matches.some(c=>c.zone_id!==scope.zone_id||c.label_id!==scope.tag||
+     c.area_id!==area.area_id||!Object.hasOwn(fields,c.role)))return result;
+  const ref=(eid,kind,unit)=>{
+    const rows=metadata.filter(row=>row.entity_id===eid);
+    const row=rows.length===1?rows[0]:null;
+    const native=reporters.filter(r=>r.entity_id===eid||r.member_id===row?.member_id);
+    const sample=stateIndex.get(eid),attrs=sample?.attributes;
+    return row?.domain==='sensor'&&row.snapshot_id===scope.snapshot_id&&row.device_class===kind&&
+      /^registry:[a-f0-9]{32}$/.test(row.member_id)&&
+      metadata.filter(r=>r.member_id===row.member_id).length===1&&native.length===1&&
+      native[0].entity_id===eid&&native[0].member_id===row.member_id&&
+      native[0].registry_id===row.member_id.slice(9)&&native[0].area_id===area.area_id&&
+      native[0].snapshot_id===scope.snapshot_id&&native[0].domain==='sensor'&&native[0].device_class===kind&&
+      attrs?.unit_of_measurement===unit&&
+      ['restored','assumed_state'].every(k=>!Object.hasOwn(attrs,k)||attrs[k]===false)?row:null;
+  };
+  const id=eid=>typeof eid==='string'&&/^sensor\.[a-z0-9_]{1,192}$/.test(eid);
+  for(const [role,field] of Object.entries(fields)){
+    const candidates=matches.filter(c=>c.role===role);
+    if(candidates.length!==1)continue;
+    const c=candidates[0];
+    if(Object.keys(c).length!==11||!id(c.entity_id)||area[field]!==c.entity_id||
+       !/^registry:[a-f0-9]{32}$/.test(c.member_id)||!/^[a-f0-9]{64}$/.test(c.revision)||
+       c.kind!=='aggregate'||c.sources_complete!==true||
+       !(role==='temperature'?['°C','°F'].includes(c.unit):c.unit==='%')||
+       !Array.isArray(c.source_ids)||c.source_ids.length<2||c.source_ids.length>8||
+       c.source_ids.includes(c.entity_id)||!c.source_ids.every((eid,i)=>id(eid)&&(!i||c.source_ids[i-1]<eid)))continue;
+    const row=ref(c.entity_id,role,c.unit),sources=c.source_ids.map(eid=>ref(eid,role,c.unit));
+    if(!row||row.member_id!==c.member_id||!['group','min_max'].includes(platforms.get(row.member_id))||
+       sources.some(r=>!r||r===row||isDerivedOrigin(platforms.get(r.member_id)))||
+       new Set(sources.map(r=>r.member_id)).size!==sources.length)continue;
+    result.set(role,Object.freeze({...c,row,sources:Object.freeze(sources),source_ids:Object.freeze([...c.source_ids])}));
+  }
+  return result;
+}
+export function prepareHaZones({labels,entities,areas,devices,states,programs,music_catalog,brain_label_targets,brain_label_targets_limited,automation_hints,helper_hints,hints_incomplete,hint_limits,hint_diagnostics,anchor_review_available,sensor_groups,light_sets,zone_ends,reuse_review,house_weather,time_sources,native_time_rules,house_context,reference_roles,zone_climate_references,zone_climate_history,zone_air,discovery_areas:relations,incomplete=false},snapshot_id,marker='habitus_zone'){
   if(!text(snapshot_id)||!text(marker))throw new Error('HA_CONTEXT_MISSING');
   const hintLimits=typeof hints_incomplete==='boolean'?checkedHintLimits(hint_limits,hints_incomplete,anchor_review_available===true):null;
   const anchorReview=anchor_review_available===true&&!!hintLimits&&!hintLimits.extended&&!hintLimits.count&&
@@ -1765,7 +1924,9 @@ export function prepareHaZones({labels,entities,areas,devices,states,programs,mu
       hints,helperHints,brainLabelTargets,brainLabelTargetsLimited:brain_label_targets_limited===true,
       hintsIncomplete:hints_incomplete===true,hintLimits,hintDiagnostics,anchorReview,programs:native,
       air:zoneAirReport(zone_air,scope,entity_metadata,registry,stateIndex,houseContext),
-      timeDraft,houseContext,referenceRole:zoneReferenceRole(reference_roles,scope),timeRules:Array.isArray(native_time_rules)?native_time_rules.filter(r=>r?.zone_id===zone_id&&r.label_id===tag&&r.status==='snapshot'&&
+      timeDraft,houseContext,referenceRole:zoneReferenceRole(reference_roles,scope),
+      climateReference:zoneClimateReferences(zone_climate_references,scope,area,entity_metadata,reporter_metadata,platforms,brainMembers),
+      climateHistory:zoneClimateHistory(zone_climate_history,scope,area,entity_metadata,reporter_metadata,platforms,stateIndex),timeRules:Array.isArray(native_time_rules)?native_time_rules.filter(r=>r?.zone_id===zone_id&&r.label_id===tag&&r.status==='snapshot'&&
         /^[a-f0-9]{64}$/.test(r.revision)&&typeof r.rule_id==='string'&&Array.isArray(r.paths)&&
         native.some(p=>p.row.entity_id===r.rule_id&&p.startRevision===r.revision)):[]});
   }

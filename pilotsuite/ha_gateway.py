@@ -24,6 +24,7 @@ import ha_insights
 import ha_camera
 import ha_time_policy
 import ha_reference_roles
+import ha_macro_roles
 from ha_rules import BLUEPRINT_REVIEW_TIMEOUT, Rules, blueprint_source, _automation_revision_review
 from ha_zone_helpers import ZoneHelpers, group_summaries, light_sets, reuse_inventory
 from http.client import HTTPException
@@ -2448,7 +2449,10 @@ def configured_flow(config, local, *, managed=False, controller_scope=None, labe
     from ha_rules import HELPERS, NUMBER_ID, helper_links, _helper_template, rule_options, color_condition, color_version
     options = rule_options(config, local) if managed is True else None
     clock_pair=options.get("time_helpers") if options else None
-    clock_guard=config["conditions"][-2] if clock_pair else None
+    clock_index=int(bool(config.get("conditions")) and config["conditions"][0].get("condition")=="numeric_state") if clock_pair else 0
+    clock_guard=config["conditions"][clock_index] if clock_pair else None
+    clock_shift=options.get("time_offset_minutes",0) if clock_pair else 0
+    shifted_gate=config["conditions"][clock_index+1] if clock_shift else None
     color = options.get("color_temperature") if options else None
     color_recipe_version = options.get("recipe_version") if color else None
     color_target = config["actions"][0]["target"]["entity_id"] if color else None
@@ -2626,6 +2630,8 @@ def configured_flow(config, local, *, managed=False, controller_scope=None, labe
         step = {"kind":kind,"label":title,"entity":entity,"references":sorted(literal)}
         if clock_guard is not None and value==clock_guard:
             step["clock_guard"]=True
+        if shifted_gate is not None and value==shifted_gate:
+            step.update(clock_link=True,clock_offset_minutes=clock_shift)
         if exact_color_gate:
             step["color_guard"] = True
         if kind=="action" and title=="light.turn_on" and isinstance(value.get("data"),dict) and "color_temp_kelvin" in value["data"]:
@@ -4559,10 +4565,19 @@ def zone_programs(link, marker, managed=lambda _: False, *, source=None, observe
         view["reuse_review"] = _reuse_review(initial_raw, initial_review, raw, view, marker, configs, programs, current, reuse_scanned)
         view["reference_roles"] = ha_reference_roles.zone_presence(
             initial_raw,raw,view,marker,view["reuse_review"])
+        initial_climate_view=ha.narrow(initial_raw,marker)
+        climate, climate_offers=ha_reference_roles.stable_climate_area_references(
+            initial_raw,raw,initial_climate_view,view,marker)
+        view["zone_climate_references"]=climate
+        view["_zone_climate_offers"]=climate_offers
+        view["zone_climate_history"]=ha_reference_roles.stable_climate_history_rows(
+            initial_raw,raw,initial_climate_view,view,marker)
         # Owner-only candidate census from the existing inventory. A native
         # ToD occurrence is not the configured daily definition or house role.
         view["time_sources"] = ha_time_policy.time_sources(raw)
         view["native_time_rules"] = ha_time_policy.native_rule_evidence(configs,programs,view,marker,view["time_sources"],solar_fields=_sun_bounds)
+        view["_native_climate_rules"] = ha_time_policy.climate_rule_evidence(
+            reuse_scanned,configs,programs,view,view["_thermostats"],marker,view["time_sources"])
     return view
 
 
@@ -4899,10 +4914,13 @@ class InstalledApp(ha.HomeAssistant):
             layout.time_sources = frozenset((r["member_id"],r["revision"])
                                             for r in result["rows"].get("time_sources",()))
             layout.native_time_rules = tuple(result["rows"].get("native_time_rules",()))
+            layout.native_climate_rules=result["rows"].pop("_native_climate_rules",{})
             layout.reference_roles = {(r["zone_id"],r["label_id"]):r
                                       for r in result["rows"].get("reference_roles",())}
             layout.house_reference_context = result["rows"].get("house_context")
             layout.house_lux_offers = result["rows"].pop("_house_lux_offers", {})
+            layout.zone_climate_offers = result["rows"].pop("_zone_climate_offers",{})
+            layout.zone_climate_history=tuple(result["rows"].get("zone_climate_history",()))
             layout.thermostats = result["rows"].pop("_thermostats", {})
             layout.music_choices = _music_choices(result["rows"])
             layout.insights = result["rows"].pop("_bindings", {})
@@ -4971,7 +4989,7 @@ class InstalledApp(ha.HomeAssistant):
                     result.pop("draft_scope", None)
                     result.update(starts=[], running=[])
                     for key in ("house_context", "house_weather", "reference_roles", "zone_air",
-                                "time_sources", "native_time_rules"):
+                                "time_sources", "native_time_rules", "zone_climate_references", "zone_climate_history"):
                         result["rows"].pop(key, None)
                     _discard_music(result["rows"])
                 effect_current = connected and latest["connected"] and structure == current
@@ -4999,10 +5017,52 @@ class InstalledApp(ha.HomeAssistant):
             layout = self._reader(user, scope, request.get("ref"))
             if kind=="history" and "comparison" in request:
                 return self._comparison_history(user,scope,request,layout)
+            if kind=="history" and "zone_comparison" in request:
+                return self._zone_climate_history(user,scope,request,layout)
             value = self._read_member(user, request, kind, layout)
             if self._reader(user, scope, request["ref"]) is not layout:
                 raise Problem("selection_expired")
             return value
+
+    def _zone_climate_history(self,user,scope,request,layout):
+        """One configured native area group in the opened owner's scope.
+        The submitted selector cannot supply Recorder IDs or source lists.
+        Re-read exact identity and roster on both sides of the native read.
+        """
+        if set(request)!={"ref","zone_comparison"}:
+            raise Problem("invalid_request")
+        selected=request["zone_comparison"]
+        fields=("zone_id","label_id","area_id","role","entity_id","member_id","revision")
+        if (not isinstance(selected,dict) or set(selected)!=set(fields)
+                or not all(isinstance(v,str) and 0<len(v)<=255 for v in selected.values())
+                or selected["role"] not in ha_reference_roles.CLIMATE_AREA_FIELDS
+                or (selected["zone_id"],selected["label_id"]) not in layout.allowed):
+            raise Problem("invalid_request")
+        def exact(records):
+            matches=[r for r in records if all(r.get(k)==selected[k] for k in fields)]
+            return matches[0] if len(matches)==1 else None
+        original=exact(getattr(layout,"zone_climate_history",()))
+        if not original:
+            raise Problem("selection_expired")
+        with channel(self.key) as link:
+            link.human(user,owner=True)
+            def fresh():
+                raw=ha.read_view(lambda _,kind,**kw:link.ask(kind,**kw),None)
+                view=ha.narrow(raw,self.marker)
+                if exact(ha_reference_roles.climate_history_rows(raw,view,self.marker))!=original:
+                    raise Problem("selection_expired")
+            fresh()
+            window,options=member_view.period(original["entity_id"])
+            options["entity_ids"]=[original["entity_id"],*original["source_ids"]]
+            records=link.ask("history/history_during_period",**options)
+            fresh()
+            link.human(user,owner=True)
+            if self._reader(user,scope,request["ref"]) is not layout:
+                raise Problem("selection_expired")
+            try:
+                return member_view.zone_climate_comparison_series(records,original,window)
+            except ValueError:
+                raise Problem("history_unavailable") from None
 
     def _comparison_history(self,user,scope,request,layout):
         if set(request)!={"ref","comparison"}:
@@ -5045,10 +5105,14 @@ class InstalledApp(ha.HomeAssistant):
                 rows.pop("reuse_review", None)
                 rows.pop("time_sources", None)
                 rows.pop("native_time_rules", None)
+                rows.pop("_native_climate_rules",None)
                 rows.pop("house_context", None)
                 rows.pop("_house_lux_offers", None)
                 rows.pop("zone_air", None)
                 rows.pop("reference_roles",None)
+                rows.pop("zone_climate_references",None)
+                rows.pop("_zone_climate_offers",None)
+                rows.pop("zone_climate_history",None)
                 _discard_music(rows)
             return rows
 
@@ -5383,6 +5447,101 @@ class InstalledApp(ha.HomeAssistant):
             # Possible native partial effect. Do not retry on a lost response.
             return dict(status="uncertain")
 
+    def _climate_reference_action(self,link,user,scope,request,action):
+        fields={"ref","zone_id","label_id","area_id","role","selection"}
+        if (not isinstance(request,dict) or set(request)!=fields
+                or not all(isinstance(request[k],str) and 0<len(request[k])<=255 for k in fields-{"selection"})):
+            raise Problem("invalid_request")
+        body=request["selection"]
+        role=request["role"]
+        if (role not in ha_reference_roles.CLIMATE_AREA_FIELDS or not isinstance(body,dict)
+                or set(body)!={"entity_id","member_id","revision"}
+                or not all(isinstance(v,str) for v in body.values())
+                or not re.fullmatch(r"sensor\.[a-z0-9_]{1,192}",body["entity_id"])
+                or not re.fullmatch(r"registry:[a-f0-9]{32}",body["member_id"])
+                or not re.fullmatch(r"[a-f0-9]{64}",body["revision"])
+                or action!=dict(action="reference.bind_zone_climate",target=dict(entity_id=body["entity_id"]),data={})):
+            raise Problem("invalid_request")
+        layout=self._reader(user,scope,request["ref"])
+        pair=request["zone_id"],request["label_id"]
+        key=(*pair,request["area_id"],role,body["member_id"])
+        if (layout is not self.layouts.get(user) or pair not in layout.allowed
+                or getattr(layout,"zone_climate_offers",{}).get(key)!=body["revision"]):
+            raise Problem("selection_expired")
+        def inspect(raw):
+            view=ha.narrow(raw,self.marker)
+            _,proofs=ha_reference_roles.climate_area_references(raw,view,self.marker)
+            evidence=proofs.get(key)
+            if not evidence or ha_reference_roles.ref(evidence[0])!=body:
+                raise Problem("target_changed")
+            return evidence
+        link.human(user,owner=True)
+        raw=ha.read_view(lambda _,kind,**args:link.ask(kind,**args),None)
+        offered=inspect(raw)
+        configs={}
+        basis=_registry_definition_basis(raw)
+        census=_automation_revision_review(raw,link,reviewed_configs=configs)
+        field=ha_reference_roles.CLIMATE_AREA_FIELDS[role]
+        # A known explicit consumer of the area reading needs individual
+        # review. Constructed or external template/script consumers remain
+        # unproven, as stated in the preview. No claim of atomicity.
+        declarations=(field, "area_temperature" if role=="temperature" else "area_humidity")
+        for cfg in configs.values():
+            if any(name in json.dumps(cfg,sort_keys=True) for name in declarations):
+                raise Problem("target_changed")
+        raw=ha.read_view(lambda _,kind,**args:link.ask(kind,**args),None)
+        if inspect(raw)!=offered or _registry_definition_basis(raw)!=basis:
+            raise Problem("target_changed")
+        link.human(user,owner=True)
+        if self._reader(user,scope,request["ref"]) is not layout:
+            raise Problem("selection_expired")
+        return (offered,basis),digest([request,offered,basis,census])
+
+    def _write_climate_reference(self,link,user,scope,request,binding,deadline):
+        (record,area),basis=binding
+        role,aid=request["role"],request["area_id"]
+        body=request["selection"]
+        eid=body["entity_id"]
+        field=ha_reference_roles.CLIMATE_AREA_FIELDS[role]
+        expected=dict(area,**{field:eid})
+        # The registry changes its own modification timestamp. All other
+        # fields, including other native references and labels, are compared.
+        def equal(current,wanted):
+            return isinstance(current,dict) and ({k:v for k,v in current.items() if k!="modified_at"}
+                            == {k:v for k,v in wanted.items() if k!="modified_at"})
+        def fresh_evidence(raw,*,written=False):
+            rows=[r for r in raw["areas"] if r["area_id"]==aid]
+            if len(rows)!=1 or not equal(rows[0],expected if written else area):
+                return False
+            if _registry_definition_basis(raw)!=basis:
+                return False
+            if written:
+                # The only intentionally changed field is excluded while
+                # verifying the same offered source and zone against the
+                # recorded pre-write area. No state/config is changed by
+                # this in-memory comparison.
+                raw=dict(raw,areas=[area if r["area_id"]==aid else r for r in raw["areas"]])
+            _,proofs=ha_reference_roles.climate_area_references(raw,ha.narrow(raw,self.marker),self.marker)
+            key=(request["zone_id"],request["label_id"],aid,role,record["member_id"])
+            return proofs.get(key)==(record,area)
+        raw=ha.read_view(lambda _,kind,**args:link.ask(kind,**args),None)
+        if not fresh_evidence(raw):raise Problem("target_changed")
+        link.human(user,owner=True)
+        if now()>=deadline or self._reader(user,scope,request["ref"]) is not self.layouts.get(user):
+            raise Problem("expired")
+        try:
+            ack=link.ask("config/area_registry/update",area_id=aid,**{field:eid})
+            if not equal(ack,expected):return dict(status="uncertain")
+            raw=ha.read_view(lambda _,kind,**args:link.ask(kind,**args),None)
+            if not fresh_evidence(raw,written=True):return dict(status="uncertain")
+            link.human(user,owner=True)
+            return dict(status="completed",rule_definition_changed=False,
+                        reference_saved=dict(area_id=aid,role=role,entity_id=eid,member_id=record["member_id"]))
+        except (Problem,OSError,ValueError,TypeError,KeyError,AttributeError,WebSocketException):
+            # A native write may already have completed. Read again only
+            # through a new snapshot; never repeat automatically.
+            return dict(status="uncertain")
+
     def _confirm(self, link, user, scope, data):
         saved = self.plans.pop(user, None)
         if not saved or data.keys() != {"ticket","action"}:
@@ -5403,6 +5562,11 @@ class InstalledApp(ha.HomeAssistant):
                 if current != proof or now()>=deadline:
                     raise Problem("expired")
                 return self._write_house_reference(link,user,scope,selection,entry,deadline)
+            if count == "climate_reference":
+                binding,current=self._climate_reference_action(link,user,scope,selection,action)
+                link.human(user,owner=True)
+                if current!=proof or now()>=deadline:raise Problem("expired")
+                return self._write_climate_reference(link,user,scope,selection,binding,deadline)
             if count == "module_climate":
                 args, current, thermostat, last_report = self._thermostat_action(link, user, scope, selection, action)
             elif count=="module_helper":
@@ -5605,7 +5769,9 @@ class InstalledApp(ha.HomeAssistant):
         cannot be replaced with a client default or an observed interval guessed
         to be the recurring schedule.
         """
-        if (set(data)!={"mode","zone_id","label_id","ref","module","draft"}
+        fields={"mode","zone_id","label_id","ref","module","draft"}
+        if (not fields<=data.keys() or not data.keys()<=fields|{"temperature_profile"}
+            or ("temperature_profile" in data and data.get("module")!="climate")
             or not all(isinstance(data[k],str) and 0<len(data[k])<=255 for k in ("zone_id","label_id","ref","module"))
             or data["module"] not in ha_time_policy.MODULES
             or not isinstance(data["draft"],dict)):
@@ -5627,8 +5793,38 @@ class InstalledApp(ha.HomeAssistant):
         if "sample_date" in data["draft"]:
             config=link.ask("get_config")
             tz=config.get("time_zone") if isinstance(config,dict) else None
+        temperature=None
+        if "temperature_profile" in data:
+            temperature=data["temperature_profile"]
+            if (not isinstance(temperature,dict) or not all(isinstance(temperature.get(k),str) and
+                    0<len(temperature[k])<=255 for k in ("member_id","entity_id","unit"))):
+                raise Problem("invalid_request")
+            selection={k:data[k] for k in ("ref","zone_id","label_id")}
+            selection.update({k:temperature[k] for k in ("member_id","entity_id")})
+            picked=member_view.selection(selection,layout)
+            eid=temperature["entity_id"]
+            binding=getattr(layout,"thermostats",{}).get(eid)
+            members=member_view.candidates(view,self.marker)
+            if (not picked or not binding or members.get(picked[0])!=picked[1]
+                    or _thermostat_bindings(raw,members,self.marker).get(eid)!=binding
+                    or binding[1]["mode"]!="heat" or binding[1]["unit"]!=temperature["unit"]):
+                raise Problem("target_changed")
+            _check_system_step(link,binding[1])
+            info=services(link).get("climate.set_temperature")
+            if not isinstance(info,dict) or "target" not in info or not isinstance(info.get("fields"),dict) or "temperature" not in info["fields"]:
+                raise Problem("unlisted")
         try:
-            result=ha_time_policy.resolve_time_policy(sources,data["draft"],timezone_name=tz)
+            inspection=(temperature is not None and temperature.get("targets")=={} and
+                        "manual" not in temperature and "protection" not in temperature)
+            result=ha_time_policy.resolve_time_policy(sources,data["draft"],timezone_name=tz,empty_inspection=inspection)
+            if temperature is not None:
+                profile=ha_time_policy.temperature_profile(result,temperature,binding[1],_on_temperature_step,
+                    sample_date=data["draft"].get("sample_date"))
+                # Snapshot evidence is explicitly not rechecked at preview.
+                # Dynamic, device-owned and indirect schedules remain unproven.
+                profile["native_evidence"]=getattr(layout,"native_climate_rules",{}).get(eid,
+                    dict(status="snapshot_partial",direct=[],other_literal_count=0,unresolved_target_count=0,all_writers_proven=False))
+                result["temperature_profile"]=profile
         except (ValueError,TypeError,OverflowError) as err:
             # Resolver errors are controlled diagnostics, not raw HA content.
             result=dict(status="time_policy_invalid",reason="source_changed" if "source changed" in str(err) else
@@ -5709,7 +5905,15 @@ class InstalledApp(ha.HomeAssistant):
             view=ha.narrow(raw,self.marker)
             if pair not in valid_anchors(view,self.marker):raise Problem("selection_expired")
             try:
-                review=ha_reference_roles.source_selection_review(prior,raw,data["anchor"],data["selection"])
+                # This display is scoped to the same current eligible native
+                # zones and the already opened owner layout. No other entity
+                # details or consumer claims gain authority from a label.
+                other_zones={}
+                for z,t,m,eid in member_view.candidates(view,self.marker):
+                    other=(z,t)
+                    if other!=pair and other in layout.allowed:
+                        other_zones.setdefault((m,eid),set()).add(other)
+                review=ha_reference_roles.source_selection_review(prior,raw,data["anchor"],data["selection"],other_zones)
             except (ValueError,TypeError):
                 return raw,None,None
             return raw,view,review
@@ -5794,6 +5998,82 @@ class InstalledApp(ha.HomeAssistant):
                     consumers=consumers if status=="literal-read" else [],
                     external_count=external if status=="literal-read" else None,
                     consumer_status=status,all_consumers_proven=False)
+
+    def _macro_roles(self,link,user,scope,data):
+        """Owner-only comparison of current native declaration aliases.
+        The selected names never become an argument to a native file read,
+        state/service command, general matcher, or persistent configuration.
+        """
+        if (set(data)!={"mode","zone_id","label_id","ref","selection","review"}
+                or not all(isinstance(data[k],str) and 0<len(data[k])<=255 for k in ("zone_id","label_id","ref"))):
+            raise Problem("invalid_request")
+        selection,prior=data["selection"],data["review"]
+        if ((selection is None and prior is not None) or
+                (selection is not None and (not isinstance(prior,str) or not re.fullmatch(r"[a-f0-9]{64}",prior)))):
+            raise Problem("invalid_request")
+        layout=self._reader(user,scope,data["ref"])
+        pair=data["zone_id"],data["label_id"]
+        if pair not in layout.allowed or layout is not self.layouts.get(user):
+            raise Problem("selection_expired")
+        link.human(user,owner=True)
+        def snapshot():
+            raw=ha.read_view(lambda _,kind,**args:link.ask(kind,**args),None)
+            view=ha.narrow(raw,self.marker)
+            if pair not in valid_anchors(view,self.marker):raise Problem("selection_expired")
+            members=member_view.candidates(view,self.marker)
+            keys={k:v for k,v in members.items()
+                  if k[:2] in layout.allowed and k[-1].startswith("automation.") and
+                     layout.members.get(k)==v and k[-1] in layout.program_keys}
+            return raw,keys
+        raw,keys=snapshot()
+        ids=sorted({k[-1] for k in keys})
+        if len(ids)>256:raise Problem("rule_unavailable")
+        configs={}
+        deadline=now()+18
+        for i in range(0,len(ids),16):
+            batch=ids[i:i+16]
+            rows=link.automation_revision_configs(batch,deadline)
+            if set(rows)!=set(batch) or now()>=deadline:
+                raise Problem("selection_expired")
+            for eid in batch:
+                cfg=rows[eid].get("config") if isinstance(rows[eid],dict) else None
+                uid,revision=layout.program_keys[eid][:2]
+                if not isinstance(cfg,dict) or cfg.get("id")!=uid or digest(cfg)!=revision:
+                    raise Problem("selection_expired")
+                configs[eid]=cfg
+        candidates,omitted,overflow=ha_macro_roles.discover(configs)
+        report=digest([pair,sorted((eid,layout.program_keys[eid][1]) for eid in ids),candidates,omitted,overflow])
+        if selection is None:
+            matches=[]
+        else:
+            if prior!=report or overflow:raise Problem("selection_expired")
+            try:
+                selected=ha_macro_roles.choice(candidates,selection)
+            except (ValueError,TypeError):
+                raise Problem("invalid_request") from None
+            matches=ha_macro_roles.compare(configs,selected,_adaptive_declaration,_light_config)
+            for match in matches:
+                match["revision"]=layout.program_keys[match["entity_id"]][1]
+            # Reject a changed matching rule before publishing even this
+            # non-executable interpretation. Other possible uses stay unproved.
+            for i in range(0,len(matches),16):
+                batch=[r["entity_id"] for r in matches[i:i+16]]
+                rows=link.automation_revision_configs(batch,deadline)
+                if set(rows)!=set(batch) or now()>=deadline:raise Problem("selection_expired")
+                for eid in batch:
+                    cfg=rows[eid].get("config") if isinstance(rows[eid],dict) else None
+                    if not isinstance(cfg,dict) or digest(cfg)!=layout.program_keys[eid][1]:
+                        raise Problem("selection_expired")
+        after,latest=snapshot()
+        if keys!=latest or _registry_definition_basis(raw)!=_registry_definition_basis(after):
+            raise Problem("selection_expired")
+        link.human(user,owner=True)
+        if self._reader(user,scope,data["ref"]) is not layout:
+            raise Problem("selection_expired")
+        return dict(status="macro-role-review",mode="macro-roles",zone_id=pair[0],label_id=pair[1],
+                    review=report,candidates=candidates,matches=matches,reviewed_rules=len(configs),omitted=omitted,
+                    truncated=overflow,all_consumers_proven=False,template_semantics_proven=False,
+                    persistent=False,write_supported=False)
 
     def _zone_services(self, link, user, scope, data):
         if (set(data) != {"mode", "zone_id", "label_id", "ref"}
@@ -6015,6 +6295,8 @@ class InstalledApp(ha.HomeAssistant):
             if path in ("/camera-still","/camera-live"):
                 return ha_camera.read(self,link,user,scope,data,path=="/camera-live")
             if path == "/zone-services":
+                if data.get("mode")=="macro-roles":
+                    return self._macro_roles(link,user,scope,data)
                 if data.get("mode")=="time-policy":
                     return self._time_policy(link,user,scope,data)
                 if data.get("mode")=="reference-role":
@@ -6035,6 +6317,11 @@ class InstalledApp(ha.HomeAssistant):
                     selection, action = data["house_reference"], data["action"]
                     entry, proof = self._house_reference_action(link,user,scope,selection,action)
                     count="house_reference"
+                    context=((dict(selection),count),)
+                elif set(data) == {"climate_reference","action"}:
+                    selection,action=data["climate_reference"],data["action"]
+                    _,proof=self._climate_reference_action(link,user,scope,selection,action)
+                    count="climate_reference"
                     context=((dict(selection),count),)
                 elif set(data) == {"house", "action"}:
                     selection, action = data["house"], data["action"]
@@ -6062,6 +6349,7 @@ class InstalledApp(ha.HomeAssistant):
                 return dict(status="preview", ticket=ticket, action=action,
                             **({"house_reference":selection, "added_label":ha_reference_roles.HOUSE_LUX_MARKER,
                                 "other_consumers_unknown":True} if context and count=="house_reference" else
+                               {"climate_reference":selection,"other_consumers_unknown":True} if context and count=="climate_reference" else
                                {"module_climate":selection, "thermostat":thermostat} if context and count=="module_climate" else
                                {"module_helper":selection} if context and count=="module_helper" else
                                {"house_light_count":count} if context else {}),

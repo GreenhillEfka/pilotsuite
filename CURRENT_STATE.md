@@ -1,4 +1,60 @@
-# Current state — public baseline and a separate candidate
+# Current state — source version and separate installation evidence
+
+## 2027-01-02 · Alpha 202 · verknüpfte Zonenmodule
+
+Die veröffentlichte App 0.1.0-alpha.201 mit nativer Begleitfassung 0.1.72
+im Quellstand bleibt der Bezugsbaum. Die App-Fassung 0.1.0-alpha.202
+mit nativer Begleitfassung 0.1.73 ergänzt die dort bereits vorhandenen
+Zonenmodule; diese Versionsmarker belegen keine tatsächliche Installation
+oder native Veröffentlichung.
+
+- Makro-Verträge: ausdrückliche lesende Alias-Strukturprüfung von aktuellen
+  zugelassenen Regeln, ohne persistente oder behauptete semantische Bindung.
+- Unabhängige EIN-/AUS-Lichtziel-Prüfauswahl und gezielte eigene Regelentwürfe
+  mit exakter bestehender Mitgliedsmenge; Gegenregel-, Zeit-, Helfer- und
+  Zielprüfung ohne allgemeine Regelmigration. Wörtliche bedingte Gegenpfade
+  werden konservativ geprüft und mögliche direkte Gegenregeln am Ziel
+  erklärt; ein erschöpftes Prüfbudget ist keine Konfliktfreiheit.
+- Begrenzter eigener ganzminütiger Zeitversatz eines verifizierten nativen
+  Uhrzeithelferpaars in einer einfachen Licht-Einschaltregel; explizite
+  Rückkehr/Ende der Bindung, keine globale Zeitplanübernahme. Für genau
+  qualifizierte eigene Einzellichtrezepte mit Kelvin kann Zeit plus Farbe
+  kombiniert werden; das feste absolute Zeitfenster bleibt separat UND-
+  verknüpft. 0 Minuten beendet nur den Versatz; keine Gruppenfarb- oder
+  Musikkombination und im kombinierten Farbpfad kein Rückweg auf reine
+  feste Zeiten.
+- Lichtmess- und Vergleichskontext, native Präsenzmeldung mit gezieltem
+  Modulrückweg und tatsächliche Quellzeitspanne des Klima-Luftvergleichs.
+  Präsenz-Bestandsanker und Entwurfsquellen zeigen auch belegte weitere
+  native Zonenzuordnungen: local ist nur Sichtbarkeit, nicht Exklusivität
+  oder in anderen Regeln tatsächlich beobachtete Nutzung.
+- Eng begrenzte bestätigte native Erstzuordnung einer freien Bereichsreferenz
+  (Temperatur/Feuchte) an eine qualifizierte existente Einzelmessstelle oder
+  vollständig belegte native Sammelentität. Andere Referenzen, Gruppen und
+  Thermostate bleiben unverändert; weitere Verbraucher bleiben offen.
+  Eindeutige native Geräte-Labelherkunft kann passende Einzelmessstellen
+  qualifizieren, nicht einen neuen Zonenanker oder ein geteiltes Gerät.
+- Lesender Klima-Quellengraph einer heute belegten nativen group/min_max-
+  Referenz mit zwei bis acht Einzelquellen im Ankerbereich. Zwei Stunden,
+  letzte Meldung je Fünf-Minuten-Fenster, vollständiges Min–Max-Band und
+  gleichgewichteter Mittelwert nur ohne Lücke und bei maximal zwei Minuten
+  Meldungsabstand; native Aufzeichnung separat. Kein früherer Gruppenstand
+  und kein Zeitmittel.
+- Zielgebundene owner-only Klima-Zeitprobe: ausgewähltes Einzelthermostat
+  im Heizmodus, native Sollwertgrenzen und Raster, hypothetische
+  Phasensollwerte, unabhängiger Modulversatz, manuelles Beispiel und
+  absolutes Schutzfenster. Unbesetzte/überlappende Phasen bleiben offen.
+  Nominaler Ortszeit-Entwurf getrennt von beobachteter Gerätehistorie
+  und wörtlichen vorhandenen Sollwert-Befehlen; Bestandsprüfung ist
+  begrenzt, nie ein vollständiger Writer-/Wochenplanbeleg. Keine
+  dauerhafte Zeitprofil- oder Heizungssteuerung aus dieser Ansicht.
+
+Dieser Quellstand ist **kein Nachweis** einer konkreten Installation oder
+allgemeinen Berechtigung für Änderungen im Haushalt. Die tatsächliche HA-Template-Ausführung, vollständige
+Gerätewirkung, Stock-Core-/Supervisor-Labor, Neustart und echte
+Haus-/iPhone-Abnahme bleiben getrennt. Die genauen nachgewiesenen
+Teilprüfungen liegen im revisionsgebundenen privaten Übergabepaket.
+Historische Versions-/Installationsbelege werden nicht umgeschrieben.
 
 ## 2027-01-02 · Alpha 201 · Zonenmodule und Hauskontext
 
