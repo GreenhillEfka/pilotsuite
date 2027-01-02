@@ -1,5 +1,27 @@
 # Read-only Sonos favorites in a native zone
 
+## Unreleased — Ingress App inspection of native choice persistence
+
+Separate from the historical native inventory route below, the App's owner-only
+`zone-services` modes review the current native music plan, catalogue choices
+and existing favourite-choice saving mechanism. A valid current automation,
+exact selected helper identities, option keys and the revision-bound review
+are required. The native saver may depend on the actual HA user context;
+an App service call cannot establish that context merely by changing a value.
+Therefore the reviewed external selector can only be opened by explicit choice
+in the existing native Original dialog after a current recheck. The App does
+not add an input-select action or invoke a music command.
+
+Current choice, central inheritance and separately stored FV key are read back
+and shown without treating same-name favourites as identical. The existence of
+a saver does not identify which dynamically referenced room helper is loaded
+by a controller's external template, or prove what its next execution will
+play. Native grouped/shared players remain separate from individual target
+controls. Read-only inspection and synthetic readback tests do not establish
+a true HA restart, room-to-controller link or household playback. No changes
+to the historical native digest-bound input contract below.
+
+
 The existing canonical workspace inventory GET (`/api/v1/habitus-inventory`) can render native Sonos configuration for **one** reviewed zone. The room selection, stored room value, central selection and stored central value are separate. A local PilotSuite profile is not needed and never supplies a value. The W38 synthetic SoundCloud view is unchanged.
 
 ## Owner's read binding

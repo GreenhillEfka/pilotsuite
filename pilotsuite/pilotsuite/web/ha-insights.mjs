@@ -191,14 +191,19 @@ function lightReturnCaption(r,light){
 }
 // Recorder emits complete presence intervals as integer microseconds / 1e6.
 // Compare the same intervals twice, without rounding a boundary into a success.
-function afterrunStats(intervals,minutes){
-  const limit=minutes*60e6;
-  let covered=0,boundary=0,total=0;
+export function timingStats(intervals,presence,afterrun=0){
+  const p=presence*60e6,n=afterrun*60e6;
+  const stats={presence,afterrun,presenceHold:0,additionalHold:0,presenceCovered:0,presenceBoundary:0,covered:0,boundary:0,total:0};
   for(const us of intervals){
-    if(us<limit)covered++;
-    else if(us===limit)boundary++;
-    total+=Math.min(us,limit);
+    const upstream=Math.min(us,p),downstream=Math.min(Math.max(0,us-p),n);
+    if(us<p)stats.presenceCovered++;else if(us===p)stats.presenceBoundary++;
+    if(us<p+n)stats.covered++;else if(us===p+n)stats.boundary++;
+    stats.presenceHold+=upstream;stats.additionalHold+=downstream;stats.total+=upstream+downstream;
   }
+  return stats;
+}
+function afterrunStats(intervals,minutes){
+  const {covered,boundary,total}=timingStats(intervals,0,minutes);
   return {minutes,covered,boundary,total};
 }
 function modelCaption(base,draft,count){
@@ -310,18 +315,94 @@ function showLearning(box,r,chosen,reveal,previous,answerQuestion,afterrun,selec
   return (sequence?' '+sequence:'')+comparison;
 }
 
+function equalJson(a,b){
+  if(a===b)return true;
+  if(!a||!b||typeof a!=='object'||typeof b!=='object'||Array.isArray(a)!==Array.isArray(b))return false;
+  const keys=Object.keys(a);
+  return keys.length===Object.keys(b).length&&keys.every(k=>Object.hasOwn(b,k)&&equalJson(a[k],b[k]));
+}
+const grid=(n,p)=>Number.isSafeInteger(n)&&n>=0&&n<=1440&&n>=p.min&&n<=p.max&&
+  Math.abs((n-p.min)/p.step-Math.round((n-p.min)/p.step))<=Number.EPSILON*Math.max(1,Math.abs((n-p.min)/p.step))*4;
+export function timingCandidates(view,zone){
+  if(!Array.isArray(view.timing_models)||!view.timing_models.length)return [];
+  const rows=meta(zone),links=zone.input.scopeAliasInput?.preparation?.registry_member_links;
+  if(!Array.isArray(links)||!Array.isArray(zone.programs))return [];
+  const byId=id=>rows.find(r=>r.member_id===id&&r.snapshot_id===zone.scope.snapshot_id&&
+    view.zones.filter(z=>meta(z).some(m=>m.member_id===id)).length===1);
+  return (Array.isArray(view.timing_models)?view.timing_models:[]).filter(model=>{
+    const {stages,members}=model??{};
+    if(model?.zone_id!==zone.scope.zone_id||!Array.isArray(stages)||!Array.isArray(members)||
+       ![2,3].includes(members.length)||stages.length!==members.length-1||new Set(members).size!==members.length||
+       byId(members[0])?.domain!=='binary_sensor'||byId(members[0])?.device_class!=='motion'||
+       byId(members[1])?.domain!=='input_boolean'||(members.length===3&&byId(members[2])?.domain!=='light'))return false;
+    return stages.every((s,i)=>{
+      const p=s?.parameter,r=byId(s?.rule_member_id),row=byId(p?.member_id);
+      const link=links.find(l=>l.member_id===row?.member_id&&l.entity_id===row?.entity_id),limit=zone.limits?.get(row);
+      if(s?.zone_id!==zone.scope.zone_id||s.role!==(i?'afterrun':'presence')||s.source!==members[i]||s.target!==members[i+1]||
+         r?.domain!=='automation'||r.entity_id!==s.rule_id||!zone.programs.some(program=>program.row===r&&program.startRevision===s.revision)||
+         row?.domain!=='input_number'||row.entity_id!==p?.entity_id||!limit||!['min','max','step'].every(k=>Number.isFinite(p[k])&&p[k]===limit[k])||
+         p.min>=p.max||p.step<=0||p.unit!=='min'||link?.stock_member.unit!=='min'||link.stock_member.numeric!==p.minutes||
+         !grid(p.minutes,p)||!equalJson(p.variants,[-2,-1,0,1,2].map(d=>p.minutes+d).filter(n=>grid(n,p))))return false;
+      return stages.filter(other=>other.parameter?.member_id===p.member_id).length===1;
+    });
+  });
+}
+export function validTimingResult(r,model){
+  return r?.mode==='timing'&&r.status==='insights'&&r.complete===false&&equalJson(r.model,model)&&
+    [r.start_us,r.end_us,r.common_us].every(count)&&r.end_us-r.start_us===900e6&&r.common_us<=900e6&&
+    ['limited','gaps'].includes(r.coverage)&&r.streams===model.members.length&&
+    (r.first_common_us===null?r.common_us===0:count(r.first_common_us)&&r.first_common_us>=r.start_us&&r.first_common_us<=r.end_us)&&
+    r.excluded&&['left_edge','right_edge','broken','early_end','unset_target'].every(k=>count(r.excluded[k]))&&
+    Array.isArray(r.windows)&&r.windows.length<=1500&&r.windows.every((pair,i)=>Array.isArray(pair)&&pair.length===2&&
+      pair.every(count)&&pair[0]>=r.first_common_us&&pair[1]<=r.end_us&&pair[1]>pair[0]&&(!i||pair[0]>r.windows[i-1][1]))&&
+    (r.first_common_us!==null||!r.windows.length)&&r.windows.reduce((sum,[a,b])=>sum+b-a,0)<=r.common_us;
+}
+function showTiming(box,r,model){
+  el(box,'p',insightWindow(r)+' · Gemeinsamer Meldestand '+(r.common_us/1e6).toLocaleString('de-DE',{maximumFractionDigits:2})+
+    ' von 900 s (Recorder kann Lücken verschweigen). '+r.windows.length+' geschlossene Freifenster.');
+  const x=r.excluded;
+  el(box,'p','Nicht verrechnet · linker Rand '+x.left_edge+' · laufender rechter Rand '+x.right_edge+' · gebrochene Fenster '+x.broken+
+    ' · früheres Aus/Sonderende '+x.early_end+' · Ausgang nicht ein/eindeutig '+x.unset_target+'.');
+  el(box,'p','Nur Modell der gemeldeten Bewegungspausen mit heutiger Konfiguration. Die Meldung ist keine echte Abwesenheit. Manuelle Eingriffe, Sonderlogik, Meldeverzögerungen und fehlende Ereignisse können die Wirkung verändern. Keine Laufzeitprognose oder Energieeinsparung.');
+  if(!r.windows.length)return;
+  const list=el(box,'div');
+  const controls=model.stages.map((s,i)=>{
+    const p=s.parameter,title=i?'Lichtnachlauf':'Präsenz-Haltezeit';
+    el(list,'p',title+' · '+s.rule_id+' · '+p.entity_id+' · Ist bei Lesung '+p.minutes+' min · '+p.min+'–'+p.max+' / Schritt '+p.step+' min');
+    const input=el(el(list,'label',title+' im Modell '),'select');
+    for(const n of p.variants){const option=el(input,'option',n+' min'+(n===p.minutes?' · Ist':''));option.value=String(n);}
+    input.value=String(p.minutes);return input;
+  });
+  const intervals=r.windows.map(([a,b])=>b-a),base=timingStats(intervals,...model.stages.map(s=>s.parameter.minutes));
+  const report=el(box,'p');report.setAttribute('aria-live','polite');
+  function update(){
+    const values=controls.map(c=>Number(c.value));
+    if(!values.every((n,i)=>model.stages[i].parameter.variants.includes(n))){report.textContent='';return;}
+    const variant=timingStats(intervals,...values),duration=us=>(us/1e6).toLocaleString('de-DE',{maximumFractionDigits:6})+' s';
+    const change=k=>duration(base[k])+' → '+duration(variant[k]);
+    report.textContent='Präsenz-Haltezeit im Modell '+change('presenceHold')+' · Rückkehr strikt vor Ablauf '+base.presenceCovered+' → '+variant.presenceCovered+
+      ' von '+intervals.length+' · genau an der Grenze '+base.presenceBoundary+' → '+variant.presenceBoundary+
+      (controls.length>1?' · zusätzlicher Lichtnachlauf '+change('additionalHold')+' · insgesamt ohne Doppelzählung '+change('total')+
+        ' · Rückkehr vor Gesamtgrenze '+base.covered+' → '+variant.covered+' · genau gleich '+base.boundary+' → '+variant.boundary:'')+
+      '. Grenzfälle: Reihenfolge offen. Keine Gerätewirkung belegt.';
+  }
+  for(const input of controls)input.onchange=update;
+  update();
+}
+
 export function bindInsights(doc,view,zone,current,selectZone,reveal,evidence,afterrun){
   const panel=doc.getElementById?.('ps-insights');if(!panel)return;
   panel.hidden=true;panel.open=false;panel.replaceChildren();
   if(!view.layout_ref)return;
   const {motion,lights}=candidates(view,zone);
   const routes=new Set(motion.map(x=>x.zone)).size>=2;
-  if(!routes&&!lights.length)return;
+  const models=timingCandidates(view,zone);
+  if(!routes&&!lights.length&&!models.length)return;
   panel.hidden=false;
   el(panel,'summary',routes&&lights.length?'Wegkarte und Habitus':routes?'Wegkarte · 6 Stunden':'Habitus · 15 Minuten');
   const sections=el(panel,'div','','insight-sections');
   const cancel=[];
-  let lightSelect,openAfterrun=()=>false;
+  let lightSelect,openAfterrun=()=>false,openTiming=()=>false;
   panel.ontoggle=()=>{if(!panel.open)for(const stop of cancel)stop();};
   function block(mode,setup){
     const card=el(sections,'section');el(card,'h2',mode==='motion'?'Wegkarte · 6 Stunden':'Habitus · '+zone.title);
@@ -432,5 +513,47 @@ export function bindInsights(doc,view,zone,current,selectZone,reveal,evidence,af
     select.onchange=reset;
     return ()=>lights.filter(x=>x.id===select.value);
   });
-  return {lights,openAfterrun};
+  if(models.length){
+    const box=el(sections,'section');el(box,'h2','Was wäre wenn · Präsenz und Nachlauf');
+    el(box,'p','Ein unabhängiger Melder, exakt gebundene native Zeithelfer. Nur direkte belegte Kette. Mehrfachmelder, Vorfilter, adaptive Regeln und Sonderpfade benötigen eine eigene Modellgrundlage.');
+    const select=el(el(box,'label','Zeitkette wählen'),'select');
+    el(select,'option','Zeitkette wählen').value='';
+    for(const [i,m] of models.entries())el(select,'option',m.stages.map(s=>s.parameter.entity_id).join(' → ')).value=String(i);
+    const chosen=()=>select.value===''?null:models[Number(select.value)];
+    let source=null,job=null;
+    const ready=()=>chosen()&&timingCandidates(view,zone).includes(chosen());
+    const go=button(box,'Meldepausen vergleichen',async()=>{
+      if(!current()||!panel.open||!go.isConnected||job||!ready())return;
+      const model=chosen(),request=new AbortController();job=request;
+      go.disabled=true;report.replaceChildren();note.textContent='Recorder wird gelesen …';
+      const still=()=>job===request&&current()&&panel.open&&go.isConnected&&chosen()===model;
+      try{
+        const r=await exchange('insights',{ref:view.layout_ref,mode:'timing',members:model.members},AbortSignal.any([request.signal,AbortSignal.timeout(45000)]));
+        if(!still())return;
+        if(!ready()||!validTimingResult(r,model))throw Error('selection_expired');
+        note.textContent='Vergleich auf Basis der Werte beim expliziten Lesen.';
+        showTiming(report,r,model);
+      }catch(error){if(still())note.textContent=error.message==='selection_expired'?'Auswahl oder Istwert geändert. Bitte aktualisieren.':'Verlauf nicht eindeutig verfügbar.';}
+      finally{if(still()){job=null;go.disabled=!ready();}}
+    });
+    const back=button(box,'Zurück zum Zeithelfer',()=>{
+      if(!source||!current())return;const {origin,visit,wasOpen}=source;
+      if(origin.isConnected&&visit(origin)){reset();if(!wasOpen)panel.open=false;}
+    });back.hidden=true;
+    const note=el(box,'p');note.setAttribute('role','status');const report=el(box,'div','','insight-report');
+    function reset(){job?.abort();job=null;source=null;back.hidden=true;report.replaceChildren();note.textContent='';go.disabled=!ready();}
+    select.onchange=reset;reset();cancel.push(reset);
+    openTiming=(ruleId,memberId,origin,visit)=>{
+      if(!current()||!origin?.isConnected||!go.isConnected)return false;
+      const eligible=timingCandidates(view,zone);
+      const model=eligible.filter(m=>m.stages.some(s=>s.rule_id===ruleId&&s.parameter.member_id===memberId)).sort((a,b)=>b.stages.length-a.stages.length)[0];
+      if(!model)return false;
+      const wasOpen=panel.open;select.value=String(models.indexOf(model));reset();
+      if(!ready())return false;
+      panel.open=true;source={origin,visit,wasOpen};back.hidden=false;
+      if(visit(go))return true;
+      reset();if(!wasOpen)panel.open=false;return false;
+    };
+  }
+  return {lights,openAfterrun,timings:models,openTiming};
 }

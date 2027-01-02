@@ -26,7 +26,7 @@ RUN python fetch.py
 
 FROM base
 
-ARG BUILD_VERSION="0.1.0-alpha.200"
+ARG BUILD_VERSION="0.1.0-alpha.201"
 ARG BUILD_ARCH="amd64"
 
 LABEL \
@@ -82,6 +82,8 @@ COPY pilotsuite/core/hermes_catalog_tls.py /opt/pilotsuite/pilotsuite/core/herme
 COPY pilotsuite/core/hermes_manual_chat.py /opt/pilotsuite/pilotsuite/core/hermes_manual_chat.py
 COPY ha_gateway.py /opt/pilotsuite/ha_gateway.py
 COPY ha_rules.py /opt/pilotsuite/ha_rules.py
+COPY ha_time_policy.py /opt/pilotsuite/ha_time_policy.py
+COPY ha_reference_roles.py /opt/pilotsuite/
 COPY ha_zone_helpers.py /opt/pilotsuite/ha_zone_helpers.py
 COPY ha_user_data.py /opt/pilotsuite/ha_user_data.py
 COPY pilotsuite_runtime.py /opt/pilotsuite/pilotsuite_runtime.py

@@ -1,5 +1,55 @@
 # Current state — public baseline and a separate candidate
 
+## 2027-01-02 · Alpha 201 · Zonenmodule und Hauskontext
+
+Die veröffentlichte Alpha 200 bleibt der Bezugsstand. Die folgende
+Funktionsliste beschreibt den Quellstand, nicht die Installation in einem
+konkreten Haus. Sie umfasst Hauskontext und
+Referenzentwürfe, kompakte vier Zonenmodule, native Zeitvergleiche,
+Helfer-/Regelverknüpfungen, begrenzte Kelvin-Regelentwürfe, Musik-Vorauswahl,
+Klima-Einzelgeräte und Quellenverläufe sowie Brain-Wirkungsbelege.
+
+- **Lesend/Original:** gemeinsame HA-Identitäten für Module und Brain,
+  native Regeln/Szenen/Label-Ziele, gemeldete Zeit-/Sonnen-/Außenwerte,
+  begrenzte Historie, aktuelle und gespeicherte Musikauswahl getrennt,
+  bestehende Thermostat- und Sensorwerte.
+- **Unverbindliche Entwürfe:** zentrale Zeitgrenzen plus unabhängige
+  Modulverschiebungen, Referenz- und Quellenwahl, Wirkungsvergleich
+  mehrerer ausgewählter Präsenzquellen am bestehenden nativen Anker,
+  adaptive Nachlaufparameter, Farb-/Wettervorschau und Auswahl möglicher
+  Musikziele. Keine gespeicherte neue Hausuhr, keine dynamisch aktive
+  Zeitvererbung, keine neu verknüpfte Präsenzreferenz und keine allgemeine
+  Migration aus Entwürfen.
+- **Begrenzte native Schreibwege:** bereits autorisierte, gezielt bestätigte
+  Helfer- und eigene Regeländerungen, ausdrücklich bestätigte native
+  Label-Erstzuordnung an genau einer qualifizierten Einzelmessstelle bei
+  zuvor freier Haus-Lux-Rolle (kein Ersatz oder Gruppenumbau), qualifizierter einzelner
+  Thermostat-Sollwert, unterstützte native Einzelplayer-Transportaktion.
+  Die Favoritenprüfung öffnet die HA-Originalauswahl und führt selbst
+  keinen Auswahl-/Wiedergabebefehl aus. Allgemeine Apply-Freigabe bleibt
+  geschlossen. In einer begrenzten eigenen einfachen Licht-Einschaltregel dürfen zwei
+  verifizierte native Uhrzeithelfer einer unveränderten Hausphase referenziert
+  werden, ohne diese zu bearbeiten oder Offset-/Farb-/Musikfunktionen zu kombinieren.
+  Fremde/unklare Regeln sowie Szenen- und Skriptsonderfälle
+  werden nicht überschrieben. Vorhandene Blueprint-Regelhinweise sind in
+  Modulen und Brain zur selben Labelprüfung erreichbar. „Bewusst belassen“
+  stellt nur in der aktuellen Ansicht zurück; eine dauerhafte Abwahl bleibt offen.
+- **Abnahme:** lokale Vertrags-, Paket-, synthetische Python-/JS- und
+  Browserprüfungen liegen für Teile und integrierte Zwischenstände vor.
+  Exakter späterer freizugebender Quellstand, vollständige Ziel-CI,
+  Versions-/App-/native-Paketausrichtung sowie Installation und
+  reale Haus-/iPhone-Abnahme sind getrennt nachzuweisen. Historische
+  Versionsnotizen und Belege bleiben unverändert.
+
+Siehe [unveröffentlichte Änderungen](CHANGELOG.md),
+[HA-Bedienhinweise](pilotsuite/DOCS.md),
+[gemeinsamer Zeitbezug](docs/ADR_TIME_POLICY.md) und
+[direkte Modulverschiebung](docs/ADR_DIRECT_MODULE_TIME_SHIFT.md).
+Das Wiki ist auf die App-Fassung 0.1.0-alpha.201 ausgerichtet.
+Die native Begleitfassung 0.1.72 enthält die aktualisierte Dokumentation.
+Bestandsmakros ohne passenden öffentlichen Vertrag werden nicht vollständig
+erkannt; die Originalregeln und ihre Ausführung bleiben unverändert.
+
 ## 2027-01-02 · Alpha 200 (Kandidat)
 
 - In **Alle Zonen** zeigt jede Kachel die gemeldete Präsenz und Lichtzustände. Einzellichter zählen je eindeutiger HA-Entität einmal; native Lichtgruppen erscheinen getrennt, offene und widersprüchliche Zustände bleiben erkennbar.

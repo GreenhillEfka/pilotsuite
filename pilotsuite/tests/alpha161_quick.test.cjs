@@ -531,8 +531,8 @@ test('Module plan · HA time windows keep only a unique incoming branch, includi
   ],snapshot:()=>({programs:{'automation.choice':detail}})});
   const entry=walk(panel).find(n=>n.dataset.moduleRule==='automation.choice');
   const times=()=>walk(entry).filter(n=>n.tag==='li').map(li=>walk(li).map(n=>n.textContent).join(''));
-  const expected=['Variante 1 · HA-Ortszeit · Ab 18:00:00','Variante 2 · HA-Ortszeit · Ab 20:00:00',
-    'HA-Ortszeit · Ab 21:00:00','HA-Ortszeit · Vor 23:00:00'];
+  const expected=['Schritt 3 · Variante 1 · HA-Ortszeit · Ab 18:00:00','Schritt 5 · Variante 2 · HA-Ortszeit · Ab 20:00:00',
+    'Schritt 7 · HA-Ortszeit · Ab 21:00:00','Schritt 8 · HA-Ortszeit · Vor 23:00:00'];
   assert.deepEqual(times(),expected);
   const helper=zone.input.deviceContent.entity_metadata.find(n=>n.entity_id==='input_number.limit');
   let refreshed=false;
@@ -1734,7 +1734,8 @@ async function houseCountFixture({bState='off',groupOnly=false,noLeaves=false,un
   const entities=[],states=[],doc=documentForZone(),host=doc.host;
   function add(entity_id,tags,state,attributes={},isGroup=false){
     const id=(entities.length+1).toString(16).padStart(32,'0');
-    entities.push({entity_id,id,labels:tags,hidden_by:null,disabled_by:null,...(isGroup?{value_origin:'group'}:{})});
+    entities.push({entity_id,id,labels:tags,hidden_by:null,disabled_by:null,
+      ...(entity_id.startsWith('light.')?{light_kind:isGroup?'group':'leaf'}:{}) ,...(isGroup?{value_origin:'group'}:{})});
     states.push({entity_id,state,last_updated:'2027-01-02T10:00:00Z',attributes});
   }
   add('binary_sensor.a',['habitus_zone','a'],'on',{device_class:'occupancy'});
@@ -1830,4 +1831,49 @@ test('Geteilte Licht-ID und geteilte Gruppe im Haus nur einmal, live in beiden Z
   assert.equal(f.summary().lights,1);
   for(const t of ['a','b'])assert.match(f.count(t),/Einzellichter · 1 an · 1 aus/);
   assert.deepEqual(f.calls,[]);
+});
+
+test('Existing unlabelled blueprints open the same exact label review from zone module and Brain',async()=>{
+  const {panel,zone,doc,calls,activity,retire}=await mount({module:'light',
+    extra:[['binary_sensor.motion',['a'],'off',{device_class:'motion'}]],
+    snapshot:entities=>{
+      const ref=eid=>({entity_id:eid,member_id:'registry:'+entities.find(r=>r.entity_id===eid).id});
+      const hint={zone_id:'ha-zone-'+entities[0].id,label_id:'a',state:'on',
+        revision:'a'.repeat(64),motion:[ref('binary_sensor.motion')],lights:[ref('light.one')]};
+      return {automation_hints:['one','two'].map((suffix,i)=>({...hint,entity_id:'automation.'+suffix,
+        member_id:'registry:'+String(8+i).repeat(32)}))};
+    }});
+  assert.equal(zone.hints.length,2);
+  assert.ok(zone.programs.every(rule=>!zone.hints.some(h=>h.entity_id===rule.row.entity_id)));
+  const target=zone.hints[1],other=zone.hints[0];
+  const button=walk(panel).find(n=>n.dataset.existingRuleHint===target.entity_id);
+  assert.ok(button);
+  button.onclick();
+  assert.equal(panel.dataset.active,'rules');
+  const review=doc.focus;
+  assert.ok(walk(review).some(n=>n.textContent.includes(target.entity_id)));
+  assert.ok(!walk(review).some(n=>n.textContent.includes(other.entity_id)));
+  assert.ok(walk(review).some(n=>n.tag==='a'&&n.attrs.href?.includes(encodeURIComponent(target.entity_id))));
+  const back=walk(review).find(n=>n.dataset.ruleHintReturn!==undefined);
+  assert.ok(back);
+  const updates=[],stop=activity.watchRuleHints(()=>updates.push(activity.ruleHintLabel(target)));
+  const toggle=walk(review).find(n=>n.dataset.keepHint===target.entity_id);
+  assert.ok(toggle);toggle.onclick();
+  assert.deepEqual(updates,[target.entity_id+' · Bewusst belassen · Erneut prüfen']);
+  assert.match(activity.ruleHintLabel(other),/Zonenlabel prüfen/);
+  assert.equal(activity.ruleHintLabel({...target}),null);
+  stop();back.onclick();
+  assert.equal(panel.dataset.active,'light');
+  const origin=walk(panel).find(n=>n.dataset.existingRuleHint===target.entity_id);
+  assert.equal(doc.focus,origin);
+  assert.equal(origin.textContent,updates[0]);
+  assert.equal(activity.openExistingRuleHint({...target},origin),false,'fresh identity is not a copied hint');
+  assert.equal(activity.openExistingRuleHint(target,origin),true,'Brain uses same qualified object');
+  walk(doc.focus).find(n=>n.dataset.keepHint===target.entity_id).onclick();
+  assert.equal(updates.length,1,'detached listener does not receive further reports');
+  assert.match(activity.ruleHintLabel(target),/Zonenlabel prüfen/);
+  assert.ok(walk(doc.focus).some(n=>n.textContent.includes(target.entity_id)));
+  assert.deepEqual(calls,[]);
+  retire();
+  assert.equal(activity.openExistingRuleHint(target,origin),false,'retired snapshot cannot navigate');
 });

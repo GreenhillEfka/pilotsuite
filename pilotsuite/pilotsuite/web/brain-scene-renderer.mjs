@@ -79,10 +79,18 @@ function polygonLines(slot,outerOnly){
   }
   return lines;
 }
-const catalog=BRAIN_DESIGN_MESH.slots.map((slot,i)=>({
-  slot,color:PALETTE[i],outer:trianglesFor(slot,true),all:trianglesFor(slot,false),
-  outline:polygonLines(slot,false)
-}));
+const catalog=BRAIN_DESIGN_MESH.slots.map((slot,i)=>{
+  const all=trianglesFor(slot,false);
+  // Only immutable packaged geometry contributes these half spaces. Reuse
+  // their original normalized outward normals for every local member.
+  // No positions, scene, HA values or selection belong to this catalog.
+  const planes=all.map(tr=>{
+    const a=V[tr[0]],n=unit(cross(sub(V[tr[1]],a),sub(V[tr[2]],a)));
+    return {a,n};
+  });
+  return {slot,color:PALETTE[i],outer:trianglesFor(slot,true),all,planes,
+    outline:polygonLines(slot,false)};
+});
 const byShape=new Map(catalog.map(row=>[row.slot.shape_id,row]));
 const fullBounds={min:[0,1,2].map(i=>Math.min(...V.map(v=>v[i]))),
   max:[0,1,2].map(i=>Math.max(...V.map(v=>v[i])))};
@@ -105,10 +113,8 @@ function inside(position,slot){
   if(!vec(position))return false;
   const {min,max}=slot.geometry.bounds;
   if(position.some((v,i)=>v<min[i]-1e-8||v>max[i]+1e-8))return false;
-  return byShape.get(slot.shape_id.split('~')[0]).all.every(tr=>{
-    const a=V[tr[0]],n=unit(cross(sub(V[tr[1]],a),sub(V[tr[2]],a)));
-    return dot(n,sub(position,a))<=1e-8;
-  });
+  return byShape.get(slot.shape_id.split('~')[0]).planes.every(({a,n})=>
+    dot(n,sub(position,a))<=1e-8);
 }
 function uniqueIndex(rows,key,where){
   if(!arr(rows))fail('Ungültige '+where+' Liste.');
@@ -825,6 +831,9 @@ function reportedOn(item,ref){
 // Both the WebGL overview and the embedded Canvas segment use these same
 // CSS-pixel widths. Only the existing short fresh-start animation changes
 // their weight. A continuing HA run stays bright without a perpetual clock.
+// The same non-colour explanation for all graph depths and both surfaces.
+const signalLegend='Gold: HA meldet Start. Blauer Punkt/Ring: Regel oder Skript läuft laut HA (auch Warteschlange) – kein Wirkungsbeleg. Hellblau gestrichelt: möglicher Regelpfad. Grün: Gerät aktiv, auch manuell. Kräftig blau, durchgezogene Linie: Zielwechsel und fortbestehender Zustand belegt. Manuelle Übernahme oder Ereignislücke entzieht die alte Wirkungszuordnung, nicht den Gerätezustand.';
+
 export function brainSignalStrokes(n,remaining=0){
   const lift=remaining>0?1-Math.cos(Math.min(remaining,1200)*Math.PI/400):0;
   return [
@@ -886,6 +895,20 @@ export function brainRuleNetwork(links,points,recent,runs=new Map(),pulse=null,c
     if(fresh)result.flashPoint=a;
     if(begun)result.starts.push(a);
     result[item.state==='on'?'ready':item.state==='off'?'off':'unknown'].push(a);
+    // A strong spoke represents only a verified native source->rule->target
+    // episode whose target still reports the confirmed state. Use existing
+    // positioned native points; a hidden/anchor source never creates a point.
+    const witnessed=new Set();
+    for(const effect of item.activeEffects??[]){
+      if(effect.program!==item.program||!item.refs.includes(effect.target)||
+         !reportedOn(item,effect.target))continue;
+      const b=pos.get(effect.target.member_id);
+      if(!b||a===b||length(sub(a,b))<1e-8)continue;
+      witnessed.add(b);
+      const source=pos.get(effect.source_member_id);
+      if(source&&source!==a&&length(sub(a,source))>=1e-8)witnessed.add(source);
+    }
+    for(const b of witnessed)result.runLinks.push(a,b);
     for(const ref of item.refs){
       const b=pos.get(ref.member_id);
       if(!b||a===b||length(sub(a,b))<1e-8)continue;
@@ -1293,12 +1316,15 @@ export function renderBrainScene3D(document,scene,options={}){
     p.hidden=!signal&&!run;
     p.dataset.running=String(!!run);
     p.textContent=[signal&&'HA-Start um '+new Date(signal.started).toLocaleTimeString('de-DE'),
-      run?.text,(signal||run)&&'Wirkung offen'].filter(Boolean).join(' · ');
+      run?.text,(signal||run)&&'Start oder Lauf allein belegt keine Wirkung'].filter(Boolean).join(' · ');
   }
   function markRule(b,r){
     const run=r.revision&&running.get(r.id)?.revision===r.revision?running.get(r.id):null;
     b.dataset.started=String(!!r.revision&&recent.get(r.id)?.revision===r.revision);
     b.dataset.running=String(!!run);
+    const explanation=run?'Blauer Punkt/Ring: laufende Regel laut HA, noch kein Wirkungsbeleg.':
+      b.dataset.started==='true'?'Gold: Start laut HA, noch kein Wirkungsbeleg.':'Regelstatus ist kein Nachweis der Ausführung.';
+    b.setAttribute('aria-description',explanation);
     b.textContent=memberName(r.member)+' · '+(r.state==='on'?'Aktiviert':r.state==='off'?'Deaktiviert':'Status offen')+
       (run?' · '+run.text:'');
     deviceSymbol(b,'automation');
@@ -1513,6 +1539,12 @@ export function renderBrainScene3D(document,scene,options={}){
       local.clear();
       mainPicker??=ruleLinePicker(surface,canvas);
       mountFilters(tools);
+      // A retained review changes its label only. Keep the very same button
+      // for keyboard focus and the return path in both views.
+      const offHints=tools?.watchRuleHints?.(()=>{
+        if(usable())for(const p of panels)for(const update of p.reviewUpdates??[])update();
+      });
+      if(typeof offHints==='function')cleanups.push(offHints);
       bindSegment(tools);
       syncPresence();
       openRule=show;
@@ -1520,10 +1552,10 @@ export function renderBrainScene3D(document,scene,options={}){
       // The selected card receives local changes only. Check references from
       // every region on the same HA callback, without a second subscription.
       const activeRefs=new Set();
-      return (rows,counts=new Map(),pulse=false)=>{
+      return (rows,counts=new Map(),pulse=false,effectsChanged=false)=>{
         if(!usable())return;
         const hadActivity=recent.size||running.size;
-        let changed=syncPresence();
+        let changed=syncPresence()||effectsChanged;
         if(syncMatches())changed=true;
         recent.clear();running.clear();
         for(const entry of bound)for(const p of entry.binding.captions){
@@ -2083,7 +2115,8 @@ export function renderBrainScene3D(document,scene,options={}){
   const noteLayers=new Map();
   function placeNotes(view,icons,centres,selected,collapsed,quick,crop=null){
     let overlay=noteLayers.get(view);
-    if(!icons.length||!(display.names||display.tags||display.values)){
+    const notes=noteDisplay(!!crop||!!focused);
+    if(!icons.length||!(notes.names||notes.tags||notes.values)){
       if(overlay)overlay.hidden=true;
       return;
     }
@@ -2119,7 +2152,7 @@ export function renderBrainScene3D(document,scene,options={}){
       const group=collapsed&&deviceByMember.get(mark.id);
       const row=detailsById.get(mark.id);
       if(!row)continue;
-      const text=group?(display.names?group.label:''):pointText(row,display);
+      const text=group?(notes.names?group.label:''):pointText(row,notes);
       if(!text)continue;
       const [x,y]=pos(mark),r=(mark.radius??9)+7;
       const w=Math.min(193,Math.ceil(text.length*7.7)+21),h=28;
@@ -2218,13 +2251,13 @@ export function renderBrainScene3D(document,scene,options={}){
         ctx.lineWidth=2*unit;ctx.stroke();
       }
     }
-    const key=[siblings.length&&'Feine violettgraue Linie: gleiches Gerät',hot.size&&'Gold: HA-Start',n.running.length&&'Blau: Regel läuft · Anzahl ggf. mit Warteschlange',
-      (n.scripts.length||icons.some(icon=>scriptActive(detailsById.get(icon.id),selected.scope.snapshot_id)))&&'Blauer Skriptring: Skript läuft laut HA',
-      n.routeLinks.length&&'Hellblau gestrichelt: konfigurierter Pfad der laufenden Regel',
-      lit.size&&'Grünes Ende: Ein oder Wiedergabe',
+    const key=[siblings.length&&'Feine violettgraue Linie: gleiches Gerät',
       junctions.size&&'Helle Punkte und Ring: gemeinsamer HA-Auslöser'].filter(Boolean).join(' · ');
-    segment.signalKey.hidden=!key;
-    const keyText=key?key+'. Zweig und Wirkung bleiben offen.':'';
+    // Explain the absent evidence even when the blue effect stroke vanished.
+    // The filter and path switch can also hide a stroke, so do not equate
+    // "not drawn" with "no effect". Explain the symbols, not a new verdict.
+    segment.signalKey.hidden=!(key||linksFor(selected).length||busy.size||hot.size||lit.size);
+    const keyText=[signalLegend,key].filter(Boolean).join(' · ');
     if(segment.signalKey.textContent!==keyText)segment.signalKey.textContent=keyText;
     let primary=0;
     for(const icon of icons){
@@ -2275,8 +2308,14 @@ export function renderBrainScene3D(document,scene,options={}){
   // Both projections use the same display preferences and the same set
   // of already accepted IDs. A missing inventory is not a count of zero.
   const regionRows=new Map(),masks=new Map(),uncertain=new Map(),panels=[];
-  const defaults={kind:'all',query:'',label:'',names:false,values:false,tags:false,paths:true,quick:true};
+  const defaults={kind:'all',query:'',label:'',names:false,values:false,zoneValues:true,tags:false,paths:true,quick:true};
   let display={...defaults};
+  // Keep the overview and local zone independently configurable. In a
+  // mounted presentation the owner holds only these two preferences across
+  // snapshot replacements; they do not carry any previously reported value.
+  let notePreferences=null;
+  const noteKey=inZone=>inZone?'zoneValues':'values';
+  const noteDisplay=inZone=>({...display,values:display[noteKey(inZone)]});
   const filtered=()=>display.kind!=='all'||!!display.label||!!display.query;
   const matches=b=>filtered()?masks.get(b):null;
   const admitted=(b,id)=>!filtered()||!!matches(b)?.has(id);
@@ -2336,10 +2375,47 @@ export function renderBrainScene3D(document,scene,options={}){
     if(!uncertain.get(binding))return n;
     return n?n+'+':'offen';
   }
+  // Keep suggestions out of the graph and its target/pulse network. Only
+  // use the qualified existing zone review, never a new member or a line.
+  function updateReviewPanel(p,binding){
+    if(p.reviewBasis===binding)return;
+    p.reviewBasis=binding;
+    p.reviewUpdates=[];
+    // The passive renderer also runs without an App review adapter. Do
+    // not touch its empty disclosure or require any editor DOM operations.
+    if(!zoneTools?.ruleHints){p.review.hidden=true;return;}
+    p.reviewBody.replaceChildren();
+    const nativeHints=b=>zoneTools?.ruleHints?.(b.scope)??[];
+    const groups=binding?[{binding,hints:nativeHints(binding)}]:
+      bound.map(({binding})=>({binding,hints:nativeHints(binding)}));
+    const visible=groups.filter(g=>g.hints.length);
+    p.review.hidden=!visible.length;
+    if(!visible.length)return;
+    const total=visible.reduce((sum,g)=>sum+g.hints.length,0);
+    p.reviewSummary.textContent='Bestehende Regelhinweise · '+total;
+    p.reviewBody.append(node(document,'p','ps-segment-hint','Noch nicht zugeordnet. Kein Wirkungsnachweis.'));
+    for(const g of visible){
+      if(!binding){
+        const open=button(document,formatZone(g.binding.scope.zone_id)+' · '+g.hints.length+' Regelhinweise');
+        open.onclick=()=>{if(usable()&&open.isConnected)inspectZone(g.binding);};
+        p.reviewBody.append(open);
+      }else if(binding===selection){
+        for(const hint of g.hints){
+          const label=()=>zoneTools?.ruleHintLabel?.(hint)??hint.entity_id+' · Zonenlabel prüfen';
+          const open=button(document,label());
+          p.reviewUpdates.push(()=>{open.textContent=label();});
+          open.dataset.brainRuleHint=hint.entity_id;
+          open.onclick=()=>{if(usable()&&open.isConnected)zoneTools?.openRuleHint?.(binding.scope,hint,open);};
+          p.reviewBody.append(open);
+        }
+      }
+    }
+  }
   function updateTools(){
     if(!panels.length)return;
     for(const p of panels){
       const b=p.part?selection:focused;
+      updateReviewPanel(p,b);
       const open=b?uncertain.get(b):bound.reduce((sum,{binding})=>sum+(uncertain.get(binding)??0),0);
       const group=p.part?segment?.device:focusDevice;
       const count=group&&b?group.members.filter(m=>admitted(b,m.member_id)).length:0;
@@ -2349,12 +2425,12 @@ export function renderBrainScene3D(document,scene,options={}){
         (filtered()&&open?' · '+open+' Zonenpunkte mit offenen Labels':'');
       if(p.count.textContent!==tally)p.count.textContent=tally;
       for(const btn of p.kinds)btn.setAttribute('aria-pressed',String(btn.dataset.kind===display.kind));
-      for(const box of p.ticks)box.checked=display[box.dataset.display];
+      for(const box of p.ticks)box.checked=display[box.dataset.display==='values'?noteKey(p.part||!!focused):box.dataset.display];
       p.kind.value=display.kind;p.label.value=display.label;
       if(p.search.value!==display.query)p.search.value=display.query;
       const id=p.part?segment?.selected():focusedMember?.member_id;
       const row=id&&detailsById.get(id);
-      const text=row?pointText(row,display,true):'';
+      const text=row?pointText(row,noteDisplay(p.part||!!focused),true):'';
       if(p.info.textContent!==text)p.info.textContent=text;
       p.info.hidden=!text;
     }
@@ -2448,7 +2524,9 @@ export function renderBrainScene3D(document,scene,options={}){
       row.append(tick,node(document,'span','',title));show.append(row);ticks.push(tick);
       listen(tick,'change',()=>{
         if(!usable())return;
-        display[key]=tick.checked;
+        const prefKey=key==='values'?noteKey(part||!!focused):key;
+        display[prefKey]=tick.checked;
+        if(key==='values'&&notePreferences)notePreferences[prefKey]=tick.checked;
         if(key==='paths')leaveRule();
         if(key==='quick'){segment?.filter();caption();}
         updateTools();draw();
@@ -2457,13 +2535,20 @@ export function renderBrainScene3D(document,scene,options={}){
     // The disclosure height changes the canvas offset even when its own
     // width and height remain identical, so ResizeObserver need not fire.
     for(const fold of [more,show])listen(fold,'toggle',()=>{if(usable())draw();});
-    box.append(choices,more,show,count,info);
-    panels.push({part,kind,search,label,count,kinds,ticks,info});
+    const review=node(document,'details','ps-brain-more ps-brain-review');
+    const reviewSummary=node(document,'summary','','Bestehende Regelhinweise');
+    const reviewBody=node(document,'div','ps-segment-choices');
+    review.append(reviewSummary,reviewBody);review.hidden=true;
+    listen(review,'toggle',()=>{if(usable())draw();});
+    box.append(choices,more,show,count,info,review);
+    panels.push({part,kind,search,label,count,kinds,ticks,info,review,reviewSummary,reviewBody,reviewBasis:undefined});
     return box;
   }
   function mountFilters(tools){
     display=tools?.brainDisplay??{};
     for(const [key,value] of Object.entries(defaults))if(typeof display[key]!==typeof value)display[key]=value;
+    notePreferences=tools?.brainValuePreferences??null;
+    for(const key of ['values','zoneValues'])if(typeof notePreferences?.[key]==='boolean')display[key]=notePreferences[key];
     for(const {binding} of bound){
       const inv=tools?.regionInventory?.(binding.scope);
       const rows=binding===selection?detailsById:new Map((inv?.rows??[]).map(row=>[row.member_id,row]));
@@ -2727,15 +2812,14 @@ export function renderBrainScene3D(document,scene,options={}){
       status.textContent=atlas?prepared.mappedCount+' von '+prepared.scene.zones.length+' Zonen mit eigener Region'+
         (prepared.mappedCount?' · Zum Drehen ziehen. Über einer Region hineinzoomen. Herauszoomen führt zurück. Zwei Finger oder Mausrad verwenden.':' · Ordne zuerst deine Zonen unter „Brain anordnen“ zu.'):
         'Das Gehirnmodell wird geladen …';
-      legend.textContent=focused?
-        'Feine violettgraue Linien verbinden Entitäten desselben Geräts. Der kleine Ring in der Mitte öffnet das Gerät. Regelpunkte zeigen den Status. Türkis bedeutet aktiviert, Grau deaktiviert, Weiß unklar. Gestrichelte Linien zeigen konfigurierte Bezüge. Helle Striche markieren historische Zuordnungen, türkise Punkte auf einer Linie eine aktuell belegte Beziehung. Gold markiert einen HA-Start für bis zu 20 Sekunden. Violett zeigt eine Simulation. Zweig und Wirkung bleiben ohne Nachweis offen.':
-        (denseOverview?'Dezente Linien':'Linien')+' zeigen die konfigurierten Regelbezüge. Die Schritte siehst du im Segment. Gold markiert einen gemeldeten HA-Start. Bei einem neuen Start leuchtet die Region kurz auf. Die Wirkung bleibt offen.';
-      legend.textContent+=' Blauer Ring: HA meldet eine laufende Regel oder ein laufendes Skript. Die Anzahl kann wartende Läufe enthalten. Hellblau gestrichelt: konfigurierter Pfad einer laufenden Regel. Ausgeführte Schritte sind damit noch offen. Grünes Ende: Ein oder Wiedergabe laut HA, unabhängig vom Start. Helle Punkte und Ring: eine Regel verwendet denselben HA-Auslöser, der Ziel einer anderen Regel ist. Der ausgeführte Zweig bleibt offen.';
+      legend.textContent=signalLegend+' '+(focused?
+        'Feine violettgraue Linien: gleiches Gerät. Regelpunkte: Türkis aktiviert, Grau deaktiviert, Weiß unklar. Gestrichelte Bezüge sind konfiguriert; helle Striche historisch; türkise Punkte markieren eine aktuell belegte Beziehung. Helle Punkte und Ring: gemeinsamer HA-Auslöser. Violett: Simulation.':
+        (denseOverview?'Dezente':'Gestrichelte')+' Linien zeigen konfigurierte Bezüge. Weitere Schritte findest du im Segment.');
       legend.hidden=focused?!focused.captions.length&&!linksFor(focused).length:
         !bound.some(s=>linksFor(s.binding).length);
       if(filtered()&&!focused){
         legend.hidden=false;
-        legend.textContent='Punkte zeigen die Filtertreffer aller Zonen, auch ohne Regel. Grün zeigt einen gemeldeten aktiven Zustand, Gold einen HA-Start und Blau eine laufende Regel. Gestrichelte Linien zeigen mögliche Verbindungen. Die Ursache bleibt ohne Nachweis offen.';
+        legend.textContent=signalLegend+' Der Filter zeigt passende Entitäten, auch ohne Regel.';
       }
       back.hidden=!focused;
       if(whole)whole.hidden=!focusDevice;
@@ -2898,7 +2982,7 @@ export function renderBrainScene3D(document,scene,options={}){
         membership(n,denseOverview);
         if(!filtered())draw(n.targets,[.86,.95,1],denseOverview?2:3,denseOverview ? .4 : 1);
         rulePoints(n,denseOverview?4:6,denseOverview ? .68 : 1);
-        if(n.running.length||n.starts.length||n.lit.length||n.scripts.length||n.junctionPoints.length)signals.push({n,binding});
+        if(n.running.length||n.starts.length||n.lit.length||n.scripts.length||n.junctionPoints.length||n.runLinks.length)signals.push({n,binding});
         shown++;
       }
       if(denseOverview)gl.disable(gl.BLEND);
@@ -3312,6 +3396,7 @@ export function renderBrainScene3D(document,scene,options={}){
     if(!main||!part||level!==viewLevel(binding,main.group,main.point))return false;
     if(plain(saved.display)){
       for(const [key,value] of Object.entries(defaults)){
+        if(notePreferences&&['values','zoneValues'].includes(key))continue;
         const v=saved.display[key];
         if(typeof v===typeof value&&(typeof v!=='string'||v.length<=180))display[key]=v;
       }

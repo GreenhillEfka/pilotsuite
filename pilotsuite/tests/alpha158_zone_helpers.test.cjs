@@ -16,7 +16,7 @@ function document(){
   doc.panel=doc.createElement('div');return doc;
 }
 function nodes(node){return [node,...node.children.flatMap(nodes)];}
-const responses={presence:['binary_sensor',null],lux:['sensor','lx'],temperature:['sensor','°C'],
+const responses={presence:['binary_sensor',null],presence_helper:['input_boolean',null],lux:['sensor','lx'],temperature:['sensor','°C'],
   humidity:['sensor','%'],timer:['timer','min'],duration:['input_number','min'],
   threshold:['input_number','lx'],brightness:['input_number','%']};
 function preview(body){
@@ -25,8 +25,8 @@ function preview(body){
   return {status:'helper_preview',ticket:'test-ticket',name:'Neuer Helfer',zone_id,label_id,
     kind,sources:[...sources].reverse(),domain,unit,method,value};
 }
-async function fixture({extra=0,alter=()=>{},ref='r',initialKind,area,more=()=>{}}={}){
-  const {bindZoneHelpers}=await import(web+'ha-zone-helpers.mjs');
+async function fixture({extra=0,alter=()=>{},ref='r',initialKind,area,more=()=>{},offer=false}={}){
+  const {bindZoneHelpers,presenceHelperOffer}=await import(web+'ha-zone-helpers.mjs');
   const {prepareHaZones}=await import(web+'ha-zone-data.mjs');
   const {zoneFacts}=await import(web+'ha-zone-controls.mjs');
   const labels=['habitus_zone','a','b'].map(label_id=>({label_id,name:'Gleicher Raum'})),entities=[],states=[];
@@ -55,7 +55,7 @@ async function fixture({extra=0,alter=()=>{},ref='r',initialKind,area,more=()=>{
   zone.parts=new Map(rows.filter(r=>['input_number.minutes','sensor.l1'].includes(r.entity_id)).map(r=>[r,'eingang']));
   const view=zoneFacts(zone);alter(rows,view,zone);
   const doc=document(),{panel}=doc;
-  const f={zone,rows,panel,active:true,loads:0,calls:[],
+  const f={zone,view,rows,panel,active:true,loads:0,calls:[],backs:0,
     review:preview,save:()=>({status:'helper_created',entity_id:'input_number.neu',kind:'duration'}),
     find:fn=>nodes(panel).find(fn),field:key=>f.find(n=>n.name===key),
     source:eid=>f.find(n=>n.name==='sources'&&n.value===eid),
@@ -64,7 +64,8 @@ async function fixture({extra=0,alter=()=>{},ref='r',initialKind,area,more=()=>{
     button:text=>f.find(n=>n.tag==='button'&&n.textContent===text),
     check:()=>f.button('Vorschau prüfen').onclick(),create:()=>f.button('In HA anlegen').onclick()
   };
-  f.handle=bindZoneHelpers({zone,view,panel,ref,initialKind,current:()=>f.active,refresh:reply=>{f.loads++;f.receipt=reply;},visit:n=>{f.focus=n;},
+  const entry=offer?{proposal:presenceHelperOffer(zone,view),backLabel:'Zurück zu Anwesenheit',back:()=>f.backs++}:undefined;
+  f.handle=bindZoneHelpers({zone,view,panel,ref,initialKind,entry,current:()=>f.active,refresh:reply=>{f.loads++;f.receipt=reply;},visit:n=>{f.focus=n;},
     ask:async(path,body)=>{f.calls.push([path,structuredClone(body)]);return path==='helper-preview'?f.review(body):f.save(body);}});
   return f;
 }
@@ -385,4 +386,71 @@ test('Nur das konkret gewählte lokale Licht erhält die Helligkeitsvorwahl',asy
   assert.equal(presenceLightDraft(zone,view,first.row)?.target,'light.a');
   second.value.state='unavailable';
   assert.equal(presenceLightDraft(zone,view,second.row),null);
+});
+
+
+test('Anwesenheitshelfer: eindeutiger Bestand, exakter Anker und native Aufnahme statt fake Sensor',async()=>{
+  const {presenceHelperOffer}=await import(web+'ha-zone-helpers.mjs');
+  const complete=(_r,_v,z)=>{z.reuseReview={complete:true,candidates:[]};};
+  const f=await fixture({alter:complete,initialKind:'presence_helper',offer:true});
+  const p=presenceHelperOffer(f.zone,f.view);
+  assert.equal(p.caption,'Anwesenheitshelfer erstellen');
+  assert.deepEqual(p.rows.map(r=>r.entity_id),['binary_sensor.entry','binary_sensor.room']);
+  assert.match(f.panel.textContent,/Zonenanker · binary_sensor.a/);
+  assert.match(f.panel.textContent,/noch nicht mit einer Automation verbunden/);
+  assert.equal(f.field('kind').value,'presence_helper');
+  assert.equal(f.source('binary_sensor.entry').checked,true);
+  assert.equal(f.source('binary_sensor.room').checked,true);
+  assert.equal(f.find(n=>n.name==='method'),undefined);
+  await f.check();
+  assert.equal(f.calls.length,1);
+  assert.equal(f.calls[0][1].kind,'presence_helper');
+  assert.deepEqual(f.calls[0][1].sources,['binary_sensor.entry','binary_sensor.room']);
+  assert.equal(f.calls[0][1].method,null);
+  assert.match(f.panel.textContent,/Startwert Aus, auch nach HA-Neustart/);
+  assert.match(f.panel.textContent,/keine Abwesenheitsmeldung/);
+  assert.equal(f.button('In HA anlegen').disabled,false);
+  const receipt={status:'helper_created',kind:'presence_helper',entity_id:'input_boolean.raum',member_id:'registry:'+'c'.repeat(32)};
+  f.save=()=>receipt;
+  await Promise.all([f.create(),f.create()]);await f.create();
+  assert.deepEqual(f.calls[1],['helper-create',{ticket:'test-ticket'}]);
+  assert.equal(f.calls.length,2);
+  assert.equal(f.loads,1);
+  assert.deepEqual(f.receipt,receipt);
+});
+test('Anwesenheitshelfer fehlend ist kein Beweis ohne Bestand, bei Helferkonflikt, oder veraltetem Anker',async()=>{
+  const {presenceHelperOffer}=await import(web+'ha-zone-helpers.mjs');
+  for(const alter of [
+    ()=>{},
+    (_r,_v,z)=>{z.reuseReview={complete:false,candidates:[]}},
+    (_r,_v,z)=>{z.reuseReview={complete:true,candidates:[{kind:'presence_helper'}]}},
+    (_r,_v,z)=>{z.reuseReview={complete:true,candidates:[]};z.incomplete=true},
+    (_r,_v,z)=>{z.reuseReview={complete:true,candidates:[]};z.input.scopeAliasInput.presenceAnchor.record.entity.state='unknown'}
+  ]){
+    const f=await fixture({alter,initialKind:'presence_helper'});
+    assert.equal(presenceHelperOffer(f.zone,f.view),null);
+    assert.ok(f.button('Vorschau prüfen').disabled);
+    await f.check();assert.equal(f.calls.length,0);
+  }
+  const f=await fixture({initialKind:'presence_helper',offer:true,alter:(_r,_v,z)=>{z.reuseReview={complete:true,candidates:[]}}});
+  await f.check();
+  f.zone.reuseReview.candidates.push({kind:'presence_helper'});
+  await f.create();
+  assert.equal(f.calls.length,1);
+  assert.equal(f.loads,0);
+});
+test('Anwesenheitshelfer Vorschau verworfen oder fehlerhafter Anlagebeleg: kein zweiter Schreibversuch',async()=>{
+  const options={initialKind:'presence_helper',offer:true,alter:(_r,_v,z)=>{z.reuseReview={complete:true,candidates:[]}}};
+  const f=await fixture(options);
+  await f.check();
+  f.button('Vorschau verwerfen').onclick();
+  await f.create();assert.equal(f.calls.length,1);
+  f.button('Zurück zu Anwesenheit').onclick();assert.equal(f.backs,1);
+  const other=await fixture(options);
+  await other.check();
+  other.save=()=>({status:'helper_created',kind:'presence_helper',entity_id:'input_boolean.raum'});
+  await other.create();await other.create();
+  assert.equal(other.loads,0);
+  assert.equal(other.calls.length,2);
+  assert.match(other.panel.textContent,/Anlage nicht bestätigt/);
 });

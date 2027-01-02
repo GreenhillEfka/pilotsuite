@@ -1,6 +1,6 @@
 // The only saved schedule lives in Home Assistant. Input changes discard the preview.
 import {exchange} from './ha-actions.mjs';
-import {helperRoles} from './ha-zone-data.mjs';
+import {helperRoles,validKelvinRecipe,kelvinAtClock} from './ha-zone-data.mjs';
 
 export function ruleChoices(zone){
   const targets=[],sensors=[];
@@ -8,7 +8,7 @@ export function ruleChoices(zone){
   for(const row of zone.input.deviceContent.entity_metadata){
     const {entity_id:eid,label,domain}=row;
     const name=label===eid?eid:label+' · '+eid;
-    if(domain==='scene')targets.push({name:'Szene aktivieren · '+name,target:eid,action:'scene.turn_on'});
+    if(domain==='scene')targets.push({name:'Szene prüfen · '+name,target:eid,action:'scene.turn_on'});
     if(domain==='script'){
       const role=row===zone.endScript?'Zonenabschluss':'Skript starten';
       targets.push({name:role+' · '+name,target:eid,action:'script.turn_on'});
@@ -79,7 +79,72 @@ function presenceGroups(zone){
     links.some(l=>l.member_id===r.member_id&&l.entity_id===r.entity_id&&['on','off'].includes(l.stock_member?.state)))
     .map(([r])=>r);
 }
+// Exact current leaf capability and explicit, separately selectable native
+// lock. Capability from a group or a missing current report grants nothing.
+function colorCapability(zone,eid){
+  const row=draftMember(zone,eid),c=zone.lightColors?.get(row);
+  return row?.domain==='light'&&row.device_id&&c?.effect_active===false&&c.modes.includes('color_temp')&&
+    Array.isArray(c.kelvin)&&c.kelvin.length===2&&c.kelvin.every(Number.isSafeInteger)&&
+    1<=c.kelvin[0]&&c.kelvin[0]<=c.kelvin[1]&&c.kelvin[1]<=20000?c:null;
+}
+function guardCandidate(zone,eid){
+  if(typeof eid!=='string'||!eid.startsWith('input_boolean.'))return false;
+  const row=draftMember(zone,eid);
+  if(!row||row.domain!=='input_boolean'||row.device_id!=null)return false;
+  const links=zone.input.scopeAliasInput.preparation.registry_member_links.filter(l=>l.member_id===row.member_id&&l.entity_id===eid);
+  return links.length===1&&links[0].stock_member?.state==='off';
+}
+function colorEligible(zone,target,c,version=null){
+  if(!validKelvinRecipe(c,version))return false;
+  const cap=colorCapability(zone,target);
+  return !!cap&&cap.kelvin[0]===c.min_kelvin&&cap.kelvin[1]===c.max_kelvin&&guardCandidate(zone,c.manual_guard);
+}
 const clockValue=s=>typeof s==='string'&&/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(s);
+const minuteOfClock=s=>clockValue(s)?Number(s.slice(0,2))*60+Number(s.slice(3)):NaN;
+const clockOfMinute=m=>String(Math.floor(m/60)).padStart(2,'0')+':'+String(m%60).padStart(2,'0');
+function clockColorText(c){
+  return c.night_kelvin+'–'+c.day_kelvin+' K · '+c.anchors.map(clockOfMinute).join(' / ')+' · HA-Ortszeit beim Einschalten';
+}
+// A V3 preview must carry the exact declared native action, not an
+// arbitrary template string that happens to say "Tagesweiß". This is an
+// exact comparison only, not a browser execution engine.
+function clockTemplateForPreview(c){
+  if(!validKelvinRecipe(c,3))return null;
+  return '{% set anchors = ['+c.anchors.join(', ')+'] %}'+
+    '{% set night = '+c.night_kelvin+' %}{% set day = '+c.day_kelvin+' %}'+
+    '{% set lo = '+c.min_kelvin+' %}{% set hi = '+c.max_kelvin+' %}'+
+    '{% set t = now() %}{% set m = t.hour * 60 + t.minute %}'+
+    '{% if m < anchors[1] %}{% set span = anchors[1] - anchors[0] %}'+
+    '{% set x = [0, [span, m - anchors[0]] | min] | max %}'+
+    '{% elif m <= anchors[2] %}{% set span = 1 %}{% set x = 1 %}'+
+    '{% else %}{% set span = anchors[3] - anchors[2] %}'+
+    '{% set x = [0, [span, anchors[3] - m] | min] | max %}{% endif %}'+
+    '{% set den = span * span * span %}{% set num = x * x * (3 * span - 2 * x) %}'+
+    '{% set k = (2 * (night * den + (day - night) * num) + den) // (2 * den) %}'+
+    '{{ [lo, [hi, k] | min] | max | int }}';
+}
+function clockValues(zone,pair){
+  const sources=zone.timeDraft?.sources;
+  if(!pair||Array.isArray(pair)||Object.keys(pair).length!==2||!sources)return null;
+  const values={};
+  for(const k of ['after','before']){
+    const rows=[...sources.values()].filter(r=>r.entity_id===pair[k]&&r.kind==='clock');
+    if(rows.length!==1||!/^input_datetime\.[a-z0-9_]{1,192}$/.test(pair[k])||
+       !/^(?:[01]\d|2[0-3]):[0-5]\d:00$/.test(rows[0].value))return null;
+    values[k]=rows[0].value.slice(0,5);
+  }
+  return values.after===values.before?null:values;
+}
+const freezeClock='fixed_from_linked_pair';
+const freezeNotice='Spätere Änderungen und Ausfälle der Zeithelfer wirken nicht mehr auf diese Regel. Die Helfer selbst bleiben unverändert.';
+function clockText(zone,r){
+  if(!r.time_helpers)return r.time_window?'HA-Ortszeit · ab '+r.time_window.after+' bis vor '+r.time_window.before+
+    (r.freeze_time_helpers?' · Feste Zeiten ohne Vererbung. '+freezeNotice:''):'';
+  const w=clockValues(zone,r.time_helpers);
+  if(!w)return 'Zeithelfer nicht mehr eindeutig';
+  return 'HA-Zeithelfer · ab '+r.time_helpers.after+' ('+w.after+') bis vor '+r.time_helpers.before+' ('+w.before+
+    ') · Werte beim Abruf. Spätere Änderungen dieser beiden Helfer gelten beim nächsten Prüfen der Bedingung.';
+}
 export function ruleInput(zone,ref,selection){
   const {targets,sensors}=ruleChoices(zone);
   const target=targets.find(t=>t.target===selection.target&&t.action===selection.action);
@@ -100,10 +165,22 @@ export function ruleInput(zone,ref,selection){
   if(!target||!['entered','left'].includes(when)||!Number.isInteger(minutes)||minutes<0||minutes>1440||
     (lux!==null&&(!sensors.some(s=>s.eid===lux)||!Number.isInteger(below)||below<1||below>200000)))throw Error('invalid');
   const opts={};
+  if(Object.hasOwn(selection,'time_helpers')){
+    if(when!=='entered'||target.action!=='light.turn_on'||!clockValues(zone,selection.time_helpers)||
+       ['time_window','recipe_version','color_temperature','music_script'].some(k=>Object.hasOwn(selection,k)))throw Error('invalid_clock');
+    opts.time_helpers={...selection.time_helpers};
+  }
   if(Object.hasOwn(selection,'time_window')){
     const w=selection.time_window;
     if(!w||Object.keys(w).length!==2||!clockValue(w.after)||!clockValue(w.before)||w.after===w.before)throw Error('invalid');
     opts.time_window={after:w.after,before:w.before};
+  }
+  if(Object.hasOwn(selection,'freeze_time_helpers')){
+    const prior=clockValues(zone,selection.freeze_time_helpers);
+    if(!prior||when!=='entered'||target.action!=='light.turn_on'||
+       ['after','before'].some(k=>opts.time_window?.[k]!==prior[k])||
+       ['time_helpers','recipe_version','color_temperature','music_script'].some(k=>Object.hasOwn(selection,k)))throw Error('invalid_clock');
+    opts.freeze_time_helpers={...selection.freeze_time_helpers};
   }
   if(Object.hasOwn(selection,'music_script')){
     const s=selection.music_script;
@@ -113,6 +190,14 @@ export function ruleInput(zone,ref,selection){
   if(Object.hasOwn(selection,'presence_source')){
     if(!presenceGroups(zone).some(row=>row.entity_id===selection.presence_source))throw Error('invalid');
     opts.presence_source=selection.presence_source;
+  }
+  if(Object.hasOwn(selection,'color_temp_kelvin'))throw Error('invalid_color');
+  if(Object.hasOwn(selection,'recipe_version')||Object.hasOwn(selection,'color_temperature')){
+    const c=selection.color_temperature;
+    const version=selection.recipe_version;
+    if(![2,3].includes(version)||when!=='entered'||target.action!=='light.turn_on'||opts.music_script||
+       !colorEligible(zone,target.target,c,version))throw Error('invalid_color');
+    opts.recipe_version=version;opts.color_temperature=version===3?{...c,anchors:c.anchors.slice()}:{...c};
   }
   return {...opts,zone_id:zone.scope.zone_id,label_id:zone.scope.tag,ref,when,minutes,
     target:target.target,action:target.action,lux,below:lux===null?null:below,
@@ -127,6 +212,8 @@ function ruleHint(zone,{when,action,minutes,presence_source,target,music_script}
     if(action==='script.turn_on'&&target===end.entity_id)
       return ' Ziel ist der Zonenabschluss. Prüfe vor der Übernahme, welche Geräte das Skript betrifft.';
   }
+  if(action==='script.turn_on'||music_script)
+    return ' Das Skript kann auch andere Zonen steuern. Prüfe seine Ziele und Folgeaktionen vor der Übernahme in Home Assistant.';
   if(when!=='left'||action!=='light.turn_off'||minutes<=0)return '';
   const source=presence_source?'die Sammelpräsenz '+presence_source:'der Zonenanker '+zone.scope.anchor;
   return ' Erneutes Einschalten des Lichts unterbricht den Nachlauf nicht. Meldet '+source+
@@ -138,7 +225,8 @@ export function ruleWalk(zone,fields,sample){
   const stages=['pending','pending','pending','pending'];
   const stop=(index,status,mode='unknown')=>{stages[index]=mode;return {status,stages};};
   try{fields=ruleInput(zone,null,fields);}catch{return stop(0,'unknown');}
-  if(fields.time_window)stages.push('pending');
+  const window=fields.time_window??clockValues(zone,fields.time_helpers);
+  if(window)stages.push('pending');
   if(!['entered','left','unchanged'].includes(sample?.transition))return stop(0,'unknown');
   if(sample.transition!==fields.when)return stop(0,'different','stop');
   stages[0]='ok';
@@ -150,12 +238,13 @@ export function ruleWalk(zone,fields,sample){
     if(sample.light>=fields.below)return stop(2,'blocked','stop');
   }
   stages[2]=fields.lux===null?'skipped':'ok';
-  if(fields.time_window){
-    const {after,before}=fields.time_window,t=sample.time;
+  if(window){
+    const {after,before}=window,t=sample.time;
     if(!clockValue(t))return stop(3,'unknown');
     if(!(after<before?t>=after&&t<before:t>=after||t<before))return stop(3,'outside','stop');
     stages[3]='ok';
   }
+  if([2,3].includes(fields.recipe_version))return stop(stages.length-1,'color_guarded','unknown');
   return stop(stages.length-1,'would_run','example');
 }
 
@@ -214,10 +303,14 @@ function draftKey(zone,view,data){
   const root=zone.input.scopeAliasInput.preparation.anchor_registry_row;
   if(!/^[a-f0-9]{64}$/.test(view.draft_scope)||!root||root.entity_id!==anchor||
      zone_id!=='ha-zone-'+root.id||!root.labels?.includes(tag))return null;
-  const members=[data.target,data.lux,data.presence_source,data.music_script,data.edit?.entity_id,
+  const members=[data.target,data.lux,data.presence_source,data.music_script,data.edit?.entity_id,data.color_temperature?.manual_guard,
     ...Object.values(data.helpers??{})].filter(Boolean).map(id=>draftMember(zone,id));
   if(!members.every(Boolean))return null;
-  return JSON.stringify([view.draft_scope,zone_id,tag,anchor,members.map(r=>[r.member_id,r.device_id])]);
+  const pair=data.time_helpers??data.freeze_time_helpers;
+  const clocks=pair?Object.values(pair).map(id=>
+    [...(zone.timeDraft?.sources.values()??[])].find(s=>s.entity_id===id)?.revision):[];
+  if(!clocks.every(Boolean))return null;
+  return JSON.stringify([view.draft_scope,zone_id,tag,anchor,members.map(r=>[r.member_id,r.device_id]),clocks]);
 }
 
 export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchange,labels){
@@ -274,6 +367,35 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
   if(!trigger)el(presence,'small',zone.scope.anchor);
   const minutes=number(presence,'Zustand bleibt bestehen (Minuten, 0 für sofort)',0,1440,0);
   const target=select(effect,'Ziel und Aktion',[['','Bitte auswählen'],...targets.map((x,i)=>[String(i),x.name])]);
+  // The legacy UI and draft stay byte-for-byte unchanged where no eligible
+  // light exists. A V2 edit is never offered if its existing requirements fail.
+  let colorBox=null,colorMode=null,kelvin=null,guard=null,colorInfo=null,clockBox=null,night=null,day=null,anchors=[],exampleTime=null,exampleColor=null;
+  if(targets.some(t=>t.action==='light.turn_on'&&colorCapability(zone,t.target))){
+    colorBox=el(effect,'fieldset');el(colorBox,'legend','Farbtemperatur beim Einschalten');
+    colorMode=select(colorBox,'Farbvorwahl',[['','Ohne Farbvorwahl'],['2','Festes Weiß (Kelvin)'],['3','Tagesverlauf (HA-Ortszeit)']]);
+    colorMode.dataset.ruleColorMode='';
+    kelvin=number(colorBox,'Gewünschte Farbtemperatur (K)',1,20000,'');kelvin.dataset.ruleKelvin='';
+    clockBox=el(colorBox,'fieldset');el(clockBox,'legend','Tagesweiß · beim tatsächlichen Einschalten');
+    night=number(clockBox,'Morgen/Abend (K)',1,20000,2700);night.dataset.ruleNightKelvin='';
+    day=number(clockBox,'Tagesweiß (K)',1,20000,4200);day.dataset.ruleDayKelvin='';
+    for(const [caption,value] of [['Morgenübergang beginnt','06:00'],['Tagesweiß erreicht','10:00'],['Wärmer werden ab','16:00'],['Abendweiß erreicht','21:00']]){
+      const i=el(el(clockBox,'label',caption+' · HA-Ortszeit'),'input');i.type='time';i.step=60;i.value=value;
+      i.dataset.ruleColorAnchor=String(anchors.length);anchors.push(i);
+    }
+    exampleTime=el(el(clockBox,'label','Beispielzeit (frei wählbar, nicht aktuelle HA-Uhr)'),'input');
+    exampleTime.type='time';exampleTime.step=60;exampleTime.value='08:00';exampleTime.dataset.ruleColorExample='';
+    exampleColor=el(clockBox,'output');exampleColor.dataset.ruleColorExampleValue='';exampleColor.setAttribute('aria-live','polite');
+    el(clockBox,'small','Vier zunehmende Zeitpunkte innerhalb eines HA-Tages. Die Automatik bestimmt erst beim vorgesehenen Einschalten die Farbe; keine Zeitautomation. Gewünschte Endwerte werden je Lampe auf echte Grenzen begrenzt.');
+    guard=select(colorBox,'Vorhandene Handsperre · Ein verhindert das Einschalten',[
+      ['','Handsperre auswählen'],...zone.input.deviceContent.entity_metadata.filter(r=>r.domain==='input_boolean'&&r.device_id==null&&draftMember(zone,r.entity_id))
+        .map(r=>[r.entity_id,r.label+' · '+r.entity_id])]);guard.dataset.ruleManualGuard='';
+    colorInfo=el(colorBox,'p');colorInfo.setAttribute('aria-live','polite');
+    el(colorBox,'small','Nur für diese einzelne ohnehin eingeschaltete Leuchte. Bei Licht bereits an, Handsperre ein/unklar oder ungültiger Fähigkeit wird der ganze automatische Lichtzweig ausgelassen. Kein Nachführen, kein zusätzlicher Befehl. Wähle den tatsächlich zuständigen Handsperrschalter; seine Verwendung wird nicht aus einem Namen erkannt.');
+  }
+  function clockChoice(cap){
+    return {min_kelvin:cap?.kelvin[0],max_kelvin:cap?.kelvin[1],manual_guard:guard?.value,
+      night_kelvin:night?.valueAsNumber,day_kelvin:day?.valueAsNumber,anchors:anchors.map(i=>minuteOfClock(i.value)),time_basis:'ha_local_clock'};
+  }
   const lux=select(conditions,'Helligkeit',[['','Ohne Lux-Bedingung'],...sensors.map(s=>[s.eid,s.name])]);
   const below=number(conditions,'Nur unter diesem Luxwert',1,200000,30);below.parentElement.hidden=true;
   let choices=ruleHelperChoices(zone);
@@ -293,11 +415,53 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
     const c=el(el(parent,'label',label),'input');c.type='time';c.step=60;c.value='';return c;
   }
   const after=clock(conditions,'Tageszeit · ab (optional)'),before=clock(conditions,'Bis (ausschließlich)');
-  el(conditions,'small','HA-Ortszeit nach der Wartezeit. Für den ganzen Tag beide Felder leer lassen. Über Mitternacht z. B. 22:00 bis 06:00.');
+  const fixedClockNote=el(conditions,'small','HA-Ortszeit nach der Wartezeit. Für den ganzen Tag beide Felder leer lassen. Über Mitternacht z. B. 22:00 bis 06:00.');
+  let pair=null,pairBox=null,pairNote=null;
+  const pairChoices=new Map();
+  if([...zone.timeDraft?.sources.values()??[]].filter(s=>s.kind==='clock').length>=2){
+    pairBox=el(conditions,'div');
+    pair=select(pairBox,'Zeitbezug',[['','Feste Uhrzeiten oder ganztägig']]);pair.dataset.ruleClockPair='';
+    button(pairBox,'Zeithelfer aus dem Hausentwurf anzeigen',()=>{
+      if(saving||!current())return;
+      updateClockPairs(pairChoices.get(pair.value),pair.value===freezeClock);invalidate();
+    });
+    pairNote=el(pairBox,'small');
+  }
+  const clockKey=p=>p?p.after+'|'+p.before:'';
+  function clockOffers(){
+    const model=zone.timeDraft,offers=[];
+    const policy=model.zones.get(zone.scope.zone_id)?.modules.get('light');
+    if(policy&&policy.mode!=='inherit')return offers;
+    for(const [phase,spec] of model.house){
+      if(!spec.after||!spec.before||model.houseBounds.has(phase))continue;
+      const a=model.sources.get(spec.after.member_id),b=model.sources.get(spec.before.member_id);
+      if(a?.revision===spec.after.revision&&b?.revision===spec.before.revision)
+        offers.push([{after:a.entity_id,before:b.entity_id},phase]);
+    }
+    return offers;
+  }
+  function updateClockPairs(retain,freeze=false){
+    if(!pair)return;
+    const previous=clockKey(retain),saved=editing?.recipe?.time_helpers;
+    pairChoices.clear();pair.textContent='';
+    if(!saved)el(pair,'option','Feste Uhrzeiten oder ganztägig').value='';
+    const add=(p,label)=>{
+      const key=clockKey(p),w=clockValues(zone,p);
+      if(!w||pairChoices.has(key))return;
+      pairChoices.set(key,p);
+      el(pair,'option',label+' · '+w.after+' bis '+w.before+' · '+p.after+' → '+p.before).value=key;
+    };
+    if(saved)add(saved,'Jetzt in HA verknüpft');
+    if(retain)add(retain,'Im Regelentwurf gewählte Zeithelfer');
+    for(const [clocks,phase] of clockOffers())add(clocks,'Hausentwurf · '+phase);
+    const linked=clockValues(zone,saved);
+    if(linked)el(pair,'option','Als feste Zeiten übernehmen · '+linked.after+' bis '+linked.before+' · Vererbung beenden').value=freezeClock;
+    pair.value=freeze&&linked?freezeClock:previous;
+  }
   const scripts=targets.filter(t=>t.action==='script.turn_on');
   const music=scripts.length?select(effect,'Parallel zum Einschalten des Lichts',[
     ['','Kein zusätzliches Skript'],...scripts.map(t=>[t.target,t.name])]):null;
-  const scriptInfo=el(effect,'small','Wähle z. B. dein SoundCloud-Skript. Prüfe seine Ziele in HA. Beide Zweige starten unabhängig voneinander.');
+  const scriptInfo=el(effect,'small','Gekoppeltes Zusatzskript: Beide Aktionen werden nach derselben Auslösewartezeit und denselben Lux-/Zeitbedingungen parallel angefordert. Für unabhängige Präsenzmusik einen eigenen belegten Musikpfad im Bestand prüfen oder ein ausdrücklich ausgewähltes Skript als eigenes Regelziel konfigurieren. Skriptinterne Bedingungen separat prüfen.');
   const musicContext=el(effect,'small');
   const describe=(r,role,fallback='')=>{
     const id=r.helpers?.[role],option=choices[role].get(id);
@@ -320,9 +484,14 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
   const byMember=new Map(zone.input.scopeAliasInput.preparation.registry_member_links.map(link=>[link.member_id,link.stock_member]));
   // The zone view already qualifies the reverse scene memberships. Never
   // expand an indirect reference into another target or synthetic graph edge.
-  let localLamps=[],controllers=[];
-  function onModules(entries,routes=[]){
+  let localLamps=[],controllers=[],moduleBlocked=new Set();
+  const existingEditButtons=new Map();
+  function onModules(entries,routes=[],blocked=new Set()){
     localLamps=entries;
+    moduleBlocked=blocked;
+    for(const [item,b] of existingEditButtons){
+      b.disabled=moduleBlocked.has(item);b.title=b.disabled?'Mögliche Mehrfachsteuerung: zuerst die vorhandenen Regelpfade prüfen.':'';
+    }
     // This is a reference for comparison, never a new executable target.
     // A controller call with HA parameters is not a bare script.turn_on.
     controllers=[...new Set(routes.filter(r=>r.to==='soundcloud'&&r.mediaVia==='controller').map(r=>r.program))];
@@ -385,7 +554,7 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
   const bar=el(panel,'div');bar.className='ps-tools';
   let ticket=null,seq=0,saving=false;
   const check=button(bar,'Regel prüfen',review),save=button(bar,'In HA anlegen und aktivieren',create);
-  let editing=null,source=null,dirty=false;
+  let editing=null,editingBase=null,source=null,dirty=false;
   const session=el(panel,'div');session.className='ps-rule-sim';
   const head=el(session,'div');head.className='ps-tools';
   const back=button(head,'Zurück zur Auswahl',()=>{
@@ -395,6 +564,11 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
   const reset=button(head,'Neuer Entwurf',()=>open(null,null));
   back.hidden=reset.hidden=true;
   const intro=el(session,'p');
+  const changeReview=el(session,'details');
+  if(changeReview.dataset)changeReview.dataset.ruleChangeReview='';
+  const changeTitle=el(changeReview,'summary','Gemeinsamer Änderungsüberblick');
+  const changeRows=el(changeReview,'div');
+  changeReview.open=true;
   const sim=el(session,'details');
   el(sim,'summary','Simulation · ohne Schalten');
   el(sim,'p','Wähle ein Beispiel für die ausgewählte Zone. Es wird keine Meldung erzeugt und nichts gespeichert.');
@@ -427,8 +601,8 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
       data.minutes?data.minutes+' Min. am Stück':'Sofort',data.lux?'Unter '+data.below+' lx':'Helligkeit',
       targets[target.value].name];
     if(data.presence_source)labels[0]+=' · '+data.presence_source;
-    if(data.music_script)labels[3]+=' · parallel '+data.music_script;
-    if(data.time_window)labels.splice(3,0,'HA-Ortszeit · '+data.time_window.after+' bis vor '+data.time_window.before);
+    if(data.music_script)labels[3]+=' · gekoppelt parallel '+data.music_script;
+    if(data.time_window||data.time_helpers)labels.splice(3,0,clockText(zone,data));
     for(const [role,index] of [['duration',1],['threshold',2],['brightness',labels.length-1]]){
       if(data.helpers?.[role])labels[index]+=' · '+describe(data,role);
     }
@@ -438,7 +612,7 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
       el(row,'strong',labels[index]);el(row,'span',states[stage]);
     }
     trail.hidden=false;
-    const message={unknown:'Nicht beurteilbar. Eine Angabe fehlt oder ist unklar.',
+    const message={color_guarded:'Farbtemperatur nur bei nativer Freigabe und Licht aus; diese Hand-/Fähigkeitsbedingung wird im Beispiel nicht ausgeführt.', unknown:'Nicht beurteilbar. Eine Angabe fehlt oder ist unklar.',
       different:'Kein passender Wechsel der Präsenz.',
       waiting:'Noch '+(data.minutes-elapsed.valueAsNumber)+' Min. bis zur Prüfung der Bedingungen.',
       blocked:'Die Helligkeit muss unter '+data.below+' lx liegen. Gleichheit reicht nicht.',
@@ -448,6 +622,7 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
     if(verdict.dataset)verdict.dataset.outcome=result;
     if(editing)projection?.({item:editing,data,result,message:message[result]});
     verdict.textContent='Simulation · '+zone.title+' · '+targets[target.value].name+' — '+message[result]+
+      (data.music_script?' Gekoppelte Licht-/Skriptanforderung: gemeinsame Auslösewartezeit und Bedingungen; bei Sperre wird auch das Skript nicht gestartet.':'')+
       ' Keine Aktion ausgeführt. Aktivierung und laufende Automationen sind im Beispiel nicht berücksichtigt.'+ruleHint(zone,data);
   });
   simulate.className='ps-simulate';
@@ -455,10 +630,13 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
   if(panel.insertBefore)panel.insertBefore(session,note);
   function canEdit(item){
     const r=item?.recipe;
-    return !!r&&owned.includes(item)&&targets.some(t=>t.target===r.target&&t.action===r.action)&&
+    return !!r&&owned.includes(item)&&!moduleBlocked.has(item)&&targets.some(t=>t.target===r.target&&t.action===r.action)&&
       (!r.lux||sensors.some(s=>s.eid===r.lux))&&
       (!r.presence_source||groups.some(g=>g.entity_id===r.presence_source))&&
       (!r.music_script||scripts.some(s=>s.target===r.music_script))&&
+      (!r.time_helpers||pair&&clockValues(zone,r.time_helpers))&&
+      (r.recipe_version==null&&!Object.hasOwn(r,'color_temperature')||
+        [2,3].includes(r.recipe_version)&&colorEligible(zone,r.target,r.color_temperature,r.recipe_version))&&
       Object.entries(r.helpers??{}).every(([role,eid])=>choices[role]?.has(eid));
   }
   const selections=new Map();
@@ -475,15 +653,65 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
     pick.parentElement.hidden=!key;
   }
   let returnButton=null,returnHint=null;
+  function binding(item){
+    const row=item?.row;
+    if(!item||!zone.programs.includes(item)||!row||row.snapshot_id!==zone.scope.snapshot_id||
+      !zone.input.deviceContent.entity_metadata.includes(row)||!/^automation\.[a-z0-9_]+$/.test(row.entity_id)||
+      !/^[a-f0-9]{64}$/.test(item.revision??'')||!item.recipe||
+      item.startRevision!=null&&item.startRevision!==item.revision||
+      item.graph&&(item.graph.rule_id!==row.entity_id||item.graph.rule_revision!==item.revision||
+        !['zone_id','revision','snapshot_id'].every(k=>item.graph.scope?.[k]===zone.scope[k])))return null;
+    return {row,id:row.entity_id,member:row.member_id,revision:item.revision,recipe:JSON.stringify(item.recipe)};
+  }
+  function editingBound(){
+    if(!editing)return true;
+    const now=binding(editing);
+    return !moduleBlocked.has(editing)&&!!now&&!!editingBase&&['row','id','member','revision','recipe'].every(k=>now[k]===editingBase[k]);
+  }
+  function showChanges(){
+    changeRows.textContent='';
+    changeTitle.textContent=editing?'Gemeinsamer Änderungsüberblick · '+editingBase?.id:'Gemeinsamer Entwurf · eine HA-Automation';
+    if(editing)el(changeRows,'small','Originalrevision · '+editingBase?.revision);
+    let next;
+    try{next=input();}catch{
+      el(changeRows,'p',editing&&!editingBound()?'Die ursprüngliche Regelrevision ist nicht mehr aktuell. Änderungen können nicht bestätigt werden.':'Entwurf noch unvollständig. Vorhandene Regel bleibt unverändert.');
+      return;
+    }
+    function descriptions(r){
+      const helper=(key,fixed)=>r.helpers?.[key]?'Helfer '+r.helpers[key]:fixed;
+      return [
+        ['Präsenzquelle und Wechsel',(r.presence_source??zone.scope.anchor)+' · '+(r.when==='entered'?'Beginn':'Ende')],
+        ['Dauer / Nachlauf',helper('duration',r.minutes+' min fest')],
+        ['Licht / Aktion',r.action+' · '+r.target],
+        ['Optionale Lux-Bedingung',r.lux?r.lux+' · unter '+helper('threshold',r.below+' lx fest'):'nicht verwendet'],
+        ['Optionale Tageszeit',clockText(zone,r)||'nicht verwendet'],
+        ['Optionale Dimmvorgabe (%)',helper('brightness','nicht verwendet')],
+        ['Lichtfarbe',[2,3].includes(r.recipe_version)?
+          (r.recipe_version===2?r.color_temperature.kelvin+' K':clockColorText(r.color_temperature))+
+          ' · Handsperre '+r.color_temperature.manual_guard+' · Rezept '+r.recipe_version:
+          'nicht Bestandteil dieses Standardentwurfs · Originaldefinition unverändert'],
+        ['Zusätzliches Skript',r.music_script?r.music_script+' · gekoppelt an dieselbe Auslösewartezeit, Lux- und Zeitbedingungen':'nicht verwendet']
+      ];
+    }
+    const previous=editingBase?descriptions(JSON.parse(editingBase.recipe)):null;
+    const list=el(changeRows,'ul');
+    for(const [i,[name,value]] of descriptions(next).entries()){
+      const line=el(list,'li');el(line,'strong',name);
+      const old=previous?.[i][1];
+      el(line,'small',old===undefined?'Entwurf · '+value:old===value?'Unverändert · '+value:'Änderung · '+old+' → '+value);
+    }
+    el(changeRows,'p','Alle Einstellungen gehören zu dieser Regel. Nicht geänderte Felder bleiben erhalten. Nur die vorhandene Vorschau und deine Bestätigung dürfen eine Änderung in HA speichern.');
+  }
   function open(item,origin,preset=null,resumed=null){
-    if(saving||!current()||item&&!canEdit(item))return false;
+    if(saving||!current()||item&&(!canEdit(item)||!binding(item)))return false;
     if(item&&editing===item&&dirty){
+      if(!editingBound())return false;
       source=origin;panel.open=true;title.focus?.();title.scrollIntoView?.({block:'start'});return true;
     }
     const r=resumed??item?.recipe;
     const idx=targets.findIndex(t=>t.target===(r?.target??preset)&&(!r||t.action===r.action));
     if(dirty&&!(doc.defaultView?.confirm?.('Den ungespeicherten Entwurf verwerfen?')))return false;
-    editing=item;source=origin;
+    editing=item;editingBase=item?binding(item):null;source=origin;
     selections.clear();
     panel.open=true;dirty=!!resumed;
     title.textContent=item?'Regel anpassen · '+ruleName(item.row):'Neue HA-Automation';
@@ -493,6 +721,18 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
     when.value=transition.value=r?.when??'entered';when.disabled=!!item;
     if(trigger){trigger.value=r?.presence_source??'';trigger.disabled=!!item;}
     if(music)music.value=r?.music_script??'';
+    if(colorMode){
+      colorMode.value=[2,3].includes(r?.recipe_version)?String(r.recipe_version):'';
+      // A loaded colour rule can explicitly select another colour recipe,
+      // but never degrade to an ordinary rule through an omitted field.
+      for(const opt of colorMode.children)if(opt.value==='')opt.disabled=[2,3].includes(item?.recipe?.recipe_version);
+      kelvin.value=r?.color_temperature?.kelvin??'';
+      guard.value=r?.color_temperature?.manual_guard??'';
+      night.value=r?.color_temperature?.night_kelvin??2700;
+      day.value=r?.color_temperature?.day_kelvin??4200;
+      anchors.forEach((i,n)=>i.value=clockOfMinute(r?.color_temperature?.anchors?.[n]??[360,600,960,1260][n]));
+    }
+    updateClockPairs(r?.time_helpers,!!r?.freeze_time_helpers);
     after.value=r?.time_window?.after??'';before.value=r?.time_window?.before??'';sampleTime.value='';
     for(const [role,pick] of Object.entries(controls))pick.value=r?.helpers?.[role]??'';
     minutes.value=elapsed.value=choices.duration.get(r?.helpers?.duration)?.value??r?.minutes??0;
@@ -502,15 +742,28 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
     sim.open=true;invalidate();title.focus?.();title.scrollIntoView?.({block:'start'});
     return true;
   }
+  function openModule(item,origin,module){
+    if(!open(item,origin))return false;
+    const section={presence:when,light:target,lux,time:pair?.value?pair:after,mood:music}[module];
+    section?.focus?.({preventScroll:true});
+    return true;
+  }
   for(const item of owned)if(canEdit(item))
-    button(list,'Anpassen und simulieren · '+ruleName(item.row),e=>open(item,e.currentTarget));
+    existingEditButtons.set(item,button(list,'Anpassen und simulieren · '+ruleName(item.row),e=>open(item,e.currentTarget)));
   // Read only from the accepted local bindings. Keep the actual select and
   // option objects so an unavailable helper never becomes a fixed value.
   const helperIds=new Map(zone.input.deviceContent.entity_metadata
     .filter(row=>row.domain==='input_number'&&row.snapshot_id===zone.scope.snapshot_id)
     .map(row=>[row.member_id,row.entity_id]));
   function readings(changes){
-    if(!current()||!panel.isConnected||!helperIds.size)return;
+    if(!current()||!panel.isConnected)return;
+    // Keep an invalidated colour preference visible; never turn a stale
+    // choice into a colourless draft after a live capability/lock change.
+    if(['2','3'].includes(colorMode?.value)&&[...changes.keys()].some(id=>zone.input.deviceContent.entity_metadata.some(r=>
+       r.member_id===id&&[targets[target.value]?.target,guard.value].includes(r.entity_id)))&&!saving){
+      invalidate();note.textContent='Farbziel oder Handsperre neu gemeldet. Bitte die Regel erneut prüfen.';
+    }
+    if(!helperIds.size)return;
     const changed=new Set();
     for(const member of changes.keys())if(helperIds.has(member))changed.add(helperIds.get(member));
     if(!changed.size)return;
@@ -549,10 +802,36 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
     if(saving)return;
     ++seq;ticket=null;accept.checked=false;confirmed.hidden=save.hidden=true;
     clearWalk();reading.parentElement.hidden=!lux.value;
-    sampleTime.parentElement.hidden=!after.value&&!before.value;
+    sampleTime.parentElement.hidden=!pair?.value&&!after.value&&!before.value;
     if(sampleTime.parentElement.hidden)sampleTime.value='';
     const light=targets[target.value]?.action==='light.turn_on'?targets[target.value].target:null;
     const parallel=when.value==='entered'?light:null;
+    if(pair){
+      pairBox.hidden=!pair.value&&!parallel;
+      fixedClockNote.hidden=after.parentElement.hidden=before.parentElement.hidden=!!pair.value;
+      pairNote.textContent=pair.value===freezeClock?
+        'Nur diese Regel auf feste Zeiten umstellen. '+freezeNotice+' Andere Anpassungen separat speichern.':
+        pair.value?clockText(zone,{time_helpers:pairChoices.get(pair.value)})+
+        ' Nur dieses Paar, kein Phasenname oder Versatz. Kein Ändern der Helfer. Ohne Farb- oder Musikzweig.':
+        'Unter Haus → Zeit & Sonne zwei native Zeithelfer einer Phase zuordnen. Nur ohne Hausabweichung oder Lichtverschiebung. Zeit-Sensor-Intervalle bleiben Vorschau.';
+    }
+    const cap=light&&colorCapability(zone,light);
+    const wantsColor=['2','3'].includes(colorMode?.value);
+    if(colorBox){
+      colorBox.hidden=!wantsColor&&!cap;
+      guard.parentElement.hidden=!wantsColor;
+      kelvin.parentElement.hidden=colorMode.value!=='2';
+      clockBox.hidden=colorMode.value!=='3';
+      if(cap){kelvin.min=cap.kelvin[0];kelvin.max=cap.kelvin[1];}
+      colorInfo.textContent=!cap?'Farbtemperatur oder Ziel nicht bestätigt. Kein Speichern als farblose Regel.':
+        'Native Grenzen '+cap.kelvin.join('–')+' K. '+(wantsColor&&!guardCandidate(zone,guard.value)?
+          'Eindeutige frei gemeldete Handsperre auswählen.':'');
+      if(colorMode.value==='3'){
+        const result=cap?kelvinAtClock(clockChoice(cap),minuteOfClock(exampleTime.value)):null;
+        exampleColor.textContent=result===null?'Keine gültige Zeit-/Farbvorwahl. Vier zunehmende Zeitanker und eine Handsperre angeben.':
+          'Vorwahl um '+exampleTime.value+' · '+result+' K für dieses Ziel. Nur Beispiel, kein Einschalten.';
+      }
+    }
     scriptInfo.hidden=!music||!parallel||controllers.length>0;
     showOption(music,parallel);
     showOption(controls.threshold,lux.value||null);
@@ -561,32 +840,49 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
     if(returnButton&&(dirty||editing||panel.open))returnHint.hidden=returnButton.hidden=true;
     minutes.parentElement.hidden=!!controls.duration?.value;
     below.parentElement.hidden=!lux.value||!!controls.threshold?.value;
-    pre.textContent=note.textContent='';save.disabled=true;updateOffers();compareTarget();
+    pre.textContent=note.textContent='';save.disabled=true;updateOffers();compareTarget();showChanges();
   }
   invalidate();fields.oninput=fields.onchange=()=>{dirty=true;invalidate();};
   accept.onchange=()=>{save.disabled=!ticket||!accept.checked;};
   const valid=n=>n===seq&&current()&&panel.open&&save.isConnected;
   panel.ontoggle=()=>{if(!panel.open)invalidate();};
-  const input=()=>{
+  function input(){
+    if(!editingBound())throw Error('expired');
     const helpers=Object.fromEntries(Object.entries(controls).filter(([,pick])=>!pick.parentElement.hidden&&pick.value)
       .map(([role,pick])=>[role,pick.value]));
-    const fields=ruleInput(zone,view.layout_ref,{...targets[target.value],when:when.value,
+    const wantsColor=['2','3'].includes(colorMode?.value),version=Number(colorMode?.value);
+    const cap=colorCapability(zone,targets[target.value]?.target);
+    if((wantsColor&&!cap)||([2,3].includes(editing?.recipe?.recipe_version)&&!wantsColor))throw Error('invalid_color');
+    const color=wantsColor?{recipe_version:version,color_temperature:version===2?{kelvin:kelvin.valueAsNumber,
+      min_kelvin:cap.kelvin[0],max_kelvin:cap.kelvin[1],manual_guard:guard.value}:clockChoice(cap)}:{};
+    if(editing?.recipe?.time_helpers&&!pair?.value)throw Error('invalid_clock');
+    const freeze=pair?.value===freezeClock,prior=editing?.recipe?.time_helpers;
+    if(freeze&&!clockValues(zone,prior))throw Error('expired');
+    if(!freeze&&pair?.value&&pair.value!==clockKey(editing?.recipe?.time_helpers)&&
+       !clockOffers().some(([clocks])=>clockKey(clocks)===pair.value))throw Error('expired');
+    const fields=ruleInput(zone,view.layout_ref,{...targets[target.value],...color,when:when.value,
       minutes:minutes.valueAsNumber,lux:lux.value||null,below:below.valueAsNumber,
       ...(trigger?.value?{presence_source:trigger.value}:{}),
       ...(music&&!music.parentElement.hidden&&music.value?{music_script:music.value}:{}),
-      ...(after.value||before.value?{time_window:{after:after.value,before:before.value}}:{}),
+      ...(freeze?{freeze_time_helpers:prior,time_window:clockValues(zone,prior)}:
+         pair?.value?{time_helpers:pairChoices.get(pair.value)}:after.value||before.value?{time_window:{after:after.value,before:before.value}}:{}),
       ...(Object.keys(helpers).length?{helpers}:{})});
-    if(editing)fields.edit={entity_id:editing.row.entity_id,revision:editing.revision};
+    if(editing)fields.edit={entity_id:editingBase.id,revision:editingBase.revision};
     return fields;
-  };
+  }
   function failure(error){
     const cause=error.message;
     return cause==='owner_required'?'Nur das HA-Eigentümerkonto kann Regeln anlegen.':
       cause==='unlisted'?'HA meldet die gewählte Aktion nicht mehr. Prüfe das Ziel und die Aktion.':
+      cause==='scene_target_review_required'?'Mitglieder, native Szenendefinition oder Gruppenzuordnung sind nicht vollständig in dieser Zone belegt. Bitte zuerst die Original-Szene bzw. Gruppe in HA prüfen. Kein neuer Regelentwurf.':
       ['rule_unavailable','read_unavailable'].includes(cause)?'HA konnte den aktuellen Stand nicht liefern. Prüfe die Regel erneut.':
       cause==='expired'?'Die Vorschau ist abgelaufen oder nicht mehr aktuell. Prüfe die Regel erneut.':
       cause==='rule_receipt_mismatch'?'Der frühere lokale Beleg passt nicht zu diesem Entwurf. Prüfe die Automationen in HA. Es wird nichts überschrieben.':
       cause==='rule_exists'?'Diese Kombination aus Zone, Auslöser und Ziel ist bereits vergeben. Prüfe die vorhandene Automation in HA.':
+      cause==='invalid_request'&&pair?.value===freezeClock?'Erst die aktuellen Zeiten übernehmen. Andere Änderungen danach getrennt prüfen.':
+      cause==='selection_expired'&&pair?.value?'Zeithelfer oder Regelbindung geändert. Die Zone neu laden und beide Quellen prüfen.':
+      cause==='invalid_clock'?'Zwei gültige, unterschiedliche Zeithelfer für eine einfache Licht-Einschaltregel auswählen. Kein paralleles Skript oder Farbprofil.':
+      cause==='invalid_color'?'Farbziel, Kelvin-Grenzen, Zeitanker, freie Handsperre und Lichtzweig prüfen. Es wird keine farblose Regel gespeichert.':
       cause==='invalid'?'Prüfe Ziel, Minuten, Lux und das Zeitfenster. Beide Uhrzeiten angeben oder beide leer lassen.':
       'Die Regel konnte nicht bestätigt werden. Aktualisiere die Zone und prüfe das Ziel.';
   }
@@ -608,6 +904,28 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
       if(!valid(n)||JSON.stringify(input())!==JSON.stringify(data))return;
       if(reply.status!=='rule_preview'||!reply.ticket)throw Error('invalid');
       if(reply.editing!==data.edit?.entity_id)throw Error('expired');
+      if(data.freeze_time_helpers){
+        const window=data.time_window,conditions=reply.definition?.conditions,final=conditions?.at?.(-1);
+        if(!data.edit||reply.editing!==data.edit.entity_id||reply.recreate!==false||reply.time_helpers||
+           !Array.isArray(conditions)||conditions.length!==(data.lux?2:1)||final?.condition!=='time'||
+           Object.keys(final).length!==3||['after','before'].some(k=>reply.freeze_time_helpers?.[k]!==data.freeze_time_helpers[k]||
+             final[k]!==window[k]+':00'||reply.time_values?.[k]!==window[k]))throw Error('expired');
+      }else if(reply.freeze_time_helpers)throw Error('expired');
+      else if(data.time_helpers){
+        const w=clockValues(zone,data.time_helpers),conditions=reply.definition?.conditions;
+        if(!w||!Array.isArray(conditions)||conditions.at(-2)?.condition!=='template'||conditions.at(-1)?.condition!=='time'||
+           ['after','before'].some(k=>reply.time_helpers?.[k]!==data.time_helpers[k]||
+             conditions.at(-1)[k]!==data.time_helpers[k]||reply.time_values?.[k]!==w[k]))throw Error('expired');
+      }else if(reply.time_helpers||reply.time_values)throw Error('expired');
+      if([2,3].includes(data.recipe_version)){
+        const version=data.recipe_version,c=reply.color_temperature,action=reply.definition?.actions?.[0];
+        if(reply.recipe_version!==version||!validKelvinRecipe(c,version)||
+           !Object.entries(data.color_temperature).every(([k,v])=>JSON.stringify(c[k])===JSON.stringify(v))||
+           reply.definition?.actions?.length!==1||action?.action!=='light.turn_on'||
+           action?.target?.entity_id!==data.target||
+           action?.data?.color_temp_kelvin!==(version===2?c.kelvin:clockTemplateForPreview(c)))
+          throw Error('invalid_color');
+      }else if(Object.hasOwn(reply,'recipe_version')||Object.hasOwn(reply,'color_temperature'))throw Error('invalid_color');
       if(Object.entries(data.helpers??{}).some(([role,id])=>
         reply.helper_values?.[role]!==choices[role].get(id)?.value))throw Error('expired');
       const recreate=reply.recreate===true;
@@ -623,24 +941,37 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
       const parameters=r=>describe(r,'duration',r.minutes+' Min.')+' · '+
         (r.lux?r.lux+' < '+describe(r,'threshold',r.below+' lx'):'ohne Luxgrenze')+
         (r.helpers?.brightness?'\nHelligkeit · '+describe(r,'brightness'):'')+
-        (r.time_window?'\nHA-Ortszeit · ab '+r.time_window.after+' bis vor '+r.time_window.before:'')+
-        (r.music_script?'\nParallel · script.turn_on · '+r.music_script:'');
+        (r.time_window||r.time_helpers?'\n'+clockText(zone,r):'')+
+        (r.music_script?'\nGekoppelt parallel · script.turn_on · '+r.music_script+' · dieselbe Auslösewartezeit und Lux-/Zeitbedingungen':'')+
+        ([2,3].includes(r.recipe_version)?'\nRezept '+r.recipe_version+' · '+
+          (r.recipe_version===2?r.color_temperature.kelvin+' K':clockColorText(r.color_temperature))+
+          ' im selben Einschaltbefehl · Handsperre '+r.color_temperature.manual_guard+
+          ' nur Aus · Licht muss Aus sein · geprüfte native Grenzen '+r.color_temperature.min_kelvin+'–'+r.color_temperature.max_kelvin+' K':'');
       pre.textContent=reply.definition.alias+'\n'+(data.presence_source??zone.scope.anchor)+' · '+when.selectedOptions[0].textContent+
         '\n'+parameters(data)+'\n→ '+data.action+' · '+data.target+'\nZonenlabel · '+data.label_id;
+      if(reply.target_review){
+        pre.textContent+='\nBekannte lokale Ziele ('+reply.target_review.kind+') · '+
+          (Array.isArray(reply.target_review.members)?reply.target_review.members.join(' · '):'unbekannt')+
+          '\nGespeicherte Zielzuordnung geprüft. Zustand, Helligkeit, Farbe und Folgeaktionen können abweichen; keine vollständige Wirkungsprüfung.';
+        if(reply.target_review.kind==='scene')pre.textContent+=' Original-Szene vor Übernahme prüfen.';
+      }
       if(editing){
         const old=editing.recipe;
         pre.textContent='Bisher · '+parameters(old)+' · '+old.action+'\nEntwurf · '+pre.textContent;
-        consent.textContent='Ich möchte nur diese eigene Regel in Home Assistant ändern.';
-        save.textContent='Änderung in HA speichern';
+        consent.textContent=data.freeze_time_helpers?
+          'Ich möchte nur für diese Regel die Zeitvererbung beenden: ab '+data.time_window.after+' bis vor '+data.time_window.before+
+          ' Uhr fest, auch wenn ein Helfer später ausfällt. Die Helfer selbst bleiben unverändert.':
+          'Ich möchte nur diese eigene Regel in Home Assistant ändern.';
+        save.textContent=data.freeze_time_helpers?'Feste Zeiten in HA speichern':'Änderung in HA speichern';
         note.textContent='Änderung an '+editing.row.entity_id+'. Nicht gleichzeitig in HA bearbeiten. Beim Neuladen können Wartezeiten enden.';
       }
-      note.textContent+=ruleHint(zone,data);
+      note.textContent+=' Die geladenen HA-Automationsrevisionen werden bei der Bestätigung erneut geprüft; keine Garantie, dass andere Regeln konfliktfrei sind.'+ruleHint(zone,data);
       save.hidden=confirmed.hidden=false;
     }catch(error){if(valid(n))note.textContent=failure(error);}
   }
   async function create(){
     if(saving||!valid(seq)||!accept.checked||!ticket)return;
-    if(ticket.data!==JSON.stringify(input())){invalidate();return;}
+    try{if(ticket.data!==JSON.stringify(input())){invalidate();return;}}catch(error){invalidate();note.textContent=failure(error);return;}
     const request={ticket:ticket.id};
     if(ticket.recreate)request.recreate=true;
     if(editing)request.edit=true;
@@ -761,5 +1092,5 @@ export function bindRules(doc,zone,view,current,actions,visit,refresh,ask=exchan
     }
     updateOffers();
   }
-  return {open,canEdit,readings,offerDraft,fixedHandoff,fixedReturn,canLeave:()=>!saving&&(!dirty||doc.defaultView?.confirm?.('Den ungespeicherten Regelentwurf beim Zonenwechsel verwerfen?')===true),onSimulation:fn=>{projection=fn;},onHelpers,onModules};
+  return {open,openModule,canEdit,readings,offerDraft,fixedHandoff,fixedReturn,canLeave:()=>!saving&&(!dirty||doc.defaultView?.confirm?.('Den ungespeicherten Regelentwurf beim Zonenwechsel verwerfen?')===true),onSimulation:fn=>{projection=fn;},onHelpers,onModules};
 }

@@ -499,3 +499,85 @@ test('Shared module and Brain graph distinguish a waiting script call from a bac
   for(const node of nodes.slice(3))assert.doesNotMatch(node.label,/warten|im Hintergrund/);
   assert.deepEqual(zone.input.companions.ruleInputs[0].evidence,[]);
 });
+
+test('Route retains exact trigger alternatives, action/branch and bound condition nodes without merging sibling directions',async()=>{
+  const second='binary_sensor.second',door='binary_sensor.door',peer='light.peer';
+  const {links,row}=await fixture((p,add)=>{
+    add(second,'on',{device_class:'motion'});add(door,'off',{device_class:'motion'});add(peer,'off');
+    const source=(id,from,to)=>step('trigger','state',id,{state_transition:{from,to}});
+    const choose=step('action','choose',null);
+    const select=(nodes,branch)=>step('condition','trigger',null,{trigger_nodes:nodes,branch:[branch]});
+    const writer=p['automation.presence']=linear([source(motion,'off','on'),source(second,null,'on'),source(door,'on','off'),choose,
+      select([0,1],'Variante 1'),action('input_boolean.turn_on',act,{branch:['Variante 1']}),
+      select([2],'Variante 2'),action('input_boolean.turn_off',act,{branch:['Variante 2']})]);
+    writer.edges=[[0,3],[1,3],[2,3],[3,4],[4,5],[3,6],[6,7]];writer.partial=true;
+    const reader=p['automation.follow']=linear([source(act,'off','on'),source(act,'on','off'),choose,
+      select([0],'Variante 1'),{...luxGate(),branch:['Variante 1']},action('light.turn_on',lamp,{branch:['Variante 1']}),
+      select([1],'Variante 2'),action('light.turn_off',peer,{branch:['Variante 2','Parallel 1']})]);
+    reader.edges=[[0,2],[1,2],[2,3],[3,4],[4,5],[2,6],[6,7]];reader.partial=true;
+  });
+  const routes=links().filter(r=>r.program.row.entity_id!=='automation.end');
+  assert.deepEqual(routes.map(r=>[r.node,r.operation,r.branch,r.triggerSteps.map(t=>[t.node,t.sources.map(r=>r.entity_id),t.transition]),r.conditionSteps,r.targets.map(r=>r.entity_id)]),[
+    ['n5','input_boolean.turn_on','Variante 1',[['n0',[motion],{from:'off',to:'on'}],['n1',[second],{from:null,to:'on'}]],[],[act]],
+    ['n7','input_boolean.turn_off','Variante 2',[['n2',[door],{from:'on',to:'off'}]],[],[act]],
+    ['n5','light.turn_on','Variante 1',[['n0',[act],{from:'off',to:'on'}]],['n4'],[lamp]],
+    ['n7','light.turn_off','Variante 2 › Parallel 1',[['n1',[act],{from:'on',to:'off'}]],[],[peer]]]);
+  assert.equal(routes[0].triggerSteps[0].sources[0],row(motion));
+  assert.equal(routes[2].gateRows[0],row(lux));
+  assert.deepEqual(routes[2].previous,[routes[0].program]);
+  assert.equal(routes.every(r=>r.partial),true);
+});
+
+test('One snapshot preserves independent timing models and native active evidence',async()=>{
+  const {collectHaZones}=await import(web+'ha-zone-data.mjs');
+  const rows={entities:[],states:[],areas:[],devices:[],labels:[]};
+  const timing_models=[{id:'timing-fixture'}],active_effects=[{entity_id:'automation.fixture'}];
+  let reads=0;
+  const view=await collectHaZones(async route=>{
+    assert.equal(route,'./snapshot');reads++;
+    return {status:'supplied',marker:'habitus_zone',rows,timing_models,active_effects};
+  },()=>true,'fresh');
+  assert.equal(reads,1);
+  // Only test transport continuity here; each feature validates its own DTO.
+  assert.deepEqual(view.timing_models,timing_models);
+  assert.deepEqual(view.active_effects,active_effects);
+});
+
+test('Zeitprofil · eine gemeinsame leere Sitzungswahl und exakte native Kennung',async()=>{
+  const {timePolicyDraft}=await import('../pilotsuite/web/ha-zone-data.mjs');
+  const source={member_id:'registry:'+'a'.repeat(32),entity_id:'input_datetime.test',revision:'b'.repeat(64),name:'Test',kind:'clock',value:'06:00:00'};
+  const model=timePolicyDraft([source]);
+  assert.ok(model);assert.equal(model.sources.get(source.member_id).value,'06:00:00');assert.equal(model.house.size,0);
+  assert.equal(model.houseBounds.size,0);assert.equal(model.zones.size,0);
+  model.house.set('morgen',{member_id:source.member_id});
+  assert.equal(timePolicyDraft([source]).house.size,0);
+  assert.equal(timePolicyDraft([source,{...source,name:'zweiter Name'}]),null);
+  assert.equal(timePolicyDraft(undefined),null);
+  assert.equal(timePolicyDraft([{...source,member_id:'falsch'}]).sources.size,0);
+});
+
+test('Hauskontext · kein Null-Ersatz, native Zeitstempel und Rollen getrennt',async()=>{
+  const {houseContextReport}=await import('../pilotsuite/web/ha-zone-data.mjs');
+  const at='2027-01-02T10:00:00.000Z',until='2027-01-02T10:05:00.000Z';
+  const base={status:'observed',basis:'native_label',observed_at:at,expires_at:until};
+  const data={schema:1,read_at:at,sources:{sun:{status:'unavailable',basis:'native_sun'},
+    rain:{...base,entity_id:'sensor.rain',values:{value:0,unit:'mm'}},
+    weather:{status:'unbound',basis:'native_label'},
+    temperature:{...base,entity_id:'sensor.temp',values:{value:7,unit:'invalid'}},
+    lux_mean:{...base,entity_id:'sensor.lux_mean',values:{value:400,unit:'lx',age_coverage_ratio:0.4}}}};
+  const r=houseContextReport(data);
+  assert.equal(r.sources.weather.status,'unbound');assert.ok(!('values' in r.sources.weather));
+  assert.equal(r.sources.rain.values.value,0);assert.equal(r.sources.temperature.status,'invalid');
+  assert.equal(r.sources.lux_mean.values.age_coverage_ratio,0.4);assert.equal(houseContextReport(undefined),null);
+});
+
+test('Haus-Lux-Entwurf · Mitgliedschaft und Zeitstatistik bleiben getrennt',async()=>{
+ const {houseContextReport}=await import('../pilotsuite/web/ha-zone-data.mjs');
+ const mk=(n,kind,role,source_ids=[])=>({entity_id:'sensor.test_'+n,member_id:'registry:'+String(n).padStart(32,'0'),revision:String(n).padStart(64,'a'),
+  name:'Test '+n,kind,role,status:'unavailable',source_ids,sources_complete:source_ids.length>0,consumers:[],consumers_complete:false});
+ const a=mk(1,'sensor',null),b=mk(2,'sensor',null),group=mk(3,'aggregate','lux',[a.entity_id,b.entity_id]),mean=mk(4,'statistics','lux_mean');
+ const r=houseContextReport({schema:1,read_at:'2027-01-02T10:00:00.000Z',sources:{},lux_candidates:[a,b,group,mean],lux_candidates_complete:true});
+ assert.equal(r.luxSelection.reference,group.member_id);assert.equal(r.luxSelection.meanReference,mean.member_id);
+ assert.deepEqual([...r.luxSelection.sources],[a.member_id,b.member_id]);assert.equal(r.luxSelection.baselineKnown,true);
+ r.luxSelection.sources.delete(a.member_id);assert.equal(r.luxSelection.baseline.size,2);
+});

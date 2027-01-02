@@ -31,7 +31,7 @@ def _ordinary(text):
     return isinstance(text, str) and text and text == text.strip()
 
 
-def bindings(raw, view, marker):
+def bindings(raw, view, marker, *, timing=False):
     """Keep provenance private. One direct sensor, one current area-backed zone."""
     anchors = valid_anchors(view, marker)
     tags = {tag:zone for zone, tag in anchors}
@@ -46,7 +46,7 @@ def bindings(raw, view, marker):
     for entry in view['entities']:
         eid = entry['entity_id']
         domain = eid.partition('.')[0]
-        if domain not in ('binary_sensor','light') or not re.fullmatch(r'[a-z_]+\.[a-z0-9_]{1,192}',eid):
+        if domain not in (('binary_sensor','light','input_boolean','input_number','automation') if timing else ('binary_sensor','light')) or not re.fullmatch(r'[a-z_]+\.[a-z0-9_]{1,192}',eid):
             continue
         r = by_id[eid]
         rid = r.get('id')
@@ -57,11 +57,11 @@ def bindings(raw, view, marker):
                 or not isinstance(attrs,dict) or 'entity_id' in attrs or r['platform']=='group'):
             continue
         zone = tags[next(iter(areas))]
-        kind = 'light' if domain=='light' else attrs.get('device_class')
+        kind = domain if domain!='binary_sensor' else attrs.get('device_class')
         if marker in entry['labels']:
             if kind not in ('occupancy','presence') or zone!='ha-zone-'+rid:
                 continue
-        elif kind not in ('motion','light'):
+        elif kind not in (('motion','light','input_boolean','input_number','automation') if timing else ('motion','light')):
             continue
         try:
             since = max(_tick(r['created_at']), _tick(r['modified_at']))
@@ -74,6 +74,125 @@ def bindings(raw, view, marker):
                                          allow_nan=False).encode()).hexdigest()
         result['registry:'+rid] = (eid,zone,kind,since,proof)
     return result
+
+
+def timing_models(raw, view, marker, configs):
+    """Strict literal two-stage *model*, never a generic rule interpreter.
+
+    This is based on the already read native configurations. No extra reads at
+    snapshot, no inferred template relation between a boolean and a sensor.
+    Parallel raw motion sources need a proven joint release rule, not sums of
+    independently measured gaps. Defer those configurations to standard review.
+    """
+    from ha_rules import _helper_template, NUMBER_ID
+    table = bindings(raw, view, marker, timing=True)
+    members = {value[0]: (key, value) for key, value in table.items()}
+    states = {r['entity_id']:r for r in raw['states']}
+    # Even a shared or otherwise unqualified additional motion source must
+    # suppress the single-input model: omission cannot prove a common gap.
+    tags = {tag:zone for zone,tag in valid_anchors(view,marker)}
+    motions = Counter(tags[tag] for r in view['entities'] if marker not in r['labels']
+                      and r['entity_id'].startswith('binary_sensor.')
+                      and states[r['entity_id']].get('attributes',{}).get('device_class') in ('motion','presence','occupancy')
+                      for tag in set(r['labels']).intersection(tags))
+
+    def parameter(eid):
+        if eid not in members or members[eid][1][2]!='input_number':
+            return None
+        state = states[eid]
+        attrs = state.get('attributes', {})
+        if attrs.get('unit_of_measurement')!='min' or any(attrs.get(k,False) is not False for k in ('restored','assumed_state')):
+            return None
+        try:
+            value = Decimal(str(state.get('state')))
+            if not all(type(attrs.get(k)) in (int,float) for k in ('min','max','step')):
+                return None
+            low, high, step = (Decimal(str(attrs[k])) for k in ('min','max','step'))
+            if (not all(x.is_finite() for x in (value,low,high,step)) or low>=high or step<=0 or
+                    not 0<=value<=1440 or value!=int(value) or not low<=value<=high or (value-low)%step):
+                return None
+            variants = [n for n in range(int(value)-2,int(value)+3) if
+                        0<=n<=1440 and low<=n<=high and not (Decimal(n)-low)%step]
+        except (ArithmeticError,ValueError,TypeError):
+            return None
+        return dict(member_id=members[eid][0], entity_id=eid, minutes=int(value), unit='min',
+                    min=attrs['min'],max=attrs['max'],step=attrs['step'],variants=variants)
+
+    def singleton(cfg,key):
+        if len(cfg.keys() & {key,key+'s'})!=1:
+            return None
+        value = cfg.get(key,cfg.get(key+'s'))
+        if type(value) is list and len(value)==1:
+            value = value[0]
+        return value if type(value) is dict else None
+
+    def stage(eid,cfg):
+        if (eid not in members or members[eid][1][2]!='automation' or states[eid].get('state')!='on' or
+                any(k in cfg for k in ('use_blueprint','variables','trigger_variables','max_exceeded')) or
+                cfg.get('mode','single') not in ('single','restart') or
+                cfg.get('condition',[])!=[] or cfg.get('conditions',[])!=[]):
+            return None
+        t,a = singleton(cfg,'trigger'),singleton(cfg,'action')
+        if (not t or not a or t.get('enabled',True) is not True or a.get('enabled',True) is not True or
+                len(t.keys() & {'platform','trigger'})!=1 or t.get('trigger',t.get('platform'))!='state' or
+                t.keys()-{'platform','trigger','entity_id','from','to','for','enabled','alias','id'} or
+                (t.get('from'),t.get('to'))!=('on','off')):
+            return None
+        duration=t.get('for')
+        if type(duration) is not dict or set(duration)!={'minutes'} or type(duration['minutes']) is not str:
+            return None
+        match=NUMBER_ID.search(duration['minutes'])
+        if not match or duration['minutes']!=_helper_template('duration',match[0]):
+            return None
+        p=parameter(match[0])
+        if not p or len(a.keys() & {'action','service'})!=1 or a.keys()-{'action','service','target','data','enabled','alias'} or a.get('data',{})!={}:
+            return None
+        operation=a.get('action',a.get('service'))
+        target=a.get('target')
+        if type(target) is not dict or set(target)!={'entity_id'}:
+            return None
+        source,end=t.get('entity_id'),target['entity_id']
+        if (type(source) is not str or type(end) is not str or source not in members or end not in members or
+                operation not in ('input_boolean.turn_off','light.turn_off') or end.split('.')[0]!=operation.split('.')[0]):
+            return None
+        zone=members[eid][1][1]
+        if any(members[key][1][1]!=zone for key in (source,end,match[0])):
+            return None
+        source_kind=members[source][1][2]
+        if not ((source_kind=='motion' and operation=='input_boolean.turn_off') or
+                (source_kind=='input_boolean' and operation=='light.turn_off')):
+            return None
+        attrs=states[eid].get('attributes',{})
+        if (attrs.get('id')!=cfg.get('id') or not isinstance(cfg.get('id'),str) or
+                any(attrs.get(k,False) is not False for k in ('restored','assumed_state'))):
+            return None
+        revision=hashlib.sha256(json.dumps(cfg,sort_keys=True,allow_nan=False).encode()).hexdigest()
+        return dict(rule_id=eid,rule_member_id=members[eid][0],revision=revision,
+                    source=members[source][0],target=members[end][0],parameter=p,
+                    role='presence' if source_kind=='motion' else 'afterrun',zone_id=zone)
+
+    stages=[]
+    for eid,cfg in configs.items():
+        try:
+            candidate=stage(eid,cfg)
+        except (ArithmeticError,KeyError,TypeError,ValueError):
+            candidate=None
+        if candidate:
+            stages.append(candidate)
+    models=[]
+    for first in stages:
+        if (first['role']!='presence' or motions[first['zone_id']]!=1 or
+                sum(s['target']==first['target'] or s['parameter']['member_id']==first['parameter']['member_id'] for s in stages)!=1):
+            continue
+        following=[s for s in stages if s['role']=='afterrun' and s['source']==first['target'] and
+                   sum(k['target']==s['target'] or k['parameter']['member_id']==s['parameter']['member_id'] for k in stages)==1]
+        for chain in ([first], *([first,s] for s in following)):
+            streams=[first['source'],*(s['target'] for s in chain)]
+            public=dict(zone_id=first['zone_id'],members=streams,stages=chain)
+            # Select by the exact proven source/target chain, not a rule name.
+            proof={k:table[k] for k in streams+ [p for s in chain for p in (s['rule_member_id'],s['parameter']['member_id'])]}
+            models.append((public,proof))
+    return models
 
 
 def selection(table, mode, members):
@@ -115,7 +234,7 @@ def _marks(eid,rows,kind,start,end,since):
         changed = _tick(row.get('lc',row.get('lu')))
         state, attrs = row.get('s'), row.get('a')
         ok = (state in ('on','off') and isinstance(attrs,dict) and 'entity_id' not in attrs
-              and (kind=='light' or attrs.get('device_class')==kind)
+              and (kind in ('light','input_boolean') or attrs.get('device_class')==kind)
               and all(attrs.get(k,False) is False for k in ('restored','assumed_state'))
               and changed<=at)
         value = (state,changed) if ok else None
@@ -165,11 +284,13 @@ def _habitus(events,end,intervals):
     return report
 
 
-def project(raw,sensors,start,end,mode):
+def project(raw,sensors,start,end,mode,model=None):
     if (not isinstance(raw,dict) or not raw.keys()<=sensors.keys()
             or not sensors or len(sensors)>MAX_INPUT
-            or mode not in ('motion','habitus') or end-start!=(21600 if mode=='motion' else 900)*SECOND):
+            or mode not in ('motion','habitus','timing') or end-start!=(21600 if mode=='motion' else 900)*SECOND):
         raise ValueError
+    if mode=='timing':
+        return _timing(raw,sensors,start,end,model)
     marks,counts,known,events = [],Counter(),{},[]
     gaps = False
     for eid,(zone,kind,since) in sensors.items():
@@ -245,7 +366,81 @@ def project(raw,sensors,start,end,mode):
     return out
 
 
-def query(link,chosen,mode):
+def _timing(raw,sensors,start,end,model):
+    """One common source-off window, explicitly censored on each broken interval.
+
+    Historical helper/actuator changes are observations, not proof of rule
+    execution. Early off is separately counted and never used as a model row.
+    The selected *current* configuration is applied hypothetically.
+    """
+    if not isinstance(model,dict) or not 1<=len(model['stages'])<=2:
+        raise ValueError
+    kind={k:v[1] for k,v in sensors.items()}
+    if set(kind.values())!=({'motion','input_boolean','light'} if len(model['stages'])==2 else {'motion','input_boolean'}) or len(set(kind.values()))!=len(kind):
+        raise ValueError
+    order={role:eid for eid,role in kind.items()}
+    marks=[]; gaps=False
+    for eid,(zone,role,since) in sensors.items():
+        points=_marks(eid,raw.get(eid,[]),role,start,end,since)
+        if not points or since>start:
+            gaps=True
+        marks.extend((t,eid,value) for t,value in points.items())
+    if len(marks)>12000:
+        raise ValueError
+    known={}; first=None; left=None; common=None
+    rows=[]; excluded=Counter(); covered=0; early=False
+    targets=[order['input_boolean']]+([order['light']] if 'light' in order else [])
+    thresholds=[]; budget=0
+    for stage in model['stages']:
+        budget+=stage['parameter']['minutes']*60*SECOND
+        thresholds.append(budget)
+    for at,group in groupby(sorted(marks), key=lambda x:x[0]):
+        changed={}; broken=False
+        for _,eid,value in group:
+            prior=known.get(eid)
+            if value is None or (prior and (prior[0]==value[0] and prior[1]!=value[1] or prior[0]!=value[0] and at!=value[1])):
+                known.pop(eid,None); broken=True; continue
+            known[eid]=value
+            if prior and prior[0]!=value[0]:
+                changed[eid]=value[0]
+        if broken or len(known)!=len(sensors):
+            if common is not None:
+                covered+=at-common
+            common=None
+            if left is not None:
+                excluded['broken']+=1
+            left=None
+            if broken:gaps=True
+            continue
+        source=order['motion']
+        if common is None:
+            common=at
+            if first is None:first=at
+            if known[source][0]=='off':excluded['left_edge']+=1
+            continue
+        if left is not None:
+            for i,target in enumerate(targets):
+                if changed.get(target)=='off' and at-left<thresholds[i]:early=True
+            if changed.get(source)=='on':
+                if early:excluded['early_end']+=1
+                else:rows.append([left,at])
+                left=None
+        if changed.get(source)=='off':
+            # When the rest of the chain is already off, a duration extension
+            # cannot be tested as a hold. Same-tick target changes give no order.
+            if any(known[t][0]!='on' or t in changed for t in targets):
+                excluded['unset_target']+=1
+            else:
+                left=at; early=False
+    if common is not None:covered+=end-common
+    if left is not None:excluded['right_edge']+=1
+    if first is None:gaps=True
+    return dict(status='insights',mode='timing',start_us=start,end_us=end,streams=len(sensors),
+                coverage='gaps' if gaps else 'limited',complete=False,first_common_us=first,
+                common_us=covered,windows=rows,excluded={k:excluded[k] for k in ('left_edge','right_edge','broken','early_end','unset_target')},model=model)
+
+
+def query(link,chosen,mode,model=None):
     end = clock_us()
     start = end-(21600 if mode=='motion' else 900)*SECOND
     sensors = {eid:(zone,kind,since) for eid,zone,kind,since,_ in chosen.values()}
@@ -255,7 +450,7 @@ def query(link,chosen,mode):
     raw = link.ask('history/history_during_period', start_time=stamp(start),end_time=stamp(end),
                    entity_ids=list(sensors),include_start_time_state=False, minimal_response=False,
                    no_attributes=False,significant_changes_only=False)
-    return project(raw,sensors,start,end,mode)
+    return project(raw,sensors,start,end,mode,model)
 
 
 # The revision is the Direct app's digest of HA's loaded config. A stored

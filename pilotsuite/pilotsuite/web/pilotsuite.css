@@ -945,7 +945,7 @@ html[data-brain-atlas] .ps-presentation-root__brain{grid-row:1;grid-template-col
 #ps-navigation .ps-zone-choice button[hidden]{display:none}
 /* The local module report lives outside the zone controls. Keep edits mounted
    while returning to the house, but remove the local pane from reading order. */
-body:has(#ps-zones .ps-z-house:not([hidden])) :is(#ps-jumps,#ps-profile,#ps-rules,#ps-insights,#ps-styx,.ps-presentation-root__selected):not(:has([data-in-place])){
+body:has(#ps-zones :is(.ps-z-house,.ps-house-settings):not([hidden])) :is(#ps-jumps,#ps-profile,#ps-rules,#ps-insights,#ps-styx,.ps-presentation-root__selected):not(:has([data-in-place])){
   display:none
 }
 #ps-navigation .ps-zone-choice .ps-picker{display:block;margin:0;min-width:0}
@@ -1591,3 +1591,59 @@ body:has(#ps-zones .ps-z-house:not([hidden])) :is(#ps-jumps,#ps-profile,#ps-rule
 #ha-tools.ps-house-guided #ha-return{min-height:44px;font-size:.86rem}
 
 #ps-zones .ps-z-house-preview{width:100%;text-align:start;font-weight:650}
+
+#ps-zones .ps-module-setup{margin-block:0 .45rem}
+#ps-zones .ps-module-setup>summary{white-space:normal;overflow-wrap:anywhere;min-width:0}
+#ps-zones .ps-config-local{display:flex;flex-wrap:wrap;gap:.35rem;margin:.5rem 0}
+#ps-zones .ps-config-local button,#ps-zones [data-local-setup-back],#ps-zones [data-config-alias-back]{min-height:44px;max-width:100%;white-space:normal;overflow-wrap:anywhere}
+#ps-zones [data-group=config-topics]{margin-bottom:.35rem}
+#ps-zones .ps-module-setup>[data-module-setup]{min-width:0}
+#ps-zones .ps-module-setup:not([open])>:not(summary){display:none}
+
+#ps-zones .ps-time-form,#ps-zones .ps-time-part{display:grid;grid-template-columns:minmax(0,1fr);gap:.45rem;min-width:0}
+#ps-zones .ps-time-part{padding:.55rem;border:1px solid var(--ps-line);border-radius:.5rem;margin:.45rem 0;overflow-wrap:anywhere}
+#ps-zones .ps-time-part label{display:grid;gap:.22rem;min-width:0}
+#ps-zones .ps-time-part :is(button,input,select){min-height:44px;width:100%;max-width:100%;min-width:0;box-sizing:border-box}
+#ps-zones .ps-time-pair{display:grid;grid-template-columns:minmax(0,1fr);gap:.35rem}
+#ps-zones .ps-time-form [hidden],#ps-zones .ps-time-pair[hidden]{display:none}
+#ps-zones .ps-time-profile>summary{white-space:normal;overflow-wrap:anywhere;min-height:44px}
+#ps-zones .ps-time-results{overflow-wrap:anywhere;min-width:0}
+
+#ps-zones .ps-house-settings{display:grid;grid-template-columns:minmax(0,1fr);gap:.6rem;padding:.85rem;border:1px solid var(--ps-line);border-radius:.9rem;background:var(--ps-panel);min-width:0;overflow-wrap:anywhere}
+#ps-zones .ps-house-setting[hidden],#ps-zones .ps-house-settings[hidden]{display:none}
+#ps-zones .ps-house-context{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,15rem),1fr));gap:.5rem;min-width:0}
+#ps-zones .ps-house-source{display:grid;gap:.3rem;min-width:0;padding:.6rem;border:1px solid var(--ps-line);border-radius:.65rem;overflow-wrap:anywhere}
+#ps-zones .ps-house-source p{margin:0}#ps-zones .ps-house-source[data-source-status=observed]>p{font-weight:700}
+#ps-zones :is([data-house-setting],[data-time-house-jump],[data-weather-house-jump],[data-settings-return]){min-height:44px;max-width:100%;overflow-wrap:anywhere;white-space:normal}
+
+#ps-zones .ps-house-lux-draft{grid-column:1/-1}
+#ps-zones .ps-lux-choice{display:flex;align-items:flex-start;gap:.45rem;min-height:44px;padding:.3rem;min-width:0;cursor:pointer}
+#ps-zones .ps-time-part .ps-lux-choice{display:flex;align-items:flex-start}
+#ps-zones .ps-lux-choice input[type=checkbox]{flex-shrink:0;width:1.15rem;min-height:1.15rem;margin:.2rem 0 0}
+#ps-zones .ps-lux-choice span{min-width:0;overflow-wrap:anywhere}
+#ps-zones .ps-lux-choice small{display:block}
+
+/* The four existing module entries remain navigation, not device commands. */
+#ps-zones .ps-zone-command .ps-z-tabs[data-group=config-topics]{
+ display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:.45rem;
+}
+#ps-zones .ps-z-tabs[data-group=config-topics] button[data-config-topic]{
+ display:flex;flex-flow:column nowrap;justify-content:flex-start;align-items:stretch;text-align:left;
+ gap:.25rem;min-width:0;min-height:84px;white-space:normal;overflow-wrap:anywhere;padding:.6rem;
+}
+#ps-zones .ps-topic-title{display:flex;align-items:center;gap:.32rem;font-size:.92rem;font-weight:720;min-width:0}
+#ps-zones .ps-topic-title .ps-device-symbol{flex:none}
+#ps-zones .ps-topic-reading{display:block;font-size:.77rem;font-weight:500;line-height:1.28;overflow-wrap:anywhere}
+#ps-zones .ps-topic-title+.ps-topic-reading{font-weight:680;font-size:.84rem;font-variant-numeric:tabular-nums}
+#ps-zones [data-config-topic=mood] .ps-topic-reading:nth-child(3){white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#ps-zones .ps-topic-reading[hidden]{display:none}
+#ps-zones .ps-topic-return{min-height:44px;max-width:100%;margin:0 0 .45rem .4rem;white-space:normal;overflow-wrap:anywhere}
+@media(max-width:900px){
+ #ps-zones .ps-zone-command .ps-z-tabs[data-group=config-topics]{grid-template-columns:repeat(2,minmax(0,1fr))}
+ #ps-zones .ps-z-tabs[data-group=config-topics] button[data-config-topic]{padding:.45rem}
+}
+
+@media(max-width:370px){
+ #ps-zones .ps-topic-title{font-size:.84rem}
+ #ps-zones .ps-topic-title .ps-device-symbol{display:none}
+}

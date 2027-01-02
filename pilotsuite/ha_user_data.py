@@ -4,7 +4,9 @@ Only this process holds the credentials for its registered OAuth client.
 No Supervisor API, browser storage, arbitrary commands or caller-defined URLs.
 """
 import base64
-from datetime import datetime
+from collections import Counter
+import math
+from datetime import datetime, timezone, timedelta
 import hashlib
 from http.client import HTTPSConnection
 import json
@@ -20,6 +22,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 
 from websockets.sync.client import connect
 from brain_layout import Layout
+from ha_reference_roles import station_evidence
 import member_view
 
 READS = (
@@ -135,22 +138,29 @@ def read_view(command, detail):
     rows = inventory(2)
     if detail is None:
         return rows
-    kind, marker, (key, identity) = detail
+    kind, marker, (key, identity), snapshot_unit = detail
     eid = key[-1]
-    if member_view.candidates(narrow(rows, marker), marker).get(key) != identity:
-        raise Problem("selection_expired")
+    climate = eid.startswith("climate.")
+
+    def verify(inventory_rows):
+        view = narrow(inventory_rows, marker)
+        if member_view.candidates(view, marker).get(key) != identity:
+            raise Problem("selection_expired")
+        if kind == "history" and climate and member_view.climate_unit(view, eid) != snapshot_unit:
+            raise Problem("selection_expired")
+
+    verify(rows)
     if kind == "original":
         return {"status": "verified", "entity_id": eid}
-    unit = identity[-1]
-    if kind != "history" or not eid.startswith("sensor.") or unit is None:
+    unit = snapshot_unit if climate else identity[-1]
+    if kind != "history" or not (climate or eid.startswith("sensor.")) or unit is None:
         raise Problem("history_unavailable")
     window, options = member_view.period(eid)
     records = command(7, "history/history_during_period", **options)
     # Recheck the exact join within the same user's opened HA connection.
-    if member_view.candidates(narrow(inventory(8), marker), marker).get(key) != identity:
-        raise Problem("selection_expired")
+    verify(inventory(8))
     try:
-        return member_view.series(records, eid, unit, window)
+        return (member_view.climate_series if climate else member_view.series)(records, eid, unit, window)
     except ValueError:
         raise Problem("history_unavailable") from None
 
@@ -200,6 +210,594 @@ def timer_fields(state, attrs, platform):
     return out
 
 
+# Display-only subset of the native light entity contract. Adapt the bounds
+# and single-mode state validation from zone_scene_snapshot; do not activate
+# the retired companion transport or add a new command.
+_COLOR_CHANNELS = {"hs": ("hs_color", (360,100)), "xy": ("xy_color", (1,1)),
+                   "rgb": ("rgb_color", (255,)*3), "rgbw": ("rgbw_color", (255,)*4),
+                   "rgbww": ("rgbww_color", (255,)*5)}
+_COLOR_MODES = frozenset((*_COLOR_CHANNELS, "color_temp", "onoff", "brightness", "white"))
+
+
+def light_color_fields(state, attrs):
+    if (state not in ("on","off") or not isinstance(attrs,dict) or "entity_id" in attrs or
+            any(attrs.get(k,False) is not False for k in ("restored","assumed_state"))):
+        return None
+    modes=attrs.get("supported_color_modes")
+    if (not isinstance(modes,list) or not modes or len(modes)>len(_COLOR_MODES) or
+            not all(isinstance(m,str) and m in _COLOR_MODES for m in modes) or len(set(modes))!=len(modes)):
+        return None
+    out=dict(modes=sorted(m for m in modes if m in _COLOR_CHANNELS),effect_active=False)
+    if "color_temp" in modes:
+        low,high=attrs.get("min_color_temp_kelvin"),attrs.get("max_color_temp_kelvin")
+        if type(low) is int and type(high) is int and 1<=low<=high<=20000:
+            out["modes"]=sorted([*out["modes"],"color_temp"])
+            out["kelvin"]=[low,high]
+    if not out["modes"]:
+        return None
+    # An off light can be selected by its native capability, never by stale
+    # reported colour/effect attributes. The draft must not turn it on.
+    if state=="off":
+        return out
+    if attrs.get("effect") not in (None,"off"):
+        out["effect_active"]=True
+        return out
+    mode=attrs.get("color_mode")
+    if mode not in out["modes"]:
+        return out
+    if mode=="color_temp":
+        value=attrs.get("color_temp_kelvin")
+        if type(value) is int and out["kelvin"][0]<=value<=out["kelvin"][1]:
+            out["current"]={"mode":mode,"value":value}
+    else:
+        key,bounds=_COLOR_CHANNELS[mode]
+        value=attrs.get(key)
+        if (isinstance(value,(tuple,list)) and len(value)==len(bounds) and
+                all(type(v) in ((int,float) if mode in ("hs","xy") else (int,)) and
+                    0<=v<=limit and math.isfinite(v) for v,limit in zip(value,bounds))):
+            out["current"]={"mode":mode,"value":list(value)}
+    return out
+
+
+def _color_identity(row):
+    platform,uid=row.get("platform"),row.get("unique_id")
+    if isinstance(platform,str) and platform.strip() and isinstance(uid,str) and uid.strip():
+        return row["entity_id"].partition(".")[0],platform,uid
+    return None
+
+
+_HOUSE_CONDITIONS = ("clear-night","cloudy","exceptional","fog","hail","lightning","lightning-rainy",
+                                      "partlycloudy","pouring","rainy","snowy","snowy-rainy","sunny","windy","windy-variant")
+
+
+def _house_weather(rows, states, counts):
+    # The historic, explicitly assigned house marker is not a new domain in
+    # the zone/action inventory. This uses only the already supplied native
+    # registry and states, with no weather discovery, forecast or extra call.
+    marker="pilotsuite_wetterreferenz"
+    labels=[l for l in rows["labels"] if l["label_id"]==marker and l.get("name")=="PilotSuite Wetterreferenz"]
+    claims=[r for r in rows["entities"] if isinstance(r.get("labels"),list) and marker in r["labels"]]
+    if len(labels)!=1 or len(claims)!=1:
+        return None
+    r=claims[0]; eid=r["entity_id"]; state=states.get(eid,{})
+    # Compatibility projection uses the same exclusive native role proof as
+    # the owner-only house context, without expanding non-owner access.
+    native_roles={spec[0] for spec in _HOUSE_ROLES.values()}
+    if (not all(isinstance(t,str) and t for t in r["labels"])
+        or len(set(r["labels"]))!=len(r["labels"])
+        or native_roles.intersection(r["labels"])!={marker}):
+        return None
+    identity=_color_identity(r)
+    attrs=state.get("attributes")
+    if (not re.fullmatch(r"weather\.[a-z0-9_]{1,192}",eid) or r.get("disabled_by",True) is not None or
+            r.get("hidden_by",True) is not None or not isinstance(r.get("id"),str) or not re.fullmatch("[a-f0-9]{32}",r["id"]) or
+            identity is None or counts[identity]!=1 or not isinstance(attrs,dict) or
+            any(attrs.get(k,False) is not False for k in ("restored","assumed_state")) or
+            state.get("state") not in _HOUSE_CONDITIONS):
+        return None
+    stamp=state.get("last_reported",state.get("last_updated"))
+    try:
+        if not isinstance(stamp,str) or len(stamp)>40:
+            return None
+        at=datetime.fromisoformat(stamp)
+        if at.tzinfo is None or not 0<=(datetime.now(timezone.utc)-at).total_seconds()<10800:
+            return None
+    except (ValueError,TypeError):
+        return None
+    return dict(status="observed",basis="explicit_native_house_weather_reference",condition=state["state"],
+                observed_at=stamp,entity_id=eid,member_id="registry:"+r["id"])
+
+
+# Observation only: no zone membership, admission to an action or implicit
+# transfer of a household role. Only the exact native role on the entity counts.
+_HOUSE_ROLES = {
+    # direct marker, exact label name, maximum HA report age (seconds)
+    "weather": ("pilotsuite_wetterreferenz", "PilotSuite Wetterreferenz", 10800),
+    "lux": ("pilotsuite_aussenhelligkeit", "PilotSuite Außenhelligkeit", 900),
+    "lux_mean": ("pilotsuite_aussenhelligkeit_mittel", "PilotSuite Außenhelligkeit Mittel", 900),
+    "rain": ("pilotsuite_regenmenge", "PilotSuite Regenmenge", 1500),
+    "temperature": ("pilotsuite_aussentemperatur", "PilotSuite Außentemperatur", 10800),
+    "humidity": ("pilotsuite_aussenfeuchte", "PilotSuite Außenfeuchte", 10800),
+}
+_HOUSE_UNITS = {
+    "lux": ("illuminance", "lx", 0, 1000000), "lux_mean": ("illuminance", "lx", 0, 1000000),
+    "rain": ("precipitation", "mm", 0, 100000),
+    "temperature": ("temperature", "°C", -100, 100), "humidity": ("humidity", "%", 0, 100),
+}
+_SUN_KEYS = ("next_rising", "next_setting", "next_dawn", "next_dusk")
+
+
+def _instant(value):
+    if not isinstance(value, str) or not re.fullmatch(
+            r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?(?:Z|[+-]\d\d:\d\d)", value, re.ASCII):
+        return None
+    try:
+        return datetime.fromisoformat(value).astimezone(timezone.utc)
+    except (ValueError, OverflowError):
+        return None
+
+
+def _iso(at):
+    return at.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def _number(value, low, high):
+    return type(value) in (float, int) and low <= value <= high
+
+
+def _measured(role, row, state):
+    attrs = state["attributes"]
+    if role == "weather":
+        if state["state"] not in _HOUSE_CONDITIONS:
+            return None
+        values = {"condition": state["state"]}
+        if _number(attrs.get("cloud_coverage"), 0, 100):
+            values["cloud_coverage"] = attrs["cloud_coverage"]
+        return values
+    cls, unit, low, high = _HOUSE_UNITS[role]
+    value = state["state"]
+    if (attrs.get("device_class") != cls or attrs.get("unit_of_measurement") != unit
+            or not isinstance(value, str) or len(value) > 40
+            or not re.fullmatch(r"[+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d{1,3})?", value, re.ASCII)
+            or not low <= float(value) <= high):
+        return None
+    out = dict(value=float(value), unit=unit)
+    if role == "lux_mean":
+        if row["platform"] != "statistics" or attrs.get("source_value_valid") is not True:
+            return None
+        if _number(attrs.get("age_coverage_ratio"), 0, 1):
+            out["age_coverage_ratio"] = attrs["age_coverage_ratio"]
+    return out
+
+
+def _house_sources(raw, now):
+    """Value and private binding proof side by side. Called after narrow() validates IDs."""
+    names = {r["label_id"]: r.get("name") for r in raw["labels"]}
+    entities = {r["entity_id"]: r for r in raw["entities"]}
+    states = {s["entity_id"]: s for s in raw["states"]}
+    counts = Counter(k for r in entities.values() if (k := _color_identity(r)))
+    markers = {spec[0]: role for role, spec in _HOUSE_ROLES.items()}
+    claims = {k: [] for k in (*_HOUSE_ROLES, *_SUN_KEYS)}
+    for row in entities.values():
+        labels = row.get("labels")
+        if not isinstance(labels, list):
+            continue
+        for tag in labels:
+            if isinstance(tag, str) and tag in markers:
+                claims[markers[tag]].append(row)
+        key = row.get("translation_key")
+        if (row.get("platform") == "sun" and key in _SUN_KEYS
+                and "haushalt" in labels and "wetter" in labels):
+            claims[key].append(row)
+
+    def proof(row, domain):
+        eid = row["entity_id"]
+        identity = _color_identity(row)
+        labels = row.get("labels")
+        if (not re.fullmatch(domain+r"\.[a-z0-9_]{1,192}", eid)
+                or not isinstance(row.get("id"),str) or not re.fullmatch("[a-f0-9]{32}", row["id"])
+                or row.get("hidden_by", True) is not None or row.get("disabled_by", True) is not None
+                or not identity or counts[identity] != 1
+                or not isinstance(labels,list) or not all(isinstance(t,str) and t for t in labels)
+                or len(labels) != len(set(labels)) or len(markers.keys() & set(labels)) > 1):
+            return None
+        return (eid, row["id"], identity, row.get("config_entry_id"), row.get("translation_key"))
+
+    def health(s):
+        if not s or s.get("state") in (None, "unknown", "unavailable"):
+            return "unavailable"
+        attrs = s.get("attributes")
+        if (not isinstance(s.get("state"),str) or not isinstance(attrs, dict)
+                or any(attrs.get(k,False) is not False for k in ("restored","assumed_state"))):
+            return "invalid"
+        return None
+
+    def observation(eid, ttl, basis, values_for):
+        state = states.get(eid)
+        issue = health(state)
+        if issue:
+            return dict(status=issue, basis=basis)
+        stamp = _instant(state.get("last_reported",state.get("last_updated")))
+        if not stamp or stamp > now:
+            return dict(status="invalid", basis=basis)
+        if (now-stamp).total_seconds() >= ttl:
+            return dict(status="stale", basis=basis)
+        values = values_for(state)
+        if not values:
+            return dict(status="invalid", basis=basis)
+        end = stamp + timedelta(seconds=ttl)
+        if basis == "native_sun":
+            end = min(end, *(dt for key in _SUN_KEYS if (dt := _instant(values.get(key)))))
+        return dict(status="observed", basis=basis, entity_id=eid, observed_at=_iso(stamp),
+                    expires_at=_iso(end), values=values)
+
+    def solar():
+        # sun.sun is a native system state, often *without* a registry row.
+        # Neither the reserved name nor a device label may unlock it. Require
+        # two direct registry roles and match their future instants to the
+        # native record to the second (HA timestamp sensors truncate fractions).
+        failure = lambda reason: (None, dict(status=reason, basis="native_sun"))
+        if not any(claims[k] for k in _SUN_KEYS):
+            return failure("unbound")
+        if names.get("haushalt") != "Haushalt" or names.get("wetter") != "Wetter":
+            return failure("invalid")
+        keys = []
+        instants = {}
+        for key in _SUN_KEYS:
+            rows = claims[key]
+            if len(rows) > 1:
+                return failure("ambiguous")
+            if not rows:
+                if key in _SUN_KEYS[:2]:
+                    return failure("unavailable")
+                continue
+            row = rows[0]
+            binding = proof(row, "sensor")
+            entry = row.get("config_entry_id")
+            if not binding or not isinstance(entry,str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,128}",entry):
+                return failure("invalid")
+            if keys and keys[0][3] != entry:
+                return failure("ambiguous")
+            keys.append(binding)
+            state = states.get(row["entity_id"])
+            issue = health(state)
+            event = _instant(state.get("state")) if not issue else None
+            if (not event or event <= now or state["attributes"].get("device_class") != "timestamp"):
+                if key in _SUN_KEYS[:2]:
+                    return failure(issue or "invalid")
+                continue
+            instants[key] = event
+        if "sun.sun" in entities:
+            row = entities["sun.sun"]
+            binding = proof(row, "sun")
+            if not binding or row.get("platform") != "sun" or binding[3] != keys[0][3]:
+                return failure("invalid")
+            keys.append(binding)
+
+        def values(state):
+            attrs = state["attributes"]
+            if state["state"] not in ("above_horizon", "below_horizon"):
+                return None
+            result = dict(horizon=state["state"])
+            for key, event in instants.items():
+                native = _instant(attrs.get(key))
+                if (not native or native <= now or event.replace(microsecond=0) != native.replace(microsecond=0)):
+                    if key in _SUN_KEYS[:2]:
+                        return None
+                    continue
+                result[key] = _iso(native)
+            for key, low, high in (("elevation",-90,90), ("azimuth",0,360)):
+                if _number(attrs.get(key),low,high):
+                    result[key] = attrs[key]
+            return result
+        return tuple(keys), observation("sun.sun", 900, "native_sun", values)
+
+    results = {"sun": solar()}
+    for role, (marker, name, ttl) in _HOUSE_ROLES.items():
+        rows = claims[role]
+        binding = proof(rows[0],"weather" if role == "weather" else "sensor") if len(rows) == 1 else None
+        if not rows:
+            info = dict(status="unbound", basis="native_label")
+        elif len(rows) != 1:
+            info = dict(status="ambiguous", basis="native_label")
+        elif names.get(marker) != name or not binding:
+            info = dict(status="invalid", basis="native_label")
+            binding = None
+        else:
+            info = observation(rows[0]["entity_id"], ttl, "native_label",
+                               lambda s: _measured(role, rows[0], s))
+        results[role] = binding, info
+    # Owner read-only inventory. A lux sensor is a choice, not a declaration
+    # that it is outdoors. In particular, never infer roles from friendly names.
+    pool = {}
+    complete = True
+    for eid, row in entities.items():
+        state = states.get(eid, {})
+        attrs = state.get("attributes")
+        if (not eid.startswith("sensor.") or not isinstance(attrs, dict)
+                or attrs.get("device_class") != "illuminance"
+                or attrs.get("unit_of_measurement") != "lx"):
+            continue
+        identity = proof(row, "sensor")
+        if not identity:
+            complete = False
+            continue
+        platform = row["platform"]
+        kind = ("aggregate" if platform == "min_max" else "statistics" if platform == "statistics"
+                else "derived" if platform in ("template", "group", "integration", "derivative",
+                                                "filter", "trend", "average", "utility_meter")
+                or any(key in attrs for key in ("entity_id", "group_entities", "group_members"))
+                or any(attrs.get(key, False) is not False for key in ("is_group", "is_hue_group"))
+                else "sensor")
+        # Only direct, non-repeating lists of known lux sources underneath
+        # Min/Max. The state alone cannot prove its algorithm, an aggregation
+        # window, HA config editability, or any transitive dependency.
+        refs = attrs.get("entity_id") if kind == "aggregate" else None
+        if not (isinstance(refs,list) and 0 < len(refs) <= 64
+                and all(isinstance(s,str) and s != eid for s in refs) and len(set(refs)) == len(refs)):
+            refs = []
+        identity = (identity, kind, row.get("device_id"), row.get("area_id"), sorted(row["labels"]), sorted(refs))
+        pool[eid] = (identity, row, state, attrs, kind, sorted(refs))
+
+    candidates = {}
+    for eid, (identity, row, state, attrs, kind, refs) in pool.items():
+        exact = bool(refs) and all(t in pool and pool[t][4] == "sensor" for t in refs)
+        members = [pool[t][0] for t in refs] if exact else []
+        name = next((s for s in (attrs.get("friendly_name"),row.get("name"),row.get("original_name"))
+                     if isinstance(s,str) and 0 < len(s.strip()) <= 160 and s.isprintable()),eid)
+        metric = "lux_mean" if kind == "statistics" else "lux"
+        info = observation(eid, _HOUSE_ROLES[metric][2], "native_label", lambda s: _measured(metric, row, s))
+        # Bind the actual source set, including registry identity of each leaf.
+        # Neither live values nor display names are structural revisions.
+        rev = hashlib.sha256(json.dumps(["lux-v1",identity,members],sort_keys=True).encode()).hexdigest()
+        candidates[eid] = dict(entity_id=eid, member_id="registry:"+row["id"], revision=rev,
+                               name=name, kind=kind, role=None, source_ids=refs if exact else [],
+                               sources_complete=exact, consumers=[], consumers_complete=False,
+                               **{k:info[k] for k in ("status","values","observed_at","expires_at") if k in info})
+    return results, candidates, complete
+
+
+def _lux_consumers(candidates, programs):
+    # Reuse only the admitted graph. Do not follow templates, aliases, names,
+    # area selectors, or non-visible automations. These are references, not runs.
+    for eid in sorted(programs):
+        rule = programs[eid]
+        if (not re.fullmatch(r"automation\.[a-z0-9_]{1,192}", eid)
+                or not isinstance(rule.get("revision"),str)
+                or not re.fullmatch("[a-f0-9]{64}", rule["revision"])):
+            continue
+        direct = {step["entity"] for step in rule.get("steps",())
+                  if step.get("kind") in ("condition","trigger") and step.get("label") in ("state","numeric_state")
+                  and step.get("entity") in candidates}
+        for target in direct:
+            refs = candidates[target]["consumers"]
+            if len(refs) < 32:
+                refs.append(dict(entity_id=eid, revision=rule["revision"]))
+
+
+def house_context(before, raw, at=None, *, programs=None):
+    """Read-only owner DTO. Never return credentials, labels, members of zones or forecasts."""
+    at = at or datetime.now(timezone.utc)
+    current, pool, ok = _house_sources(raw, at)
+    first, prior, known = (current, pool, ok) if before is raw else _house_sources(before, at)
+    sources = {}
+    for key, (binding, report) in current.items():
+        if (report["status"] == "observed" or binding is not None) and first[key][0] != binding:
+            report = dict(status="invalid", basis=report["basis"])
+        sources[key] = report
+    candidates = {eid:pool[eid] for eid in sorted(pool)
+                  if prior.get(eid,{}).get("revision") == pool[eid]["revision"]}
+    complete = known and ok and len(candidates) <= 96 and set(candidates) == set(prior) == set(pool)
+    candidates = dict(list(candidates.items())[:96])
+    for candidate in candidates.values():
+        if any(eid not in candidates for eid in candidate["source_ids"]):
+            candidate.update(source_ids=[], sources_complete=False)
+    for role in ("lux","lux_mean"):
+        # Configuration identity and a current observation are independent.
+        # A stale/missing reading cannot silently remove a known role binding.
+        binding=current[role][0]
+        if binding and first[role][0]==binding:
+            eid=binding[0]
+            if eid not in candidates or (role=="lux_mean" and candidates[eid]["kind"]!="statistics"):
+                sources[role] = dict(status="invalid",basis="native_label")
+            else:
+                candidates[eid]["role"] = role
+    _lux_consumers(candidates, programs or {})
+    return dict(schema=1, read_at=_iso(at), sources=sources,
+                lux_candidates=list(candidates.values()), lux_candidates_complete=complete)
+
+
+
+def zone_air_reports(before, raw, members, context):
+    """Owner-only HA humidity comparison, not a control, forecast or room measurement.
+
+    The native model owns the math. Four private source IDs, station identities and
+    free-form attributes stay here. No implicit weather role or zone membership.
+    """
+    now = _instant(context.get("read_at"))
+    if not now:
+        return []
+    # The gateway serializes read_at to millisecond precision, while native
+    # reports may still include the shorter remaining fraction.
+    now += timedelta(microseconds=999)
+    roles = {"habitus_status", "virtual_sensor", "klima"}
+    labels = {row["label_id"]:row.get("name") for row in raw["labels"]}
+    if labels.get("wetter") != "Wetter" or labels.get("haushalt") != "Haushalt":
+        return []
+    tags = {tag for _,tag,_,_ in members}
+    states = {row["entity_id"]:row for row in raw["states"]}
+    # Do not let an unrelated climate template count as a second
+    # comparison. Require the native verdict shape, even for an invalid
+    # model; ambiguity is checked before any validity or freshness test.
+    models = {eid for *_, eid in members if isinstance(states.get(eid,{}).get("attributes"),dict)
+              and "vergleich" in states[eid]["attributes"]}
+    if not models:
+        return []
+    stations = {row["id"]:row for row in raw["devices"]}
+    areas = {row["area_id"]:row for row in raw["areas"]}
+    prior_stations = {row["id"]:row for row in before["devices"]}
+    prior_areas = {row["area_id"]:row for row in before["areas"]}
+
+    def inventory(data):
+        identities = Counter(k for row in data["entities"] if (k := _color_identity(row)))
+        comparable = {row["entity_id"] for row in data["states"] if isinstance(row.get("attributes"),dict)
+                      and "vergleich" in row["attributes"]}
+        entries, claims = {}, {}
+        for row in data["entities"]:
+            eid, markers = row["entity_id"], row.get("labels")
+            if not (eid.startswith("sensor.") and isinstance(markers,list)
+                    and all(isinstance(t,str) and t for t in markers)):
+                continue
+            if eid in comparable and roles.issubset(markers) and row.get("platform") == "template":
+                for tag in tags.intersection(markers):
+                    claims.setdefault(tag,[]).append(eid)
+            identity = _color_identity(row)
+            if (not identity or identities[identity] != 1 or len(markers) != len(set(markers))
+                    or not isinstance(row.get("id"),str) or not re.fullmatch("[a-f0-9]{32}", row["id"])
+                    or row.get("hidden_by",True) is not None or row.get("disabled_by",True) is not None):
+                continue
+            entries[eid] = (row["id"], identity, row.get("config_entry_id"),
+                            row.get("device_id"), row.get("area_id"), set(markers))
+        return entries, claims
+
+    def reported(state):
+        attrs = state.get("attributes")
+        if (not isinstance(state.get("state"),str) or not isinstance(attrs, dict)
+                or any(attrs.get(k,False) is not False for k in ("restored","assumed_state"))):
+            return None
+        return _instant(state.get("last_reported",state.get("last_updated")))
+
+    initial, old_claims = inventory(before)
+    entries, claims = inventory(raw)
+
+    def comparison(tag, eid):
+        state = states.get(eid,{})
+        observed = reported(state)
+        if not observed or not 0 <= (now-observed).total_seconds() < 300:
+            return None
+        v = state["attributes"].get("vergleich")
+        if (not isinstance(v,dict) or v.get("valid") is not True or v.get("condensation_boundary") is not False
+                or v.get("status") != state.get("state") or not isinstance(v.get("source_reports"),dict)
+                or len(v["source_reports"]) != 4 or not _number(v.get("deadband_pp"), 0, 100)
+                or not _number(v.get("difference_pp"), -100, 100)
+                or not _number(v.get("outside_rh_at_room_temperature"), 0, 100)
+                or not _number(v.get("max_raw_ha_report_age_seconds"), 1, 10800)):
+            return None
+        delta = v["difference_pp"]
+        if abs(delta) <= v["deadband_pp"]:
+            return None
+        effect = "trockener" if delta > 0 else "feuchter"
+        if state["state"] != "Außenluft wäre " + effect:
+            return None
+        oldest = observed
+        devices, seen = {}, set()
+        for source, stamp in v["source_reports"].items():
+            entry = entries.get(source)
+            if not entry or entry != initial.get(source):
+                return None
+            _, identity, _, device, area, markers = entry
+            station = stations.get(device) if isinstance(device,str) else None
+            if (not station or not device or station.get("hidden_by") is not None or station.get("disabled_by") is not None
+                    or any(station.get(k) != prior_stations.get(device,{}).get(k)
+                           for k in ("id","hidden_by","disabled_by","area_id","labels","identifiers","connections"))
+                    or identity[1] in ("template", "group", "min_max", "statistics")):
+                return None
+            reading = states.get(source,{})
+            origin, latest = _instant(stamp), reported(reading)
+            if not origin or not latest or origin > observed or not origin <= latest <= now:
+                return None
+            # Repeated reports may be newer than the model; a later change
+            # cannot validate a prior observation, even if the value returned.
+            if latest != origin:
+                changed = _instant(reading.get("last_changed",reading.get("last_updated")))
+                if not changed or changed > origin:
+                    return None
+            oldest = min(origin,oldest)
+            role = reading["attributes"].get("device_class")
+            if role not in ("temperature","humidity"):
+                return None
+            value = _measured(role, {}, reading)
+            if not value:
+                return None
+            outdoor = {"wetter", "haushalt"}.issubset(markers)
+            if outdoor:
+                declared = context["sources"][role]
+                if not (declared["status"] == "unbound" or
+                        (declared["status"] == "observed" and declared["entity_id"] == source)):
+                    return None
+                side = "outdoor"
+            else:
+                local = areas.get(area or station.get("area_id")) if isinstance(area or station.get("area_id"),str) else None
+                area_tags = local.get("labels") if local else None
+                if (not isinstance(area_tags,list) or not all(isinstance(t,str) for t in area_tags)
+                        or prior_areas.get(local["area_id"],{}).get("labels") != area_tags
+                        or tags.intersection(area_tags) != {tag} or markers.intersection({"wetter","haushalt"})
+                        or tags.intersection(markers) - {tag}):
+                    return None
+                side = "indoor"
+            key = side + "_" + role
+            if (devices.setdefault(side,device) != device or key in seen
+                    or not _number(v.get(key), -100, 100) or v[key] != value["value"]):
+                return None
+            seen.add(key)
+        if (len(set(devices.values())) != 2 or
+                abs(v["indoor_humidity"] - v["outside_rh_at_room_temperature"] - delta) > .02):
+            return None
+        indoor, outdoor = (station_evidence(stations[devices[side]]) for side in ("indoor", "outdoor"))
+        if indoor is None or outdoor is None or indoor.intersection(outdoor):
+            return None
+        expiry = min(oldest + timedelta(seconds=v["max_raw_ha_report_age_seconds"]),
+                     observed + timedelta(minutes=5))
+        if expiry <= now:
+            return None
+        return dict(effect=effect, difference_pp=delta, source_at=_iso(oldest),
+                    observed_at=_iso(observed), expires_at=_iso(expiry))
+
+    output = []
+    for zid, tag, member, eid in members:
+        if (eid not in models or claims.get(tag) != [eid] or old_claims.get(tag) != [eid] or eid not in entries
+                or entries[eid] != initial.get(eid) or tags.intersection(entries[eid][-1]) != {tag}
+                or member != "registry:" + entries[eid][0]):
+            continue
+        result = comparison(tag,eid)
+        if result:
+            output.append(dict(zone_id=zid, label_id=tag, member_id=member, **result))
+        if len(output) >= 128:
+            break
+    return output
+
+
+def has_light_members(attrs):
+    """The same explicit aggregate evidence in a snapshot and live reports."""
+    return isinstance(attrs, dict) and (attrs.get("is_hue_group") is True
+            or "entity_id" in attrs or "group_entities" in attrs)
+
+
+def _native_light_kind(row,attrs,devices,counts):
+    """Read-time light entity type only, never a physical lamp/device count.
+
+    No raw member lists or registry internals leave the scoped snapshot.
+    Explicit group/virtual evidence wins; absent positive evidence is unknown.
+    """
+    platform=row.get("platform")
+    if platform=="template":return "virtual"
+    if platform=="group" or has_light_members(attrs):
+        return "group"
+    key=_color_identity(row)
+    if not key or counts[key]!=1 or not isinstance(attrs,dict):
+        return "unknown"
+    if platform=="hue" and attrs.get("is_hue_group") is False:
+        return "leaf"
+    # Direct native device integration and unique registry identity. Other
+    # integration/aggregate shapes remain unqualified, not guessed by name.
+    device=devices.get(row.get("device_id"))
+    if (platform in ("hue","zwave_js","zha","matter","esphome","shelly") and device
+            and device.get("hidden_by") is None and device.get("disabled_by") is None
+            and attrs.get("is_hue_group",False) is False):
+        return "leaf"
+    return "unknown"
+
+
 def narrow(rows, marker):
     """Leave only state-backed, directly labelled candidates. JS resolves W02 once."""
     def take(row, fields):
@@ -212,6 +810,7 @@ def narrow(rows, marker):
                 and r[field] for r in seq) or len({r[field] for r in seq}) != len(seq)):
             raise Problem("inconsistent_data")
     registered = rows["entities"]
+    color_counts=Counter(identity for r in registered if (identity:=_color_identity(r)) is not None)
     ids = [r["id"] for r in registered if isinstance(r.get("id"), str)]
     if len(ids) != len(set(ids)):
         raise Problem("inconsistent_data")
@@ -234,6 +833,7 @@ def narrow(rows, marker):
     # Only explicit HA tags grant display membership. Area co-location
     # never adds an entity. Never promote a device tag to a presence anchor.
     device_tags = {}
+    raw_devices={d["id"]:d for d in rows["devices"]}
     for d in rows["devices"]:
         labels = d.get("labels")
         if (isinstance(labels,list) and all(isinstance(v,str) for v in labels)
@@ -257,12 +857,19 @@ def narrow(rows, marker):
         s = states[eid]
         rpt = take(s, "entity_id state last_updated last_reported")
         attrs = s.get("attributes")
+        if eid.startswith("light."):
+            row["light_kind"]=_native_light_kind(r,attrs,raw_devices,color_counts)
         if isinstance(attrs, dict):
             rpt["attributes"] = take(attrs, "unit_of_measurement friendly_name device_class brightness restored assumed_state")
             # Keep card details on the already admitted entity only. Never copy a
             # group's members, playback URLs, capability trees or nested payloads.
             if all(attrs.get(k, False) is False for k in ("restored", "assumed_state")):
                 state, out = s.get("state"), rpt["attributes"]
+                if eid.startswith("light.") and len(set(labels).intersection(tags)-{marker})==1 and r.get("platform") not in ("group","template"):
+                    identity=_color_identity(r)
+                    color=light_color_fields(state,attrs) if identity and color_counts[identity]==1 else None
+                    if color is not None:
+                        out["color_info"]=color
                 if eid.startswith("input_number.") and all(
                     type(attrs.get(k)) in (float, int) and -1e12 <= attrs[k] <= 1e12
                     for k in ("min","max","step")
@@ -317,9 +924,11 @@ def narrow(rows, marker):
                 if key in area and (area[key] is None or area[key] in local):
                     safe[key] = area[key]
             areas.append(safe)
+    weather=_house_weather(rows,states,color_counts)
     return dict(entities=entities, states=reports, devices=devices, areas=areas,
                 incomplete=incomplete,
-                labels=[take(l, "label_id name") for l in rows["labels"] if l["label_id"] in tags])
+                labels=[take(l, "label_id name") for l in rows["labels"] if l["label_id"] in tags],
+                **({"house_weather":weather} if weather is not None else {}))
 
 
 class HomeAssistant:
@@ -418,6 +1027,13 @@ class HomeAssistant:
             rows = self._snapshot_rows(user, review=True) if review is True else self._snapshot_rows(user)
             layout = Layout(self._file(user).with_suffix(".layout"), rows, self.marker)
             layout.members = member_view.candidates(rows, self.marker)
+            # Private, short-lived reader binding. Climate uses temperature_unit,
+            # not the unit_of_measurement of ordinary sensor memberships.
+            layout.climate_units = {
+                s["entity_id"]: s["attributes"]["temperature_unit"]
+                for s in rows["states"] if s["entity_id"].startswith("climate.")
+                and s.get("attributes", {}).get("temperature_unit") in ("°C", "°F")
+            }
             for entity in rows["entities"]:
                 platform = entity.pop("platform", None)
                 # Publish only a recognized derivation type, never registry
@@ -434,12 +1050,16 @@ class HomeAssistant:
             self.layouts[user] = layout
             return {"status": "supplied", "marker": self.marker, "rows": rows, **layout.options()}
 
+    def _read_member(self, user, request, kind, layout):
+        selected = member_view.selection(request, layout)
+        if selected is None or kind not in ("history", "original"):
+            raise Problem("selection_expired")
+        expected = layout.climate_units.get(selected[0][-1])
+        return self._read(user, (kind, self.marker, selected, expected))
+
     def detail(self, user, request, kind):
         with self._lock(user):
-            selected = member_view.selection(request, self.layouts.get(user))
-            if selected is None or kind not in ("history", "original"):
-                raise Problem("selection_expired")
-            return self._read(user, (kind, self.marker, selected))
+            return self._read_member(user, request, kind, self.layouts.get(user))
 
     def save_layout(self, user, data):
         with self._lock(user):

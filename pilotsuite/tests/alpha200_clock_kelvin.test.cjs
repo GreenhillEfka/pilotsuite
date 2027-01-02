@@ -1,0 +1,63 @@
+'use strict';
+const test=require('node:test'),assert=require('node:assert/strict');
+const L='light.kelvin',G='input_boolean.handsperre',A='binary_sensor.p';
+const C={min_kelvin:2200,max_kelvin:4000,manual_guard:G,night_kelvin:2700,day_kelvin:4200,anchors:[360,600,960,1260],time_basis:'ha_local_clock'};
+const fields={target:L,action:'light.turn_on',when:'entered',minutes:1,lux:null,below:null,recipe_version:3,color_temperature:C};
+function fixture(){
+  const mk=(domain,entity_id,device_id,i)=>({domain,entity_id,device_id,snapshot_id:'snap',member_id:'registry:'+String(i).repeat(32),label:entity_id});
+  const lamp=mk('light',L,'device',1),guard=mk('input_boolean',G,null,2);
+  const links=[lamp,guard].map(r=>({member_id:r.member_id,entity_id:r.entity_id,
+    registry_row:{id:r.member_id.slice(9),entity_id:r.entity_id,labels:['z']},stock_member:{state:'off'}}));
+  return {scope:{zone_id:'zone',tag:'z',snapshot_id:'snap',anchor:A},lightColors:new Map([[lamp,{modes:['color_temp'],kelvin:[2200,4000],effect_active:false}]]),
+    input:{deviceContent:{entity_metadata:[lamp,guard]},scopeAliasInput:{preparation:{registry_member_links:links}}}};
+}
+const expected=(c,m)=>{
+  const [a,b,d,e]=c.anchors;
+  // Independent exact rational smoothstep, using BigInt products.
+  const [x,n]=m<=a||m>=e?[0,1]:m>=b&&m<=d?[1,1]:m<b?[m-a,b-a]:[e-m,e-d];
+  const X=BigInt(x),N=BigInt(n),den=N*N*N,Q=3n*X*X*N-2n*X*X*X;
+  const total=BigInt(c.night_kelvin)*den+BigInt(c.day_kelvin-c.night_kelvin)*Q;
+  const rounded=Number((2n*total+den)/(2n*den));
+  return Math.max(c.min_kelvin,Math.min(c.max_kelvin,rounded));
+};
+test('Tagesweiß V3: alle Minuten und exakte Grenzzeiten, Rundung und Zielbegrenzung',async()=>{
+  const {kelvinAtClock,validKelvinRecipe}=await import('../pilotsuite/web/ha-zone-data.mjs');
+  for(const c of [C,{...C,anchors:[0,1,2,1439],night_kelvin:1800,day_kelvin:7100},
+      {...C,anchors:[0,500,1100,1439],night_kelvin:1,day_kelvin:20000},
+      {...C,night_kelvin:3500,day_kelvin:3500}]){
+    assert.equal(validKelvinRecipe(c,3),true);
+    for(let m=0;m<1440;m++)assert.equal(kelvinAtClock(c,m),expected(c,m),String(m));
+  }
+  for(const [m,k] of [[359,2700],[360,2700],[480,3450],[600,4000],[960,4000],[1110,3450],[1260,2700],[1439,2700]])
+    assert.equal(kelvinAtClock(C,m),k);
+  for(const m of [-1,1440,NaN,2.5,null,'330'])assert.equal(kelvinAtClock(C,m),null);
+  for(const c of [{...C,anchors:[1,1,2,3]},{...C,anchors:[1,3,2,4]},{...C,anchors:[0,-1,2,3]},{...C,anchors:[0,1,2,1440]},
+    {...C,time_basis:'browser_clock'},{...C,day_kelvin:1}])assert.equal(kelvinAtClock(c,360),null);
+});
+test('V3 serializer is explicit; no browser time, arbitrary curve, conflicting script, or unsupported lamp is substituted',async()=>{
+  const {ruleInput,simulateRule}=await import('../pilotsuite/web/ha-rules.mjs');
+  const z=fixture(),r=ruleInput(z,'ref',fields);
+  assert.deepEqual(r.color_temperature,C);assert.equal(r.recipe_version,3);
+  assert.notEqual(r.color_temperature.anchors,C.anchors);
+  assert.equal(simulateRule(z,r,{transition:'entered',elapsed:2}),'color_guarded');
+  for(const delta of [{recipe_version:2},{recipe_version:undefined},{color_temp_kelvin:2700},
+    {color_temperature:{...C,time_basis:'tod'}},{color_temperature:{...C,anchors:[1,2,3,3]}},
+    {color_temperature:{...C,kelvin:2700}},{color_temperature:{...C,weather:'rain'}},{music_script:'script.music'},
+    {action:'light.turn_off'},{when:'left'}])
+    assert.throws(()=>ruleInput(z,'ref',{...fields,...delta}));
+  z.input.scopeAliasInput.preparation.registry_member_links[1].stock_member.state='unknown';
+  assert.throws(()=>ruleInput(z,'ref',fields));
+});
+test('Exact V3 graph roundtrip, changed type/step/metadata never becomes V1 or V2',async()=>{
+  const {managedRecipe}=await import('../pilotsuite/web/ha-zone-data.mjs');
+  const d={managed:true,partial:false,recipe_version:3,color_temperature:C,
+     steps:[{kind:'trigger',label:'state',entity:A,references:[A],from:'off',to:'on',minutes:1},
+       {kind:'condition',label:'template',entity:null,references:[G,L],color_guard:true},
+       {kind:'action',label:'light.turn_on',entity:L,references:[L],color_clock:true}],edges:[[0,1],[1,2]]};
+  assert.deepEqual(managedRecipe(d,A),fields);
+  for(const mutate of [x=>{x.recipe_version=2},x=>{delete x.recipe_version},x=>{delete x.color_temperature},
+     x=>{x.steps.at(-1).color_clock=false},x=>{x.steps.at(-1).kelvin=2700},
+     x=>{x.steps[1].color_guard=false},x=>{x.color_temperature.anchors[1]=0},x=>{x.partial=true}]){
+    const c=structuredClone(d);mutate(c);assert.equal(managedRecipe(c,A),null);
+  }
+});

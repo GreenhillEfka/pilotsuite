@@ -1,8 +1,33 @@
 # Changelog
 
-## [Unreleased]
+## [0.1.0-alpha.201] - 2027-01-02
 
-Weitere Änderungen nach dieser Fassung folgen hier.
+**Vier Zonenmodule mit gemeinsamer Hausgrundlage.** Diese Version baut auf Alpha 200 auf. Die native Begleitfassung 0.1.72 im Quellstand enthält die angepasste Dokumentation; ein separates Paket wird damit nicht installiert.
+
+### Hauskontext und Zonen
+
+- Unter **Hauseinstellungen** sind **Zeit & Sonne** und **Wetter & Außenwerte** gebündelt. Eindeutige native Zeit-, Sonnen- und Außenmeldungen werden mit Herkunft und Aktualität gezeigt. Außen-Lux-Referenz, Einzelmessstellen und zeitlich geglättete Referenz bleiben getrennt. Quellen- und Rollenwahl sind neutrale Entwürfe; sie ändern noch keine Sammelsensoren oder Regeln. Ein eigener eng begrenzter Weg „Erstzuordnung in HA prüfen“ kann nach Bestätigung das vorhandene Hausrollenlabel an genau einer qualifizierten, bereits vorhandenen Wetter-Lux-Messstelle ergänzen, ausschließlich wenn die Rolle bislang frei ist. Kein Ersetzen einer Referenz, kein Gruppenumbau; andere mögliche Verbraucher in Skripten und Vorlagen bleiben offen.
+- Die Zonen erhalten kompakte Einstiege für **Anwesenheit**, **Licht**, **Musik** und **Klima**. Einrichtung und Vorschläge lassen sich aufklappen, die normalen Gerätekarten bleiben erreichbar. Unter **Module verbinden** führen Auslöser, Bedingungen, gebundene Helfer und Ziele zur bestehenden HA-Regel. Eine ausgewählte Quelle ist keine automatisch übernommene Zuordnung. **Auswirkungen am bestehenden Anker prüfen** vergleicht belegte Ankerquellen mit gezielter Mehrfachauswahl, nennt wörtliche Regelbezüge und berechnet bei vollständigen Meldungen neutrale UND-/ODER-Beispiele. Das belegt keine künftige Wirkung oder Nachlaufdauer.
+- Ein Tagesprofil kann je Zone und Modul unabhängig von anderen Modulen als Entwurf vom Hausprofil übernommen oder verschoben werden. Feste native Zeit-, Sonnen-, Wochen- und Schutzbedingungen bleiben im jeweiligen Originalpfad. Überlappungen, leere Fenster und Sommerzeit-Grenzfälle werden nicht zu einer automatisch ausgeführten Phase umgedeutet; der allgemeine Entwurf erhält keinen persistenten Zeitplan-Schreibweg. Als gezielte Ausnahme kann eine unterstützte eigene einfache Licht-Einschaltregel zwei bereits verifizierte native Uhrzeithelfer einer unveränderten Hausphase referenzieren. Deren Werte bestimmt anschließend HA; das ändert weder Helfer noch Phase. Kein Modulversatz, keine TOD-Intervallmaterialisierung und kein gleichzeitiger Farb-/Musikzweig in dieser Rezeptvariante.
+
+### Nachvollziehbare Regelbezüge
+
+- Das Zurückstellen einer eigenen Lichtregel von einem Uhrzeithelferpaar auf feste Zeiten übernimmt nur die beiden aktuell nachgewiesenen Zeiten nach eigener Vorschau und Bestätigung. Dabei werden keine Helfer geändert.
+- Lichtaufträge und Makros: nur eindeutig deklarierte Referenzen werden eingeordnet. Bestehende eigene Makros ohne passenden öffentlichen Vertrag bleiben zur Prüfung in der Originalregel und werden nicht vollständig erkannt. Es werden weder Makros installiert noch Regeln umbenannt.
+
+### Modulkonfiguration
+
+- Anwesenheit: passende vorhandene Melder und Helfer prüfen, Verbindung zur belegten Regel und zum gebundenen Wert öffnen; Basis und Obergrenze des adaptiven Nachlaufs von der aktuellen HA-Frist unterscheiden. Ein ausdrücklich bestätigter nativer Anwesenheits-Schalthelfer kann über den begrenzten Helferweg vorbereitet werden, ohne einen bereits passenden Helfer zu duplizieren. Seine Anlage verknüpft keine Regel und beweist keine gemessene Anwesenheit.
+- Licht: feste Schwellwertbedingungen für Ein/Aus, Dimmvorgabe und Ziel der Raumausleuchtung getrennt erklären. Lichtfarben- und Wettervorschauen bleiben unverbindlich. Für geeignete, begrenzte eigene Regelentwürfe sind feste Kelvin-Vorgabe und ein Tagesverlauf in HA-Ortszeit vorgesehen; Speicherweg und Rücklesen werden am tatsächlichen Ziel und den nativen Farbgrenzen geprüft. Bestehende Sonderregeln, ausgefallene Messquellen und manuelle Kontrolle werden nicht automatisch durch neue Regeln ersetzt.
+- Musik: vorhandene SoundCloud-Regelpfade, Freigabe, Nachlauf, Titelwahl und gemeldeten Playerzustand getrennt prüfen. Katalogtitel gleichen Namens bleiben anhand ihrer nativen Schlüssel unterscheidbar. **Dauerhafte Vorauswahl in HA prüfen** zeigt bei nachgewiesenem nativen Speicherpfad die aktuelle Auswahl und die gespeicherte ID getrennt; die tatsächliche Wahl erfolgt bewusst in der HA-Originalkarte. Eine noch unbewiesene Zonenbindung, spätere Wiedergabe oder Dauerhaftigkeit nach HA-Neustart wird nicht behauptet.
+- Klima: einzelne native Thermostate und Messorte eindeutig auswählen, Soll- und Isttemperatur, Feuchte und Geräteverlauf getrennt prüfen. Nur ein qualifiziertes einzelnes Gerät bietet eine bestätigbare Solltemperaturaktion; native Einheit, Raster und Grenzen gelten. Der lesende Innen-/Außen-Luftfeuchtevergleich ist keine bestätigte Schimmelbewertung, Lüftungsentscheidung oder Heizungsautomation.
+
+### Graphen, Brain und native Prüfung
+
+- Für qualifizierte bestehende Sammelwerte und ausgewählte einzelne Messorte gibt es einen getrennten historischen Quellenvergleich. Je Fünf-Minuten-Fenster werden tatsächliche Einzelmeldungen gezeigt; Mittelwert und Min–Max-Band nur bei vollständig vergleichbaren Meldungen und hinreichend engem Messzeitabstand. Der separat aufgezeichnete native Sammelwert bleibt seinerseits Original. Fehlende Historie bleibt Lücke.
+- Brain und Zonensegment erklären gemeldeten Start, laufende Regel, Gerätezustand und bestätigte Wirkung getrennt. Die kräftige durchgezogene Wirkungslinie benötigt einen belegten Zielwechsel mit fortbestehendem Zustand. Manuelle Übernahme und Ereignislücken entziehen diese Zuordnung, ohne den gemeldeten Gerätezustand zu ändern. Ein Gerätepunkt allein behauptet keine Ursache.
+- Unterstützte einzelne Sonos- und Alexa-Player können bei gemeldeter Track-Fähigkeit und geeignetem Zustand zum nächsten/vorherigen Titel wechseln. Aggregat- oder uneindeutige Gruppenziele erhalten keinen solchen Einzeltransport. Gemeldeter Playlistname und vorhandene Quellenliste sind getrennt; die Liste ist kein vollständiger Playlisten-Katalog.
+- Vorschläge, Szenenprüfung und Regelentwürfe berücksichtigen belegte Ziele, auch gemeinsam genutzte Helfer, andere betroffene Regeln und mögliche Zonenfolgen. Bestätigung und Rücklesen sind getrennt; geänderte Identitäten, Zielgruppen oder relevante Regelrevisionen verwerfen alte Entwürfe. Nicht lesbare Skript-, Vorlagen- und Blueprint-Wirkungen bleiben offen. Bestehende Blueprint-Regelhinweise bleiben über Module und Brain in derselben Labelprüfung erreichbar. **Bewusst belassen** kann den Hinweis in der aktuellen Ansicht zurückstellen, **Erneut prüfen** führt zurück zur selben Prüfung; keine dauerhafte Entscheidung oder automatisch eingefügte Brain-Kante. Allgemeines automatisches Anwenden und Migrationen bleiben geschlossen.
 
 ## [0.1.0-alpha.200] - 2027-01-02
 

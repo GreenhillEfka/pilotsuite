@@ -174,7 +174,7 @@ class ZoneHelperTests(unittest.TestCase):
                 self.reset(kind, method)
                 p = self.preview()
                 domain = "binary_sensor" if kind == "presence" else "sensor"
-                self.assertEqual(self.create(p), dict(status="helper_created", kind=kind, entity_id=domain+".fresh"))
+                self.assertEqual(self.create(p), dict(status="helper_created", kind=kind, entity_id=domain+".fresh", member_id="registry:"+"f"*32))
                 options = {"all": False} if kind == "presence" else {"type": method}
                 self.assertEqual(self.link.posts[-1], dict(name=p["name"], entities=self.link.ids,
                                                             hide_members=False, **options))
@@ -194,8 +194,7 @@ class ZoneHelperTests(unittest.TestCase):
                 self.assertEqual(p["unit"], unit)
                 receipt = self.create(p)
                 self.assertEqual(receipt["status"], "helper_created")
-                if kind != "timer":
-                    self.assertEqual(receipt.get("member_id"), "registry:" + "f"*32)
+                self.assertEqual(receipt.get("member_id"), "registry:" + "f"*32)
                 expected = (dict(name=p["name"], duration="24:00:00", restore=False) if kind == "timer"
                             else dict(name=p["name"], min=low, max=high, initial=value, mode="box",
                                       step=1, unit_of_measurement=unit))

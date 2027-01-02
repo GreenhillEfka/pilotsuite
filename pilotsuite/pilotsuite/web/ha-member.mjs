@@ -1,9 +1,11 @@
+import {renderSourceComparison,renderThermostatHistory} from './zone-device-inventory-visual.mjs';
 // Reuse the current member projection and the existing device history binding.
 // Only a deliberate selection may request one series or open the HA original.
 // A temporarily unavailable observation has no numeric value or unit.
 // The Recorder still belongs to the same sensor if its native binding is
 // intact. Never borrow a neighbouring sensor's unit or invent a live value.
 function historyUnit(zone,row){
+  if(row?.domain==='climate')return zone.climateHistoryUnits?.get(row.member_id)??null;
   if(row?.domain!=='sensor')return null;
   const id=row.member_id,preparation=zone.input.scopeAliasInput.preparation;
   const link=preparation.registry_member_links.find(r=>r.member_id===id);
@@ -42,13 +44,20 @@ export function selectedMeasurement(zone,member,reply){
     deviceContent:{...raw.deviceContent,historyBindings:[{member_id:member,request_id}]}};
 }
 
+export function selectedClimateMeasurement(document,zone,member,reply){
+  const row=zone.input.deviceContent.entity_metadata.find(x=>x.member_id===member);
+  if(!row||row.domain!=='climate'||row.snapshot_id!==zone.scope.snapshot_id)throw new Error('history_unavailable');
+  const figure=renderThermostatHistory(document,reply,{entity_id:row.entity_id,unit:historyUnit(zone,row)});
+  return {member_id:member,figure};
+}
+
 export async function readMeasurement(body, signal){
   const r=await fetch('./history',{method:'POST',credentials:'same-origin',mode:'same-origin',
     referrerPolicy:globalThis.location?.protocol==='http:'?'strict-origin':'',
     headers:{'X-PilotSuite-View':'zones','Content-Type':'application/json'},
     body:JSON.stringify(body),redirect:'error',cache:'no-store',signal});
   const data=await r.json();
-  if(!r.ok||data.status!=='history')throw new Error(data.status||'history_unavailable');
+  if(!r.ok||!['history','history_climate'].includes(data.status))throw new Error(data.status||'history_unavailable');
   return data;
 }
 
@@ -280,6 +289,8 @@ export function memberTools(root,zone,view,current,load,selected,pointCheck){
           if(activeFigure?.parentNode)activeFigure.parentNode.removeChild(activeFigure);
           activeFigure=next.figure;
           card.append(activeFigure);
+          // A thermostat has no single-series evidence for Styx: clear
+          // the previous sensor instead of attributing it to the new graph.
           selected?.(next.styxContext);
           message='Verlauf in der Gerätekarte geladen.';
         }catch{
@@ -404,4 +415,48 @@ export function homeKitModule(host,destination,local){
   };
   query.oninput=update;update();
   return true;
+}
+
+// A deliberate click in the currently selected owner house context. No
+// fetching when rendering, no source selection by name, and no retry on drift.
+export function mountHistoryComparison(parent,candidate,layoutRef,current){
+  if(candidate?.kind!=='aggregate'||candidate.sources_complete!==true||
+     !Array.isArray(candidate.source_ids)||candidate.source_ids.length<2||candidate.source_ids.length>8||
+     typeof layoutRef!=='string'||!layoutRef||typeof current!=='function')return null;
+  const doc=parent.ownerDocument,box=doc.createElement('section'),button=doc.createElement('button'),
+    notice=doc.createElement('p'),output=doc.createElement('div');
+  box.dataset.houseComparison='';button.type='button';button.textContent='Quellenverlauf vergleichen · 2 Stunden';
+  notice.setAttribute('role','status');
+  box.append(button,notice,output);parent.append(box);
+  const selected={...candidate,source_ids:[...candidate.source_ids]};
+  const selection={entity_id:selected.entity_id,member_id:selected.member_id,revision:selected.revision};
+  const attached=()=>box.isConnected&&button.isConnected&&current()&&
+    Object.keys(selection).every(k=>candidate[k]===selection[k])&&
+    candidate.kind===selected.kind&&candidate.sources_complete===true&&
+    Array.isArray(candidate.source_ids)&&candidate.source_ids.join('\n')===selected.source_ids.join('\n');
+  button.onclick=async()=>{
+    if(!attached()||button.getAttribute('aria-busy')==='true')return;
+    button.focus({preventScroll:true});if(doc.activeElement!==button)return;
+    const controller=new AbortController();
+    const leave=()=>controller.abort();
+    button.addEventListener('blur',leave,{once:true});
+    button.setAttribute('aria-busy','true');notice.textContent='Verlauf wird geladen …';output.replaceChildren();
+    try{
+      const data=await fetch('./history',{method:'POST',credentials:'same-origin',mode:'same-origin',
+        referrerPolicy:globalThis.location?.protocol==='http:'?'strict-origin':'',
+        headers:{'X-PilotSuite-View':'zones','Content-Type':'application/json'},
+        body:JSON.stringify({ref:layoutRef,comparison:selection}),redirect:'error',cache:'no-store',
+        signal:AbortSignal.any([controller.signal,AbortSignal.timeout(45000)])});
+      const result=await data.json();
+      if(!attached()||controller.signal.aborted||doc.activeElement!==button)return;
+      if(!data.ok)throw new Error('history_unavailable');
+      output.append(renderSourceComparison(doc,result,selected));
+      notice.textContent='Quellenvergleich geladen.';
+    }catch{if(attached()&&!controller.signal.aborted)notice.textContent='Verlauf nicht bestätigt. Bitte Auswahl und Quelle aktualisieren.';}
+    finally{
+      button.removeEventListener('blur',leave);button.setAttribute('aria-busy','false');
+      if(controller.signal.aborted&&attached())notice.textContent='Verlaufsabruf verlassen.';
+    }
+  };
+  return box;
 }
