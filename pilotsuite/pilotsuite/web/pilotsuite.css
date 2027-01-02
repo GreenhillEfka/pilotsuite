@@ -1677,3 +1677,24 @@ body:has(#ps-zones :is(.ps-z-house,.ps-house-settings):not([hidden])) :is(#ps-ju
  #ps-zones .ps-topic-title{font-size:.84rem}
  #ps-zones .ps-topic-title .ps-device-symbol{display:none}
 }
+
+
+/* Passive Health report, below existing canvas and device controls. */
+.ps-health{grid-column:1/-1;min-width:0;max-width:100%;margin-block:.35rem;border:1px solid currentColor;border-radius:.65rem;overflow-wrap:anywhere;box-sizing:border-box}
+.ps-health>summary{cursor:pointer;min-height:44px;padding:.65rem .75rem;line-height:1.35;font-weight:650;box-sizing:border-box}
+.ps-health .ps-health-body{padding:0 .75rem .75rem;min-width:0;max-width:100%;box-sizing:border-box}
+.ps-health .ps-health-coverage,.ps-health .ps-health-state{font-size:.92rem;line-height:1.4;margin:.3rem 0 .65rem}
+.ps-health-list{display:grid;grid-template-columns:minmax(0,1fr);gap:.3rem}
+.ps-health-list>button,.ps-health-detail>button{max-width:100%;min-width:0;white-space:normal;overflow-wrap:anywhere;text-align:start}
+.ps-health-detail>h3{margin:.5rem 0;font-size:1.05rem}
+.ps-health-evidence{padding-inline-start:1.25rem;font-size:.93rem;line-height:1.45}
+.ps-health-evidence li+li{margin-block-start:.45rem}
+.ps-health-detail>button{display:block;margin-block:.4rem}
+.ps-health [hidden]{display:none!important}
+.ps-health-point{white-space:normal;overflow-wrap:anywhere}
+.ps-health :is(summary,button,h3):focus-visible{outline:2px solid currentColor;outline-offset:2px}
+.ps-health-matter-fold{margin:.5rem 0;min-width:0;max-width:100%;border-block:1px solid currentColor;overflow-wrap:anywhere}
+.ps-health-matter-fold>summary{cursor:pointer;min-height:44px;padding:.55rem 0;box-sizing:border-box;font-weight:600}
+.ps-health-matter{font-size:.92rem;line-height:1.4;padding-bottom:.5rem}
+.ps-health-matter>h3{font-size:1rem;margin:.35rem 0}
+.ps-health-matter>button{min-height:44px;min-width:0;max-width:100%;white-space:normal;overflow-wrap:anywhere;text-align:start}

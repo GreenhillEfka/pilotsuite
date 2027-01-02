@@ -1,5 +1,66 @@
 # Current state — source version and separate installation evidence
 
+## 2027-01-02 · Alpha 205 · Passive Gesundheit, Matter und Klimaentwurf
+
+Die App 0.1.0-alpha.204 mit nativer Begleitfassung 0.1.75 im
+Quellstand ist der Bezugsbaum. Die App-Fassung 0.1.0-alpha.205
+mit nativer Begleitfassung 0.1.76 ergänzt einen passiven gemeinsamen
+Gesundheitsblick aus den bereits zugelassenen nativen Zustandsdaten.
+Diese Quellmarker belegen keine konkrete Installation oder eine
+separate native Veröffentlichung. Kein zusätzlicher
+HA-Read, Poller, RF-/Netz-Scan, Registry-Schreibzugriff oder zweiter
+Geräte-/Graphbestand. Haus, Zone und Brain nutzen denselben
+revisions- und scopegebundenen Abrufstand. Geräteanzahl zählt nur
+vorhandene Registry-Zuordnungen, nicht lebende oder defekte Geräte.
+Zustand gemeldet, nicht verfügbar, unbekannt oder widersprüchlich
+sind verschiedene Aussagen; aus letztem Update wird kein
+Heartbeat und aus Schweigen kein Ausfall gefolgert. Geteilte
+Mitgliedschaft zählt hausweit einmal, mit getrenntem lokalem Bezug.
+Ein funktional belegter Referenz-/konfigurierter Regelpfadbezug
+kennzeichnet einen Prüfanlass, niemals bestätigte Wirkung oder
+Ursache. Weitere Inventurhinweise ohne im Ausschnitt belegten
+Bezug sind keine Defekte. Repräsentative Details erhalten Vorrang
+je betroffener Zone, gemeinsam genutzte Hinweise bleiben eine
+Identität. Gesamt-/Zonenzähler bleiben innerhalb der zugelassenen
+Inventur vollständig, das Detailfenster ist begrenzt und Kürzungen
+sind erkennbar. Nicht zugelassene/nicht beobachtete Quellen
+bleiben außerhalb der Abdeckung. Bei Streamlücke oder während
+des Abrufs erkennbar geänderter Struktur/Meldung werden keine
+neuen aktuellen Diagnosen behauptet. Wenn die vorhandenen Snapshot-/
+Workspace-Berechtigungsprüfungen einen Verlust des nativen Owner-
+Status beobachten, werden sämtliche alten Owner-Health-Leser dieses
+Nutzers entwertet. Nur die alte Health-Ereignisbindung verlangt einen
+neuen Abruf; gewöhnliche Member-/Vorschau-/Detailpfade behalten ihre
+bestehenden nativen Autorisierungs- und Revisionsprüfungen. Keine neue
+Berechtigungsabfrage. Keine neue physische
+Netztopologie, kein Signal-/Endwirkungsbeweis aus Zustandsdaten;
+die bisherigen Brain-Wirkungsbelege bleiben eigenständig.
+Das historische Signalpfad-Orakel ist nur ein synthetischer
+Vertrag; keine private Szene, physische Absicht oder Schaltfolge
+wird in der produktiven Projektion erfunden.
+
+Die passive Matter-Inventur verwendet denselben zugelassenen Owner-
+Abruf und keine zusätzliche Netzmessung. Nur der exakt geprüfte
+Core-Welcome-Wert 2026.12.3 mit belegtem Registry-Gerät und gültigem
+Stream erlaubt bewusstes Öffnen der nativen HA-Matter-Karte in einem
+neuen Tab (Rückkehr durch Tabwechsel/Schließen). Der Scope und die
+geprüfte Version sind an den Abruf gebunden; beobachtete Core-
+Abweichung oder Berechtigungsverlust entwerten alte Angebote.
+PilotSuite startet weder Topologie-Abfragen, Scans noch Refresh;
+beim Öffnen kann HA selbst Daten abrufen. Eine veraltete oder leere
+native Karte oder fehlende Verbindungslinie (z. B. Ethernet-Matter)
+ist kein Gerätefehlerbeleg. Topologie und Matter-Server-Unterstützung
+bleiben ungeprüft. Keine neue Rolle, kein Gerätedienst oder Schreibweg.
+
+Der vorhandene native Klima-Referenzpfad erhält einen getrennten
+Leseentwurf: exakt belegte aktuelle Temperatur-/Feuchte-Referenz
+und geeignete lokale Einzelmessstellen können vergleichend
+ausgewählt werden, ohne dass sich die native Referenz oder eine
+bestehende Gruppenbindung ändert. Keine vollständige Kenntnis
+der Verbraucher, kein Referenzwechsel-Ticket, keine Regel-,
+Thermostat- oder Luftmodelländerung. Keine neue automatische
+Historie. Originalmessstelle über den bestehenden zulässigen Weg.
+
 ## 2027-01-02 · Alpha 204 · Lichtzielwechsel und Musikvorauswahl
 
 Die veröffentlichte App 0.1.0-alpha.203 mit nativer Begleitfassung

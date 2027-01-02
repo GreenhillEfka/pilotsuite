@@ -35,10 +35,16 @@ class ReviewRequest(unittest.TestCase):
     def test_explicit_header_reaches_the_existing_reader_once_then_resets(self):
         window = {"X-PilotSuite-Window": "b"*32}
         # Compare the same observation instant, including the complete
-        # house context. Three real snapshots have different read_at times.
+        # house context and optional Health snapshot. Independent real
+        # snapshots have different read_at/as_of times; freeze both
+        # fixture clocks and retain equality of the complete row payload.
         at = datetime(2027, 1, 1, 12, tzinfo=timezone.utc)
         context = partial(gateway.ha.house_context, at=at)
+        project = gateway.health_view.project_health
+        def health_at(*args, **kwargs):
+            return project(*args, **{**kwargs, "as_of": at.isoformat()})
         with patch.object(gateway.ha, "house_context", context), \
+                patch.object(gateway.health_view, "project_health", health_at), \
                 patch.object(self.app, "_snapshot_rows", wraps=self.app._snapshot_rows) as read:
             normal = self.request("/snapshot", extra=window)["rows"]
             extended = self.request("/snapshot", extra={**window, HEADER: "extended"})["rows"]
@@ -50,6 +56,7 @@ class ReviewRequest(unittest.TestCase):
         self.assertEqual(extended.pop("hint_limits"), dict(extended=True, count=False, time=False,
                                                            read=False, config_reads=1, source_reads=1))
         self.assertEqual([h["entity_id"] for h in extended["automation_hints"]], [RULE])
+        self.assertEqual(normal["health"]["as_of"], "2027-01-01T12:00:00Z")
         self.assertEqual(normal, extended)
         self.assertEqual(again, normal)
         self.assertEqual(self.client.writes, [])

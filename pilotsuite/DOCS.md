@@ -1,8 +1,63 @@
 # PilotSuite für Home Assistant
 
-> Dokumentation für PilotSuite 0.1.0-alpha.204.
+> Dokumentation für PilotSuite 0.1.0-alpha.205.
 
-- Release: `0.1.0-alpha.204`
+- Release: `0.1.0-alpha.205`
+
+## Alpha 205: passive Gesundheit, Matter-Originalnavigation und Klima-Alternativentwurf
+
+Dieser Abschnitt beschreibt die App-Fassung Alpha 205 auf Grundlage
+von Alpha 204, nicht den Nachweis einer konkreten Installation oder
+einer separaten nativen Veröffentlichung.
+
+Die System-/Zonengesundheit stellt die schon zugelassenen
+HA-Zustandsmeldungen aus einem verifizierten Owner-Abruf dar.
+Gemeldet bedeutet nicht zuverlässig oder gesund, nicht verfügbar
+bedeutet nicht automatisch Geräteausfall. Fehlende, wiederhergestellte,
+vermutete oder widersprüchliche Meldungen bleiben offen; das letzte
+gemeldete Update ist kein Geräteheartbeat. Nicht zugelassene Quellen
+und physische Netztopologie sind nicht abgedeckt. Ein belegter nativer
+Referenz- oder konfigurierter Regelpfadbezug macht eine Meldung
+prüfenswert, beweist keine Ausführung, Ursache oder ausgefallene
+Funktion. Inventurhinweise ohne solchen belegten Bezug sind optional
+zu prüfen. Hausübersicht, Zone und Brain nutzen denselben
+Meldungshinweis und die vorhandenen exakten Rückwege. Geteilte
+Quellen zählen hausweit nur einmal; der Bezug in den einzelnen
+Zonen kann verschieden sein. Vollzählung gilt nur für die zugelassene
+Inventur; ein begrenztes repräsentatives Detailfenster priorisiert
+jede betroffene Zone. Der Exaktbezug und die lokale Detailkürzung
+bleiben sichtbar. Wenn neuere Meldungen oder eine Struktur-/
+Streamlücke den Abruf entwerten, wird kein alter Hinweis als neuer
+aktueller Vorfall ausgegeben. Kein neuer Poller, keine Netzmessung,
+keine Gruppen-/Geräte-/Regeländerung; die bisherigen Brain-Linien
+bezeichnen weiterhin nur deren eigenen Belegstand.
+
+Die passive Matter-Inventur verwendet denselben zugelassenen Owner-
+Abruf und keine zusätzliche Netzmessung. Nur der exakt geprüfte
+Core-Welcome-Wert 2026.12.3 mit belegtem Registry-Gerät und gültigem
+Stream erlaubt bewusstes Öffnen der nativen HA-Matter-Karte in einem
+neuen Tab (Rückkehr durch Tabwechsel/Schließen). Der Scope und die
+geprüfte Version sind an den Abruf gebunden; beobachtete Core-
+Abweichung oder Berechtigungsverlust entwerten alte Angebote.
+PilotSuite startet weder Topologie-Abfragen, Scans noch Refresh;
+beim Öffnen kann HA selbst Daten abrufen. Eine veraltete oder leere
+native Karte oder fehlende Verbindungslinie (z. B. Ethernet-Matter)
+ist kein Gerätefehlerbeleg. Topologie und Matter-Server-Unterstützung
+bleiben ungeprüft. Keine neue Rolle, kein Gerätedienst oder Schreibweg.
+
+Bei bereits exakt belegter nativer Temperatur-/Feuchte-Referenz
+kann ein lesender Alternativentwurf in der Klimazone zeigen, welche
+zugelassene lokale Einzelmessstelle derselben Klasse und Einheit
+als hypothetische andere Anzeigebasis dienen könnte. Die tatsächliche
+Referenz und ihr Quellenverlauf bleiben unverändert. Auswahl und
+Zurücksetzen betreffen nur diesen Entwurf. Die aktuelle Messung und
+Zeitangaben bleiben getrennt, kein Nachweis einer tatsächlichen
+Änderung von Kachel, Historie, Heizlogik oder Luftaussage. Nicht
+vollständig belegte Verbraucher einer Referenz werden nicht
+übernommen. Kein Gruppenmitglieds-/Referenzwechsel, kein
+Speicherauftrag und kein zusätzlicher Recorder-Abruf.
+Die Originalmessstelle kann auf dem bereits zugelassenen
+native-HA-Kartenweg bewusst geöffnet werden.
 
 ## Alpha 204: Lichtzielwechsel, native Musikvorauswahl und Haushalt
 

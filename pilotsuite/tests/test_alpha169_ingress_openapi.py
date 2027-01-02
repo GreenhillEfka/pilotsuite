@@ -136,6 +136,64 @@ class IngressReference(unittest.TestCase):
         reply=self.paths["/rule-preview"]["post"]["responses"]["200"]["content"]["application/json"]["schema"]
         self.assertEqual(reply["properties"]["replace_light_target"],ref)
 
+    def test_health_is_optional_passive_owner_snapshot_response_only(self):
+        snap=self.paths["/snapshot"]["post"]["responses"]["200"]["content"]["application/json"]["schema"]
+        rows=snap["properties"]["rows"]
+        self.assertEqual(rows["properties"]["health"],{"$ref":"#/components/schemas/HealthProjection"})
+        self.assertNotIn("health",rows.get("required",()))
+        self.assertNotIn("/health",self.paths)
+        schemas=self.doc["components"]["schemas"]
+        health=schemas["HealthProjection"]
+        self.assertFalse(health["additionalProperties"])
+        self.assertEqual(health["properties"]["incidents"]["maxItems"],64)
+        self.assertEqual(health["properties"]["zones"]["maxItems"],128)
+        self.assertEqual(health["properties"]["schema"],{"const":1})
+        self.assertEqual(health["allOf"][0]["then"]["properties"]["summary"],{"type":"null"})
+        self.assertEqual(health["allOf"][0]["then"]["properties"]["incidents"],{"maxItems":0})
+        incident=schemas["HealthIncident"]
+        self.assertFalse(incident["additionalProperties"])
+        self.assertEqual(incident["properties"]["relevance"]["enum"],["configured_reference","configured_path","inventory_only"])
+        self.assertEqual(incident["properties"]["zone_relevance"]["additionalProperties"],incident["properties"]["relevance"])
+        for key in ("HealthSummary","HealthZone"):
+            self.assertTrue({"functional_notice_count","inventory_notice_count","detail_count","detail_truncated"}<=set(schemas[key]["required"]))
+        for sensitive in ("entity_id","device_id","state","raw","log","value","action","ticket"):
+            self.assertNotIn(sensitive,incident["properties"])
+        self.assertEqual(schemas["HealthIncidentStage"]["properties"]["coverage"]["enum"],["qualified","partial","unknown"])
+
+    def test_climate_alternative_is_a_response_only_nonwriting_draft(self):
+        snap=self.paths["/snapshot"]["post"]["responses"]["200"]["content"]["application/json"]["schema"]
+        rows=snap["properties"]["rows"]
+        self.assertEqual(rows["properties"]["zone_climate_alternatives"]["items"],
+                         {"$ref":"#/components/schemas/ClimateAlternativeReview"})
+        self.assertNotIn("zone_climate_alternatives",rows.get("required",()))
+        review=self.doc["components"]["schemas"]["ClimateAlternativeReview"]
+        self.assertFalse(review["additionalProperties"])
+        self.assertEqual(review["properties"]["write_supported"],{"const":False})
+        self.assertEqual(review["properties"]["consumer_status"],{"const":"unknown"})
+        self.assertEqual(review["properties"]["effect"],{"const":"draft-only"})
+        self.assertNotIn("ticket",review["properties"])
+        leaf=review["properties"]["candidates"]["items"]["allOf"][1]["properties"]
+        self.assertEqual(leaf,{"kind":{"const":"sensor"},"source_ids":{"maxItems":0}})
+
+    def test_matter_offer_is_passive_optional_snapshot_response_only(self):
+        snap=self.paths["/snapshot"]["post"]["responses"]["200"]["content"]["application/json"]["schema"]
+        rows=snap["properties"]["rows"]
+        self.assertEqual(rows["properties"]["matter_map"],{"$ref":"#/components/schemas/MatterMapProjection"})
+        self.assertNotIn("matter_map",rows.get("required",()))
+        self.assertFalse(any("matter" in path for path in self.paths))
+        projection=self.doc["components"]["schemas"]["MatterMapProjection"]
+        self.assertFalse(projection["additionalProperties"])
+        props=projection["properties"]
+        self.assertEqual(props["source"],{"const":"admitted_native_matter_registry"})
+        self.assertEqual(props["scope_valid"],{"const":True})
+        self.assertEqual(props["zones"]["maxItems"],128)
+        native=props["map"]
+        self.assertFalse(native["additionalProperties"])
+        self.assertEqual(native["properties"]["route_kind"],{"enum":["matter_network_map",None]})
+        self.assertEqual(native["properties"]["topology_status"],{"const":"not_loaded"})
+        self.assertEqual(native["properties"]["collected_at"],{"type":"null"})
+        self.assertEqual(native["properties"]["server_support"],{"const":"unknown"})
+
     def test_handler_parity(self):
         actual = {(p, method) for p, methods in self.paths.items() for method in methods}
         self.assertEqual(installed_operations(), actual)
