@@ -1,0 +1,72 @@
+# Stage3 N10 / 393px: isolated real HA UI read observation
+
+This **additive test-only** branch starts at exact public Stage2 commit
+`edb745a274abd4a30317eed5d5488af2de783e43`; its only trigger is a push to
+`test/ha-groups-app-ui-203`. No PR/merge/release, product changes or house
+access are part of this test. No production addresses/credentials are used.
+All devices, groups, labels, rooms and users are artificial in a fresh Core.
+
+## Exact unchanged prerequisites
+
+- HA Core `2026.12.3`, public commit `88cf139e2cae5a6b00e7c4ee747b0cf28178b572`,
+  tree `f8acf2f6ed4339d4d5f0892394c280404efd0252`.
+- Product release source `ee4728bb5260d1be2e6fbc58bc007f4dda0ab049`, tree
+  `7897bc42bf1ba805d665f4ea9238aa1d332de97e`: exactly 81 hashed source blobs,
+  including 60 served web assets; predecessor 8 and 19 file sets remain exact.
+- Previous Stage2 run 53315308734, job 165111430067, actually verified
+  24 native + 7 read projection + 4 Gateway backend cases. The new job
+  re-executes their existing drivers, manifests, test files, exact case IDs,
+  native bootstrap, capture proofs and checks **unchanged** before N10.
+- Separate Python 3.14.11 runtimes for Core (aiohttp 3.14.5) and product
+  Gateway (aiohttp 3.13.5, websockets 16.0). Real native frontend is pinned
+  to `20261125.7`, Playwright WebKit to `1.62.1` (same named product CI pins).
+- Public dependency/source provisioning precedes runtime. Runtime is in a
+  new network namespace with only loopback, no default route, dropped
+  privileges, cleaned environment. Product blobs are materialized offline;
+  unknown lazy Git fetches and all out-of-scope requests fail closed.
+
+## Narrow target, not a proof of an Options adapter
+
+The new browser observation opens the actual native HA host and actual
+InstalledApp handler with exact product UI bytes at 393px. It checks all four
+canonical roles, keyboard entry, a held genuine old zone response and newer
+zone targets/scope, exact verified `/original` route to the native HA dialog,
+exact opener focus after close, no commit controls for established groups,
+no native operational change, and the original source identities. The
+supervisor metadata boundary alone is synthetic and clearly separate from
+actual Core WebSocket and real native frontend. The browser does not replace
+native `hass-more-info` with a synthetic dialog or inject a fake product
+response. There is no Options submission or group membership write.
+
+The host authentication, WS command/arguments, subscriptions and App
+Gateway scopes are narrowly bounded. An undocumented or otherwise unproven
+native host call, HTTP route, source, argument, reply, owner verification,
+request association or native subscription lifetime is a **blocker**, never
+a reason to silently forward/drop or cast the data into an existing oracle.
+The existing complete 66-case native acceptance oracle is not changed. Even
+complete browser observations and a structural trace audit leave all 66
+full cases open until the native cleanup and original/common oracle evidence
+are independently qualified. This attempt therefore intentionally exits
+nonzero (`BLOCKED_NOT_QUALIFIED` or `OBSERVATIONS_ONLY_NOT_QUALIFIED`).
+
+## Public output privacy
+
+The only retained action artifact is a fixed-vocabulary aggregate
+`public/summary.json`: exact predecessor counts, source pins, case,
+phase/status, closed diagnostic category and optionally a fixed public
+protocol name (no actual arbitrary command value), full-gate status. No
+raw logs, requests, replies, credentials, tokens, cookies, browser storage,
+URLs, session/connection IDs, screenshots or native/HTTP/WS traces are printed
+or uploaded. All actual captures, if reached, are ephemeral runner-local
+with owner-only permissions; they are used for independent structural checks,
+not published. An unrecognised command name is reported generically;
+no argument values are included, and there is no automatic allowlist update.
+
+## Qualification boundary
+
+The overlay is locally syntax/manifest checked and passed local pure
+contract/privacy tests. Actual Core/frontend/WebKit execution has not yet
+been performed in this checkout. A genuine host startup can still demand a
+new precisely qualified read; if so the exact failing phase and safe
+blocker category are reported, and no new permissions are implied. The
+previous 24+7+4 successes are not represented as a successful N10.

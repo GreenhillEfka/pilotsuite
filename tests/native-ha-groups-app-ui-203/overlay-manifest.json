@@ -1,0 +1,28 @@
+{
+  "base": "edb745a274abd4a30317eed5d5488af2de783e43",
+  "branch": "test/ha-groups-app-ui-203",
+  "case": "N10/393",
+  "expected_open_variants": 66,
+  "files": {
+    ".github/workflows/native-ha-groups-app-ui-203.yml": "a925cbd662730bef7fa9f80b11ed9829368d03ddd990ddf3590287e51f7cebbe",
+    "tests/native-ha-groups-app-ui-203/README.md": "d80254f812da955916249c374b03726a83d2690010ba2f2d899faa4770a0b95b",
+    "tests/native-ha-groups-app-ui-203/check_overlay.py": "cc38433ba77be6e38298953d3be516d147093bc5aa50fb6a6ef360b49314613c",
+    "tests/native-ha-groups-app-ui-203/expand_sparse_n10.py": "7c10d016f3c2212252b38c8dafd664514e95aa36ccc5a1e80a8cbcda935dfeea",
+    "tests/native-ha-groups-app-ui-203/n10_capture_audit.py": "be7bef57e21b4149253ad4f4879669abec8bd77ce1f1b1dd6061935487b6eb4f",
+    "tests/native-ha-groups-app-ui-203/n10_host_boundary.cjs": "8978ab68e67d088c79f39181ffd8642ad371e6a2f4206892622dc4cb51e109ea",
+    "tests/native-ha-groups-app-ui-203/n10_native_http.cjs": "797fc9c37ba70bf90f85db04c3302a604a30c68eecca5ec9d4dd09c58ef4fcbb",
+    "tests/native-ha-groups-app-ui-203/n10_public_outcome.cjs": "249ff1a55ed5530a1bb3cbc468363fff096359f01e2e829889abb86907d70a18",
+    "tests/native-ha-groups-app-ui-203/n10_read_contract.py": "f4130eefcfe612b41eeb92f7e66c4007ebb76674ef2f9f3682c5c0028c9cce3e",
+    "tests/native-ha-groups-app-ui-203/product-source-n10.json": "8b9c09a1f968982b8c27ab917eecb679d78e79a20129301847b5d82956976ead",
+    "tests/native-ha-groups-app-ui-203/public_summary.py": "4e37143793edb2d30ead330269c4e4dc476660e7a146842c4ebca65296131408",
+    "tests/native-ha-groups-app-ui-203/run_ci.sh": "ba5a117398334045087290341cb0a60dcadaf6aff04a3b40fcffb665d65d58d1",
+    "tests/native-ha-groups-app-ui-203/stage3_core_fixture.py": "5800e68941470271ce5f22dd81934878bb06023c25acd769608c7a7462513bf7",
+    "tests/native-ha-groups-app-ui-203/stage3_installed_web.py": "2808b191aa7c586fb2835f2aeceb4feddda2732a74a97b3b3d86c86f674d843c",
+    "tests/native-ha-groups-app-ui-203/stage3_isolation.py": "88f5cf65272e7a21a2a5bce6dd206b3e99e367152359bfca3ca64421e7ba350d",
+    "tests/native-ha-groups-app-ui-203/stage3_n10_393_browser.cjs": "02be70719bce52ae318d7f30aa4c810ed2e642b3556b2e49759b4da17439de59",
+    "tests/native-ha-groups-app-ui-203/test_n10_host_boundary.cjs": "6a4ccc9e048984adb00d7748f8ca6a388140fecc5829dc9533a1badb5c1b8dee",
+    "tests/native-ha-groups-app-ui-203/test_n10_public_outcome.cjs": "290120d1c5ee7e0b44a5d139483749eb7a34d3f18a902e542ad7c97dd50c3be3",
+    "tests/native-ha-groups-app-ui-203/test_public_summary.py": "7becafad761a8382bd1ab1b7050779c3308fe1b687eb493df483783190509a20"
+  },
+  "product_commit": "ee4728bb5260d1be2e6fbc58bc007f4dda0ab049"
+}
