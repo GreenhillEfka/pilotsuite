@@ -340,7 +340,7 @@ _CLIMATE_DERIVED=frozenset(("group","min_max","template","integration","utility_
                             "derivative","filter","statistics","trend","average"))
 
 
-def climate_area_references(raw, view, marker, *, at=None, history=False):
+def climate_area_references(raw, view, marker, *, at=None, history=False, alternatives=False):
     """Offer one native area reference at a time; no edits to a group or anchor.
 
     Only the explicitly assigned anchor area is eligible, not a guessed area
@@ -498,6 +498,60 @@ def climate_area_references(raw, view, marker, *, at=None, history=False):
         for role,field in CLIMATE_AREA_FIELDS.items():
             status="unknown" if field not in area else "unbound" if area[field] is None else "configured"
             choices=[]
+            if alternatives:
+                # A separate read-only comparison. Neither candidate nor
+                # revision can acquire a first-assignment or write ticket.
+                if status!="configured":continue
+                old_id=area[field]
+                if not isinstance(old_id,str) or old_id not in local or not old_id.startswith("sensor."):continue
+                def group_claim(attrs,*,report_attrs=False):
+                    return ((report_attrs and "entity_id" in attrs)
+                            or any(k in attrs for k in ("group_entities","group_members","source_entity_id","members"))
+                            or any(attrs.get(k,False) is not False for k in ("is_group","is_hue_group")))
+                def point(eid,unit=None):
+                    if eid not in local or not eid.startswith("sensor."):return None
+                    identity=entity_core(eid,aid,tag,allow_device_label=True)
+                    rep=report(eid,role,unit) if identity else None
+                    row=er[eid]; device=ds.get(row.get("device_id"),{})
+                    # This is a claimed physical measurement point, not just
+                    # an arbitrary native sensor string or named derived value.
+                    if (not rep or row["platform"] in _CLIMATE_DERIVED
+                        or not device or device.get("entry_type") is not None
+                        or not stations.get(row.get("device_id"))
+                        or group_claim(rep[1],report_attrs=True) or group_claim(row) or group_claim(device)):return None
+                    return [identity,rep[0]]
+                def record(eid,kind,unit,identity,sources,inputs):
+                    return dict(entity_id=eid,member_id=local[eid],kind=kind,unit=unit,source_ids=sources,
+                        revision=digest(["area-climate-alternative-v1",scope,role,area,anchor_core,identity,unit,sources,inputs]))
+                old_identity=entity_core(old_id,aid,tag,allow_device_label=True)
+                old_report=report(old_id,role) if old_identity else None
+                if not old_report:continue
+                unit,attrs=old_report
+                old_platform=er[old_id]["platform"]
+                if old_platform in ("group","min_max"):
+                    ids=attrs.get("entity_id")
+                    if (not isinstance(ids,list) or not 2<=len(ids)<=8
+                        or not all(isinstance(v,str) for v in ids) or len(set(ids))!=len(ids)
+                        or old_id in ids or any(attrs.get(k,ids)!=ids for k in ("group_entities","group_members","members"))
+                        or "source_entity_id" in attrs or attrs.get("is_hue_group",False) is not False):continue
+                    sources=sorted(ids);inputs=[point(eid,unit) for eid in sources]
+                    if any(x is None for x in inputs):continue
+                    old=record(old_id,"group",unit,old_identity,sources,inputs)
+                elif point(old_id,unit):
+                    old=record(old_id,"sensor",unit,old_identity,[],[])
+                else:continue
+                for eid in sorted(local):
+                    if eid==old_id:continue
+                    found=point(eid,unit)
+                    if not found:continue
+                    if old["kind"]=="sensor" and er[eid].get("device_id")==er[old_id].get("device_id"):continue
+                    choices.append(record(eid,"sensor",unit,found[0],[],[]))
+                    if len(choices)>MAX_CANDIDATES:break
+                if not choices or len(choices)>MAX_CANDIDATES:continue
+                out.append(dict(zone_id=scope[0],label_id=tag,area_id=aid,role=role,
+                    configured_reference=old,candidates=choices,effect="draft-only",
+                    consumer_status="unknown",write_supported=False))
+                continue
             if (not history and status=="unbound") or (history and status=="configured"):
                 configured=area[field] if history else None
                 def leaf(eid,unit=None):
@@ -548,8 +602,22 @@ def climate_area_references(raw, view, marker, *, at=None, history=False):
                             proofs.pop((*scope,aid,role,record["member_id"]),None)
                         choices=[];status="unknown";break
             item[role]=dict(status=status,candidates=choices)
-        out.append(item)
+        if not alternatives:out.append(item)
     return out,proofs
+
+
+def stable_climate_alternatives(before,raw,initial_view,view,marker):
+    """Same scope and exact identity across the already loaded two snapshots."""
+    prior,_=climate_area_references(before,initial_view,marker,alternatives=True)
+    latest,_=climate_area_references(raw,view,marker,alternatives=True)
+    old={(r["zone_id"],r["label_id"],r["area_id"],r["role"]):r for r in prior}
+    out=[]
+    for row in latest:
+        previous=old.get(tuple(row[k] for k in ("zone_id","label_id","area_id","role")))
+        if not previous or previous["configured_reference"]!=row["configured_reference"]:continue
+        row["candidates"]=[c for c in row["candidates"] if c in previous["candidates"]]
+        if row["candidates"]:out.append(row)
+    return out
 
 
 def stable_climate_area_references(before, raw, initial_view, view, marker):

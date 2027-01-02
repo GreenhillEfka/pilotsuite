@@ -8,7 +8,8 @@ from contextlib import contextmanager
 from hashlib import sha256
 from ipaddress import ip_address, ip_network
 from math import isfinite
-from datetime import datetime
+from datetime import datetime, timezone
+from hmac import new as hmac_new
 import json
 import re
 import secrets
@@ -25,6 +26,8 @@ import ha_camera
 import ha_time_policy
 import ha_reference_roles
 import ha_macro_roles
+import health_view
+import network_view
 from ha_rules import BLUEPRINT_REVIEW_TIMEOUT, Rules, blueprint_source, _automation_revision_review, replacement_light_snapshot
 from ha_zone_helpers import ZoneHelpers, group_summaries, light_sets, reuse_inventory
 from http.client import HTTPException
@@ -4659,6 +4662,8 @@ def zone_programs(link, marker, managed=lambda _: False, *, source=None, observe
             initial_raw,raw,initial_climate_view,view,marker)
         view["zone_climate_references"]=climate
         view["_zone_climate_offers"]=climate_offers
+        view["zone_climate_alternatives"]=ha_reference_roles.stable_climate_alternatives(
+            initial_raw,raw,initial_climate_view,view,marker)
         view["zone_climate_history"]=ha_reference_roles.stable_climate_history_rows(
             initial_raw,raw,initial_climate_view,view,marker)
         # Owner-only candidate census from the existing inventory. A native
@@ -4970,6 +4975,110 @@ def _module_helper_links(programs, layout):
     return frozenset(out)
 
 
+def _health_functional_refs(layout,rows,roster,anchors):
+    """Classify exact already projected native configuration references.
+
+    These are *possible* configured dependencies, not runtime causality,
+    device failure, required reporting cadence or proof of a complete graph.
+    A visible but unclassified entity remains an inventory observation.
+    """
+    refs={key:"configured_reference" for key in anchors if key in roster}
+    by_scope={}
+    for key in roster:
+        by_scope.setdefault(key[:2],{})[key[-1]]=key
+
+    def mark(pair,eid,role,member=None):
+        key=by_scope.get(pair,{}).get(eid) if isinstance(eid,str) else None
+        if key is not None and (member is None or member==key[2]) and (
+                key not in refs or role=="configured_reference"):
+            refs[key]=role
+
+    # Native anchor roster is separately authorized above. A complete
+    # already projected reference's source list is evidence of membership,
+    # never a guessed aggregation/OR/AND effect.
+    for review in rows.get("reference_roles",()):
+        if not isinstance(review,dict) or review.get("role")!="zone-presence":
+            continue
+        pair=(review.get("zone_id"),review.get("label_id"))
+        configured=review.get("configured_reference") or {}
+        eid=configured.get("entity_id")
+        key=by_scope.get(pair,{}).get(eid) if isinstance(eid,str) else None
+        if (key in anchors and configured.get("member_id")==key[2]
+                and configured.get("roleCertain") is True):
+            mark(pair,eid,"configured_reference",key[2])
+            sources=configured.get("source_ids")
+            if review.get("complete") is True and isinstance(sources,(list,tuple)):
+                for source in sources:
+                    mark(pair,source,"configured_reference")
+
+    # Exact current native area reference from the already admitted area
+    # and validated zone/area role declaration. A bad observation changes
+    # report quality, not the existing configured field.
+    areas={r["area_id"]:r for r in rows.get("areas",())}
+    for declaration in rows.get("zone_climate_references",()):
+        pair=(declaration["zone_id"],declaration["label_id"])
+        area=areas.get(declaration["area_id"],{})
+        for role,field in ha_reference_roles.CLIMATE_AREA_FIELDS.items():
+            eid=area.get(field)
+            if (declaration.get(role,{}).get("status")=="configured"
+                    and isinstance(eid,str) and eid.startswith("sensor.")):
+                mark(pair,eid,"configured_reference")
+    for group in rows.get("zone_climate_history",()):
+        pair=(group["zone_id"],group["label_id"])
+        key=by_scope.get(pair,{}).get(group.get("entity_id"))
+        if (key and group.get("member_id")==key[2] and group.get("sources_complete") is True
+                and group.get("kind")=="aggregate"):
+            mark(pair,key[-1],"configured_reference",key[2])
+            sources=group.get("source_ids")
+            if isinstance(sources,(list,tuple)):
+                for source in sources:
+                    mark(pair,source,"configured_reference")
+
+    # The explicitly native house-lux bindings are retained regardless of
+    # the current value; ordinary proposed alternatives are not references.
+    house=rows.get("house_context") or {}
+    for item in house.get("lux_candidates",()):
+        if item.get("role") not in ("lux","lux_mean") or not isinstance(item.get("member_id"),str):
+            continue
+        pairs=[pair for pair,local in by_scope.items() if item.get("entity_id") in local
+               and local[item["entity_id"]][2]==item["member_id"]]
+        # A house binding on a shared member does not prove that every
+        # individual zone consumes it. A local native rule can still
+        # establish an explicit configured path in its own zone.
+        if len(pairs)==1:
+            mark(pairs[0],item["entity_id"],"configured_reference",item["member_id"])
+
+    states={row["entity_id"]:row for row in rows["states"]}
+    for eid,program in rows.get("programs",{}).items():
+        revision=layout.program_keys.get(eid)
+        state=states.get(eid,{})
+        attrs=state.get("attributes",{})
+        if not revision or revision[1]!=program.get("revision"):
+            continue
+        active=(state.get("state")=="on" and isinstance(attrs,dict)
+                and all(attrs.get(flag,False) is False for flag in ("restored","assumed_state")))
+        for pair,local in by_scope.items():
+            # Only a loaded, same-zone rule in actual permitted membership.
+            # An unknown rule's own report can be a configured-path notice;
+            # its other endpoints are prioritized only for an active rule.
+            if eid not in local:
+                continue
+            qualified=set()
+            for step in program.get("steps",()):
+                if (step.get("kind") not in ("trigger","condition","action")
+                        or step.get("media_via") is not None
+                        or step.get("label") in ("template","wait_template") and step.get("color_guard") is not True):
+                    continue
+                qualified.update(target for target in step.get("references",())
+                                 if isinstance(target,str) and target in local and target!=eid)
+            if qualified:
+                mark(pair,eid,"configured_path")
+                if active:
+                    for target in qualified:
+                        mark(pair,target,"configured_path")
+    return refs
+
+
 class InstalledApp(ha.HomeAssistant):
     """The only installed path. No OAuth, public server URL or user token fallback."""
     installed = True
@@ -4987,6 +5096,9 @@ class InstalledApp(ha.HomeAssistant):
         self.rules = Rules(folder / "rules", group_summaries=group_summaries)
         self.helpers = ZoneHelpers()
         self.events = Events()
+        # The health view is a read-time, non-persistent projection; handles
+        # are stable only within this App process/owner/Ingress scope.
+        self._health_secret = secrets.token_bytes(32)
         self.plans, self.layouts, self._readers = {}, {}, {}
 
     def _file(self, user):
@@ -5009,6 +5121,10 @@ class InstalledApp(ha.HomeAssistant):
             if len(readers) >= 8:
                 del readers[next(iter(readers))]
             layout = self.layouts[user]
+            # A private read-only anchor roster from the same authorized
+            # inventory. Never add anchors to the operative member inventory.
+            health_anchors=result["rows"].pop("_health_owner_anchors",None)
+            core_version=result["rows"].pop("_health_core_version",None)
             # Keep only verified zone anchors on this short-lived document.
             keys = {k[0]: k for k in layout.allowed}
             layout.service_anchors = {keys["ha-zone-" + e["id"]]: e["entity_id"]
@@ -5111,7 +5227,7 @@ class InstalledApp(ha.HomeAssistant):
                     result.pop("draft_scope", None)
                     result.update(starts=[], running=[])
                     for key in ("house_context", "house_weather", "reference_roles", "zone_air",
-                                "time_sources", "native_time_rules", "zone_climate_references", "zone_climate_history"):
+                                "time_sources", "native_time_rules", "zone_climate_references", "zone_climate_history", "zone_climate_alternatives"):
                         result["rows"].pop(key, None)
                     _discard_music(result["rows"])
                 effect_current = connected and latest["connected"] and structure == current
@@ -5119,6 +5235,41 @@ class InstalledApp(ha.HomeAssistant):
                     result["active_effects"] = self.events._effects.rows(layout.effect_specs) if effect_current else []
                 if effect_current and latest.get("effect_epoch") == events["structure"]:
                     events["effect_epoch"] = latest["effect_epoch"]
+                if health_anchors is not None:
+                    # No new HA query, no event subscription, no history.
+                    # Only the existing owner snapshot and coherent stream
+                    # can supply a currently valid availability observation.
+                    # A historical gap is retained separately; the new bound
+                    # epoch must be attested before it can support new facts.
+                    scope_current=structure == current and self.layouts.get(user) is layout
+                    layout.health_owner=scope_current
+                    # A same-structure state change can race the snapshot
+                    # too. Do not certify older availability reports against
+                    # a later stream revision, even if the UI can safely
+                    # apply a narrower reading update to its ordinary cards.
+                    stream_current=(effect_current and latest["revision"]==events["revision"]
+                                    and (not events["gap"] or
+                                         events.get("effect_epoch")==events["structure"]))
+                    roster=dict(layout.members)
+                    roster.update({key:binding for key,binding in health_anchors.items()
+                                   if key[:2] in layout.allowed})
+                    admitted_devices={row["id"] for row in result["rows"]["devices"]}
+                    roster={key:(device if device in admitted_devices else None, platform, unit)
+                            for key,(device,platform,unit) in roster.items()}
+                    incident_key=hmac_new(self._health_secret,digest(["health-scope-v1",user,scope]).encode(),sha256).digest()
+                    result["rows"]["health"]=health_view.project_health(
+                        roster,result["rows"]["states"],zones=layout.allowed,
+                        scope_valid=scope_current,stream_valid=stream_current,
+                        as_of=datetime.now(timezone.utc).isoformat(),incident_key=incident_key,
+                        functional_refs=_health_functional_refs(layout,result["rows"],roster,health_anchors) if scope_current else {})
+                    health=result["rows"]["health"]
+                    matter=network_view.project_matter_map(
+                        roster,result["rows"]["states"],zones=layout.allowed,
+                        owner_verified=True,scope_valid=health["scope_valid"],stream_valid=health["stream_valid"],
+                        core_version=core_version,as_of=health["as_of"],incident_key=incident_key)
+                    if matter is not None:
+                        result["rows"]["matter_map"]=matter
+                        layout.matter_route=bool(matter["map"]["route_kind"]==network_view.ROUTE_KIND)
                 return dict(result, events=events, styx_route=route)
 
     def _reader(self, user, scope, ref):
@@ -5129,6 +5280,49 @@ class InstalledApp(ha.HomeAssistant):
             if origin == scope and version == structure and layout.ref == ref and now() < layout.until:
                 return layout
         raise Problem("selection_expired")
+
+    def _retire_health_readers(self,user):
+        # Native owner status is per user, not per browser window or
+        # Ingress scope. An observed loss permanently revokes the old
+        # Health/event binding, not ordinary selection authority. Other
+        # existing member/preview/detail APIs retain precisely their own
+        # native authorization and revision checks (including regrant).
+        for reader,_ in self._readers.get(user,{}).values():
+            if getattr(reader,"health_owner",False):
+                reader.health_revoked=True
+        current=self.layouts.get(user)
+        if getattr(current,"health_owner",False):
+            current.health_revoked=True
+
+    def _health_event_reader(self,user,scope,ref):
+        layout=self._reader(user,scope,ref)
+        if getattr(layout,"health_revoked",False):
+            raise Problem("selection_expired")
+        return layout
+
+    def _health_actor(self,link,user,*,owner=False):
+        # Observe the existing authority check, without making another
+        # request. A later regrant cannot resurrect the previous readers.
+        try:
+            actual=link.human(user,owner=True) if owner else link.human(user)
+        except Problem as exc:
+            if str(exc) in ("admin_required","owner_required"):
+                self._retire_health_readers(user)
+            raise
+        if actual is not True:
+            self._retire_health_readers(user)
+        # Reuse the already received native auth welcome. A route proved
+        # only for the pinned Core version must not survive an observed
+        # different or missing version, even in another open browser.
+        # Retire only old readers carrying a verified Matter offer.
+        if getattr(link,"core_version",None)!=network_view.VERIFIED_CORE:
+            for reader,_ in self._readers.get(user,{}).values():
+                if getattr(reader,"matter_route",False):
+                    reader.health_revoked=True
+            current=self.layouts.get(user)
+            if getattr(current,"matter_route",False):
+                current.health_revoked=True
+        return actual
 
     def detail(self, user, request, kind, *, scope=None):
         with self._lock(user):
@@ -5217,13 +5411,31 @@ class InstalledApp(ha.HomeAssistant):
 
     def _snapshot_rows(self, user, *, review=False):
         with channel(self.key) as link:
-            owner = link.human(user)
+            owner = self._health_actor(link,user)
             rows = zone_programs(link, self.marker, self.rules.managed,
                                  reuse=owner is True,
                                  observe=lambda rules: self.events.observe_counts(self._lock(user), rules),
                                  source=lambda uid, timeout: blueprint_source(self.key, uid, timeout),
                                  **({"review": True} if review is True else {}))
-            if link.human(user) is not True:
+            owner_after=self._health_actor(link,user)
+            if owner is True and owner_after is True:
+                # Match only already admitted native zone anchors. Build a
+                # separate read projection, before the public platform
+                # redaction in HomeAssistant.snapshot. Nothing here creates
+                # a selection/command member or adds another registry read.
+                allowed=valid_anchors(rows,self.marker)
+                anchors={}
+                for row in rows["entities"]:
+                    rid,eid=row.get("id"),row["entity_id"]
+                    if not isinstance(rid,str) or not eid.startswith("binary_sensor.") or self.marker not in row["labels"]:
+                        continue
+                    zone="ha-zone-"+rid
+                    for tag in row["labels"]:
+                        if (zone,tag) in allowed:
+                            anchors[zone,tag,"registry:"+rid,eid]=(row.get("device_id"),row.get("platform"),None)
+                rows["_health_owner_anchors"]=anchors
+                rows["_health_core_version"]=getattr(link,"core_version",None)
+            if owner_after is not True:
                 rows.pop("reuse_review", None)
                 rows.pop("time_sources", None)
                 rows.pop("native_time_rules", None)
@@ -5239,6 +5451,7 @@ class InstalledApp(ha.HomeAssistant):
                 rows.pop("zone_climate_references",None)
                 rows.pop("_zone_climate_offers",None)
                 rows.pop("zone_climate_history",None)
+                rows.pop("zone_climate_alternatives",None)
                 _discard_music(rows)
             return rows
 
@@ -6594,7 +6807,7 @@ class InstalledApp(ha.HomeAssistant):
             if not isinstance(cursor, str) or not re.fullmatch(r"[a-f0-9]{64}", cursor):
                 raise Problem("invalid_request")
             with self._lock(user):
-                self._reader(user, scope, data["ref"])
+                self._health_event_reader(user, scope, data["ref"])
             waited = self.events.wait(cursor)
             data = {"ref": data["ref"]}
         with self._lock(user), channel(self.key) as link:
@@ -6606,7 +6819,7 @@ class InstalledApp(ha.HomeAssistant):
                 if "direct" in data:
                     return self._direct(link, user, scope, data)
                 return self._confirm(link, user, scope, data)
-            is_owner = link.human(user, owner=path=="/preview")
+            is_owner = self._health_actor(link,user,owner=path=="/preview")
             if path in ("/camera-still","/camera-live"):
                 return ha_camera.read(self,link,user,scope,data,path=="/camera-live")
             if path == "/zone-services":
@@ -6724,16 +6937,22 @@ class InstalledApp(ha.HomeAssistant):
             elif path == "/records" and data.keys()=={"entity_id"}:
                 out = self._records(link, data["entity_id"])
             elif path == "/events" and set(data)=={"ref"}:
-                layout = self._reader(user,scope,data["ref"])
+                # _health_actor above already retired every old owner-only
+                # reader of this user on an observed authority loss.
+                layout = self._health_event_reader(user,scope,data["ref"])
                 out = self.events.for_layout(layout, cursor)
                 if waited is not None:
                     out["waited_ms"] = waited
-                self._reader(user,scope,data["ref"])
+                self._health_event_reader(user,scope,data["ref"])
             elif path == "/events" and not data:
                 out = dict(status="events", events=self.events.summary())
             else:
                 raise Problem("invalid_request")
-            link.human(user)
+            self._health_actor(link,user)
+            if path=="/events" and set(data)=={"ref"}:
+                # The existing final authority check may also retire this
+                # reader, after its event sample was assembled.
+                self._health_event_reader(user,scope,data["ref"])
             return out
 
     @staticmethod

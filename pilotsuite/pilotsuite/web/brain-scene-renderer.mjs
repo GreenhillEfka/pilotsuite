@@ -1465,6 +1465,18 @@ export function renderBrainScene3D(document,scene,options={}){
       denseOverview=density>=48;
       chosenAction=memberAction?member=>currentMember(member)?memberAction(member):null:null;
       zoneTools=tools;undockZone=tools?.undock;
+      if(tools?.brainHealth&&!regionHealth){
+        regionHealth=button(document,'');regionHealth.hidden=true;
+        regionHealth.dataset.healthPoint='brain';regionHealth.className='ps-health-point';
+        openCard.parentElement.append(regionHealth);allButtons.add(regionHealth);
+        listen(regionHealth,'click',()=>{
+          const id=focusedMember?.member_id;
+          if(usable()&&!regionHealth.hidden&&id&&admitted(focused,id))
+            tools.brainHealth.focusMember(id,regionHealth);
+        });
+        const offHealth=tools.watchHealth?.(syncHealthMarks);
+        if(typeof offHealth==='function')cleanups.push(offHealth);
+      }
       if(tools?.original&&!originalButton){
         originalButton=button(document,'Original in HA');
         originalButton.dataset.brainOriginal='';originalButton.hidden=true;
@@ -1670,7 +1682,7 @@ export function renderBrainScene3D(document,scene,options={}){
   }
   // The zone borrows the same WebGL context. Its unmarked background is
   // cached off-DOM; only the interactive segment is mounted in zone detail.
-  let zoneTools=null,originalButton,moreButton,pinButton,pinnedMember,buffer,bufferContext;
+  let zoneTools=null,originalButton,moreButton,pinButton,pinnedMember,buffer,bufferContext,regionHealth;
   // Use the very same scopes and lines for the keyboard list and for
   // crossings. No line is an action, a run claim or a new selection owner.
   let mainPicker;
@@ -1913,7 +1925,14 @@ export function renderBrainScene3D(document,scene,options={}){
       commands.append(b);
       return b;
     };
-    let quick=null,dimmer=null,volume=null;
+    let quick=null,dimmer=null,volume=null,healthController=null,healthPoint=null;
+    const healthSync=()=>{
+      if(!healthPoint||!healthController)return;
+      const id=selected(),incident=id&&valid.has(id)?healthController.memberIncident(id):null;
+      healthPoint.hidden=!incident;
+      healthPoint.textContent=incident?'Health · Hinweis zum Punkt':'';
+      healthPoint.dataset.healthPointIncident=incident?.incident_id??'';
+    };
     function segmentAction(action){
       if(!display.quick)return;
       if(action&&!quick){
@@ -1948,6 +1967,7 @@ export function renderBrainScene3D(document,scene,options={}){
         dimmer=segmentDim(action);
         if(display.quick)volume=tools.volume?.(id,commands,'segment-volume',()=>usable()?selected():null);
       }
+      healthSync();
       updateTools();
       if(paint)draw();
     }
@@ -2046,8 +2066,20 @@ export function renderBrainScene3D(document,scene,options={}){
     listen(mirror,'pointermove',describe);
     listen(mirror,'pointerleave',()=>describe(null));
     host.replaceChildren(filterPanel(true),mirror,inspector);
+    // Keep diagnostic details below the two canvas/inspector columns.
+    // The point button opens this same case, not a new graph node or command.
+    healthController=tools?.healthPanel?.(host,'segment',selection.scope);
+    if(healthController){
+      healthPoint=button(document,'');healthPoint.hidden=true;
+      healthPoint.dataset.healthPoint='segment';healthPoint.className='ps-health-point';
+      inspector.append(healthPoint);
+      listen(healthPoint,'click',()=>{
+        const id=selected();
+        if(active()&&!healthPoint.hidden&&id&&valid.has(id))healthController.focusMember(id,healthPoint);
+      });
+    }
     observer?.observe(mirror);
-    segment={host,ctx,mirror,linePicker,signalKey,presenceLabel,selected,camera,projection:null,layer,refreshRules,updateRows,get quick(){return quick;},get device(){return device;},get anchor(){return anchor;},
+    segment={host,healthSync,ctx,mirror,linePicker,signalKey,presenceLabel,selected,camera,projection:null,layer,refreshRules,updateRows,get quick(){return quick;},get device(){return device;},get anchor(){return anchor;},
       filter(){
         const id=selected();
         syncFiltered();
@@ -2411,7 +2443,22 @@ export function renderBrainScene3D(document,scene,options={}){
       }
     }
   }
+  function syncHealthMarks(){
+    const controller=zoneTools?.brainHealth;
+    controller?.setScope(focused?.scope??null);
+    if(regionHealth){
+      const id=focusedMember?.member_id;
+      const incident=id&&focused&&admitted(focused,id)?controller?.memberIncident(id):null;
+      regionHealth.hidden=!incident;
+      regionHealth.textContent=incident?'Health · Hinweis zum Punkt':'';
+      regionHealth.dataset.healthPointIncident=incident?.incident_id??'';
+    }
+    segment?.healthSync?.();
+  }
   function updateTools(){
+    // Textual, independently qualified incident marker only. No colour,
+    // rule-effect network, placement, filter or camera state changes.
+    syncHealthMarks();
     if(!panels.length)return;
     for(const p of panels){
       const b=p.part?selection:focused;

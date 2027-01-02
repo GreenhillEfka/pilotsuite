@@ -19,6 +19,8 @@ pilotsuite/web/app-panel/*
 !ha_time_policy.py
 !ha_reference_roles.py
 !ha_macro_roles.py
+!health_view.py
+!network_view.py
 !ha_rules.py
 !ha_zone_helpers.py
 !ha_user_data.py
@@ -49,6 +51,7 @@ pilotsuite/web/app-panel/*
 !pilotsuite/web/ha-zone-controls.mjs
 !pilotsuite/web/ha-zone-helpers.mjs
 !pilotsuite/web/ha-zone-data.mjs
+!pilotsuite/web/ha-network-map.mjs
 !pilotsuite/web/house-overview-renderer.mjs
 !pilotsuite/web/house-state-overview.mjs
 !pilotsuite/web/measurement-history-projection.mjs

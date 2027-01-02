@@ -33,7 +33,7 @@ async function mount({programs={},enabled=[],extra=[],devices=[],areas=[],houseF
   for(const args of added)add(...args);
   const air=prepareTiles?.(entities,states);
   const helper_hints=helperHints.map(([role,entity_id,automation])=>({role,entity_id,automation,zone:'ha-zone-'+entities[0].id}));
-  const {zones}=prepareHaZones({...air,labels,entities,areas,devices,states,programs,incomplete,hints_incomplete:hints,brain_label_targets:labelTargets,brain_label_targets_limited:labelTargetsLimited,
+  const {zones,health}=prepareHaZones({...air,labels,entities,areas,devices,states,programs,incomplete,hints_incomplete:hints,brain_label_targets:labelTargets,brain_label_targets_limited:labelTargetsLimited,
     sensor_groups:sensorGroups.map(([entity,reported=2,label_id='room'])=>{
       const row=entities.find(e=>e.entity_id===entity);
       row.value_origin='group';
@@ -83,7 +83,7 @@ async function mount({programs={},enabled=[],extra=[],devices=[],areas=[],houseF
   let active=true;
   const current=()=>active,visit=el=>{doc.focus=el;return true;},refresh=refreshFixture??(()=>assert.fail());
   const edit=bindRules(doc,zone,{layout_ref:'scope',draft_scope:scope.repeat(64)},current,null,visit,refresh,ruleRequest??(()=>assert.fail()));
-  const live=showZoneControls({host,zones,zone,facts,house:houseFixture?.(zone),index:memberIndex(zones),labels:new Map(),current,edit,visit,ref:'scope',refresh,draft,
+  const live=showZoneControls({host,zones,zone,facts,health,house:houseFixture?.(zone),index:memberIndex(zones),labels:new Map(),current,edit,visit,ref:'scope',refresh,draft,
     selected:withBrain,brain,goBrain:()=>true,
     showMember:id=>calls.push(['member',id]),goRule:id=>calls.push(['rule',id]),
     format:v=>v.state,actions:{openQuick:(row,_,b,action)=>calls.push(action),openEntity:entityPreview??(()=>assert.fail())},
@@ -94,7 +94,7 @@ async function mount({programs={},enabled=[],extra=[],devices=[],areas=[],houseF
     device_id:null,state,attributes,...(media_info?{media_info}:{}),last_updated:'2027-01-01T10:00:0'+second+'Z'}]));
   const changeAnchor=(state,second=1)=>live.readings(acceptReadings(zones,[{member_id:zone.input.scopeAliasInput.presenceAnchor.alias.member_id,entity_id:anchor,device_id:null,state,attributes:{},last_updated:'2027-01-01T10:00:0'+second+'Z'}]));
   const changeAt=(id,state,stamp,attributes={})=>live.readings(acceptReadings(zones,[{member_id:row(id).member_id,entity_id:id,device_id:null,state,attributes,last_updated:stamp}]));
-  return {zone,panel,editor,doc,calls,live,change,changeAnchor,changeAt,edit,brain,host,rules:facts.get(zone).rules,expire:()=>{active=false;},row,open:id=>attr(host,'module',id).onclick()};
+  return {zones,health,zone,panel,editor,doc,calls,live,change,changeAnchor,changeAt,edit,brain,host,rules:facts.get(zone).rules,expire:()=>{active=false;},row,open:id=>attr(host,'module',id).onclick()};
 }
 
 test('Brain und Segment zeigen dieselbe Regelkarte mit Helferentwurf und exaktem Rückweg',async()=>{
@@ -2492,4 +2492,196 @@ test('AP18: linked clock/offset remains an exact part of the target-only payload
     assert.throws(()=>ruleInput(f.zone,'scope',{...fields,...delta}));
   f.zone.timeDraft.sources.get(1).value='unknown';
   assert.throws(()=>ruleInput(f.zone,'scope',fields));
+});
+
+
+const healthShared='light.health_shared',healthCase='health:'+'a'.repeat(32),healthOther='binary_sensor.other_anchor';
+function healthFixture(variant='ok'){
+  return {
+    extra:[[healthShared,'unavailable',{},['room','far']],[healthOther,'off',{device_class:'occupancy'},['habitus_zone','far']]],
+    withBrain:true,view:'light',
+    programs:{'automation.local_health':rule('a',step('trigger','state',anchor,{from:'off',to:'on',minutes:1}),
+      step('action','light.turn_on',healthShared))},enabled:['automation.local_health'],
+    prepareTiles:rows=>{
+      const id=eid=>'ha-zone-'+rows.find(r=>r.entity_id===eid).id;
+      const member='registry:'+rows.find(r=>r.entity_id===healthShared).id;
+      const counts=(total,reported,unavailable,unknown=0,conflict=0)=>({total,reported,unavailable,unknown,conflict});
+      const incident={incident_id:healthCase,member_id:member,zone_ids:[id(anchor),id(healthOther)],
+        kind:'report_unavailable',sample_at:'2027-01-01T10:00:00Z',sample_basis:'ha_last_updated',
+        intent:'unknown',expectation:'none',evidence:'ha_report',stages:[],status:'reported_unavailable',
+        relevance:'configured_path',zone_relevance:{[id(anchor)]:'configured_path',[id(healthOther)]:'inventory_only'}};
+      let health={schema:1,scope_valid:true,stream_valid:true,as_of:'2027-01-01T10:01:00Z',
+        summary:{counts:counts(7,6,1),device_count:0,incident_count:1,functional_notice_count:1,inventory_notice_count:0,detail_count:1,detail_truncated:false},
+        zones:[{zone_id:id(anchor),counts:counts(5,4,1),device_count:0,incident_count:1,functional_notice_count:1,inventory_notice_count:0,detail_count:1,detail_truncated:false},
+          {zone_id:id(healthOther),counts:counts(3,2,1),device_count:0,incident_count:1,functional_notice_count:0,inventory_notice_count:1,detail_count:1,detail_truncated:false}],
+        incidents:[incident],incident_total:1,truncated:false};
+      if(variant==='owner-absent')return {};
+      if(variant==='scope-invalid')health={...health,scope_valid:false,stream_valid:false,as_of:null,summary:null,zones:[],incidents:[],incident_total:0};
+      if(variant==='stream-unknown')health={...health,stream_valid:false,
+        summary:{counts:counts(7,0,0,7),device_count:0,incident_count:0,functional_notice_count:0,inventory_notice_count:0,detail_count:0,detail_truncated:false},
+        zones:health.zones.map(r=>({...r,counts:counts(r.counts.total,0,0,r.counts.total),incident_count:0,
+          functional_notice_count:0,inventory_notice_count:0,detail_count:0,detail_truncated:false})),
+        incidents:[],incident_total:0};
+      if(variant==='wrong-member')incident.member_id='registry:'+'f'.repeat(32);
+      if(variant==='missing-zone'){incident.zone_ids=incident.zone_ids.slice(0,1);delete incident.zone_relevance[id(healthOther)];}
+      if(variant==='signal-not-live'){incident.kind='signal_path_review';incident.status='path_not_observed';incident.intent='physical';}
+      if(variant==='duplicate'){
+        health.incidents.push({...incident});health.incident_total=health.summary.incident_count=health.summary.detail_count=2;
+        health.summary.functional_notice_count=2;
+        for(const z of health.zones){z.incident_count=z.detail_count=2;if(z.zone_id===id(anchor))z.functional_notice_count=2;else z.inventory_notice_count=2;}
+      }
+      if(variant==='truncated'){
+        health.incident_total=health.summary.incident_count=377;
+        Object.assign(health.summary,{counts:counts(400,23,377),functional_notice_count:1,inventory_notice_count:376,detail_truncated:true});
+        Object.assign(health.zones[0],{counts:counts(400,23,377),incident_count:377,inventory_notice_count:376,detail_truncated:true});
+        health.truncated=true;
+      }
+      if(variant==='priority-conflict')incident.zone_relevance[id(healthOther)]='configured_reference';
+      return {health};
+    }
+  };
+}
+test('Health H01: derselbe konkrete Vorfall in Haus, Zone, Brain und Segment · Rückweg und konfigurierter Bezug',async()=>{
+  const f=await mount(healthFixture());
+  const house=attr(f.host,'healthSurface','house'),zone=attr(f.host,'healthSurface','zone'),brain=attr(f.brain,'healthSurface','brain');
+  assert.ok(house&&zone&&brain);assert.equal(f.health.incident_total,1);
+  const scope=f.zone.scope,segment=f.live.healthPanel(f.host,'segment',scope);
+  assert.ok(segment);const surfaces=[house,zone,brain,segment.element];
+  for(const panel of surfaces){
+    const select=attr(panel,'healthIncident',healthCase);
+    assert.ok(select);assert.match(select.textContent,/HA meldet nicht verfügbar.*light.health_shared/);
+    select.onclick();
+    const detail=attr(panel,'healthSelectedIncident',healthCase);assert.ok(detail&&!detail.hidden);
+    const text=words(detail);
+    assert.match(text,/Letztes HA-Update \(kein Heartbeat\)/);
+    assert.match(text,/room.*light.health_shared.*Konfigurierter Regelpfad.*far.*light.health_shared.*Inventurhinweis/s);
+    assert.match(text,/Konfigurierte Regelbezüge zum betroffenen Mitglied · prüfenswert, kein Ausfall- oder Laufbeleg/);
+    assert.match(text,/automation.local_health · Schritt 2 · light.turn_on/);
+    assert.match(text,/Nicht belegt: physischer Tastendruck, erwartete Signalfolge, Transportfehler, Ursache oder Wirkung/);
+    assert.equal(f.doc.focus,find(detail,n=>n.tag==='h3'));
+    const back=attr(detail,'healthReturn',healthCase);assert.ok(back);back.onclick();
+    assert.equal(f.doc.focus,select);
+    assert.ok(!attr(panel,'healthSelectedIncident',healthCase));
+    assert.match(words(panel),/Aus ist eine Zustandsmeldung, kein fehlendes Tastensignal/);
+  }
+  assert.equal(all(house).filter(n=>n.dataset.healthIncident===healthCase).length,1);
+  const far=f.zones.find(z=>z.scope.tag==='far');
+  const remote=f.live.healthPanel(f.host,'segment',far.scope);
+  const remoteNotice=attr(remote.element,'healthIncident',healthCase);
+  assert.match(remoteNotice.textContent,/Inventurhinweis · funktionaler Bezug nicht belegt/);
+  assert.match(words(remote.element),/0 mit belegtem Konfigurationsbezug; 1 weitere Inventurhinweise/);
+  remote.setScope(f.zone.scope);
+  assert.match(attr(remote.element,'healthIncident',healthCase).textContent,/Konfigurierter Regelpfad/);
+
+  assert.deepEqual(f.calls,[]);
+  const marker=f.doc.createElement('button');f.host.append(marker);
+  assert.ok(segment.focusMember(f.row(healthShared).member_id,marker));
+  const open=attr(segment.element,'healthOriginal',f.row(healthShared).member_id);assert.ok(open);open.onclick();
+  assert.deepEqual(f.calls,[['member',f.row(healthShared).member_id]]);
+  attr(segment.element,'healthReturn',healthCase).onclick();
+  assert.equal(f.doc.focus,marker);
+});
+
+test('Health H01: akzeptierte neuere Meldung/Streamverlust entwertet denselben Vorfall ohne neue Diagnose oder Handlungslink',async()=>{
+  const {ageHealth}=await import(web+'ha-zone-data.mjs'),f=await mount(healthFixture()),zone=attr(f.host,'healthSurface','zone');
+  const select=attr(zone,'healthIncident',healthCase);select.onclick();
+  const open=attr(zone,'healthOriginal',f.row(healthShared).member_id);
+  assert.ok(open&&!open.disabled);
+  const member=f.row(healthShared).member_id;
+  assert.equal(ageHealth(f.health,new Map([[member,{state:'off'}]])),true);
+  f.live.refreshHealth();
+  assert.equal(open.disabled,true);open.onclick();assert.deepEqual(f.calls,[]);
+  assert.equal(select.dataset.healthState,'historical');
+  assert.match(words(zone),/Neuere Meldung übernommen.*früheren Abruf/);
+  assert.equal(ageHealth(f.health,new Map(),true),true);f.live.refreshHealth();
+  assert.match(words(zone),/Alter Abrufstand · Ereignisabgleich nicht vollständig/);
+  assert.match(words(zone),/keine aktuelle Funktionsdiagnose/i);
+  assert.equal(f.health.incidents.length,1);assert.equal(f.health.incidents[0].incident_id,healthCase);
+});
+
+test('Health H01: fehlende Owner-Projektion, offene Abdeckung, ungebundene/mehrdeutige Meldungen und truncation bleiben klar getrennt',async()=>{
+  for(const variant of ['owner-absent','scope-invalid','stream-unknown','wrong-member','missing-zone','signal-not-live','duplicate','truncated','priority-conflict']){
+    const f=await mount(healthFixture(variant)),house=attr(f.host,'healthSurface','house');
+    if(variant==='owner-absent'){assert.equal(house,undefined);assert.equal(f.health,null);continue;}
+    assert.ok(house,variant);
+    const hit=attr(house,'healthIncident',healthCase),text=words(house);
+    if(variant==='truncated'){
+      assert.ok(hit);assert.match(text,/1 mit belegtem Konfigurationsbezug; 376 weitere Inventurhinweise/);assert.match(text,/Meldungshinweise insgesamt: 377; 1 Details.*Weitere Details können fehlen/);assert.doesNotMatch(text,/377 (?:Defekte|Funktionsausfälle|Funktionsvorfälle)/);continue;
+    }
+    assert.equal(hit,undefined,variant);
+    assert.equal(find(house,n=>n.dataset.healthOriginal!==undefined),undefined,variant);
+    if(variant==='scope-invalid')assert.match(text,/Abdeckung offen.*Keine eindeutig zugeordnete Health-Abdeckung/s);
+    if(variant==='stream-unknown')assert.match(text,/Ereignisabgleich offen.*7 unklar.*Keine aktuelle Funktionsdiagnose|Ereignisabgleich offen.*Keine aktuelle Funktionsdiagnose.*7 unklar/s);
+    if(['wrong-member','missing-zone','signal-not-live','duplicate','priority-conflict'].includes(variant))
+      assert.match(text,/0 Details in dieser Ansicht auflösbar/);
+    assert.deepEqual(f.calls,[]);
+  }
+});
+
+function matterHealthFixture(variant='ok'){
+  const f=healthFixture(variant==='gap'?'stream-unknown':'ok'),base=f.prepareTiles;
+  f.prepareTiles=rows=>{
+    const {health}=base(rows),counts=(r=1,u=0,x=0,c=0)=>({total:r+u+x+c,reported:r,unavailable:u,unknown:x,conflict:c});
+    health.summary.device_count=1;for(const z of health.zones)z.device_count=1;
+    const matter_map={schema:1,source:'admitted_native_matter_registry',scope_valid:true,stream_valid:health.stream_valid,
+      as_of:health.as_of,inventory:{counts:counts(),device_count:1},zones:health.zones.map(z=>({zone_id:z.zone_id,counts:counts(),device_count:1})),
+      map:{route_kind:'matter_network_map',reason:'verified_core_route',topology_status:'not_loaded',collected_at:null,server_support:'unknown'}};
+    if(variant==='gap'){
+      matter_map.inventory.counts=counts(0,0,1);matter_map.zones.forEach(z=>z.counts=counts(0,0,1));
+      Object.assign(matter_map.map,{route_kind:null,reason:'stream_unverified'});
+    }
+    if(variant==='empty'){
+      matter_map.inventory={counts:counts(0),device_count:0};matter_map.zones.forEach(z=>Object.assign(z,{counts:counts(0),device_count:0}));
+      Object.assign(matter_map.map,{route_kind:null,reason:'no_admitted_device'});
+    }
+    if(variant==='unverified-version')Object.assign(matter_map.map,{route_kind:null,reason:'version_unverified'});
+    if(variant==='wrong-time')matter_map.as_of='2027-01-01T10:01:01Z';
+    if(variant==='foreign')matter_map.zones[1].zone_id='ha-zone-'+'b'.repeat(32);
+    if(variant==='scope-subset')matter_map.zones.pop();
+    if(variant==='too-many-reports')matter_map.inventory.counts=counts(99);
+    if(variant==='too-many-zone-devices')matter_map.zones[0].device_count=2;
+    if(variant==='mismatched-stream')health.stream_valid=false;
+    if(variant==='wire-url')matter_map.map.url='https://foreign.invalid';
+    if(variant==='scope-invalid')Object.assign(health,{scope_valid:false,summary:null,zones:[],incidents:[],incident_total:0});
+    if(variant==='owner-absent')return {matter_map};
+    return {health,matter_map};
+  };
+  return f;
+}
+test('Health H02: Matter inventory only in House/System, same scoped snapshot, passive no topology or native action',async()=>{
+  for(const variant of ['ok','gap','empty','unverified-version']){
+    const f=await mount(matterHealthFixture(variant));
+    assert.ok(f.health.matterMap,variant);
+    const house=attr(f.host,'healthSurface','house'),zone=attr(f.host,'healthSurface','zone'),brain=attr(f.brain,'healthSurface','brain');
+    const locate=n=>find(n,x=>x.className==='ps-health-matter');
+    const panel=locate(house);assert.ok(panel,variant);
+    assert.equal(locate(zone),undefined);assert.equal(locate(brain),undefined);
+    assert.equal(locate(f.live.healthPanel(f.host,'segment',f.zone.scope).element),undefined);
+    assert.match(words(panel),/Matter · zugelassene Inventur/);
+    assert.match(words(panel),/Letzte Topologiekarte in PilotSuite: nicht geladen/);
+    assert.match(words(panel),/Keine Aussage über Erreichbarkeit, Mesh-Verbindungen oder Funkqualität/);
+    assert.match(words(panel),/eigene Datenerfassung starten/);
+    assert.equal(find(panel,n=>n.tag==='button'),undefined,'standalone fake host not native');
+    assert.equal(find(panel,n=>n.tag==='a'),undefined);
+    assert.deepEqual(f.calls,[]);
+  }
+});
+test('Health H02: reject detached Matter DTO scope, counts, time, stream, fabricated route and absent Owner',async()=>{
+  for(const variant of ['wrong-time','foreign','scope-subset','too-many-reports','too-many-zone-devices','mismatched-stream','wire-url','scope-invalid','owner-absent']){
+    const f=await mount(matterHealthFixture(variant));
+    assert.ok(!f.health?.matterMap,variant);
+    assert.equal(find(f.host,x=>x.className==='ps-health-matter-fold'),undefined,variant);
+    assert.deepEqual(f.calls,[]);
+  }
+});
+test('Health H02: interruption immediately withdraws native map offer; retained counts never new diagnosis',async()=>{
+  const {ageHealth}=await import(web+'ha-zone-data.mjs'),f=await mount(matterHealthFixture());
+  const house=attr(f.host,'healthSurface','house'),fold=find(house,n=>n.className==='ps-health-matter-fold');
+  assert.ok(fold);
+  assert.ok(Object.isFrozen(f.health.matterMap.map)&&Object.isFrozen(f.health.matterMap.zones));
+  ageHealth(f.health,new Map(),true);f.live.refreshHealth();
+  assert.equal(find(fold,n=>n.className==='ps-health-matter'),undefined);
+  assert.match(words(fold),/Matter-Abrufstand nicht mehr bestätigt.*Keine gültige Originalkartenfreigabe/s);
+  assert.equal(find(fold,n=>n.tag==='button'),undefined);
+  assert.deepEqual(f.calls,[]);
 });

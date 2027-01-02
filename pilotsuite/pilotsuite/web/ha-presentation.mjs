@@ -8,7 +8,7 @@ import {bindRules,windowStarts,windowRuns} from './ha-rules.mjs';
 import {deviceSymbol,brainShapeKeys,brainVolumeSlot,connectBrainRules,refreshBrainReadings,releasedBrainZoom,captureBrainView,restoreBrainView} from './brain-scene-renderer.mjs';
 import {exchange} from './ha-actions.mjs';
 import {cardLabels,memberTools,readMeasurement,selectedMeasurement,selectedClimateMeasurement} from './ha-member.mjs';
-import {collectHaZones,zoneDeviceGroups,acceptReadings,anchorReading,liveMetric,brainMemberInfo,verifiedActiveEffects} from './ha-zone-data.mjs';
+import {collectHaZones,zoneDeviceGroups,acceptReadings,anchorReading,liveMetric,brainMemberInfo,verifiedActiveEffects,ageHealth} from './ha-zone-data.mjs';
 import {composeSelectedStockZonePane,composeSelectedStockHistory} from './stock-selected-zone-pane.mjs';
 import {mountPilotSuitePresentation} from './passive-presentation-entry.mjs';
 import {BRAIN_DESIGN_MESH} from './brain-semantic-mesh.mjs';
@@ -317,7 +317,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
   // Session display preference, not entity data or a HA configuration.
   // Refreshes and native card returns keep a deliberate user choice.
   const brainValuePreferences={values:false,zoneValues:true};
-  let interacted=false,interaction=0,intent=0,paused=false,closeCameras=()=>{},refreshStarts=null,endStarts=null,refreshValues=null;
+  let interacted=false,interaction=0,intent=0,paused=false,closeCameras=()=>{},refreshStarts=null,endStarts=null,refreshValues=null,refreshHealth=null;
   const live=doc.getElementById?.('ps-live');
   const notify=text=>{if(live&&live.textContent!==text){live.textContent=text;live.hidden=!text;}};
   const clear=()=>{
@@ -326,7 +326,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
   };
   function clearView(){
     dockZone?.(false);dockZone=null;
-    endStarts?.();endStarts=refreshStarts=refreshValues=null;
+    endStarts?.();endStarts=refreshStarts=refreshValues=refreshHealth=null;
     closeCameras();closeCameras=()=>{};
     notify('');
     actions?.releaseZone();
@@ -920,7 +920,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
         const own=byKey(root,'[data-zone-id]','data-zone-id',zone.scope.zone_id);
         if(own)visit(byKey(own,'[data-native-id]','data-native-id',row.entity_id));
       },load,undefined,labels);
-      endStarts?.();endStarts=refreshStarts=refreshValues=null;
+      endStarts?.();endStarts=refreshStarts=refreshValues=refreshHealth=null;
       if(root.querySelectorAll&&root.querySelector){
         const rules=new Map(zone.programs.filter(x=>x.row.domain==='automation').map(x=>[x.row.entity_id,x]));
         const presentations=new Map();
@@ -1003,7 +1003,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
             picker.value=homePick?'':id;
             updateStatus();
           },openOriginal:original,cameraFor,ref:result.layout_ref,
-          draft,refresh:resume=>read(false,null,null,null,resume),devices,grouped,house:out.result.appView.houseState,host:doc.getElementById?.('ps-zones'),zones,zone,facts,
+          draft,refresh:resume=>read(false,null,null,null,resume),devices,grouped,house:out.result.appView.houseState,health:result.health,host:doc.getElementById?.('ps-zones'),zones,zone,facts,
           goHousePresence:(owner,origin)=>{
             if(!current()||preferences.section!=='house'||owner!==byZone.get(owner.scope.zone_id)||
                !origin?.isConnected||origin.hidden||origin.dataset.housePresenceZone!==owner.scope.zone_id||
@@ -1078,6 +1078,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
         draft=null;
         launchHousePresence=activity?.openHousePresence;
         dockZone=activity?.dock;
+        refreshHealth=activity?.refreshHealth??null;
         if(offerOverview&&activity)choosePane=value=>{
           if(value!==''&&value!==id)return false;
           // Native change has already replaced the displayed value.
@@ -1160,6 +1161,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
                   !['zone_id','revision','snapshot_id'].every(k=>zone.scope[k]===scope?.[k]))return false;
                return activity?.openExistingRuleHint?.(hint,origin)??false;
              },
+             healthPanel:result.health?activity?.healthPanel:null,brainHealth:activity?.brainHealth,watchHealth:activity?.watchHealth,
              brainDisplay,brainValuePreferences,regionInventory,zonePresence,pointState,pin,watchPins:localProfile?.watchPins,helpers:activity?.helpers,openHelper:activity?.openHelper,volumeAvailable:volumePoint,
              volume:(member,host,part,selected)=>volumePoint(member)?
                attachPlayerControls(host,entries.get(member),actions,
@@ -1528,6 +1530,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
     const changed=acceptReadings(view.zones,rows,verified);
     if(same&&changed.size)return false;
     for(const id of changed.keys())verified.add(id);
+    if(verified.size===rows.length)ageHealth(view.health,changed);
     return verified.size===rows.length;
   }
   function watch(view,local,current){
@@ -1568,6 +1571,12 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
         const signaled=live&&after!==reply.events.signal;
         const changes=live&&reply.readings&&acceptReadings(view.zones,reply.readings);
         const updated=changes?.size>0;
+        // Health remains the original read-only snapshot. A non-streamed
+        // change, a new gap or a later accepted affected member report
+        // retires only its current claim, never creates a new incident.
+        if(view.health&&ageHealth(view.health,changes,
+          reply.events.snapshot_revision!==events.snapshot_revision||
+          reply.events.gap!==events.gap||!validCursor(reply.events.snapshot_revision)))refreshHealth?.();
         // The server provides the entire current evidence set, not a delta.
         // Missing/invalid evidence and a gap revoke any previous highlight.
         view.active_effects=reply.active_effects;view.effectEvents=reply.events;
@@ -1668,7 +1677,10 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
           if(reply.status!=='events'||!streamReady(reply.events))throw Error('ha_unavailable');
           revalidated=reply.events.structure===old.events.structure;
           if(revalidated&&resumeReadings(old,reply))
-            data={...old,events:reply.events,starts:reply.starts,running:reply.running,
+            // Ordinary scoped event revalidation can restore the view but
+            // does not supply a new owner-only Health snapshot. Never carry
+            // its old diagnostic details across a parked document return.
+            data={...old,health:null,events:reply.events,starts:reply.starts,running:reply.running,
               active_effects:reply.active_effects,effectEvents:reply.events};
         }
         if(!data){

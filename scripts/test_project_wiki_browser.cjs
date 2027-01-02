@@ -23,13 +23,21 @@ const {chromium,webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright')
    const page=await browser.newPage({viewport:{width,height:900}});
    page.setDefaultTimeout(7500);
    const writes=[],utilityDocuments=[];
-   await page.route('**/*',route=>{
+   // Deliberately keep the existing initial selection GET in flight.
+   // This is a read, not an unsaved change: the real keyboard Settings
+   // intent must survive exactly this ordering, without a second click.
+   let initialReadHeld=false,releaseInitialRead;
+   const initialReadGate=new Promise(resolve=>releaseInitialRead=resolve);
+   await page.route('**/*',async route=>{
     const req=route.request();
     const requestUrl=new URL(req.url());
     if(requestUrl.origin===new URL(url).origin&&req.resourceType()==='document'&&
        ['dokumentation','swagger'].some(name=>requestUrl.pathname===new URL(name,url).pathname))utilityDocuments.push(requestUrl.pathname);
     if(new URL(req.url()).origin!==new URL(url).origin || req.method()!=='GET'){
      writes.push(req.method()+' '+req.url());return route.abort();
+    }
+    if(!initialReadHeld&&requestUrl.pathname.startsWith('/api/v1/selections/')){
+     initialReadHeld=true;await initialReadGate;
     }
     return route.continue();
    });
@@ -41,8 +49,14 @@ const {chromium,webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright')
    const settings=sidebar.getByText('Einstellungen',{exact:true});
    const config=sidebar.getByRole('link',{name:'PilotSuite & Verbindung',exact:true});
    if(!await config.isVisible())await settings.press('Enter');
-   await config.press('Enter');
+   await page.waitForFunction(()=>selectionReadActive===true&&selectionBusy===true&&!selectionDraft?.dirty);
+   assert(initialReadHeld,'the real initial inventory read is pending');
    const settingsPage=page.getByRole('region',{name:'Einstellungen in PilotSuite'});
+   try {
+    await config.press('Enter');
+    assert.equal(await page.locator('#ps-notice').textContent(),'Zonenbestand wird gelesen. Einstellungen werden danach geöffnet.');
+    assert.equal(await settingsPage.isVisible(),false,'the existing dirty/write gate remains active until the actual read completes');
+   } finally {releaseInitialRead();}
    await settingsPage.waitFor();
    assert.deepEqual(await settingsPage.locator('a').allTextContents().then(labels=>labels.slice(0,4)),
     ['Styx','PilotSuite & Updates','Sicherungen','Diagnose']);

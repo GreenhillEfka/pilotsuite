@@ -225,6 +225,10 @@ async function refresh() {
 let selectionInitialized = false;
 let selectionDraft = null;
 let selectionBusy = false;
+// A selection load is only the existing read, not an unsaved draft or
+// another operation that also uses selectionBusy. Its success is available
+// solely during the existing completion render.
+let selectionReadActive = false, selectionReadSucceeded = false;
 let selectionConflict = false;
 let selectionZone = '';
 let zoneDefinitions = [];
@@ -315,7 +319,7 @@ async function loadSelection(zone) {
   contextGeneration++;
   if (typeof historyInvalidate === "function") historyInvalidate();
   const zoneChanged = selectionZone !== zone;
-  selectionBusy = true; selectionZone = zone;
+  selectionBusy = true; selectionReadActive = true; selectionReadSucceeded = false; selectionZone = zone;
   // A same-zone reload is also a new basis check, even while inventory is pending.
   if(!structureOnly)invalidateDailyBrief('Alltagsbrief wird für die ausgewählte Zone geladen …');
   if(structureOnly)structureData=null;
@@ -335,6 +339,7 @@ async function loadSelection(zone) {
     if(structureOnly)structureData=await json(`api/v1/zones/${encodeURIComponent(zone)}/structure`);
     else await loadContext();
     text('selection-message', `${inventory.resolved ? 'Inventar geladen' : 'Zone derzeit nicht aufgelöst'} · Revision ${inventory.revision}. ${inventory.enabled === false ? 'Zone ist deaktiviert. ' : ''}Ungeprüft ist nicht gleich ignoriert.`);
+    selectionReadSucceeded = true;
   } catch (error) {
     if (!structureOnly && zone === selectionZone) invalidateDailyBrief('Alltagsbrief nicht verfügbar. Auswahl neu laden.');
     // Do not display one zone's data under another zone's label.
@@ -344,7 +349,11 @@ async function loadSelection(zone) {
       text('zone-guide-next', 'Zonenstatus nicht verfügbar. Auswahl neu laden.');
     }
     text('selection-message', `Laden fehlgeschlagen: ${error.message}. Neu laden zum Wiederholen.`);
-  } finally { selectionBusy = false; renderSelection(); renderZoneView(); }
+  } finally {
+    selectionReadActive = false; selectionBusy = false;
+    try { renderSelection(); renderZoneView(); }
+    finally { selectionReadSucceeded = false; }
+  }
 }
 
 byId('selection-zone').addEventListener('change', event => loadSelection(event.target.value));

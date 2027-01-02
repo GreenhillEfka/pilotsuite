@@ -4,6 +4,7 @@
 import {cardLabels} from './ha-member.mjs';
 import {mediaOptions,colorChannels,isDerivedOrigin} from './ha-profile.mjs';
 import {prepareStockScopeAliases} from './stock-scope-aliases.mjs';
+import {validMatterMap} from './ha-network-map.mjs';
 
 const text=x=>typeof x==='string' && x.trim()===x && x.length>0;
 const domains=new Set(['binary_sensor','sensor','light','switch','media_player','climate',
@@ -1752,7 +1753,193 @@ function zoneClimateHistory(raw,scope,area,metadata,reporters,platforms,stateInd
   }
   return result;
 }
-export function prepareHaZones({labels,entities,areas,devices,states,programs,music_catalog,brain_label_targets,brain_label_targets_limited,automation_hints,helper_hints,hints_incomplete,hint_limits,hint_diagnostics,anchor_review_available,sensor_groups,light_sets,zone_ends,reuse_review,house_weather,time_sources,native_time_rules,house_context,reference_roles,zone_climate_references,zone_climate_history,zone_air,discovery_areas:relations,incomplete=false},snapshot_id,marker='habitus_zone'){
+// A read-only native reference alternative: independent of first binding,
+// free group-mean drafts and history. Rebind every row to the owner scope.
+export function zoneClimateAlternatives(raw,scope,area,metadata,reporters,platforms,stateIndex,historyRows){
+  const result=new Map(),fields={temperature:'temperature_entity_id',humidity:'humidity_entity_id'};
+  if(!Array.isArray(raw)||!area)return result;
+  const matches=raw.filter(c=>c?.zone_id===scope.zone_id||c?.label_id===scope.tag);
+  if(matches.some(c=>c.zone_id!==scope.zone_id||c.label_id!==scope.tag||
+     c.area_id!==area.area_id||!Object.hasOwn(fields,c.role)))return result;
+  const exact=(obj,keys)=>obj&&typeof obj==='object'&&Object.keys(obj).length===keys.length&&keys.every(k=>Object.hasOwn(obj,k));
+  const eid=x=>typeof x==='string'&&/^sensor\.[a-z0-9_]{1,192}$/.test(x);
+  const mid=x=>typeof x==='string'&&/^registry:[a-f0-9]{32}$/.test(x);
+  const ref=(id,kind,unit)=>{
+    const rows=metadata.filter(row=>row.entity_id===id);
+    const row=rows.length===1?rows[0]:null;
+    const native=reporters.filter(r=>r.entity_id===id||r.member_id===row?.member_id);
+    const attrs=stateIndex.get(id)?.attributes;
+    return row?.domain==='sensor'&&row.snapshot_id===scope.snapshot_id&&row.device_class===kind&&mid(row.member_id)&&
+      metadata.filter(r=>r.member_id===row.member_id).length===1&&native.length===1&&
+      native[0].entity_id===id&&native[0].member_id===row.member_id&&native[0].registry_id===row.member_id.slice(9)&&
+      native[0].area_id===area.area_id&&native[0].snapshot_id===scope.snapshot_id&&native[0].domain==='sensor'&&
+      native[0].device_class===kind&&attrs?.unit_of_measurement===unit&&
+      ['restored','assumed_state'].every(k=>!Object.hasOwn(attrs,k)||attrs[k]===false)?row:null;
+  };
+  const entry=(item,role,allowGroup)=>{
+    if(!exact(item,['entity_id','member_id','revision','kind','unit','source_ids'])||!eid(item.entity_id)||!mid(item.member_id)||
+      !/^[a-f0-9]{64}$/.test(item.revision)||!(role==='temperature'?['°C','°F'].includes(item.unit):item.unit==='%')||
+      !Array.isArray(item.source_ids)||item.source_ids.length>8||!item.source_ids.every((id,i)=>eid(id)&&(!i||item.source_ids[i-1]<id)))return null;
+    const row=ref(item.entity_id,role,item.unit);
+    if(!row||row.member_id!==item.member_id)return null;
+    const attrs=stateIndex.get(item.entity_id)?.attributes;
+    const leaf=r=>r?.device_id&&!isDerivedOrigin(platforms.get(r.member_id))&&
+      !['group_entities','group_members','source_entity_id','members','entity_id'].some(k=>Object.hasOwn(stateIndex.get(r.entity_id)?.attributes??{},k))&&
+      ['is_group','is_hue_group'].every(k=>!Object.hasOwn(stateIndex.get(r.entity_id)?.attributes??{},k)||stateIndex.get(r.entity_id).attributes[k]===false);
+    const sources=item.source_ids.map(id=>ref(id,role,item.unit));
+    if(item.kind==='sensor'){
+      if(sources.length||!leaf(row))return null;
+    }else if(!allowGroup||item.kind!=='group'||!['group','min_max'].includes(platforms.get(row.member_id))||
+      sources.length<2||sources.some(r=>!r||r===row||!leaf(r))||
+      (Array.isArray(attrs?.entity_id)&&[...attrs.entity_id].sort().join('\0')!==item.source_ids.join('\0')))return null;
+    return Object.freeze({...item,row,sources:Object.freeze(sources),source_ids:Object.freeze([...item.source_ids])});
+  };
+  for(const [role,field] of Object.entries(fields)){
+    const found=matches.filter(c=>c.role===role);
+    if(found.length!==1)continue;
+    const c=found[0];
+    if(!exact(c,['zone_id','label_id','area_id','role','configured_reference','candidates','effect','consumer_status','write_supported'])||
+      c.effect!=='draft-only'||c.consumer_status!=='unknown'||c.write_supported!==false||
+      !Array.isArray(c.candidates)||c.candidates.length<1||c.candidates.length>257)continue;
+    const configured=entry(c.configured_reference,role,true),choices=c.candidates.map(item=>entry(item,role,false));
+    if(!configured||area[field]!==configured.entity_id||
+      choices.some(x=>!x||x.member_id===configured.member_id||x.unit!==configured.unit||
+        configured.kind==='sensor'&&x.row.device_id===configured.row.device_id)||
+      new Set(choices.map(x=>x.member_id)).size!==choices.length||new Set(choices.map(x=>x.entity_id)).size!==choices.length)continue;
+    if(configured.kind==='group'){
+      // Cross-check the separate existing native group/Recorder proof;
+      // do not present a forged or changed source list on the alternative.
+      const native=historyRows?.get(role);
+      if(!native||native.row!==configured.row||native.unit!==configured.unit||
+         native.source_ids.join('\0')!==configured.source_ids.join('\0'))continue;
+    }
+    result.set(role,Object.freeze({configured,candidates:Object.freeze(choices),area_id:area.area_id}));
+  }
+  return result;
+}
+// Health is a bounded server-supplied snapshot projection, not a local
+// scanner. The UI binds its opaque handles to the same admitted membership
+// as the zone cards. No new member, rule relation or physical cause.
+const healthKinds=new Map([['report_unavailable','reported_unavailable'],['report_unknown','report_unknown'],['report_conflict','report_conflict']]);
+const healthMember=/^registry:[a-f0-9]{32}$/;
+const healthId=/^health:[a-f0-9]{32}$/;
+const healthRelevance=new Map([['inventory_only',0],['configured_path',1],['configured_reference',2]]);
+const healthCount=v=>Number.isSafeInteger(v)&&v>=0&&v<=20000;
+const healthShape=(v,keys)=>v&&typeof v==='object'&&!Array.isArray(v)&&
+  Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
+function healthTally(r,zone=false){
+  const keys=['counts','device_count','incident_count','functional_notice_count','inventory_notice_count','detail_count','detail_truncated'];
+  if(!healthShape(r,zone?['zone_id',...keys]:keys)||
+     !healthShape(r.counts,['total','reported','unavailable','unknown','conflict'])||
+     !Object.values(r.counts).every(healthCount)||
+     !['device_count','incident_count','functional_notice_count','inventory_notice_count','detail_count'].every(k=>healthCount(r[k]))||
+     r.counts.total!==r.counts.reported+r.counts.unavailable+r.counts.unknown+r.counts.conflict||
+     r.functional_notice_count+r.inventory_notice_count!==r.incident_count||r.detail_count>r.incident_count||
+     r.detail_truncated!==(r.detail_count<r.incident_count)||r.detail_count>64||
+     r.incident_count>r.counts.total||r.device_count>r.counts.total)return null;
+  return Object.freeze({...r,counts:Object.freeze({...r.counts})});
+}
+const healthTime=t=>t===null||typeof t==='string'&&readingStamp(t)!==null;
+const healthInvalid=()=>({scope_valid:false,stream_valid:false,as_of:null,summary:null,zones:new Map(),scopeMap:new Map(),incidents:[],
+  incident_total:0,truncated:false,omitted:0,stale:new Set(),retired:false});
+export function checkedHealth(raw,zones){
+  if(raw===undefined)return null; // Non-owner and older snapshots do not offer Health.
+  const empty=healthInvalid();
+  if(!healthShape(raw,['schema','scope_valid','stream_valid','as_of','summary','zones','incidents','incident_total','truncated'])||
+     raw.schema!==1||typeof raw.scope_valid!=='boolean'||typeof raw.stream_valid!=='boolean'||
+     !healthTime(raw.as_of)||!healthCount(raw.incident_total)||typeof raw.truncated!=='boolean'||
+     !Array.isArray(raw.zones)||!Array.isArray(raw.incidents)||raw.incidents.length>64)return empty;
+  if(!raw.scope_valid)return empty;
+  const summary=healthTally(raw.summary);
+  if(!summary||summary.incident_count!==raw.incident_total||raw.incidents.length!==summary.detail_count||
+     raw.truncated!==summary.detail_truncated||
+     (raw.stream_valid&&raw.as_of===null)||(!raw.stream_valid&&(raw.incident_total||raw.incidents.length)))return empty;
+  const byZone=new Map(zones.map(z=>[z.scope.zone_id,z])),byMember=new Map();
+  for(const z of zones){
+    const members=[...z.input.deviceContent.entity_metadata];
+    const a=z.input.scopeAliasInput.presenceAnchor;
+    if(a?.alias?.entity_id===z.scope.anchor&&a.scope?.snapshot_id===z.scope.snapshot_id)
+      members.push({...a.alias,snapshot_id:z.scope.snapshot_id,domain:'binary_sensor',device_id:z.anchorReport?.device_id??null,label:a.alias.entity_id});
+    for(const row of members){
+      if(row.snapshot_id!==z.scope.snapshot_id||!healthMember.test(row.member_id??''))continue;
+      if(!byMember.has(row.member_id))byMember.set(row.member_id,new Map());
+      const indexed=byMember.get(row.member_id);
+      indexed.set(z.scope.zone_id,indexed.has(z.scope.zone_id)?null:row);
+    }
+  }
+  const tally=new Map();
+  for(const item of raw.zones){
+    const row=healthTally(item,true);
+    if(!row||!byZone.has(row.zone_id)||tally.has(row.zone_id)||!raw.stream_valid&&row.incident_count)return empty;
+    tally.set(row.zone_id,row);
+  }
+  const duplicates=new Map(),members=new Map();
+  for(const i of raw.incidents){
+    if(i&&typeof i.incident_id==='string')duplicates.set(i.incident_id,(duplicates.get(i.incident_id)??0)+1);
+    if(i&&typeof i.member_id==='string')members.set(i.member_id,(members.get(i.member_id)??0)+1);
+  }
+  const incidents=[];
+  for(const i of raw.incidents){
+    if(!healthShape(i,['incident_id','member_id','zone_ids','kind','sample_at','sample_basis','intent','expectation','evidence','stages','status','relevance','zone_relevance'])||
+       !healthId.test(i.incident_id??'')||!healthMember.test(i.member_id??'')||
+       duplicates.get(i.incident_id)!==1||members.get(i.member_id)!==1||
+       healthKinds.get(i.kind)!==i.status||i.intent!=='unknown'||i.expectation!=='none'||i.evidence!=='ha_report'||
+       !Array.isArray(i.stages)||i.stages.length||!healthTime(i.sample_at)||
+       !['ha_last_reported','ha_last_updated','unknown'].includes(i.sample_basis)||
+       (i.sample_at===null)!==(i.sample_basis==='unknown')||
+       !Array.isArray(i.zone_ids)||!i.zone_ids.length||i.zone_ids.length>256||new Set(i.zone_ids).size!==i.zone_ids.length||
+       i.zone_ids.some(id=>!tally.has(id))||!healthShape(i.zone_relevance,i.zone_ids)||
+       !healthRelevance.has(i.relevance)||i.zone_ids.some(id=>!healthRelevance.has(i.zone_relevance[id]))||
+       healthRelevance.get(i.relevance)!==Math.max(...i.zone_ids.map(id=>healthRelevance.get(i.zone_relevance[id]))))continue;
+    const rows=byMember.get(i.member_id);
+    if(!rows||rows.size!==i.zone_ids.length||i.zone_ids.some(z=>!rows.get(z)))continue;
+    const first=rows.get(i.zone_ids[0]);
+    if(i.zone_ids.some(z=>rows.get(z).entity_id!==first.entity_id||rows.get(z).device_id!==first.device_id))continue;
+    incidents.push(Object.freeze({...i,zone_ids:Object.freeze([...i.zone_ids]),
+      zone_relevance:Object.freeze({...i.zone_relevance}),stages:Object.freeze([]),
+      bindings:Object.freeze(i.zone_ids.map(id=>Object.freeze({zone:byZone.get(id),row:rows.get(id)})))}));
+  }
+  // The detail cap may omit notices, never imply more links/categories
+  // than the server's own house- and zone-scoped counts.
+  const fits=(r,list,zone=null)=>{
+    const relevant=list.filter(i=>(zone?i.zone_relevance[zone]:i.relevance)!=='inventory_only').length;
+    return list.length<=r.detail_count&&relevant<=r.functional_notice_count&&
+      list.length-relevant<=r.inventory_notice_count&&
+      (r.detail_truncated||list.length<r.detail_count||relevant===r.functional_notice_count);
+  };
+  if(!fits(summary,incidents)||[...tally.values()].some(z=>!fits(z,incidents.filter(i=>i.zone_ids.includes(z.zone_id)),z.zone_id)))return empty;
+  return {...empty,scope_valid:true,stream_valid:raw.stream_valid,as_of:raw.as_of,summary,zones:tally,scopeMap:byZone,
+    incidents:Object.freeze(incidents),incident_total:raw.incident_total,truncated:raw.truncated,
+    omitted:raw.incidents.length-incidents.length};
+}
+// Never create/resolve an incident from a later state message. Preserve the
+// original observation as older evidence; only a normal server snapshot can
+// provide a new Health projection.
+export function ageHealth(health,changes=null,retire=false){
+  if(!health)return false;
+  let changed=false;
+  if(retire&&!health.retired){health.retired=true;changed=true;}
+  for(const incident of health.incidents)if(changes?.has?.(incident.member_id)&&!health.stale.has(incident.incident_id)){
+    health.stale.add(incident.incident_id);changed=true;
+  }
+  return changed;
+}
+
+// Matter inventory belongs to this one admitted Health snapshot. No new
+// scope, identities, graph or diagnostic model. Both projections must agree.
+export function checkedHealthMatter(raw,health){
+  if(!health?.scope_valid||!validMatterMap(raw)||raw.as_of!==health.as_of||
+     raw.stream_valid!==health.stream_valid||
+     raw.zones.length!==health.zones.size||raw.zones.length!==health.scopeMap.size)return null;
+  const subset=(candidate,whole)=>!!whole&&candidate.device_count<=whole.device_count&&
+    Object.keys(candidate.counts).every(k=>candidate.counts[k]<=whole.counts[k]);
+  if(!subset(raw.inventory,health.summary)||raw.zones.some(z=>!health.scopeMap.has(z.zone_id)||
+      !subset(z,health.zones.get(z.zone_id))))return null;
+  const frozenCounts=r=>Object.freeze({...r,counts:Object.freeze({...r.counts})});
+  return Object.freeze({...raw,inventory:frozenCounts(raw.inventory),
+    zones:Object.freeze(raw.zones.map(frozenCounts)),map:Object.freeze({...raw.map})});
+}
+export function prepareHaZones({labels,entities,areas,devices,states,programs,music_catalog,brain_label_targets,brain_label_targets_limited,automation_hints,helper_hints,hints_incomplete,hint_limits,hint_diagnostics,anchor_review_available,sensor_groups,light_sets,zone_ends,reuse_review,house_weather,time_sources,native_time_rules,house_context,reference_roles,zone_climate_references,zone_climate_history,zone_climate_alternatives,zone_air,health:healthProjection,matter_map:matterProjection,discovery_areas:relations,incomplete=false},snapshot_id,marker='habitus_zone'){
   if(!text(snapshot_id)||!text(marker))throw new Error('HA_CONTEXT_MISSING');
   const hintLimits=typeof hints_incomplete==='boolean'?checkedHintLimits(hint_limits,hints_incomplete,anchor_review_available===true):null;
   const anchorReview=anchor_review_available===true&&!!hintLimits&&!hintLimits.extended&&!hintLimits.count&&
@@ -1952,6 +2139,7 @@ export function prepareHaZones({labels,entities,areas,devices,states,programs,mu
     const endScript=end?.zone_id===zone_id&&end.label_id===tag?
       entity_metadata.find(row=>row.domain==='script'&&row.entity_id===end.entity_id&&row.member_id===end.member_id&&
         registry.get(row.entity_id)?.labels.length===1)??null:null;
+    const climateHistory=zoneClimateHistory(zone_climate_history,scope,area,entity_metadata,reporter_metadata,platforms,stateIndex);
     zones.push({name,scope,input,liveReports,brainMembers,anchorReport,endScript,incomplete,deviceLinks,parts,limits,idleMinutes,aggregates,cardReadings,timerFacts,mediaInfo:new Map(),platforms,lightKinds,sounds,climateTargets,climateHistoryUnits,lightColors,unreportedLux,discovery_areas,
       lightSets:lightSets(scope,entity_metadata,platforms,light_sets),
       reuseReview:checkedReuse(scope,reuse_review,presenceAnchor.alias,registry,entity_metadata,native),
@@ -1960,13 +2148,16 @@ export function prepareHaZones({labels,entities,areas,devices,states,programs,mu
       air:zoneAirReport(zone_air,scope,entity_metadata,registry,stateIndex,houseContext),
       timeDraft,houseContext,referenceRole:zoneReferenceRole(reference_roles,scope),
       climateReference:zoneClimateReferences(zone_climate_references,scope,area,entity_metadata,reporter_metadata,platforms,brainMembers),
-      climateHistory:zoneClimateHistory(zone_climate_history,scope,area,entity_metadata,reporter_metadata,platforms,stateIndex),timeRules:Array.isArray(native_time_rules)?native_time_rules.filter(r=>r?.zone_id===zone_id&&r.label_id===tag&&r.status==='snapshot'&&
+      climateAlternatives:zoneClimateAlternatives(zone_climate_alternatives,scope,area,entity_metadata,reporter_metadata,platforms,stateIndex,climateHistory),
+      climateHistory,timeRules:Array.isArray(native_time_rules)?native_time_rules.filter(r=>r?.zone_id===zone_id&&r.label_id===tag&&r.status==='snapshot'&&
         /^[a-f0-9]{64}$/.test(r.revision)&&typeof r.rule_id==='string'&&Array.isArray(r.paths)&&
         native.some(p=>p.row.entity_id===r.rule_id&&p.startRevision===r.revision)):[]});
   }
   refreshPlayerCards(zones);
   for(const z of zones)z.title=zones.some(other=>other!==z&&other.name===z.name)?z.name+' · '+z.scope.tag:z.name;
-  return {zones,reason:zones.length?null:'no_matching_zones',incomplete,excluded:anchors.length-zones.length,houseWeather:weatherReference(house_weather)};
+  const health=checkedHealth(healthProjection,zones);
+  if(health&&matterProjection!==undefined)health.matterMap=checkedHealthMatter(matterProjection,health);
+  return {zones,reason:zones.length?null:'no_matching_zones',incomplete,excluded:anchors.length-zones.length,houseWeather:weatherReference(house_weather),health};
 }
 
 // Preserve HA's microseconds. Two state changes within the same millisecond

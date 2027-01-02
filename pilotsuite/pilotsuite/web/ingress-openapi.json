@@ -178,7 +178,22 @@
                     },
                     "rows": {
                       "type": "object",
-                      "description": "Für einen eindeutig gebundenen SoundCloud-Start kann der Eigentümer einen gemeinsamen nativen Favoritenkatalog und planbezogene Hinweise erhalten. Kein Audio, keine Medienadressen, keine Ausführung, kein Schreibpfad."
+                      "description": "Für einen eindeutig gebundenen SoundCloud-Start kann der Eigentümer einen gemeinsamen nativen Favoritenkatalog und planbezogene Hinweise erhalten. Health ist eine optionale passive Projektion des bereits zugelassenen Owner-Snapshots; keine zusätzliche Abfrage, keine Topologie-, Ursachen- oder Wirkungsbehauptung.",
+                      "properties": {
+                        "health": {
+                          "$ref": "#/components/schemas/HealthProjection"
+                        },
+                        "matter_map": {
+                          "$ref": "#/components/schemas/MatterMapProjection"
+                        },
+                        "zone_climate_alternatives": {
+                          "type": "array",
+                          "maxItems": 256,
+                          "items": {
+                            "$ref": "#/components/schemas/ClimateAlternativeReview"
+                          }
+                        }
+                      }
                     },
                     "layout_ref": {
                       "type": "string",
@@ -5204,6 +5219,720 @@
       }
     },
     "schemas": {
+      "ClimateAlternativePoint": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "entity_id",
+          "member_id",
+          "revision",
+          "kind",
+          "unit",
+          "source_ids"
+        ],
+        "properties": {
+          "entity_id": {
+            "type": "string",
+            "pattern": "^sensor\\.[a-z0-9_]{1,192}$"
+          },
+          "member_id": {
+            "type": "string",
+            "pattern": "^registry:[a-f0-9]{32}$"
+          },
+          "revision": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "sensor",
+              "group"
+            ]
+          },
+          "unit": {
+            "type": "string",
+            "enum": [
+              "°C",
+              "°F",
+              "%"
+            ]
+          },
+          "source_ids": {
+            "type": "array",
+            "maxItems": 8,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "pattern": "^sensor\\.[a-z0-9_]{1,192}$"
+            }
+          }
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "kind": {
+                  "const": "sensor"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "source_ids": {
+                  "maxItems": 0
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "kind": {
+                  "const": "group"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "source_ids": {
+                  "minItems": 2
+                }
+              }
+            }
+          }
+        ],
+        "description": "Vergleichsidentität eines bereits nativen Messpunkts; separate Nur-Lese-Revision, kein bindbares Angebot."
+      },
+      "ClimateAlternativeReview": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "zone_id",
+          "label_id",
+          "area_id",
+          "role",
+          "configured_reference",
+          "candidates",
+          "effect",
+          "consumer_status",
+          "write_supported"
+        ],
+        "properties": {
+          "zone_id": {
+            "type": "string",
+            "pattern": "^ha-zone-[a-f0-9]{32}$"
+          },
+          "label_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          },
+          "area_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "temperature",
+              "humidity"
+            ]
+          },
+          "configured_reference": {
+            "$ref": "#/components/schemas/ClimateAlternativePoint"
+          },
+          "candidates": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 257,
+            "items": {
+              "allOf": [
+                {
+                  "$ref": "#/components/schemas/ClimateAlternativePoint"
+                },
+                {
+                  "properties": {
+                    "kind": {
+                      "const": "sensor"
+                    },
+                    "source_ids": {
+                      "maxItems": 0
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "effect": {
+            "const": "draft-only"
+          },
+          "consumer_status": {
+            "const": "unknown"
+          },
+          "write_supported": {
+            "const": false
+          }
+        },
+        "description": "Nur explizit lesender Alternativentwurf aus bereits qualifiziertem Owner-Snapshot. Bestehende native Referenz bleibt unverändert. Kein Ticket, keine Historie, kein Schreibpfad, kein vollständiger Verbraucherbeleg."
+      },
+      "HealthCounts": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "total",
+          "reported",
+          "unavailable",
+          "unknown",
+          "conflict"
+        ],
+        "properties": {
+          "total": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 20000
+          },
+          "reported": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 20000
+          },
+          "unavailable": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 20000
+          },
+          "unknown": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 20000
+          },
+          "conflict": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 20000
+          }
+        },
+        "description": "Gezählt werden nur bereits zugelassene native Zustandsquellen, gemeinsame Mitgliedsidentitäten im Haus einmal. Keine Aussage über Gerätefunktion, Gesundheit aller Geräte oder vollständige Hausabdeckung."
+      },
+      "HealthZone": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "zone_id",
+          "counts",
+          "device_count",
+          "incident_count",
+          "functional_notice_count",
+          "inventory_notice_count",
+          "detail_count",
+          "detail_truncated"
+        ],
+        "properties": {
+          "zone_id": {
+            "type": "string",
+            "pattern": "^ha-zone-[a-f0-9]{32}$"
+          },
+          "counts": {
+            "$ref": "#/components/schemas/HealthCounts"
+          },
+          "device_count": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 20000
+          },
+          "incident_count": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 20256
+          },
+          "functional_notice_count": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 20256,
+            "description": "Meldungshinweise mit bereits belegtem konfiguriertem Referenz-/Regelpfadbezug, keine nachgewiesenen Funktionsausfälle."
+          },
+          "inventory_notice_count": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 20256,
+            "description": "Meldungshinweise ohne belegten funktionalen Bezug in diesem Ausschnitt; kein Beweis, dass eine Quelle ungenutzt ist."
+          },
+          "detail_count": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 64
+          },
+          "detail_truncated": {
+            "type": "boolean",
+            "description": "Weitere Meldungshinweise sind in dieser gebundenen Detailprojektion ausgelassen. Gesamt-/Zonenzähler bleiben vollständig innerhalb der zugelassenen Inventur."
+          }
+        }
+      },
+      "HealthSummary": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "counts",
+          "device_count",
+          "incident_count",
+          "functional_notice_count",
+          "inventory_notice_count",
+          "detail_count",
+          "detail_truncated"
+        ],
+        "properties": {
+          "counts": {
+            "$ref": "#/components/schemas/HealthCounts"
+          },
+          "device_count": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 20000
+          },
+          "incident_count": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 20256
+          },
+          "functional_notice_count": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 20256,
+            "description": "Meldungshinweise mit bereits belegtem konfiguriertem Referenz-/Regelpfadbezug, keine nachgewiesenen Funktionsausfälle."
+          },
+          "inventory_notice_count": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 20256,
+            "description": "Meldungshinweise ohne belegten funktionalen Bezug in diesem Ausschnitt; kein Beweis, dass eine Quelle ungenutzt ist."
+          },
+          "detail_count": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 64
+          },
+          "detail_truncated": {
+            "type": "boolean",
+            "description": "Weitere Meldungshinweise sind in dieser gebundenen Detailprojektion ausgelassen. Gesamt-/Zonenzähler bleiben vollständig innerhalb der zugelassenen Inventur."
+          }
+        }
+      },
+      "HealthIncidentStage": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "stage",
+          "status",
+          "coverage",
+          "source"
+        ],
+        "properties": {
+          "stage": {
+            "type": "string",
+            "enum": [
+              "signal",
+              "effect"
+            ]
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "observed",
+              "not_observed",
+              "unknown",
+              "absent_in_capture"
+            ]
+          },
+          "coverage": {
+            "type": "string",
+            "enum": [
+              "qualified",
+              "partial",
+              "unknown"
+            ]
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "ha_event",
+              "driver_application",
+              "native_trace",
+              "user_observation",
+              "unknown"
+            ]
+          }
+        }
+      },
+      "HealthIncident": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "incident_id",
+          "member_id",
+          "zone_ids",
+          "kind",
+          "sample_at",
+          "sample_basis",
+          "intent",
+          "expectation",
+          "evidence",
+          "stages",
+          "status",
+          "relevance",
+          "zone_relevance"
+        ],
+        "properties": {
+          "incident_id": {
+            "type": "string",
+            "pattern": "^health:[a-f0-9]{32}$"
+          },
+          "member_id": {
+            "type": "string",
+            "pattern": "^registry:[a-f0-9]{32}$"
+          },
+          "zone_ids": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 128,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "pattern": "^ha-zone-[a-f0-9]{32}$"
+            }
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "report_unavailable",
+              "report_unknown",
+              "report_conflict",
+              "signal_path_review"
+            ]
+          },
+          "sample_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "sample_basis": {
+            "type": "string",
+            "enum": [
+              "ha_last_reported",
+              "ha_last_updated",
+              "unknown"
+            ]
+          },
+          "intent": {
+            "type": "string",
+            "enum": [
+              "unknown",
+              "physical",
+              "manual_ha",
+              "automatic"
+            ]
+          },
+          "expectation": {
+            "type": "string",
+            "enum": [
+              "none",
+              "signal_then_effect",
+              "no_signal_expected",
+              "unqualified"
+            ]
+          },
+          "evidence": {
+            "type": "string",
+            "enum": [
+              "ha_report",
+              "supplied_observation"
+            ]
+          },
+          "stages": {
+            "type": "array",
+            "maxItems": 2,
+            "items": {
+              "$ref": "#/components/schemas/HealthIncidentStage"
+            }
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "reported_unavailable",
+              "report_unknown",
+              "report_conflict",
+              "path_not_observed"
+            ]
+          },
+          "relevance": {
+            "type": "string",
+            "enum": [
+              "configured_reference",
+              "configured_path",
+              "inventory_only"
+            ]
+          },
+          "zone_relevance": {
+            "type": "object",
+            "minProperties": 1,
+            "maxProperties": 128,
+            "propertyNames": {
+              "pattern": "^ha-zone-[a-f0-9]{32}$"
+            },
+            "additionalProperties": {
+              "type": "string",
+              "enum": [
+                "configured_reference",
+                "configured_path",
+                "inventory_only"
+              ]
+            },
+            "description": "Bezug getrennt für jede bereits gebundene Zone. Eine geteilte Entität kann in einer Zone funktional und in einer anderen nur als Inventurhinweis erscheinen."
+          }
+        },
+        "description": "Gebundener Meldungshinweis oder ausdrücklich belegte Stufen, keine Ursachen-, Funktionsausfall- oder Wirkungsbewertung. Der Produkt-Snapshot liefert ausschließlich native Zustandsmeldungen, keinen supplied_observation-Pfad. Gleiches Incident-Handle in Haus und Zonen, keine Doppeldiagnose."
+      },
+      "MatterMapProjection": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "schema",
+          "source",
+          "scope_valid",
+          "stream_valid",
+          "as_of",
+          "inventory",
+          "zones",
+          "map"
+        ],
+        "properties": {
+          "schema": {
+            "const": 1
+          },
+          "source": {
+            "const": "admitted_native_matter_registry"
+          },
+          "scope_valid": {
+            "const": true
+          },
+          "stream_valid": {
+            "type": "boolean"
+          },
+          "as_of": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "inventory": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "counts",
+              "device_count"
+            ],
+            "properties": {
+              "counts": {
+                "$ref": "#/components/schemas/HealthCounts"
+              },
+              "device_count": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 20000
+              }
+            }
+          },
+          "zones": {
+            "type": "array",
+            "maxItems": 128,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "zone_id",
+                "counts",
+                "device_count"
+              ],
+              "properties": {
+                "zone_id": {
+                  "type": "string",
+                  "pattern": "^ha-zone-[a-f0-9]{32}$"
+                },
+                "counts": {
+                  "$ref": "#/components/schemas/HealthCounts"
+                },
+                "device_count": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 20000
+                }
+              }
+            }
+          },
+          "map": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "route_kind",
+              "reason",
+              "topology_status",
+              "collected_at",
+              "server_support"
+            ],
+            "properties": {
+              "route_kind": {
+                "enum": [
+                  "matter_network_map",
+                  null
+                ]
+              },
+              "reason": {
+                "enum": [
+                  "verified_core_route",
+                  "version_unverified",
+                  "no_admitted_device",
+                  "stream_unverified"
+                ]
+              },
+              "topology_status": {
+                "const": "not_loaded"
+              },
+              "collected_at": {
+                "type": "null"
+              },
+              "server_support": {
+                "const": "unknown"
+              }
+            }
+          }
+        },
+        "description": "Optionale owner-gebundene passive Matter-Teilmenge des gleichen zugelassenen HA-Snapshots. Kein Netzwerkstatus, keine Topologie, kein Scan, keine neue Abfrage oder Schreibberechtigung. Nativer Originalweg ausschließlich auf nachgewiesener Core-Version und bewusst durch den Nutzer geöffnet; HA kann dabei selbst Daten abrufen."
+      },
+      "HealthProjection": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "schema",
+          "scope_valid",
+          "stream_valid",
+          "as_of",
+          "summary",
+          "zones",
+          "incidents",
+          "incident_total",
+          "truncated"
+        ],
+        "properties": {
+          "schema": {
+            "const": 1
+          },
+          "scope_valid": {
+            "type": "boolean"
+          },
+          "stream_valid": {
+            "type": "boolean"
+          },
+          "as_of": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "summary": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/HealthSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "zones": {
+            "type": "array",
+            "maxItems": 128,
+            "items": {
+              "$ref": "#/components/schemas/HealthZone"
+            }
+          },
+          "incidents": {
+            "type": "array",
+            "maxItems": 64,
+            "items": {
+              "$ref": "#/components/schemas/HealthIncident"
+            }
+          },
+          "incident_total": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 20256
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "description": "Optionale serverseitige, flüchtige Owner-Leseprojektion des bestehenden Snapshots. Ein ungültiger Scope gibt keine Mitglieds-/Vorfallreferenzen zurück; ohne verlässlich gebundenen Stream bleiben aktuelle Meldungen offen. Keine neue Abfrage, kein Diagnosescan, keine Schreibfähigkeit. as_of ist Abrufzeit, nicht Geräteheartbeat. Die Detailmenge bevorzugt pro bereits betroffener Zone einen repräsentativen qualifizierten Bezug, danach weitere Hinweise bis zur festen Grenze. Deduplizierte Zähler sind nicht die Zahl bestätigter Vorfälle.",
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "scope_valid": {
+                  "const": false
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "stream_valid": {
+                  "const": false
+                },
+                "as_of": {
+                  "type": "null"
+                },
+                "summary": {
+                  "type": "null"
+                },
+                "zones": {
+                  "maxItems": 0
+                },
+                "incidents": {
+                  "maxItems": 0
+                },
+                "incident_total": {
+                  "const": 0
+                },
+                "truncated": {
+                  "const": false
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "stream_valid": {
+                  "const": false
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "incidents": {
+                  "maxItems": 0
+                },
+                "incident_total": {
+                  "const": 0
+                },
+                "truncated": {
+                  "const": false
+                }
+              }
+            }
+          }
+        ]
+      },
       "ActiveEffect": {
         "type": "object",
         "additionalProperties": false,

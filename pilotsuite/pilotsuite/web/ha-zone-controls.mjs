@@ -7,6 +7,7 @@ import {brainMemberInfo,helperRoles,liveMetric,standardReview,zoneDeviceGroups,z
 import {exchange} from './ha-actions.mjs';
 import {bindZoneHelpers,moduleProposals,presenceLightDraft,reuseStatus,zoneSections} from './ha-zone-helpers.mjs';
 import {ruleHelperChoices,helperAvailability} from './ha-rules.mjs';
+import {mountMatterMap} from './ha-network-map.mjs';
 
 export function sharedZoneText(row,index){
   const [kind,titles]=catalogMatch(row.entity_id,{member:row.member_id},index);
@@ -1255,11 +1256,214 @@ export function fixedTimerReviewMatches(reply,path){
     path.branches.on===b.branches.on&&path.branches.off===b.branches.off;
 }
 
-export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,zones,zone,facts,selected,labels,index,visit,current,showMember,
+const healthTitles={report_unavailable:'HA meldet nicht verfügbar',report_unknown:'Meldung unklar',report_conflict:'Meldungsdaten widersprüchlich'};
+const healthRelevanceText={configured_reference:'Konfigurierte Referenz',configured_path:'Konfigurierter Regelpfad',inventory_only:'Inventurhinweis · funktionaler Bezug nicht belegt'};
+const healthSurfaceTitles={house:'Haus',zone:'Zone',brain:'Brain',segment:'Brain-Segment'};
+const healthScopeEqual=(a,b)=>a===b||!!a&&!!b&&['zone_id','revision','snapshot_id'].every(k=>a[k]===b[k]);
+const healthTimeText=t=>t?new Date(t).toLocaleString('de-DE'):'Zeit nicht belegt';
+// One passive detail renderer for all four surfaces. No alternate diagnostic
+// algorithm: use only the already bound report kind, time and entity rows.
+export function mountHealthPanel(parent,health,{surface='zone',scope=null,current=()=>true,visit,localMember,configuredLinks}={}){
+  if(!parent||!health)return null;
+  const doc=parent.ownerDocument;
+  const el=(host,tag,text='',cls='')=>{
+    const n=doc.createElement(tag);if(cls)n.className=cls;n.textContent=text;host.append(n);return n;
+  };
+  const button=(host,text,fn)=>{
+    const b=el(host,'button',text);b.type='button';b.onclick=()=>{if(current()&&b.isConnected)fn(b);};return b;
+  };
+  const fold=el(parent,'details','','ps-health');fold.dataset.healthSurface=surface;
+  fold.setAttribute('aria-label','Health · '+(healthSurfaceTitles[surface]??'Zonenansicht'));
+  const title=el(fold,'summary','Health');
+  const body=el(fold,'div','','ps-health-body');
+  const coverage=el(body,'p','','ps-health-coverage');
+  // House/System only. A compact disclosure is not a second topology
+  // renderer or new device-card path; it uses the one qualified projection.
+  const matter=surface==='house'&&health.matterMap||null;
+  const matterFold=matter?el(body,'details','','ps-health-matter-fold'):null;
+  const matterTitle=matterFold&&el(matterFold,'summary','Matter · Inventur und Originalkarte');
+  const matterHost=matterFold&&el(matterFold,'div');
+  let matterRetired=false;
+  const matterCurrent=()=>current()&&health.scope_valid&&!health.retired&&health.matterMap===matter;
+  if(matterHost)mountMatterMap(matterHost,matter,{current:matterCurrent});
+  const list=el(body,'div','','ps-health-list');
+  const detail=el(body,'section','','ps-health-detail');detail.hidden=true;
+  const issueButtons=new Map();
+  let activeScope=scope,active=null,origin=null,detailState=null,action=null;
+  const selectedZone=()=>activeScope?.zone_id??null;
+  const visible=()=>health.incidents.filter(i=>!selectedZone()||
+    i.bindings.some(b=>healthScopeEqual(b.zone.scope,activeScope)));
+  const tally=()=>selectedZone()&&healthScopeEqual(health.scopeMap.get(selectedZone())?.scope,activeScope)?health.zones.get(selectedZone()):selectedZone()?null:health.summary;
+  const canFocus=n=>current()&&n?.isConnected&&!n.hidden;
+  function focus(n){
+    if(!canFocus(n))return false;
+    if(visit)return visit(n)!==false;
+    n.focus?.({preventScroll:true});n.scrollIntoView?.({block:'nearest'});return true;
+  }
+  function status(i){
+    return health.retired?'Alter Abrufstand · Ereignisabgleich nicht vollständig. Aktuelle Meldung offen.':
+      health.stale.has(i.incident_id)?'Neuere Meldung übernommen · dieser Befund gilt nur dem früheren Abruf. Aktuelle Bewertung offen.':
+      'HA-Zustandsmeldung beim Abruf · keine bestätigte Gerätefunktion.';
+  }
+  function refresh(){
+    if(!current())return;
+    const t=tally(),n=t?.incident_count??0;
+    title.textContent='Health · '+(!health.scope_valid||!t?'Abdeckung offen':
+      health.retired?'alter Abrufstand':!health.stream_valid?'Ereignisabgleich offen':
+      n?t.functional_notice_count+' mit Konfigurationsbezug · '+t.inventory_notice_count+' Inventurhinweise':'keine Meldungshinweise beim Abruf');
+    const parts=[];
+    if(!health.scope_valid||!t)parts.push('Keine eindeutig zugeordnete Health-Abdeckung. Keine Aussage über fehlende oder fehlerfreie Geräte.');
+    else{
+      parts.push('Stand beim Abruf: '+healthTimeText(health.as_of)+'.');
+      if(!health.stream_valid||health.retired)parts.push('Ereignisabgleich nicht vollständig aktuell. Keine aktuelle Funktionsdiagnose.');
+      parts.push(t.counts.total+' HA-Entitäten · '+t.device_count+' zugeordnete Geräte · '+t.counts.reported+' Meldung vorhanden · '+
+        t.counts.unavailable+' nicht verfügbar · '+t.counts.unknown+' unklar · '+t.counts.conflict+' widersprüchlich.');
+      parts.push('Meldungshinweise beim Abruf: '+t.functional_notice_count+' mit belegtem Konfigurationsbezug; '+t.inventory_notice_count+
+        ' weitere Inventurhinweise ohne belegten funktionalen Bezug im geprüften Ausschnitt. Weder ein Konfigurationsbezug noch ein Inventurhinweis beweist einen Funktionsausfall.');
+      const shown=visible().length;
+      if(n>shown||t.detail_truncated||t.detail_count!==shown)parts.push('Meldungshinweise insgesamt: '+n+'; '+shown+' Details in dieser Ansicht auflösbar. Weitere Details können fehlen.');
+      if(health.stream_valid&&!health.retired&&!n)parts.push('Keine solchen Meldungsauffälligkeiten im geprüften Ausschnitt. Kein Nachweis fehlerfreier Funktion.');
+    }
+    parts.push('Nur logische Zonen-/Entitätszuordnung. Kein Netzscan, keine bestätigte Ursache. Aus ist eine Zustandsmeldung, kein fehlendes Tastensignal.');
+    coverage.textContent=parts.join(' ');
+    if(matterHost&&!matterCurrent()&&!matterRetired){
+      const hadFocus=matterFold.contains?.(doc.activeElement);
+      matterRetired=true;
+      matterHost.replaceChildren();
+      el(matterHost,'p','Matter-Abrufstand nicht mehr bestätigt. Keine gültige Originalkartenfreigabe aus diesem Abruf. Bei Bedarf „Zonen aktualisieren“.');
+      if(hadFocus)focus(matterTitle);
+    }
+    for(const i of visible()){
+      const b=issueButtons.get(i.incident_id);
+      if(!b)continue;
+      const title=healthTitles[i.kind];
+      const related=i.bindings.find(r=>healthScopeEqual(r.zone.scope,activeScope))??i.bindings[0];
+      const relevance=selectedZone()?i.zone_relevance[selectedZone()]:i.relevance;
+      b.textContent=title+' · '+(related.row.label??related.row.entity_id)+' · '+related.row.entity_id+
+        ' · '+healthRelevanceText[relevance]+(selectedZone()?'':' · '+i.bindings.map(r=>r.zone.title).join(', '))+
+        (health.retired||health.stale.has(i.incident_id)?' · früherer Abruf':'');
+      b.dataset.healthState=health.retired||health.stale.has(i.incident_id)?'historical':'snapshot';
+    }
+    if(active&&detailState){detailState.textContent=status(active);
+      if(action)action.disabled=health.retired||health.stale.has(active.incident_id)||!health.stream_valid;}
+  }
+  function close(restore=true){
+    const from=origin;active=origin=detailState=action=null;
+    detail.hidden=true;delete detail.dataset.healthSelectedIncident;detail.replaceChildren();list.hidden=false;
+    if(restore)focus(canFocus(from)?from:title);
+  }
+  function open(incident,from){
+    if(!current()||!visible().includes(incident)||!canFocus(from))return false;
+    close(false);active=incident;origin=from;fold.open=true;list.hidden=true;detail.hidden=false;
+    detail.dataset.healthSelectedIncident=incident.incident_id;
+    const heading=el(detail,'h3',healthTitles[incident.kind]);heading.tabIndex=-1;
+    detailState=el(detail,'p',status(incident),'ps-health-state');
+    const facts=el(detail,'ol','','ps-health-evidence');
+    el(facts,'li','HA meldete: '+healthTitles[incident.kind]+' · '+
+      (incident.sample_basis==='ha_last_reported'?'Letzte HA-Meldung':incident.sample_basis==='ha_last_updated'?
+       'Letztes HA-Update (kein Heartbeat)':'Zeitbasis offen')+' · '+healthTimeText(incident.sample_at));
+    const links=el(facts,'li','Entität und logische Zonenbindung:');
+    for(const {zone,row} of incident.bindings)
+      el(links,'div',zone.title+' · '+row.entity_id+' · '+healthRelevanceText[incident.zone_relevance[zone.scope.zone_id]]+
+        (row.device_label?' · Gerät '+row.device_label:row.device_id?' · Zugeordnetes Gerät':' · Gerätezuordnung nicht belegt'));
+    const configured=configuredLinks?.(incident)??[];
+    if(configured.length){
+      const uses=el(facts,'li','Konfigurierte Regelbezüge zum betroffenen Mitglied · prüfenswert, kein Ausfall- oder Laufbeleg:');
+      for(const row of configured.slice(0,8))el(uses,'div',row);
+      if(configured.length>8)el(uses,'small','Weitere konfigurierte Bezüge beim Abruf vorhanden.');
+    }
+    el(facts,'li','Meldungshinweis · '+incident.incident_id);
+    el(facts,'li','Nicht belegt: physischer Tastendruck, erwartete Signalfolge, Transportfehler, Ursache oder Wirkung. Keine Aktion ausgeführt.');
+    const member=localMember?.(incident);
+    if(member&&typeof member.open==='function'){
+      action=button(detail,'Vorhandene Entitätskarte öffnen',b=>{
+        if(!active||active!==incident||health.retired||health.stale.has(incident.incident_id)||!health.stream_valid)return;
+        const fresh=localMember?.(incident);if(fresh?.member_id===member.member_id)fresh.open(b);
+      });action.dataset.healthOriginal=member.member_id;
+      action.disabled=health.retired||health.stale.has(incident.incident_id)||!health.stream_valid;
+    }
+    button(detail,'Zurück zu Health-Hinweisen',()=>close()).dataset.healthReturn=incident.incident_id;
+    focus(heading);return true;
+  }
+  function build(){
+    close(false);issueButtons.clear();list.replaceChildren();
+    for(const i of visible()){
+      const b=button(list,'',node=>open(i,node));b.dataset.healthIncident=i.incident_id;issueButtons.set(i.incident_id,b);
+    }
+    refresh();
+  }
+  fold.addEventListener?.('keydown',event=>{
+    if(event.key==='Escape'&&active){event.preventDefault();event.stopPropagation();close();}
+  });
+  fold.ontoggle=()=>{if(!fold.open&&active){close(false);focus(title);}};
+  build();
+  return {element:fold,refresh,
+    setScope(next){
+      if(healthScopeEqual(activeScope,next))return;
+      const inside=fold.contains?.(doc.activeElement);
+      activeScope=next;build();if(inside)focus(title);
+    },
+    memberIncident(member){
+      if(!health.scope_valid||!health.stream_valid||health.retired||!member)return null;
+      const matches=visible().filter(i=>i.member_id===member&&!health.stale.has(i.incident_id));
+      return matches.length===1?matches[0]:null;
+    },
+    focusMember(member,from){
+      const i=this.memberIncident(member);
+      return !!i&&open(i,from);
+    }
+  };
+}
+
+export function showZoneControls({deviceSymbol,house,health,host,chooser,scopeChanged,zones,zone,facts,selected,labels,index,visit,current,showMember,
   goZone,goHousePresence,goBrain,goRule,edit,actions,format,preferences,brain,browseMembers,devices=[],grouped,openOriginal,goHouseMember,cameraFor,moodPanel,pin,presentHere,insights,attention,ref,reviewLabels,draft,refresh:reloadZone,serviceRequest=exchange}){
   if(!host?.replaceChildren)return;
   host.replaceChildren();host.hidden=false;
   const doc=host.ownerDocument,view=facts.get(zone),allCards=new Map(),badges=new Map();
+  const healthViews=new Set();
+  const healthObservers=new Set();
+  function healthPanel(parent,surface,scope=null){
+    if(!health)return null;
+    const controller=mountHealthPanel(parent,health,{surface,scope,current,visit,
+      configuredLinks:incident=>{
+        const found=[];
+        for(const binding of incident.bindings){
+          const z=binding.zone,local=facts.get(z);
+          if(!local||incident.zone_relevance[z.scope.zone_id]==='inventory_only')continue;
+          for(const rule of local.rules){
+            if(brainLineRule(z,local.rules,z.scope,rule.id,rule.revision)!==rule||!rule.program.graph)continue;
+            const anchor=z.input.scopeAliasInput.presenceAnchor?.alias;
+            const nodes=rule.program.graph.nodes;
+            for(const [index,node] of nodes.entries()){
+              const step=rule.program.moduleSteps?.[index],ids=node.member_ids??[node.member_id];
+              if(!step||step.kind!==node.kind||!Array.isArray(step.ids)||!Array.isArray(ids)||
+                 !ids.includes(incident.member_id)||!step.ids.includes(incident.member_id))continue;
+              const direct=stepLinks(z,rule,node.node_id).some(row=>row===binding.row);
+              const anchorRef=rule.anchor&&anchor?.member_id===incident.member_id&&
+                anchor.entity_id===binding.row.entity_id&&anchor.entity_id===z.scope.anchor;
+              if(!direct&&!anchorRef)continue;
+              found.push(z.title+' · '+rule.id+' · Schritt '+(index+1)+' · '+step.operation);
+              if(found.length>8)return found;
+            }
+          }
+        }
+        return found;
+      },
+      localMember:incident=>{
+        const binding=incident.bindings.find(b=>b.zone===zone&&healthScopeEqual(b.zone.scope,zone.scope));
+        if(!binding||!zone.input.deviceContent.entity_metadata.includes(binding.row))return null;
+        const row=binding.row;
+        return typeof showMember==='function'?{member_id:row.member_id,open:origin=>showMember(row.member_id,origin)}:null;
+      }});
+    if(controller)healthViews.add(controller);return controller;
+  }
+  function refreshHealth(){
+    for(const panel of healthViews)if(panel.element.isConnected)panel.refresh();else healthViews.delete(panel);
+    for(const update of healthObservers)update();
+  }
+  // The full panel is reachable even when WebGL is unavailable. It is after
+  // the existing canvas/control area; never part of a hit or camera layer.
+  const brainHealth=brain&&healthPanel(brain,'brain');
   const key=JSON.stringify([zone.scope.zone_id,zone.scope.anchor,zone.scope.tag]);
   const storage=preferences.defaults;
   const append=(box,tag,cls='',text='')=>{
@@ -1359,6 +1563,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
       (stats.conflicts===1?' Licht':' Lichtern'):'';
   }
   showTotals(stats);
+  healthPanel(home,'house');
   const settings=append(host,'section','ps-house-settings');settings.hidden=true;
   const settingsTitle=append(settings,'h2','','Hauseinstellungen');
   const settingsReturn=make(settings,'Zurück zum Modul',()=>{
@@ -2032,6 +2237,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
     const dock=append(detail,'section','ps-zone-segment');
     dock.hidden=true;dock.setAttribute('aria-label','Brain · '+zone.title);
   }
+  healthPanel(detail,'zone',zone.scope);
   const command=append(detail,'section','ps-zone-command');
   command.setAttribute('aria-labelledby','ps-zone-command-heading');
   const heading=append(command,'h3','','Zonensteuerung');
@@ -5037,6 +5243,81 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
     }
     changed();
   }
+  const climateAlternativeSelection=new Map();
+  function climateAlternativePreview(parent,kind){
+    const comparison=zone.climateAlternatives?.get(kind);
+    const native=climateReferences(zone,view,house).get(kind),title=kind==='temperature'?'Zonentemperatur':'Zonenluftfeuchte';
+    if(!comparison||native?.row!==comparison.configured.row)return;
+    const declaration=zone.input.scopeAliasInput.areaMeasurements?.declaration;
+    const field=kind==='temperature'?'temperature_entity_id':'humidity_entity_id';
+    if(declaration?.area_id!==comparison.area_id||declaration?.[field]!==comparison.configured.entity_id||
+       !['zone_id','revision','snapshot_id'].every(k=>declaration.scope?.[k]===zone.scope[k]))return;
+    const box=append(parent,'details','ps-helper-set');box.dataset.climateAlternative=kind;
+    append(box,'summary','',title+' · Alternative Messstelle vergleichen');
+    append(box,'p','ps-z-meta','Nur Entwurf: Die konfigurierte native HA-Bereichsreferenz bleibt unverändert. Quellzuordnung beim Einlesen belegt. Keine Speicherung, keine automatische Umstellung.');
+    const chooser=append(append(append(box,'div','ps-z-tools'),'label','ps-z-meta','Alternative Einzelmessstelle wählen'),'select');
+    chooser.dataset.climateAlternativeChoice=kind;
+    append(chooser,'option','','Keine Alternative gewählt').value='';
+    for(const c of comparison.candidates)append(chooser,'option','',captionFor(c.row)+' · '+c.entity_id).value=c.member_id;
+    chooser.value=climateAlternativeSelection.get(kind)??'';
+    const chosen=()=>comparison.candidates.find(c=>c.member_id===chooser.value);
+    const readings=append(box,'div','ps-time-part');readings.dataset.climateAlternativeReadings=kind;
+    readings.setAttribute('aria-live','polite');
+    const displayName=(r)=>captionFor(r.row)+(r.row.device_label?' · '+r.row.device_label:'')+' ('+r.entity_id+')';
+    const origin=r=>{
+      const labels=zone.brainMembers.get(r.row)?.brainLabels;
+      return labels?.entity?.some(item=>item.id===zone.scope.tag)?'Direktes HA-Zonenlabel':
+        labels?.device?.some(item=>item.id===zone.scope.tag)?'Über HA-Gerätelabel zugeordnet':'Zonenbindung beim Einlesen belegt';
+    };
+    const status=(r)=>{
+      const link=zone.input.scopeAliasInput.preparation.registry_member_links.find(l=>l.member_id===r.member_id&&l.entity_id===r.entity_id);
+      const record=zone.input.scopeAliasInput.native_observations.records.find(o=>o.member_id===r.member_id)?.record;
+      const value=link?.stock_member,stamp=Date.parse(record?.reported_at??''),at=Date.now();
+      if(record?.snapshot_id!==zone.scope.snapshot_id||record?.entity?.entity_id!==r.entity_id||
+        !Number.isFinite(stamp)||stamp>at||at-stamp>10800000||value?.unit!==r.unit||!known(value?.state)||
+        !Number.isFinite(value?.numeric)||value.numeric<(r.unit==='°C'?-273.15:r.unit==='°F'?-459.67:0)||
+        r.unit==='%'&&value.numeric>100)return {valid:false,text:'HA-Meldung fehlt, ist veraltet oder nicht eindeutig.'};
+      return {valid:true,text:new Intl.NumberFormat('de-DE',{maximumFractionDigits:2}).format(value.numeric)+' '+r.unit+
+        ' · HA-Meldung '+new Date(stamp).toLocaleString('de-DE',{hour:'2-digit',minute:'2-digit',second:'2-digit',day:'2-digit',month:'2-digit',year:'numeric'})};
+    };
+    const effect=append(box,'div','ps-z-meta');effect.dataset.climateAlternativeEffect=kind;
+    function paint(){
+      if(!current()||!box.isConnected)return;
+      const alternative=chosen(),old=comparison.configured,oldValue=status(old);
+      readings.replaceChildren();
+      append(readings,'strong','','Konfigurierte HA-Referenz · '+displayName(old));
+      append(readings,'div','ps-z-meta',oldValue.text+' · '+origin(old));
+      if(old.kind==='group')append(readings,'div','ps-z-meta','Native Sammelreferenz, heutige belegte Quellen: '+old.source_ids.join(', ')+'. Berechnungsart bleibt unverändert.');
+      if(!alternative){effect.textContent='Wähle eine lokale Einzelmessstelle. Hauskachel und Verlauf verwenden weiterhin die konfigurierte Referenz.';return;}
+      const next=status(alternative);
+      append(readings,'strong','','Entwurf · '+displayName(alternative));
+      append(readings,'div','ps-z-meta',next.text+' · '+origin(alternative));
+      effect.textContent='Nur falls später bewusst die HA-Bereichsreferenz geändert würde: Haus- und Zonenwert würden auf diese einzelne Messstelle zeigen. '+
+        (old.kind==='group'?'Der bisherige Sammelquellenvergleich wäre nicht mehr der Verlauf der neuen Referenz. Die alte Sammelentität und ihre Aufzeichnungen blieben erhalten. ':
+          'Der Verlauf der anderen Einzelmessstelle bliebe separat; keine rückdatierte oder verschmolzene Kurve. ')+
+        'Der vorhandene Luftvergleich nutzt seine eigenen Messquellen, Thermostat-Ist und Soll die eigenen Gerätewerte. Weitere native Verbraucher und deren Wirkung sind nicht vollständig aufgelöst. '+
+        (oldValue.valid&&next.valid?'Getrennte HA-Meldungen, keine gesicherte zeitgleiche physische Messung.':'Aktuelle Vergleichswerte offen; keine Wirkung oder Differenz ableiten.');
+    }
+    const rowActions=tools(box);
+    make(rowActions,'Konfigurierte Messstelle öffnen',b=>show(comparison.configured.row,b));
+    const altButton=make(rowActions,'Gewählte Messstelle öffnen',b=>{
+      const c=chosen();if(c&&current())show(c.row,b);
+    });
+    const refresh=()=>{
+      if(!current()||!box.isConnected)return;
+      altButton.disabled=!chosen();paint();
+    };
+    chooser.onchange=()=>{
+      if(!current()||!box.isConnected)return;
+      climateAlternativeSelection.set(kind,chooser.value);refresh();
+    };
+    for(const row of new Set([comparison.configured.row,...comparison.candidates.map(c=>c.row)])){
+      if(!routeReports.has(row.member_id))routeReports.set(row.member_id,new Set());
+      routeReports.get(row.member_id).add(refresh);
+    }
+    make(rowActions,'Entwurf zurücksetzen',()=>{if(current()){chooser.value='';climateAlternativeSelection.delete(kind);refresh();}});
+    refresh();
+  }
   const climateMeasurementSelection=new Map();
   function climateMeasurementPreview(parent,kind){
     const nativeRef=climateReferences(zone,view,house).get(kind),title=kind==='temperature'?'Zonentemperatur':'Zonenluftfeuchte';
@@ -5151,7 +5432,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
         routeReports.get(row.member_id).add(updateCompact);
       }
     }
-    if(id==='climate'){climateAssignment(section);for(const kind of ['temperature','humidity']){firstClimateReference(section,kind);climateMeasurementPreview(section,kind);}}
+    if(id==='climate'){climateAssignment(section);for(const kind of ['temperature','humidity']){firstClimateReference(section,kind);climateAlternativePreview(section,kind);climateMeasurementPreview(section,kind);}}
     if(id==='presence'){
       const fixed=zone.programs.filter(p=>p.fixedTimerPath&&p.startRevision===p.fixedTimerPath.path.revision);
       if(fixed.length){
@@ -6661,6 +6942,10 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
     return rule.refs.filter(row=>used.has(row)&&view.helpers.has(row));
   };
   refresh.helpers=(id,revision)=>boundHelpers(id,revision).map(row=>({row,label:name(row)}));
+  refresh.healthPanel=healthPanel;
+  refresh.refreshHealth=refreshHealth;
+  refresh.brainHealth=brainHealth;
+  refresh.watchHealth=listener=>{healthObservers.add(listener);return ()=>healthObservers.delete(listener);};
   refresh.ruleHintLabel=hint=>zone.hints?.includes(hint)?ruleHintLabel(hint):null;
   refresh.watchRuleHints=listener=>{
     ruleHintObservers.add(listener);

@@ -1048,6 +1048,48 @@
   // bypass navigate/dirty or turn an unsaved edit into automatic navigation.
   return selectionBusy===true&&!busy&&!plan&&!zoneFormOpen&&!selectionDraft?.dirty&&!lightEditing&&!audioEditing&&!contextEditing;
  }
+ // State belonging only to the passive configuration navigation helpers.
+ let pendingConfigNavigation=null,settingsConfigLink=null;
+ const configWaitMessage='Zonenbestand wird gelesen. Einstellungen werden danach geöffnet.';
+ function cancelPendingConfigNavigation(){
+  if(!pendingConfigNavigation)return;
+  pendingConfigNavigation=null;
+  if(notice.textContent===configWaitMessage)say('');
+ }
+ function passiveConfigRead(){
+  // selectionBusy alone also describes native writes and local edits.
+  return selectionReadActive===true&&passiveSelectionBusy()&&!zoneToggleBusy&&!zoneSaving&&
+    !nativeFacade&&!nativeConnecting&&!nativeRecovery&&!nativeSession&&!borrowedPending;
+ }
+ function queueConfigNavigation(event,a,next,enter){
+  if(event.isTrusted===true&&a===settingsConfigLink&&next==='config'&&view!==next&&!Object.hasOwn(nativeRoutes,view)&&passiveConfigRead()&&!appUtility){
+   // Retain exactly one deliberate config-link action while the current
+   // GET completes. No other navigation, write or draft guard is relaxed.
+   const from=view,hash=location.hash,generation=contextGeneration,zone=selectionZone,focused=document.activeElement,
+     serial=nativeOpenSerial,borrowed=borrowedGeneration;
+   const current=()=>a===settingsConfigLink&&a.isConnected&&!a.hidden&&!sidebar.hidden&&sidebar.contains(a)&&a.hash==='#ps-config'&&
+     view===from&&location.hash===hash&&contextGeneration===generation&&selectionZone===zone&&
+     document.activeElement===focused&&!document.hidden&&!appUtility&&serial===nativeOpenSerial&&borrowed===borrowedGeneration&&
+     !nativeFacade&&!nativeConnecting&&!nativeRecovery&&!nativeSession&&!borrowedPending;
+   pendingConfigNavigation={current,enter};
+   say(configWaitMessage);return true;
+  }
+  return false;
+ }
+ function resumePendingConfigNavigation(){
+  const pending=pendingConfigNavigation;
+  if(!pending)return;
+  if(!pending.current()||(selectionBusy&&!passiveConfigRead())){
+   cancelPendingConfigNavigation();return;
+  }
+  if(selectionBusy)return;
+  cancelPendingConfigNavigation(); // consume once before navigate can render
+  if(!selectionReadSucceeded){
+   say('Zonenbestand konnte nicht vollständig gelesen werden. Bitte Einstellungen erneut öffnen.');
+   return;
+  }
+  if(!dirty()&&!contextEditing&&!zoneToggleBusy&&!zoneSaving)pending.enter();
+ }
  function resumeDirectAppOverview(){
   const ticket=pendingDirectOverview;if(!ticket)return;
   if(!directOverviewCurrent(ticket)){pendingDirectOverview=null;return;}
@@ -3595,7 +3637,8 @@
    nav.append(styxNav);
   }else nav.append(styx);
   const settingsNav=E('details','','ps-sidebar-branch ps-sidebar-settings');
-  settingsNav.append(E('summary','Einstellungen'),A('PilotSuite & Verbindung','config'));
+  settingsConfigLink=A('PilotSuite & Verbindung','config');
+  settingsNav.append(E('summary','Einstellungen'),settingsConfigLink);
   if(ingressNative)settingsNav.append(A('Habitus-Engine','native-settings'));
   settingsNav.append(link('Version und Update','maintenance#maintenance-updates'));
   const helpNav=E('nav','','ps-sidebar-sections');
@@ -3607,7 +3650,7 @@
   setMenu(!smallScreen.matches);
   smallScreen.addEventListener('change',()=>setMenu(!smallScreen.matches));
   sidebar.addEventListener('keydown',event=>{
-   if(event.key==='Escape'){event.preventDefault();setMenu(false,{focus:true});}
+   if(event.key==='Escape'){cancelPendingConfigNavigation();event.preventDefault();setMenu(false,{focus:true});}
   });
   window.addEventListener('pageshow',event=>{
    if(event.persisted&&smallScreen.matches)setMenu(false);
@@ -5267,6 +5310,8 @@
  }
  function route(hash){const next=hash.slice(4);return hash.startsWith('#ps-')&&(M.views.includes(next)||ingressNative&&Object.hasOwn(nativeRoutes,next))?next:(ingressNative?'native-zones':'cockpit');}
  document.addEventListener('click',event=>{
+  // A new interaction supersedes any deferred explicit sidebar intent.
+  cancelPendingConfigNavigation();
   if(event.target.closest('#org-run-result a[data-org-evidence-jump]'))return; // Inline evidence, not workspace navigation.
   const a=event.target.closest('a');if(a?.getAttribute('href')?.startsWith('#')){
    event.preventDefault();event.stopImmediatePropagation();const next=route(a.hash);
@@ -5314,7 +5359,7 @@
     const leave=()=>{if(!entered&&current()){entered=true;enter();}};
     if(guard){const narrow=sidebar.contains(a)&&smallScreen.matches;if(narrow)setMenu(false);guard(narrow?toggle:a,leave);}
     else if(!panel.shadowRoot.querySelector('[data-rule-saving],[data-rule-draft]'))leave();
-   }else enter();
+   }else if(next!=='config'||!queueConfigNavigation(event,a,next,enter))enter();
    return;
   }
   const href=a?.getAttribute('href'),sidebarUtility=a&&sidebar.contains(a),maintenanceSection=
@@ -5336,6 +5381,7 @@
  function keepRuleHistoryDraft(){
   if(view==='native-rules')for(const card of nativePanel?.shadowRoot?.querySelectorAll('[data-rule-draft]')??[])card.keepNativeHistoryDraft?.();
  }
+ window.addEventListener('popstate',cancelPendingConfigNavigation);
  window.addEventListener('popstate',event=>{
   // A utility shares its underlying workspace hash. Restoring it after a
   // different normal sidebar route must also restore that underlying view.
@@ -5368,6 +5414,7 @@
    const restored=nativeLocation(view);markNativeRoute(view,restored);void openNativeView(view,restored);
   }
  });
+ window.addEventListener('hashchange',cancelPendingConfigNavigation);
  window.addEventListener('hashchange',()=>{
   const next=route(location.hash);
   // popstate restored the matching utility before this hashchange. Navigating
@@ -5379,17 +5426,18 @@
  });
  for(const id of ['zone-new','zone-edit'])$(id).addEventListener('click',event=>{if(!navigate('config')){event.preventDefault();event.stopImmediatePropagation();}},true);
  document.addEventListener('visibilitychange',()=>{
-  if(document.hidden){borrowedSettingsReturn=null;nativeFacade?.cancelLegacyHabitusObservation?.();if(nativeRecovery?.pending){cancelNativeRecovery();if(Object.hasOwn(nativeRoutes,view))void openNativeView(view);}}
+  if(document.hidden){cancelPendingConfigNavigation();borrowedSettingsReturn=null;nativeFacade?.cancelLegacyHabitusObservation?.();if(nativeRecovery?.pending){cancelNativeRecovery();if(Object.hasOwn(nativeRoutes,view))void openNativeView(view);}}
   else{continueNativeRecovery();syncNativeRender(nativeFacade);}
   if(nativeFacade?.panelContract.mode!=='stock'||!Object.hasOwn(nativeRoutes,view))return;
   if(document.hidden)clearStockView();
   else if(!appUtility)void openNativeView(view);
  });
  window.addEventListener('pagehide',()=>{retireDirectOriginal();retireBorrowedFacade();cancelNativePopupAuth();cancelNativeRecovery();forgetNativeSession();});
+ window.addEventListener('pagehide',()=>{cancelPendingConfigNavigation();});
  window.addEventListener('beforeunload',event=>{if(dirty()){event.preventDefault();event.returnValue='';}});
  search.addEventListener('input',()=>{cardKey='';renderCards();});matchMedia('(prefers-color-scheme: dark)').addEventListener('change',appearance);
  $('refresh').addEventListener('click',()=>{detailRead=null;},true);
- const oldSelection=renderSelection;renderSelection=function(){oldSelection();renderDocument();if(!basis())window.PilotSuiteOrganization?.invalidate();renderZoneReads();resumeDirectAppOverview();};
+ const oldSelection=renderSelection;renderSelection=function(){oldSelection();renderDocument();if(!basis())window.PilotSuiteOrganization?.invalidate();renderZoneReads();resumePendingConfigNavigation();resumeDirectAppOverview();};
  const oldZone=renderZoneView;renderZoneView=function(){oldZone();render();};
  const oldStatus=renderStatus;renderStatus=function(...args){oldStatus(...args);render();};
  const oldLoad=load;load=function(...args){return busy||plan||zoneFormOpen||lightEditing||audioEditing?Promise.resolve():oldLoad(...args);};
