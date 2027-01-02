@@ -1478,8 +1478,8 @@ const pins = [
   ],
   [
     "../../DOCS.md",
-    112674,
-    "56fcd43af0a9d9ae21b5b0bd457d9d29ea526ef4f3fd843045f722eaaac1631a"
+    113244,
+    "2df289547f33b250150df04546155381c68183936bc18a972499f9694324684c"
   ],
   [
     "./ha-zone-data.test.mjs",
@@ -1518,13 +1518,13 @@ const pins = [
   ],
   [
     "../../../CHANGELOG.md",
-    198051,
-    "f62db9a0b280548302dff66eb95cf77e44c0b441e01cb4a72e8836fe59a906d3"
+    198583,
+    "fa677824b495d31dddd99204724dcdb7546a644ff9fa8f0a686d7968b2308803"
   ],
   [
     "../../../CURRENT_STATE.md",
-    101135,
-    "5bf35dbf068f6c5403f6bb8567c6c5afa145d633443627637a8b9122916d21eb"
+    101705,
+    "c2784b6318115ec9db8c13e3d8c3982ec31d53fc641f27ec2305137b1fcee746"
   ],
   [
     "../../../DECISIONS.md",
@@ -1548,8 +1548,8 @@ const pins = [
   ],
   [
     "../../CHANGELOG.md",
-    197348,
-    "1ef1b4e3683132f731e0426cb65f00977303dd8087fd6233590fba7ea5dfd1cb"
+    197880,
+    "f79a3746377b06c21d6b63a6bec1d6ea1a99e3b8192dae4ab994823289b4b435"
   ],
   [
     "../../README.md",
@@ -1603,8 +1603,8 @@ const pins = [
   ],
   [
     "../../pilotsuite/web/project-wiki.html",
-    48021,
-    "c9826b4ed376842c16115e01ed738cae648138e7185683a13feae9390f096be5"
+    48481,
+    "f0e75072510d29390e3e2f52d89ea1370f72d4dbd81cdb3b803ecf5250a781f4"
   ],
   [
     "../../pilotsuite/web/selection-expired.html",
@@ -2300,6 +2300,21 @@ const pins = [
     "../test_alpha205_network_snapshot.py",
     4496,
     "99937dfbce2f3d897a17419df0ffc6db828b61ad995fa72028928807f31ccafc"
+  ],
+  [
+    "../../pilotsuite/web/app.js",
+    102506,
+    "fbf9854df0700eb3fa54bbd0d838fe6e3ce3d1a28a6ec8c007ab65f6e50ae603"
+  ],
+  [
+    "../../pilotsuite/web/workspace.js",
+    463880,
+    "4876327be220f98b618fc67866fa2d272d90d6042390f2fe66c1c66f532754e0"
+  ],
+  [
+    "../../../scripts/test_project_wiki_browser.cjs",
+    9076,
+    "09c296e1150fc15c52fb37733f377bdfec49aac99da117d7befcdb0e92aa7b72"
   ]
 ];
 const texts = new Map();
@@ -2309,7 +2324,7 @@ for (const [file, bytes, sha] of pins) {
   assert.equal(createHash('sha256').update(b).digest('hex'), sha, file);
   texts.set(file, b.toString('utf8'));
 }
-assert.equal(pins.length, 413);
+assert.equal(pins.length, 416);
 
 // Existing same-app web ES import strings stay relative. This checks only
 // the declared URL arithmetic at an invented non-root path, not HA ingress,

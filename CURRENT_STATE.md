@@ -61,6 +61,16 @@ der Verbraucher, kein Referenzwechsel-Ticket, keine Regel-,
 Thermostat- oder Luftmodelländerung. Keine neue automatische
 Historie. Originalmessstelle über den bestehenden zulässigen Weg.
 
+Im direkten App-Bestand bleibt die bewusste Sidebar-Navigation
+„PilotSuite & Verbindung“
+während der bereits laufenden passiven Zonen-Auswahl erhalten: erst
+der erfolgreiche Abschluss derselben Lesegrundlage lässt genau den
+noch aktuellen Einstellungsaufruf einmal wirksam werden. Ein Fehler,
+Kontextwechsel oder eine weitere Bedienabsicht entwerten die
+vorgemerkte Navigation. Die vorhandene Schutzgrenze für ungespeicherte
+Entwürfe oder laufende Schreibvorgänge bleibt bestehen. Kein neues
+Polling, kein zusätzlicher HA-Read und keine neue Schreibbefugnis.
+
 ## 2027-01-02 · Alpha 204 · Lichtzielwechsel und Musikvorauswahl
 
 Die veröffentlichte App 0.1.0-alpha.203 mit nativer Begleitfassung

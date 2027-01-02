@@ -59,6 +59,16 @@ Speicherauftrag und kein zusätzlicher Recorder-Abruf.
 Die Originalmessstelle kann auf dem bereits zugelassenen
 native-HA-Kartenweg bewusst geöffnet werden.
 
+Im direkten App-Bestand bleibt die bewusste Sidebar-Navigation
+„PilotSuite & Verbindung“
+während der bereits laufenden passiven Zonen-Auswahl erhalten: erst
+der erfolgreiche Abschluss derselben Lesegrundlage lässt genau den
+noch aktuellen Einstellungsaufruf einmal wirksam werden. Ein Fehler,
+Kontextwechsel oder eine weitere Bedienabsicht entwerten die
+vorgemerkte Navigation. Die vorhandene Schutzgrenze für ungespeicherte
+Entwürfe oder laufende Schreibvorgänge bleibt bestehen. Kein neues
+Polling, kein zusätzlicher HA-Read und keine neue Schreibbefugnis.
+
 ## Alpha 204: Lichtzielwechsel, native Musikvorauswahl und Haushalt
 
 Die folgende Ergänzung beschreibt die App-Fassung Alpha 204 auf Grundlage

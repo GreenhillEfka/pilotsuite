@@ -8,7 +8,7 @@
  const A=(text,view)=>{const a=E('a',text);a.href='#ps-'+view;return a;};
  let prefs=M.preferences(null);try{prefs=M.preferences(JSON.parse(localStorage.getItem('pilotsuite.workspace.v1')||'null'));}catch{}
  let view=prefs.view,busy=false,plan=null,planZone=null,verification=null,verificationZone=null,docKey='',cardKey='';
- let detailRead=null,noticeZone;
+ let detailRead=null,noticeZone,pendingConfigNavigation=null,settingsConfigLink=null;
  const names={cockpit:'Habituszonen',config:'Zone bearbeiten',documentation:'Zonendokumentation'};
  const dirty=()=>busy||!!plan||zoneFormOpen||selectionBusy||!!selectionDraft?.dirty||lightEditing||audioEditing;
  let lightEditing=false,audioEditing=false;
@@ -1047,6 +1047,31 @@
   // Only the existing selection read may postpone initial fallback. Never
   // bypass navigate/dirty or turn an unsaved edit into automatic navigation.
   return selectionBusy===true&&!busy&&!plan&&!zoneFormOpen&&!selectionDraft?.dirty&&!lightEditing&&!audioEditing&&!contextEditing;
+ }
+ const configWaitMessage='Zonenbestand wird gelesen. Einstellungen werden danach geöffnet.';
+ function cancelPendingConfigNavigation(){
+  if(!pendingConfigNavigation)return;
+  pendingConfigNavigation=null;
+  if(notice.textContent===configWaitMessage)say('');
+ }
+ function passiveConfigRead(){
+  // selectionBusy alone also describes native writes and local edits.
+  return selectionReadActive===true&&passiveSelectionBusy()&&!zoneToggleBusy&&!zoneSaving&&
+    !nativeFacade&&!nativeConnecting&&!nativeRecovery&&!nativeSession&&!borrowedPending;
+ }
+ function resumePendingConfigNavigation(){
+  const pending=pendingConfigNavigation;
+  if(!pending)return;
+  if(!pending.current()||(selectionBusy&&!passiveConfigRead())){
+   cancelPendingConfigNavigation();return;
+  }
+  if(selectionBusy)return;
+  cancelPendingConfigNavigation(); // consume once before navigate can render
+  if(!selectionReadSucceeded){
+   say('Zonenbestand konnte nicht vollständig gelesen werden. Bitte Einstellungen erneut öffnen.');
+   return;
+  }
+  if(!dirty()&&!contextEditing&&!zoneToggleBusy&&!zoneSaving)pending.enter();
  }
  function resumeDirectAppOverview(){
   const ticket=pendingDirectOverview;if(!ticket)return;
@@ -3595,7 +3620,8 @@
    nav.append(styxNav);
   }else nav.append(styx);
   const settingsNav=E('details','','ps-sidebar-branch ps-sidebar-settings');
-  settingsNav.append(E('summary','Einstellungen'),A('PilotSuite & Verbindung','config'));
+  settingsConfigLink=A('PilotSuite & Verbindung','config');
+  settingsNav.append(E('summary','Einstellungen'),settingsConfigLink);
   if(ingressNative)settingsNav.append(A('Habitus-Engine','native-settings'));
   settingsNav.append(link('Version und Update','maintenance#maintenance-updates'));
   const helpNav=E('nav','','ps-sidebar-sections');
@@ -3607,7 +3633,7 @@
   setMenu(!smallScreen.matches);
   smallScreen.addEventListener('change',()=>setMenu(!smallScreen.matches));
   sidebar.addEventListener('keydown',event=>{
-   if(event.key==='Escape'){event.preventDefault();setMenu(false,{focus:true});}
+   if(event.key==='Escape'){cancelPendingConfigNavigation();event.preventDefault();setMenu(false,{focus:true});}
   });
   window.addEventListener('pageshow',event=>{
    if(event.persisted&&smallScreen.matches)setMenu(false);
@@ -5267,6 +5293,8 @@
  }
  function route(hash){const next=hash.slice(4);return hash.startsWith('#ps-')&&(M.views.includes(next)||ingressNative&&Object.hasOwn(nativeRoutes,next))?next:(ingressNative?'native-zones':'cockpit');}
  document.addEventListener('click',event=>{
+  // A new interaction supersedes any deferred explicit sidebar intent.
+  cancelPendingConfigNavigation();
   if(event.target.closest('#org-run-result a[data-org-evidence-jump]'))return; // Inline evidence, not workspace navigation.
   const a=event.target.closest('a');if(a?.getAttribute('href')?.startsWith('#')){
    event.preventDefault();event.stopImmediatePropagation();const next=route(a.hash);
@@ -5299,6 +5327,18 @@
      if(opensDocumentation&&!operatorPreview)readBrief();
     }
    };
+   if(event.isTrusted===true&&a===settingsConfigLink&&next==='config'&&view!==next&&!Object.hasOwn(nativeRoutes,view)&&passiveConfigRead()&&!appUtility){
+    // Retain exactly one deliberate config-link action while the current
+    // GET completes. No other navigation, write or draft guard is relaxed.
+    const from=view,hash=location.hash,generation=contextGeneration,zone=selectionZone,focused=document.activeElement,
+      serial=nativeOpenSerial,borrowed=borrowedGeneration;
+    const current=()=>a===settingsConfigLink&&a.isConnected&&!a.hidden&&!sidebar.hidden&&sidebar.contains(a)&&a.hash==='#ps-config'&&
+      view===from&&location.hash===hash&&contextGeneration===generation&&selectionZone===zone&&
+      document.activeElement===focused&&!document.hidden&&!appUtility&&serial===nativeOpenSerial&&borrowed===borrowedGeneration&&
+      !nativeFacade&&!nativeConnecting&&!nativeRecovery&&!nativeSession&&!borrowedPending;
+    pendingConfigNavigation={current,enter};
+    say(configWaitMessage);return;
+   }
    if(view==='native-rules'&&(ruleTarget||next==='native-settings'&&sidebar.contains(a))&&nativePanel&&nativeFacade?.panelContract?.mode==='native'){
     // Revalidate the mounted rule editor and actor after its leave decision.
     const panel=nativePanel,facade=nativeFacade,connection=facade.connection,actor=facade.user?.id,admin=facade.user?.is_admin,
@@ -5337,6 +5377,7 @@
   if(view==='native-rules')for(const card of nativePanel?.shadowRoot?.querySelectorAll('[data-rule-draft]')??[])card.keepNativeHistoryDraft?.();
  }
  window.addEventListener('popstate',event=>{
+  cancelPendingConfigNavigation();
   // A utility shares its underlying workspace hash. Restoring it after a
   // different normal sidebar route must also restore that underlying view.
   const destination=route(location.hash);
@@ -5369,6 +5410,7 @@
   }
  });
  window.addEventListener('hashchange',()=>{
+  cancelPendingConfigNavigation();
   const next=route(location.hash);
   // popstate restored the matching utility before this hashchange. Navigating
   // again would close Diagnose and lose the utility's history entry.
@@ -5379,17 +5421,17 @@
  });
  for(const id of ['zone-new','zone-edit'])$(id).addEventListener('click',event=>{if(!navigate('config')){event.preventDefault();event.stopImmediatePropagation();}},true);
  document.addEventListener('visibilitychange',()=>{
-  if(document.hidden){borrowedSettingsReturn=null;nativeFacade?.cancelLegacyHabitusObservation?.();if(nativeRecovery?.pending){cancelNativeRecovery();if(Object.hasOwn(nativeRoutes,view))void openNativeView(view);}}
+  if(document.hidden){cancelPendingConfigNavigation();borrowedSettingsReturn=null;nativeFacade?.cancelLegacyHabitusObservation?.();if(nativeRecovery?.pending){cancelNativeRecovery();if(Object.hasOwn(nativeRoutes,view))void openNativeView(view);}}
   else{continueNativeRecovery();syncNativeRender(nativeFacade);}
   if(nativeFacade?.panelContract.mode!=='stock'||!Object.hasOwn(nativeRoutes,view))return;
   if(document.hidden)clearStockView();
   else if(!appUtility)void openNativeView(view);
  });
- window.addEventListener('pagehide',()=>{retireDirectOriginal();retireBorrowedFacade();cancelNativePopupAuth();cancelNativeRecovery();forgetNativeSession();});
+ window.addEventListener('pagehide',()=>{cancelPendingConfigNavigation();retireDirectOriginal();retireBorrowedFacade();cancelNativePopupAuth();cancelNativeRecovery();forgetNativeSession();});
  window.addEventListener('beforeunload',event=>{if(dirty()){event.preventDefault();event.returnValue='';}});
  search.addEventListener('input',()=>{cardKey='';renderCards();});matchMedia('(prefers-color-scheme: dark)').addEventListener('change',appearance);
  $('refresh').addEventListener('click',()=>{detailRead=null;},true);
- const oldSelection=renderSelection;renderSelection=function(){oldSelection();renderDocument();if(!basis())window.PilotSuiteOrganization?.invalidate();renderZoneReads();resumeDirectAppOverview();};
+ const oldSelection=renderSelection;renderSelection=function(){oldSelection();renderDocument();if(!basis())window.PilotSuiteOrganization?.invalidate();renderZoneReads();resumePendingConfigNavigation();resumeDirectAppOverview();};
  const oldZone=renderZoneView;renderZoneView=function(){oldZone();render();};
  const oldStatus=renderStatus;renderStatus=function(...args){oldStatus(...args);render();};
  const oldLoad=load;load=function(...args){return busy||plan||zoneFormOpen||lightEditing||audioEditing?Promise.resolve():oldLoad(...args);};
