@@ -32,6 +32,7 @@ try:
     from homeassistant.setup import async_setup_component
     from native_bootstrap_witness import observed_bootstrap
     from native_group_fixture_schema import fixture_group_inputs,verify_pinned_group_schema
+    from native_frontend_asset_proof import frontend_asset_hashes
 except BaseException as exc:
     witness.fail(exc)
     raise
@@ -262,9 +263,15 @@ async def main():
             def entry_change(change,entry):
                 events.append({"type":"config_entry_dispatcher","entry_id":entry.entry_id})
             async_dispatcher_connect(hass,SIGNAL_CONFIG_ENTRY_CHANGED,entry_change)
+            # Diagnostic only, never supplies permission: exact pathname hash
+            # membership among already installed public frontend package assets.
+            # No name/content of any asset is published. Failure returns an
+            # empty proof inventory and does not change the native/UI checks.
+            try:assets=frontend_asset_hashes(frontend._frontend_root(None))
+            except (OSError,ValueError,TypeError,AttributeError):assets=[]
             witness.mark("seed_ready")
             send(dict(port=port,slug=SLUG,owner=owner.id,token=token,browser={"username":username,"password":password},
-                      rooms=rooms,lux=lux,allowed_entities=[r.entity_id for r in registry.entities.values()]))
+                      rooms=rooms,lux=lux,allowed_entities=[r.entity_id for r in registry.entities.values()],frontend_asset_hashes=assets))
             while line:=await asyncio.to_thread(sys.stdin.readline):
                 witness.mark("native_audit")
                 assert json.loads(line)=={"operation":"audit"}

@@ -185,3 +185,59 @@ follow-up must be one test-only commit directly after
 `6d00dffad8aa0089509b01ce013fa663ffeb7c11`. Native execution of this revised
 setup and 393px browser observation has not yet been performed locally; all
 66 full app gates remain open.
+
+## Native login HTTP rejection: diagnostic-only follow-up
+
+Run 53323260298 on `a4f71b14b1b931565b59902e61a435aa5237d4c5`
+reached the complete native artificial group seed (`seed_ready`), then
+reported `native_login` / `unapproved_native_http_read`. The earlier
+closed public result deliberately did not reveal the requested path. Its
+exact identity is therefore **not known** and no new native HTTP or WS
+permission is admitted by this test delta.
+
+Source comparison (both exact public pinned revisions):
+
+- Core `88cf139…`, [`frontend/__init__.py` at 426–456](https://github.com/home-assistant/core/blob/88cf139e2cae5a6b00e7c4ee747b0cf28178b572/homeassistant/components/frontend/__init__.py#L426-L456)
+  registers exact static `/sw-modern.js`, `/sw-legacy.js`, their `.map`
+  files, `/robots.txt`, `/onboarding.html`, `/static`, `/frontend_latest`,
+  `/frontend_es5`, `/auth/authorize`. The present test guard has the
+  legacy `/service_worker.js`, not the modern/legacy scripts or maps. It
+  intentionally blocks service workers. Static registration is not proof
+  of needed access or source provenance in this actual run.
+- Frontend tag `20261125.7` is exact commit
+  `fdda759a62a4231de9ece48ba06c7b2d26546ecc`.
+  [`ha-authorize.ts` at 290–297](https://github.com/home-assistant/frontend/blob/fdda759a62a4231de9ece48ba06c7b2d26546ecc/src/auth/ha-authorize.ts#L290-L297)
+  calls `registerServiceWorker` on its own instance. [`register-service-worker.ts` at 51–74](https://github.com/home-assistant/frontend/blob/fdda759a62a4231de9ece48ba06c7b2d26546ecc/src/util/register-service-worker.ts#L51-L74)
+  uses `/sw-${BUILD}.js`. This is a plausible documented mismatch, not a
+  retrospective observation of the denied request.
+- Native login [`_header.html.template`](https://github.com/home-assistant/frontend/blob/fdda759a62a4231de9ece48ba06c7b2d26546ecc/src/html/_header.html.template),
+  [`authorize.html.template`](https://github.com/home-assistant/frontend/blob/fdda759a62a4231de9ece48ba06c7b2d26546ecc/src/html/authorize.html.template#L51-L65),
+  and [`core.ts` at 80–92](https://github.com/home-assistant/frontend/blob/fdda759a62a4231de9ece48ba06c7b2d26546ecc/src/entrypoints/core.ts#L80-L92)
+  use the already scoped manifest, provider, and ordinary static assets.
+  [`onboarding/views.py` 102–145](https://github.com/home-assistant/core/blob/88cf139e2cae5a6b00e7c4ee747b0cf28178b572/homeassistant/components/onboarding/views.py#L102-L145)
+  documents separate onboarding status/installation-type GET endpoints;
+  they are not automatically authorized for an already onboarded fixture.
+  No onboarding POST/creation or change is introduced.
+
+This test-only follow-up attaches a fixed-category diagnostic to the existing
+**rejected** native read branch, including exact known static-source
+candidate, onboarding, unproved static namespace, other API/auth/local or
+other path, method, query-presence boolean, actual frame-origin class, and
+login milestone. It retains only one aggregate diagnostic and a `multiple`
+boolean, never a request list or actual path/query, session, frame identity,
+credential, token, exception text or screenshot. A private hashed inventory
+of exact static URL paths from the already installed pinned native frontend
+package can independently distinguish a real package file from an unknown
+path. No inventory path/hash or contents leave the runner; the public proof
+is only `exact_pinned_package_file` versus `not_proven`. Even a positive
+file proof grants **no** forwarding permission. Service Workers remain
+blocked. The original decision always aborts, with no retry/allowlist
+change; `n10_native_http.cjs`, Gateway/native WS checks, UI assertions,
+workflow, dependency/earlier fixtures and 66-case native oracle are
+unchanged. A future narrow source-bound read proposal would require actual
+observed category/provenance/arguments and independent qualification.
+
+One exact test-only commit directly after
+`a4f71b14b1b931565b59902e61a435aa5237d4c5` can run this diagnostic without
+expanding access. It does not claim a native login/UI success or reduce
+any of the still-open 66 complete App cases.

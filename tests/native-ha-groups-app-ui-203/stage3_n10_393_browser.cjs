@@ -7,6 +7,7 @@ const {spawn}=require('node:child_process');
 const {HostBoundary}=require('./n10_host_boundary.cjs');
 const {NativeHTTP}=require('./n10_native_http.cjs');
 const {publicOutcome}=require('./n10_public_outcome.cjs');
+const {RejectedNativeReadDiagnostic}=require('./n10_http_diagnostic.cjs');
 const assets=new Set(Object.keys(require('./product-source-n10.json').asset_mapping));
 const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
 const root=__dirname,dir=p.resolve(process.argv[2]||'stage3-proof');
@@ -30,7 +31,8 @@ const wait=async pred=>{const deadline=Date.now()+15000;while(!await pred()){
  await new Promise(r=>setTimeout(r,40));}};
 (async()=>{
  await fs.mkdir(dir,{recursive:false,mode:0o700});
- let phase='core_start',completed=false,diagnosticError;
+ let phase='core_start',completed=false,diagnosticError,loginStep='not_started';
+ const rejectedNativeRead=new RejectedNativeReadDiagnostic();
  const denied=[];
  const env={PATH:process.env.PATH,HOME:process.env.HOME,LANG:'C.UTF-8',PYTHONDONTWRITEBYTECODE:'1',PYTHONNOUSERSITE:'1',PYTHONPATH:process.env.PS_STAGE3_TEST_IMPORT_PATH};
  let core,app,browser,ctx;
@@ -38,7 +40,7 @@ const wait=async pred=>{const deadline=Date.now()+15000;while(!await pred()){
  const hostTrace=[],appHTTP=[],supervisor=[],forbidden=denied;
  try{
   core=child(process.env.HA_PROTOCOL_PYTHON,'stage3_core_fixture.py','STAGE3_CORE:',env);
-  const seed=await core.read();phase='app_start';
+  const seed=await core.read();rejectedNativeRead.pinCatalog(seed.frontend_asset_hashes);phase='app_start';
   const origin='http://127.0.0.1:'+seed.port;
   app=child(process.env.PS_STAGE3_PRODUCT_PYTHON,'stage3_installed_web.py','STAGE3_APP:',env);
   const appReady=await app.ask({port:seed.port,owner:seed.owner,token:seed.token,rooms:seed.rooms,lux:seed.lux,allowed_entities:seed.allowed_entities,product:process.env.PS_STAGE3_PRODUCT_REPO});
@@ -139,7 +141,10 @@ const wait=async pred=>{const deadline=Date.now()+15000;while(!await pred()){
    }
    let disposition;
    try{disposition=nativeHTTP.check(request);}
-   catch(err){forbidden.push(String(err.message));return route.abort();}
+   catch(err){
+     rejectedNativeRead.observe(request,origin,page.mainFrame(),loginStep,err);
+     forbidden.push(String(err.message));return route.abort();
+   }
    if(disposition.startsWith('fixture_')){
      // Preserve actual native response, record only lifecycle metadata.
      const response=await route.fetch();
@@ -149,11 +154,11 @@ const wait=async pred=>{const deadline=Date.now()+15000;while(!await pred()){
    }
    return route.continue();
   });
-  phase='native_login';await page.goto(origin+'/profile/general');
-  await page.locator('input[name="username"]').fill(seed.browser.username);
-  await page.locator('input[name="password"]').fill(seed.browser.password);
-  await key(page.getByRole('button',{name:/^(log in|sign in)$/i}));
-  await page.waitForFunction(()=>document.querySelector('home-assistant')?.hass?.connection?.connected===true);
+  phase='native_login';loginStep='navigate_profile';await page.goto(origin+'/profile/general');
+  loginStep='username_field';await page.locator('input[name="username"]').fill(seed.browser.username);
+  loginStep='password_field';await page.locator('input[name="password"]').fill(seed.browser.password);
+  loginStep='submit_fixture_login';await key(page.getByRole('button',{name:/^(log in|sign in)$/i}));
+  loginStep='await_native_connection';await page.waitForFunction(()=>document.querySelector('home-assistant')?.hass?.connection?.connected===true);
   const attest=async()=>{
     // Real native auth/current_user request from the actual host, not a
     // fabricated identity or a cross-frame source inference.
@@ -165,7 +170,7 @@ const wait=async pred=>{const deadline=Date.now()+15000;while(!await pred()){
     });
     assert.equal(actor,seed.owner);assert(activeHost);activeHost.confirmOwner(actor);return actor;
   };
-  browserActor=await attest();phase='native_host';
+  loginStep='owner_attestation';browserActor=await attest();phase='native_host';loginStep='host_panel_navigation';
   // Navigate genuinely, without a fixture-side parent route event.
   // A new native socket must establish its own owner proof before any
   // isolated Supervisor metadata or App request is admitted.
@@ -276,6 +281,6 @@ const wait=async pred=>{const deadline=Date.now()+15000;while(!await pred()){
   for(const f of [app,core])if(f?.proc.pid&&f.proc.exitCode===null&&f.proc.signalCode===null){
     f.proc.stdin.end();await new Promise(ok=>{const time=setTimeout(()=>{f.proc.kill('SIGKILL');ok();},7000);f.proc.once('exit',()=>{clearTimeout(time);ok();});});
   }
-  await fs.writeFile(p.join(dir,'outcome.json'),JSON.stringify(publicOutcome({phase,complete:completed,denied,error:diagnosticError,core:coreReport}),null,2),{flag:'wx',mode:0o600});
+  await fs.writeFile(p.join(dir,'outcome.json'),JSON.stringify(publicOutcome({phase,complete:completed,denied,error:diagnosticError,core:coreReport,nativeHttp:rejectedNativeRead.report()}),null,2),{flag:'wx',mode:0o600});
  }
 })().catch(()=>{console.error('N10 fixture test did not produce safe outcome');process.exitCode=2;});

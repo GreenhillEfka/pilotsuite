@@ -12,12 +12,12 @@ class PublicBoundary(unittest.TestCase):
     def test_raw_trace_or_token_data_not_copied(self):
         with TemporaryDirectory() as d:
             root=Path(d);(root/'n10-private').mkdir();p=root/'n10-private/outcome.json';secret='PRIVATE_DUMMY_DO_NOT_PUBLISH'
-            p.write_text(json.dumps({'status':'BLOCKED_NOT_QUALIFIED','phase':'native_host','blocker':'unapproved_native_host_command','diagnostic_command':secret,'core_diagnostic':{'phase':'native_audit','role':'none','failure':'none','ipc':'none'},'full_app_gate':False}))
+            p.write_text(json.dumps({'status':'BLOCKED_NOT_QUALIFIED','phase':'native_host','blocker':'unapproved_native_host_command','diagnostic_command':secret,'core_diagnostic':{'phase':'native_audit','role':'none','failure':'none','ipc':'none'},'native_http_diagnostic':{'category':'not_reported','source':'not_reported','method':'not_reported','query_present':False,'login_step':'not_reported','multiple':False,'asset_proof':'not_reported'},'full_app_gate':False}))
             a=result(root,(24,7,4),'n10_393','not_reached',2);self.assertNotIn(secret,json.dumps(a));self.assertEqual(a['full_app_variants_still_open'],66)
     def test_observations_require_private_structural_audit_and_never_qualify(self):
         with TemporaryDirectory() as d:
             root=Path(d);(root/'n10-private').mkdir();p=root/'n10-private/outcome.json'
-            p.write_text(json.dumps({'status':'OBSERVATIONS_ONLY_NOT_QUALIFIED','phase':'observations_complete','blocker':'native_cleanup_and_complete_oracle_still_required','diagnostic_command':'not_reported','core_diagnostic':{'phase':'native_audit','role':'none','failure':'none','ipc':'none'},'full_app_gate':False}))
+            p.write_text(json.dumps({'status':'OBSERVATIONS_ONLY_NOT_QUALIFIED','phase':'observations_complete','blocker':'native_cleanup_and_complete_oracle_still_required','diagnostic_command':'not_reported','core_diagnostic':{'phase':'native_audit','role':'none','failure':'none','ipc':'none'},'native_http_diagnostic':{'category':'not_reported','source':'not_reported','method':'not_reported','query_present':False,'login_step':'not_reported','multiple':False,'asset_proof':'not_reported'},'full_app_gate':False}))
             a=result(root,(24,7,4),'trace_audit','rejected',2);b=result(root,(24,7,4),'trace_audit','structural_only',2)
             self.assertEqual(a['status'],'BLOCKED_NOT_QUALIFIED');self.assertEqual(b['status'],'OBSERVATIONS_ONLY_NOT_QUALIFIED');self.assertEqual(b['full_app_variants_qualified'],[])
     def test_no_outcome_has_no_native_claim(self):
@@ -35,7 +35,7 @@ class CoreDiagnosticBoundary(unittest.TestCase):
     def test_public_diagnostic_only_closed_vocabulary(self):
         with TemporaryDirectory() as d:
             root=Path(d);(root/'n10-private').mkdir();p=root/'n10-private/outcome.json';secret='PRIVATE_DUMMY_DO_NOT_PUBLISH'
-            p.write_text(json.dumps({'status':'BLOCKED_NOT_QUALIFIED','phase':'core_start','blocker':'core_fixture_startup_failed','diagnostic_command':'not_reported','core_diagnostic':{'phase':'group_flow_form','role':'humidity','failure':'type_error','ipc':secret},'full_app_gate':False}))
+            p.write_text(json.dumps({'status':'BLOCKED_NOT_QUALIFIED','phase':'core_start','blocker':'core_fixture_startup_failed','diagnostic_command':'not_reported','core_diagnostic':{'phase':'group_flow_form','role':'humidity','failure':'type_error','ipc':secret},'native_http_diagnostic':{'category':'not_reported','source':'not_reported','method':'not_reported','query_present':False,'login_step':'not_reported','multiple':False,'asset_proof':'not_reported'},'full_app_gate':False}))
             a=result(root,(24,7,4),'n10_393','not_reached',2);self.assertNotIn(secret,json.dumps(a));self.assertEqual(a['core_diagnostic'],{'phase':'group_flow_form','role':'humidity','failure':'type_error','ipc':'none'})
 
 
@@ -84,7 +84,7 @@ class NativeBootstrapObservation(unittest.TestCase):
             if expected:self.assertEqual(seen[-1]['phase'],expected)
     def test_bootstrap_return_phase_is_safe_public_vocabulary(self):
         with TemporaryDirectory() as d:
-            root=Path(d);(root/'n10-private').mkdir();p=root/'n10-private/outcome.json';p.write_text(json.dumps({'status':'BLOCKED_NOT_QUALIFIED','phase':'core_start','blocker':'core_fixture_startup_failed','diagnostic_command':'not_reported','core_diagnostic':{'phase':'bootstrap_core_config_requirements','role':'none','failure':'pin_or_assertion','ipc':'process_exit'},'full_app_gate':False}))
+            root=Path(d);(root/'n10-private').mkdir();p=root/'n10-private/outcome.json';p.write_text(json.dumps({'status':'BLOCKED_NOT_QUALIFIED','phase':'core_start','blocker':'core_fixture_startup_failed','diagnostic_command':'not_reported','core_diagnostic':{'phase':'bootstrap_core_config_requirements','role':'none','failure':'pin_or_assertion','ipc':'process_exit'},'native_http_diagnostic':{'category':'not_reported','source':'not_reported','method':'not_reported','query_present':False,'login_step':'not_reported','multiple':False,'asset_proof':'not_reported'},'full_app_gate':False}))
             a=result(root,(24,7,4),'n10_393','not_reached',2)
             self.assertEqual(a['core_diagnostic']['phase'],'bootstrap_core_config_requirements');self.assertEqual(a['full_app_variants_still_open'],66)
 
@@ -112,6 +112,31 @@ class NativeGroupFixtureSchema(unittest.TestCase):
             with self.assertRaises(AssertionError):fixture_group_inputs('sensor','PS Lab Outdoor Lux',bad,{'type':'mean','ignore_non_numeric':True})
     def test_new_fixture_setup_diagnostics_are_closed_public_labels(self):
         with TemporaryDirectory() as d:
-            root=Path(d);(root/'n10-private').mkdir();p=root/'n10-private/outcome.json';p.write_text(json.dumps({'status':'BLOCKED_NOT_QUALIFIED','phase':'core_start','blocker':'core_fixture_startup_failed','diagnostic_command':'not_reported','core_diagnostic':{'phase':'group_options_readback','role':'temperature','failure':'pin_or_assertion','ipc':'process_exit'},'full_app_gate':False}))
+            root=Path(d);(root/'n10-private').mkdir();p=root/'n10-private/outcome.json';p.write_text(json.dumps({'status':'BLOCKED_NOT_QUALIFIED','phase':'core_start','blocker':'core_fixture_startup_failed','diagnostic_command':'not_reported','core_diagnostic':{'phase':'group_options_readback','role':'temperature','failure':'pin_or_assertion','ipc':'process_exit'},'native_http_diagnostic':{'category':'not_reported','source':'not_reported','method':'not_reported','query_present':False,'login_step':'not_reported','multiple':False,'asset_proof':'not_reported'},'full_app_gate':False}))
             a=result(root,(24,7,4),'n10_393','not_reached',2)
             self.assertEqual(a['core_diagnostic']['phase'],'group_options_readback');self.assertEqual(a['full_app_variants_still_open'],66)
+
+
+from public_summary import clean_http
+class NativeHttpPublicDiagnostic(unittest.TestCase):
+    def test_allowed_fixed_category_does_not_publish_raw_data(self):
+        x=clean_http({'category':'native_sw_modern_script','source':'native_parent','method':'GET','query_present':True,'login_step':'username_field','multiple':False,'asset_proof':'exact_pinned_package_file'})
+        self.assertEqual(x,{'category':'native_sw_modern_script','source':'native_parent','method':'GET','query_present':True,'login_step':'username_field','multiple':False,'asset_proof':'exact_pinned_package_file'})
+    def test_values_cannot_smuggle_url_or_session_data(self):
+        secret='PRIVATE_SECRET_VALUE';x=clean_http({'category':secret,'source':secret,'method':secret,'query_present':secret,'login_step':secret,'multiple':secret,'asset_proof':secret})
+        self.assertNotIn(secret,json.dumps(x));self.assertEqual(x['category'],'not_reported');self.assertEqual(x['query_present'],False)
+        self.assertEqual(clean_http({'category':'native_sw_modern_script','raw':secret})['category'],'not_reported')
+    def test_http_diagnostic_stays_blocked_and_aggregate_only(self):
+        with TemporaryDirectory() as d:
+            root=Path(d);(root/'n10-private').mkdir();p=root/'n10-private/outcome.json';p.write_text(json.dumps({'status':'BLOCKED_NOT_QUALIFIED','phase':'native_login','blocker':'unapproved_native_http_read','diagnostic_command':'not_reported','core_diagnostic':{'phase':'seed_ready','role':'none','failure':'none','ipc':'none'},'native_http_diagnostic':{'category':'native_sw_modern_script','source':'native_parent','method':'GET','query_present':False,'login_step':'username_field','multiple':False,'asset_proof':'exact_pinned_package_file'},'full_app_gate':False}))
+            ob=result(root,(24,7,4),'n10_393','not_reached',2);self.assertEqual(ob['native_http_diagnostic']['category'],'native_sw_modern_script');self.assertEqual(ob['full_app_variants_still_open'],66)
+
+
+from native_frontend_asset_proof import frontend_asset_hashes
+from hashlib import sha256
+class NativeFrontendPackageAssetProof(unittest.TestCase):
+    def test_only_exact_package_files_and_public_route_hashes(self):
+        with TemporaryDirectory() as d:
+            r=Path(d);(r/'index.html').write_text('fixture');(r/'sw-modern.js').write_text('fixture');(r/'authorize.html').write_text('fixture');(r/'frontend_latest').mkdir();(r/'frontend_latest'/'a b.js').write_text('fixture');(r/'secret').write_text('fixture');(r/'frontend_latest'/'foreign.js').symlink_to(r/'secret')
+            expected=sorted(sha256(s.encode()).hexdigest() for s in ['/sw-modern.js','/auth/authorize','/frontend_latest/a%20b.js'])
+            self.assertEqual(frontend_asset_hashes(r),expected)

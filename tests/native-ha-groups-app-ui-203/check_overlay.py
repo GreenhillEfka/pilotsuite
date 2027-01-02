@@ -8,7 +8,7 @@ import subprocess as sp
 import sys
 
 BASE='edb745a274abd4a30317eed5d5488af2de783e43'
-PREVIOUS='6d00dffad8aa0089509b01ce013fa663ffeb7c11'
+PREVIOUS='a4f71b14b1b931565b59902e61a435aa5237d4c5'
 DIR='tests/native-ha-groups-app-ui-203'
 WORKFLOW='.github/workflows/native-ha-groups-app-ui-203.yml'
 PREV={
