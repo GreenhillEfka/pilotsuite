@@ -1,5 +1,10 @@
 # Current state — public baseline and a separate candidate
 
+## 2027-01-02 · Alpha 198
+
+- Im Modulplan kannst du mehrere Lichter auswählen und passende HA-Lichtgruppen prüfen. Nur Gruppen mit genau denselben Lichtzielen erscheinen als Treffer. Gleichnamige Gruppen bleiben einzeln wählbar.
+- **Zurück zur Lichtauswahl** führt zur geprüften Gruppe. Die Auswahl dient dem Vergleich und lässt bestehende Regeln und die Abschaltwahl unverändert.
+
 ## 2027-01-02 · Alpha 197
 
 - Unter **Warum?** siehst du auch bei einer noch nicht mit der Zone markierten Lichtregel die bereits erkannten Helfer. **Zur Zuordnung** öffnet den bestehenden Vorschlag. **Zurück zum Lichtziel** bringt dich zur ausgewählten Leuchte. Die Zuordnung bleibt offen, bis sie in Home Assistant bestätigt ist.

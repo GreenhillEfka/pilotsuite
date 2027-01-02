@@ -38,7 +38,7 @@ def _require(ok, reason="helper_unavailable"):
 
 
 def light_sets(raw, members):
-    """Compare complete local HA light groups without publishing their child lists.
+    """Compare complete local groups by existing zone member IDs only.
 
     Only a read-time equivalence of endpoint IDs. Never expand a command, add
     members, infer capabilities or treat one group's rules as another's.
@@ -91,7 +91,12 @@ def light_sets(raw, members):
                 if keys:
                     equivalent.setdefault(keys, []).append(member)
         for keys, groups in equivalent.items():
-            result.append(dict(zone_id=zone, label_id=tag, total=len(keys), groups=sorted(groups)))
+            # Only the previously admitted local endpoints, once per exact
+            # set. Never return the native list, the nesting or an HA state.
+            refs = sorted(local[eid][0] for eid in keys)
+            if len(set(refs)) == len(keys):
+                result.append(dict(zone_id=zone, label_id=tag, total=len(keys),
+                                   groups=sorted(groups), members=refs))
     return result
 
 

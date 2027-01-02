@@ -4,6 +4,11 @@
 
 Weitere Änderungen nach dieser Fassung folgen hier.
 
+## [0.1.0-alpha.198] - 2027-01-02
+
+- Im Modulplan kannst du mehrere Lichter auswählen und passende HA-Lichtgruppen prüfen. Nur Gruppen mit genau denselben Lichtzielen erscheinen als Treffer. Gleichnamige Gruppen bleiben einzeln wählbar.
+- **Zurück zur Lichtauswahl** führt zur geprüften Gruppe. Die Auswahl dient dem Vergleich und lässt bestehende Regeln und die Abschaltwahl unverändert.
+
 ## [0.1.0-alpha.197] - 2027-01-02
 
 - Unter **Warum?** siehst du auch bei einer noch nicht mit der Zone markierten Lichtregel die bereits erkannten Helfer. **Zur Zuordnung** öffnet den bestehenden Vorschlag. **Zurück zum Lichtziel** bringt dich zur ausgewählten Leuchte. Die Zuordnung bleibt offen, bis sie in Home Assistant bestätigt ist.

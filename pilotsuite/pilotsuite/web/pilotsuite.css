@@ -1110,6 +1110,14 @@ body:has(#ps-zones .ps-z-house:not([hidden])) :is(#ps-jumps,#ps-profile,#ps-rule
 .ps-plan-find label{min-width:0;flex:1 1 18rem;font-size:.9rem;font-weight:600}
 #ps-zones .ps-plan-find input{display:block;width:100%;min-width:0;box-sizing:border-box;min-height:44px;margin-top:.2rem;font-size:1rem}
 .ps-plan-find span{padding-block:.35rem}
+#ps-zones .ps-light-choices{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,16rem),1fr));gap:.35rem;max-height:18rem;overflow:auto;padding:.25rem}
+#ps-zones .ps-light-matches{display:grid;gap:.4rem;min-width:0;margin-block:.5rem}
+#ps-zones .ps-light-review-result:not(:empty){margin-top:.7rem;padding-top:.5rem;border-top:1px solid var(--ps-border,currentColor)}
+#ps-zones [data-light-why]>small.ps-z-meta{display:block}
+#ps-zones .ps-light-choices label{display:flex;align-items:center;gap:.6rem;min-height:44px;padding:.25rem .5rem;border:1px solid currentColor;border-radius:.6rem;cursor:pointer;overflow-wrap:anywhere}
+#ps-zones .ps-light-choices label:has(:checked){background:color-mix(in srgb,currentColor 10%,transparent)}
+#ps-zones .ps-light-choices input{flex:none;width:1.2rem;height:1.2rem;margin:0}
+#ps-zones .ps-light-choices small{display:block}
 #ps-zones .ps-light-pick{display:block;font-size:.9rem;font-weight:600;min-width:0}
 #ps-zones .ps-light-pick select{display:block;width:100%;max-width:36rem;min-width:0;min-height:44px;margin:.25rem 0 .5rem;font-size:1rem}
 .ps-module-plan .ps-helper-set[hidden]{display:none}

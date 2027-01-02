@@ -217,7 +217,7 @@ class EventRevision(unittest.TestCase):
         self.client.home["states"].append(state)
         return state
 
-    def test_197_light_sets_only_compare_complete_local_targets_without_disclosing_leaves(self):
+    def test_198_light_sets_only_compare_complete_local_registry_members_without_raw_entity_lists(self):
         def add(key, name, *children, labels=None):
             attrs = dict(entity_id=list(children)) if children else {}
             item = self.add_member("light."+name, key, "off", attrs, labels=labels)
@@ -243,7 +243,9 @@ class EventRevision(unittest.TestCase):
             return "registry:" + key * 31 + "f"
         self.assertEqual(pairs, {frozenset((mid("e"), mid("f"))), frozenset((mid("1"),))})
         for item in rows["light_sets"]:
-            self.assertEqual(set(item), {"zone_id", "label_id", "total", "groups"})
+            self.assertEqual(set(item), {"zone_id", "label_id", "total", "groups", "members"})
+            self.assertEqual(item["members"], sorted([mid("b"), mid("d" if mid("1") in item["groups"] else "c")]))
+            self.assertNotIn("light.", str(item))
             self.assertEqual((item["label_id"], item["total"]), ("Flur", 2))
         self.assertFalse(self.client.writes)
 

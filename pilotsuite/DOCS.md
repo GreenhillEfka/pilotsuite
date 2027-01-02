@@ -1,8 +1,8 @@
 # PilotSuite für Home Assistant
 
-> Dokumentation für PilotSuite 0.1.0-alpha.197.
+> Dokumentation für PilotSuite 0.1.0-alpha.198.
 
-- Release: `0.1.0-alpha.197`
+- Release: `0.1.0-alpha.198`
 
 ### Beim erneuten Öffnen
 
@@ -88,6 +88,8 @@ Beim kurzen Wechsel aus der App kann der Browser bis zu 90 Sekunden einen Positi
 **Warum?** zeigt zur gewählten Leuchte den aktuellen Zustand, bei Bedarf die gemeldete Dimmung und je Regel die verfügbaren Bindungen. Ein Dimmwert in Prozent, eine Luxgrenze und die aktuell gemessene Helligkeit beschreiben unterschiedliche Dinge. Aktuelle Werte erklären keinen früheren Abbruch. Ein gemeldeter Start allein sagt dir weder, welcher Zweig lief, noch wer das Licht geschaltet hat.
 
 Fehlt einer bestehenden Regel das Zonenlabel, öffne unter **Warum?** den Hinweis **Zonenlabel prüfen**. Die Quellen gehören zum Regelvorschlag. Sie liefern weder bestätigte Istwerte noch den Nachweis, dass ein bestimmter Zweig gelaufen ist. **Zur Zuordnung** und **Zurück zum Lichtziel** wechseln zwischen Hinweis und Lampe. Dabei wird nichts in HA geändert.
+
+**Einzellichter abgleichen** findest du unter **Module verbinden → Lichtziele prüfen**, wenn mindestens eine vollständig erkannte Gruppe zwei oder mehr Lichtziele in der Zone hat. Wähle die Lichter, die du gemeinsam einschalten möchtest. Die Liste zeigt nur Gruppen, die beim Einlesen genau diese Lichter enthielten. Mit **Prüfen** siehst du die eigene Zuordnung der Gruppe. **Zurück zur Lichtauswahl** bringt dich zum selben Treffer. Die Auswahl ist ein lokaler Vergleich. Sie schaltet kein Licht und ändert weder die Präsenzregel noch die Abschaltwahl. Bei einem fehlenden Treffer können ungeklärte Gruppen bestehen.
 
 Bei einer Lichtgruppe zeigt **Gleiche Zielmenge** weitere Gruppen dieser Zone mit denselben beim Einlesen erkannten Lichtzielen. **Prüfen** wechselt nur die Auswahl. Ob die Gruppe zum Einschalten, zum Sammel-Aus oder für einen Sonderabschluss gedacht ist, ergibt sich aus der jeweiligen Regel. Die Anzeige zählt eindeutige Ziel-IDs und kann von der Anzahl physischer Leuchten abweichen. Sind die Mitglieder nicht vollständig in der Zone prüfbar, bleibt die Zielmenge offen.
 
