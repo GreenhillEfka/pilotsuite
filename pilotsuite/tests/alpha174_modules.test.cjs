@@ -2212,3 +2212,107 @@ test('Anker-Altquelle zeigt konkrete weitere Zonen ohne Freigabe und verwirft un
   assert.equal(words(output()).trim(),'');
   assert.deepEqual(f.calls,[]);
 });
+
+test('AP16: Alternativauslöser und lokaler Abschaltbefehl in derselben partiellen Regel bleiben Konfiguration',async()=>{
+  const id='automation.local_end',timer='timer.local_hold',helper='input_boolean.mode',script='script.local_end';
+  const build=()=>({...rule('d',{...step('trigger','timer.finished',timer),trigger_position:2},
+    {...step('trigger','time_pattern',null),trigger_position:3},
+    {...step('trigger','homeassistant',null),trigger_position:4},
+    {...step('trigger','event',null),trigger_position:5},step('condition','state',helper),
+    step('condition','template',null),step('action',script,script),step('action','delay',null),
+    step('action','input_boolean.turn_off',helper),step('action','timer.cancel',timer)),
+    partial:true,edges:[[0,4],[1,4],[2,4],[3,4],[4,5],[5,6],[6,7],[7,8],[8,9]]});
+  const extra=[[timer,'idle',{duration:'0:05:00'}],[helper,'on'],[script,'off']];
+  const f=await mount({view:'presence',enabled:[id],programs:{[id]:build()},extra});
+  const ruleCard=()=>attr(f.panel,'rule',id);
+  const a=attr(ruleCard(),'configuredEndExcerpt',id);
+  assert.ok(a);
+  const original=words(a);
+  for(const rx of [/Auslöser 1 \(HA-Auslöser 2\) · Timerablauf vorgesehen · timer\.local_hold/,
+    /Periodische Prüfung · Intervall offen/,/HA-Lebenszyklus · Ereignis offen/,
+    /HA-Ereignis · Art offen/,/Alternativen, keine Abfolge/,/Schritt 9.*Lokaler Boolean-Helfer input_boolean\.mode/,
+    /Nicht ausgewertet: Bedingungserfüllung, Vorlagenauswertung, Skriptwirkung, Wartephase\./,
+    /Kein Beleg für protokollierten Befehl oder beobachteten Zustandswechsel/])assert.match(original,rx);
+  assert.doesNotMatch(original,/Wiederanlauf|Timer abgelaufen|Zweigwahl|Wiederholungsablauf|Anwesenheit (?:beendet|ausgeschaltet)/);
+  button(f.panel,'Modulplan ansehen').onclick();
+  const entry=attr(f.panel,'moduleRule',id),note=attr(entry,'configuredEndExcerpt',id);
+  assert.equal(words(note),original);
+  const jump=button(entry,'Zum Regelpfad');
+  jump.onclick();
+  assert.equal(f.doc.focus,find(ruleCard(),n=>n.className==='ps-path').querySelector('summary'));
+  button(ruleCard(),'Zurück zu „Module verbinden“').onclick();
+  assert.equal(f.doc.focus,jump);
+  f.change(helper,'off',1);
+  assert.equal(words(note),original,'a target state report is not a trace or cause');
+  assert.deepEqual(f.calls,[]);
+  assert.ok(!f.editor.open);
+
+  for(const [label,mutate] of [
+    ['untyped timer event',p=>p.steps[0]=step('trigger','event',timer)],
+    ['foreign timer',p=>p.steps[0]=step('trigger','timer.finished','timer.foreign')],
+    ['ambiguous timer',p=>p.steps[0]={kind:'trigger',label:'timer.finished',entity:null,references:[timer,'timer.foreign']}],
+    ['other native action',p=>p.steps[8]=step('action','input_boolean.turn_on',helper)],
+    ['foreign helper',p=>p.steps[8]=step('action','input_boolean.turn_off','input_boolean.foreign')],
+    ['ambiguous target',p=>p.steps[8]={kind:'action',label:'input_boolean.turn_off',entity:null,references:[helper,'input_boolean.peer']}],
+    ['only timer trigger',p=>{for(let i=1;i<=3;i++)p.steps[i]=step('condition','template',null);}]
+  ]){
+    const p=build();mutate(p);
+    const q=await mount({view:'presence',enabled:[id],programs:{[id]:p},extra:[...extra,['input_boolean.peer','on']]});
+    assert.equal(attr(q.panel,'configuredEndExcerpt',id),undefined,label);
+    assert.deepEqual(q.calls,[]);
+  }
+});
+
+test('AP16: Scope-, Schritt- und Revisionsdrift erzeugen keinen Abschalt-Hinweis',async()=>{
+  const {configuredEndExcerpt}=await import(web+'ha-zone-controls.mjs');
+  const id='automation.local_end',timer='timer.local_hold',helper='input_boolean.mode';
+  const p={...rule('a',step('trigger','timer.finished',timer),step('trigger','homeassistant',null),
+    step('action','input_boolean.turn_off',helper)),partial:true,edges:[[0,2],[1,2]]};
+  const make=()=>mount({programs:{[id]:p},enabled:[id],extra:[[timer,'idle'],[helper,'on']]});
+  const f=await make(),r=f.rules.find(r=>r.id===id);
+  assert.ok(configuredEndExcerpt(f.zone,f.rules,r));
+  for(const mutate of [
+    r=>r.revision='b'.repeat(64),r=>r.program.startRevision='b'.repeat(64),
+    r=>r.program.graph.scope.snapshot_id='stale',
+    r=>r.program.moduleSteps[0].ids=[],
+    r=>r.program.moduleSteps[2].primary='foreign',
+    r=>r.refs.push({...r.refs[0],member_id:r.refs[0].member_id,snapshot_id:'stale'}),
+  ]){
+    const q=await make(),r=q.rules.find(r=>r.id===id);mutate(r);
+    assert.equal(configuredEndExcerpt(q.zone,q.rules,r),null,String(mutate));
+  }
+  assert.equal(configuredEndExcerpt(f.zone,[r,r],r),null);
+});
+
+test('AP16: tatsächlich vorhandene Bedingungen, Zweige und opake Ablaufkategorien einzeln benennen',async()=>{
+  const {configuredEndExcerpt}=await import(web+'ha-zone-controls.mjs');
+  const id='automation.local_end',timer='timer.local_hold',helper='input_boolean.mode',script='script.local_end';
+  const base=[step('trigger','timer.finished',timer),step('trigger','time_pattern',null)];
+  const end=step('action','input_boolean.turn_off',helper);
+  for(const [middle,expected] of [
+    [[],[]],
+    [[step('condition','state',helper)],['Bedingungserfüllung']],
+    [[step('action','choose',null)],['Zweigwahl']],
+    [[step('condition','template',null)],['Bedingungserfüllung','Vorlagenauswertung']],
+    [[step('action',script,script)],['Skriptwirkung']],
+    [[step('action','delay',null)],['Wartephase']],
+    [[step('action','wait_template',null)],['Vorlagenauswertung','Wartephase']],
+    [[step('action','wait_for_trigger',null)],['Wartephase']],
+    [[step('action','repeat',null)],['Wiederholungsablauf']],
+    [[step('condition','state',helper),step('action','if',null),step('condition','template',null),
+      step('action',script,script),step('action','delay',null),step('action','repeat',null)],
+      ['Bedingungserfüllung','Zweigwahl','Vorlagenauswertung','Skriptwirkung','Wartephase','Wiederholungsablauf']]
+  ]){
+    const p={...rule('a',...base,...middle,end),partial:true};
+    const q=await mount({programs:{[id]:p},enabled:[id],extra:[[timer,'idle'],[helper,'on'],[script,'off']]});
+    const r=q.rules.find(r=>r.id===id);
+    assert.deepEqual(configuredEndExcerpt(q.zone,q.rules,r).open,expected);
+    const note=attr(attr(q.panel,'rule',id),'configuredEndExcerpt',id);
+    const actual=words(note);
+    if(expected.length)assert.match(actual,new RegExp('Nicht ausgewertet: '+expected.join(', ')+'\\.'));
+    else assert.doesNotMatch(actual,/Nicht ausgewertet:/);
+    for(const category of ['Bedingungserfüllung','Zweigwahl','Vorlagenauswertung','Skriptwirkung','Wartephase','Wiederholungsablauf'])
+      assert.equal(actual.includes(category),expected.includes(category),category);
+    assert.deepEqual(q.calls,[]);
+  }
+});

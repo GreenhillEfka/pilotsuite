@@ -1,5 +1,82 @@
 # Current state — source version and separate installation evidence
 
+## 2027-01-02 · Alpha 203 · Nachlauf und native Regelpfade
+
+Die veröffentlichte App 0.1.0-alpha.202 mit nativer Begleitfassung 0.1.73
+im Quellstand bleibt der Bezugsbaum. Die App-Fassung 0.1.0-alpha.203
+mit nativer Begleitfassung 0.1.74 ergänzt einen gemeinsamen,
+ausdrücklich lesenden Präsenz-/Licht-Nachlaufvergleich. Ein verifizierter
+nativer Einzelmelder, ein belegter Anwesenheitshelfer und gegebenenfalls
+die zweite direkte Licht-Nachlaufstufe liefern ein gemeinsames
+Recorderfenster. Derselbe geschlossene Meldepausen-Bestand ist Grundlage
+des festen und hypothetischen phasenbezogenen Vergleichs; kein zweiter
+Recorder-Stream, keine doppelten Haltezeiten. Heutige Tageszeiten und
+Modulverschiebung setzen keine historischen Phasen fest. Lücken, DST,
+Mehrdeutigkeit oder konkurrierender/unklarer lokaler Regelbestand
+verhindern eine zu weitgehende Aussage. Ein Neustart/Regelneuladen kann
+die echte HA-Frist unterbrechen, ohne dass Recorder dies meldet.
+Fremde/undurchsichtige Writer, wirkliche Abwesenheit, adaptive
+Sonderstufen und tatsächliche Energieeinsparung bleiben unbewiesen.
+Alle Varianten sind lesend; keine neue HA-Regel, keine Helferänderung.
+
+Der zusätzliche ausdrückliche native Timer-Laufausschnitt bindet eine
+direkte Regel, deren Revision und UID sowie die aktuelle native
+Timeridentität zu demselben lokalen Layout. Ein aufgelöster Startbefehl
+und ein vorzeichenbehaftetes Änderungsdelta werden separat dargestellt.
+Keine Addition zu einer tatsächlichen Laufzeit. Aktuelle HA-Timerfrist/
+Pause bleibt unabhängige Zustandsmeldung; bestehende Makroargumentrollen
+sind kein Nachweis der realen adaptiven Berechnung. Alte Leserformate
+bleiben ohne Opt-in gleich. Ein zusätzliches rein hypothetisches
+adaptives Beispielmodell verwendet auf denselben exakt belegten
+geschlossenen Meldepausen ausschließlich gemeldete Aus→Ein-Wechsel
+einer beobachteten vorangehenden fünfminütigen gemeinsamen Phase. Der
+frei gewählte Bonus pro vollständiger Gruppe und Beispielmaximum
+verändern keine Regel; eine fehlende Vorgeschichte oder Phasenzuordnung
+wird nicht erfunden. Fester, phasenbezogener und adaptiver Bezug
+vergleichen dieselbe Teilmenge, ohne doppelte Haltezeit.
+
+Eine getrennte lokale Timer-Teilpfad-Prüfung kann bei eindeutigem
+nativen Bestandsrezept den direkten binären Ein→Abbruch- und
+Aus→Start-ohne-Dauerargument-Pfad lesend zeigen. Sie setzt eine
+nachgewiesene direkte lokale Regel, Gerätezuordnung des Eingangs,
+native Timeridentität und aktuellen Regelbestand voraus. Ein eindeutig
+gemeldeter positiver Dauerwert im Ruhezustand ist der aktuelle
+Grundzeitwert, kein tatsächlich ausgeführter Startparameter oder
+historischer Timerablauf. Aktiver/pausierter Timer und unklarer
+Grundzeitwert werden nicht als konfigurierte Dauer angenommen.
+Andere oder nicht belegbare Timerverbraucher sind nicht ausgeschlossen.
+Kein Anker-, Regel-, Timer-, Geräte- oder Gruppenschreibweg wird geöffnet.
+Anonymisierte Bestandsbelege dienen nur der Rezeptentwicklung; die
+Qualifikation der tatsächlichen nativen Regel erfordert den frischen
+vollständigen Beleg.
+
+Die Rückkehrvorschau vergleicht dieselben geschlossen beobachteten
+Rückkehrpausen. Auch eine lange rechts offene Pause ohne aufgezeichnete
+Rückkehr bleibt unbekannt; fehlende Reporter- und Neustartereignisse
+sind keine Belege für eine historisch durchlaufene native Frist.
+Spätere beobachtete Rückkehr bleibt Rückkehr, nicht Ausbleiben.
+
+Die gemeinsame bedingte Endregel wird aus dem bestehenden
+partiellen nativen Graphen erklärt, nicht als neues Standardrezept
+interpretiert. Ein eindeutig typisierter lokaler Timer-Ereignisauslöser
+und weitere konfigurierte Auslöser sind Alternativen, keine Reihe
+tatsächlich eingetretener Ereignisse. Eine nicht näher belegte
+HA-Lebenszyklusmeldung ist kein Nachweis eines HA-Starts.
+Nur tatsächlich im Graphen enthaltene Bedingungen, Zweige, Templates,
+Skripte, Abwarte- und Wiederholungsphasen bleiben als konfigurierter
+Ausschnitt mit offener Auswertung/Wirkung erkennbar.
+Eine eindeutig gebundene lokale Boolean-Aktion bleibt als
+konfigurierter Befehl von beobachteten Zuständen getrennt; das
+Ziel bleibt der belegte lokale Boolean-Helfer; keine neue Anwesenheitsrolle.
+Kein neuer Trace, keine neue Modulrolle, keine aktive Wirkungslinie
+oder Schreibfreigabe. Unvollständige native Typen bleiben offen.
+
+Die native Gruppenoptions- und Heizplanung bleibt vom Vergleich
+getrennt und ohne unqualifizierten Schreibadapter. Dieser Quellstand
+ist kein Nachweis einer konkreten Installation oder einer separaten
+nativen Veröffentlichung. Echte native Core-/Supervisor-/Neustart-/
+Rückweg- sowie Mobilgeräteabnahme bleiben gesondert.
+
 ## 2027-01-02 · Alpha 202 · verknüpfte Zonenmodule
 
 Die veröffentlichte App 0.1.0-alpha.201 mit nativer Begleitfassung 0.1.72

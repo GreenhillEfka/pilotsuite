@@ -96,6 +96,27 @@ class IngressReference(unittest.TestCase):
         self.assertEqual(reply["properties"]["write_supported"],{"const":False})
         self.assertEqual(reply["properties"]["all_consumers_proven"],{"const":False})
 
+    def test_timing_phase_draft_is_owner_read_only_and_historically_unproven(self):
+        op=self.paths["/insights"]["post"]
+        self.assertEqual(op["x-pilotsuite-kind"],"read")
+        req=op["requestBody"]["content"]["application/json"]["schema"]
+        self.assertFalse(req["additionalProperties"])
+        self.assertEqual(set(req["required"]),{"ref","mode"})
+        self.assertEqual(req["allOf"][-1]["else"]["required"],["members"])
+        self.assertEqual(req["properties"]["adaptive_example"],{"const":True})
+        self.assertEqual(req["properties"]["timer_details"],{"const":True})
+        phase=req["properties"]["phase_draft"]
+        self.assertFalse(phase["additionalProperties"])
+        self.assertEqual(set(phase["required"]),{"phases","module"})
+        self.assertNotIn("sample_date",phase["properties"])
+        self.assertEqual(req["allOf"][0]["then"]["properties"]["mode"],{"const":"timing"})
+        comparison=op["responses"]["200"]["content"]["application/json"]["schema"]["properties"]["phase_comparison"]
+        self.assertFalse(comparison["additionalProperties"])
+        self.assertEqual(comparison["properties"]["basis"],{"const":"current_phase_draft"})
+        self.assertEqual(comparison["properties"]["historical_phase_evidence"],{"const":"not_read"})
+        self.assertEqual(comparison["properties"]["write_supported"],{"const":False})
+        self.assertNotIn("ticket",comparison["properties"])
+
     def test_handler_parity(self):
         actual = {(p, method) for p, methods in self.paths.items() for method in methods}
         self.assertEqual(installed_operations(), actual)

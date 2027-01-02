@@ -35,7 +35,7 @@ function documentStub(){
   return doc;
 }
 
-async function setup(edit=()=>{},firstTarget=other){
+async function setup(edit=()=>{},firstTarget=other,timerCase=false){
   const {prepareHaZones}=await import(web+'ha-zone-data.mjs');
   const {showZoneControls,zoneFacts}=await import(web+'ha-zone-controls.mjs');
   const {cardLabels}=await import(web+'ha-member.mjs');
@@ -50,11 +50,11 @@ async function setup(edit=()=>{},firstTarget=other){
   add(anchor,'Werkraum','occupancy');
   const motion=add(sensor,'Türmelder','motion'),left=add(lamp,'Licht');
   add(other,'Licht');const a=add(one,'Start');add(two,'Start');
-  add('timer.afterrun','Nachlauf');states.at(-1).state='idle';
-  const program=(r,e)=>({managed:false,revision:r.repeat(64),partial:false,edges:[[0,1]],steps:[
-    {kind:'trigger',label:'state',entity:anchor,references:[anchor],from:'off',to:'on'},
-    {kind:'action',label:'light.turn_on',entity:e,references:[e]}]});
+  const tim=add('timer.afterrun','Nachlauf');states.at(-1).state='idle';
   const zone_id='ha-zone-'+entities[0].id,label_id='room';
+  const program=(r,e)=>({managed:false,revision:r.repeat(64),partial:false,edges:timerCase&&r==='a'?[[0,1],[1,2]]:[[0,1]],steps:[
+    {kind:'trigger',label:'state',entity:anchor,references:[anchor],from:'off',to:'on'},
+    {kind:'action',label:'light.turn_on',entity:e,references:[e]},...(timerCase&&r==='a'?[{kind:'action',label:'timer.start',entity:tim.entity_id,references:[tim.entity_id]}]:[])]});
   const proposal={zone_id,label_id,entity_id:hint,member_id:'registry:'+'f'.repeat(32),revision:'c'.repeat(64),
     state:'off',motion:[motion],lights:[left]};
   const {zones}=prepareHaZones({labels:['habitus_zone',label_id].map(label_id=>({label_id,name:label_id})),
@@ -231,4 +231,20 @@ test('Aus dem Brain dieselbe Regelkarte, kein Nachladen beim Öffnen oder nach d
   queue[0].send(trace);await tick();
   assert.equal(doc.focus,canvas);assert.ok(host.contains(card));assert.doesNotMatch(text(card),/Beendet/);
   assert.equal(button(card).attributes['aria-expanded'],'false');
+});
+
+test('Native timer arguments are opt-in, start and signed delta are never summed; current state separate',async()=>{
+ const {queue,line}=await setup(()=>{},other,true),b=button(line(one));
+ b.onclick();assert.equal(queue[0].body.timer_details,true);
+ const calls=[{entity:'timer.afterrun',operation:'timer.start',argument:'recorded',seconds:420},
+   {entity:'timer.afterrun',operation:'timer.change',argument:'recorded',seconds:-90}];
+ queue[0].send({...trace,timer_calls:calls});await tick();
+ const note=find(line(one),n=>n.attributes.role==='status');
+ assert.match(text(note),/Startwert im protokollierten Befehl · 420 s/);
+ assert.match(text(note),/Änderungsbetrag im protokollierten Befehl \(Delta\) · -90 s/);
+ assert.match(text(note),/Keine eindeutige adaptive Rollenbindung belegt/);
+ assert.match(text(note),/nicht addiert.*nicht diesem Lauf zugerechnet/);
+ assert.doesNotMatch(text(note),/330 s/);
+ b.onclick();b.onclick();queue[1].send({...trace,timer_calls:[{...calls[0],seconds:-1}]});await tick();
+ assert.match(text(note),/Lauf derzeit nicht prüfbar/);assert.doesNotMatch(text(note),/Startwert/);
 });

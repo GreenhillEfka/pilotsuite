@@ -936,6 +936,7 @@ export function startHaPresentation({root,status,picker,connect,disconnect,refre
             const path=target.querySelector('details.ps-rule-flow__path');
             if(path)target.insertBefore(tools,path);
             const caption=origin?.closest?.('[data-zone-label-targets]')?'Zurück zu den Labelzielen':
+              origin?.closest?.('[data-fixed-timer-rule]')?'Zurück zum Festtimerpfad':
               origin?.closest?.('[data-fixed-return]')?'Zurück zu Verwalten':
               origin?.closest?.('.ps-z-rule')?'Zurück zur Regel':'Zurück zum Brain';
             const returnTo=button(tools,caption,()=>{if(current()&&visit(origin))tools.remove();});

@@ -236,6 +236,7 @@ function showLearning(box,r,chosen,reveal,previous,answerQuestion,afterrun,selec
       r.return_seconds.length+' beobachtete Aus–Ein-Abstände')+' der Zonenpräsenz');
     const basis='Die Zonenmeldung kann bereits vorgefiltert oder verzögert sein. Ein vorgelagerter Timer lässt sich damit nicht bewerten.';
     el(sim,'p','Gezählt werden Rückkehrmeldungen vor Ablauf der Vergleichszeit. Genau an der Grenze bleibt die Reihenfolge offen. '+basis);
+    el(sim,'p','Nur Rückkehrvorschau auf abgeschlossenen Aus–Ein-Abständen: Keine beobachtete Rückkehr bis zum Ende beweist kein Ausbleiben. Nicht abgeschlossene oder unterbrochene Fenster ergeben keinen Optimalscore.');
     const intervals=r.return_seconds.map(s=>Math.round(s*1e6));
     const compare=(list,{minutes:n,covered,boundary},caption='')=>{
       return el(list,'li',n+' Min. · '+(single?covered+' von 1 · '+(covered?'Rückkehr vor Ablauf':boundary?'Reihenfolge offen':'Rückkehr nach Ablauf'):
@@ -347,6 +348,63 @@ export function timingCandidates(view,zone){
     });
   });
 }
+const phaseNames=['morgen','vormittag','mittag','nachmittag','tag','abend','nacht'];
+const phaseLabel=p=>p[0].toUpperCase()+p.slice(1);
+// This is the same draft already maintained in the module and house view.
+// Never read a second time source or silently substitute a browser timezone.
+export function timingPhaseDraft(zone){
+  const d=zone.timeDraft;
+  if(!d?.house?.size||!d.sources?.size)return null;
+  const module=d.zones.get(zone.scope.zone_id)?.modules.get('presence')??{mode:'inherit',base:'house'};
+  if(!['inherit','shift'].includes(module.mode)||module.base!=='house'||
+     (module.mode==='shift'&&(!Number.isInteger(module.minutes)||Math.abs(module.minutes)>720)))return null;
+  return JSON.parse(JSON.stringify({phases:[...d.house.values()],zone:{mode:'inherit'},module,
+    ...(d.houseBounds.size?{house_bounds:Object.fromEntries(d.houseBounds)}:{})}));
+}
+
+export function validTimingPhase(r,draft){
+  if(!draft)return !Object.hasOwn(r,'phase_comparison');
+  const p=r.phase_comparison;
+  if(!p||p.basis!=='current_phase_draft'||p.historical_phase_evidence!=='not_read'||
+     p.write_supported!==false||!equalJson(p.draft,draft)||typeof p.timezone!=='string'||!p.timezone||
+     !Array.isArray(p.effective)||p.effective.length>14||!Array.isArray(p.assignments)||
+     p.assignments.length!==r.windows.length)return false;
+  const selected=new Set(draft.phases.map(x=>x.phase));
+  const checked=new Set();
+  for(const x of p.effective){
+    if(!x||!selected.has(x.phase)||!phaseNames.includes(x.phase)||
+       !['native-clock','reported-interval'].includes(x.basis)||
+       !/^([01]\d|2[0-3]):[0-5]\d:[0-5]\d$/.test(x.after??'')||
+       !/^([01]\d|2[0-3]):[0-5]\d:[0-5]\d$/.test(x.before??'')||x.after===x.before)return false;
+    checked.add(x.phase);
+  }
+  return p.assignments.every(x=>x&&Object.keys(x).length===2&&
+    (x.status==='assigned'&&checked.has(x.phase)||['gap','overlap','dst'].includes(x.status)&&x.phase===null));
+}
+
+// Exactly the same observations on both sides. A window is assigned at its
+// departure, once; no mid-window phase change or second timer contribution.
+export function phaseTimingStats(intervals,assignments,base,afterrun,draft){
+  if(intervals.length!==assignments.length)return null;
+  const counts={assigned:0,gap:0,overlap:0,dst:0},rows={};
+  for(let i=0;i<intervals.length;i++){
+    const a=assignments[i],us=intervals[i];
+    if(!count(us)||us===0||!a||!Object.hasOwn(counts,a.status))return null;
+    if(a.status==='assigned'){
+      if(!phaseNames.includes(a.phase)||!Number.isSafeInteger(draft[a.phase])||draft[a.phase]<0||draft[a.phase]>1440)return null;
+      (rows[a.phase]??=[]).push(us);
+    }else if(a.phase!==null)return null;
+    counts[a.status]++;
+  }
+  const metrics=['presenceHold','additionalHold','presenceCovered','presenceBoundary','covered','boundary','total'];
+  const fixed=Object.fromEntries(metrics.map(k=>[k,0])),profile={...fixed};
+  for(const [phase,gaps] of Object.entries(rows)){
+    const a=timingStats(gaps,base,afterrun),b=timingStats(gaps,draft[phase],afterrun);
+    for(const k of metrics){fixed[k]+=a[k];profile[k]+=b[k];}
+  }
+  return {counts,rows:Object.fromEntries(Object.entries(rows).map(([k,v])=>[k,v.length])),fixed,profile};
+}
+
 export function validTimingResult(r,model){
   return r?.mode==='timing'&&r.status==='insights'&&r.complete===false&&equalJson(r.model,model)&&
     [r.start_us,r.end_us,r.common_us].every(count)&&r.end_us-r.start_us===900e6&&r.common_us<=900e6&&
@@ -357,14 +415,141 @@ export function validTimingResult(r,model){
       pair.every(count)&&pair[0]>=r.first_common_us&&pair[1]<=r.end_us&&pair[1]>pair[0]&&(!i||pair[0]>r.windows[i-1][1]))&&
     (r.first_common_us!==null||!r.windows.length)&&r.windows.reduce((sum,[a,b])=>sum+b-a,0)<=r.common_us;
 }
-function showTiming(box,r,model){
+
+export function validAdaptiveExample(r,requested){
+  if(!requested)return !Object.hasOwn(r,'adaptive_example');
+  const a=r.adaptive_example;
+  return !!a&&Object.keys(a).length===5&&a.basis==='observed_motion_rises_only'&&a.lookback_seconds===300&&
+    a.actual_rule_evidence===false&&a.write_supported===false&&Array.isArray(a.rises)&&a.rises.length===r.windows.length&&
+    a.rises.every(n=>n===null||count(n)&&n<=12000);
+}
+
+// Compare only identical closed windows with a sufficiently observed
+// preceding raw-motion interval, and (if selected) exactly one draft phase.
+// This example formula deliberately is NOT the existing HA adaptive macro.
+export function adaptiveExampleStats(intervals,rises,base,afterrun,groupSize,bonus,cap,assignments=null,phaseValues=null){
+  if(!Array.isArray(intervals)||!Array.isArray(rises)||intervals.length!==rises.length||
+     ![base,afterrun,groupSize,bonus,cap].every(Number.isSafeInteger)||base<0||base>1440||afterrun<0||afterrun>1440||
+     groupSize<1||groupSize>100||bonus<0||bonus>120||cap<base||cap>1440||
+     assignments!==null&&(!Array.isArray(assignments)||assignments.length!==intervals.length||!phaseValues||typeof phaseValues!=='object'))return null;
+  const keys=['presenceHold','additionalHold','presenceCovered','presenceBoundary','covered','boundary','total'];
+  const init=()=>Object.fromEntries(keys.map(k=>[k,0]));
+  const fixed=init(),profile=init(),example=init();let used=0,missingRises=0,missingPhase=0,low=null,high=null;
+  for(let i=0;i<intervals.length;i++){
+    const us=intervals[i],n=rises[i],a=assignments?.[i];
+    if(!count(us)||!us||n!==null&&(!count(n)||n>12000))return null;
+    if(assignments&&(!a||Object.keys(a).length!==2||
+       !(a.status==='assigned'&&phaseNames.includes(a.phase)||['gap','overlap','dst'].includes(a.status)&&a.phase===null)))return null;
+    if(n===null)missingRises++;
+    if(assignments&&a.status!=='assigned')missingPhase++;
+    let p=base;
+    if(assignments&&a?.status==='assigned'){
+      p=phaseValues[a.phase];if(!Number.isSafeInteger(p)||p<0||p>cap)return null;
+    }
+    if(n===null||assignments&&a?.status!=='assigned')continue;
+    const adapted=Math.min(cap,p+Math.floor(n/groupSize)*bonus);
+    low=low===null?adapted:Math.min(low,adapted);high=high===null?adapted:Math.max(high,adapted);
+    const f=timingStats([us],base,afterrun),q=timingStats([us],p,afterrun),h=timingStats([us],adapted,afterrun);
+    for(const k of keys){fixed[k]+=f[k];profile[k]+=q[k];example[k]+=h[k];}
+    used++;
+  }
+  return {used,missingRises,missingPhase,fixed,profile,example,low,high};
+}
+
+function showAdaptiveExample(box,r,model,currentDraft,selectedPhases=null){
+  const report=el(box,'details');report.open=true;
+  const stages=model.stages.map(s=>s.parameter),base=stages[0].minutes,afterrun=stages[1]?.minutes??0;
+  el(report,'summary','Adaptive Beispielrechnung · gleiche beobachtete Rohmelderfenster');
+  el(report,'p','Frei gewählte Vergleichsformel, nicht das bestehende HA-Makro: Basis (fest oder Entwurfsphase) + Bonus je vollständiger Impulsgruppe, höchstens Beispielmaximum. Impuls = gemeldeter Aus→Ein-Wechsel des Rohmelders in den 5 Minuten vor Freimeldung. Keine tatsächliche Anwesenheitsdauer, keine interne Impulszählung, keine prognostizierte Gerätewirkung.');
+  const number=(label,min,max,value)=>{const a=el(el(report,'label',label),'input');a.type='number';a.min=String(min);a.max=String(max);a.step='1';a.value=String(value);return a;};
+  const group=number('Je so viele gemeldete Aus→Ein-Wechsel',1,100,3),bonus=number('Bonus im Beispiel (min)',0,120,2),cap=number('Beispielmaximum (min)',0,1440,Math.min(1440,base+6));
+  const out=el(report,'p');out.setAttribute('aria-live','polite');
+  const intervals=r.windows.map(([a,b])=>b-a),rises=r.adaptive_example.rises;
+  function update(){
+    if(!currentDraft()){out.textContent='Gemeinsamer Zeitentwurf geändert. Bitte neu prüfen.';return;}
+    if(![group,bonus,cap].every(e=>e.value!=='')){out.textContent='Bitte ganze Beispielwerte angeben.';return;}
+    const values=selectedPhases?selectedPhases():null;
+    const summary=adaptiveExampleStats(intervals,rises,base,afterrun,Number(group.value),Number(bonus.value),Number(cap.value),selectedPhases?r.phase_comparison.assignments:null,values);
+    if(!summary){out.textContent='Beispielwerte prüfen: Maximum muss mindestens alle zu vergleichenden Basiswerte abdecken.';return;}
+    if(!summary.used){out.textContent='Kein gemeinsam prüfbares Freifenster mit bekanntem fünfminütigem Meldestand davor'+(selectedPhases?' und eindeutiger Entwurfsphase':'')+'. Keine adaptive Vergleichszahl.';return;}
+    const duration=us=>(us/1e6).toLocaleString('de-DE',{maximumFractionDigits:6})+' s';
+    const compare=(k,format=v=>v)=>[summary.fixed,...(selectedPhases?[summary.profile]:[]),summary.example].map(v=>format(v[k])).join(' → ');
+    out.textContent=(selectedPhases?'Fest → Entwurfsphase → adaptives Beispiel':'Fest → adaptives Beispiel')+' · '+summary.used+' gemeinsame Freifenster von '+intervals.length+
+      ' · ohne hinreichenden vorherigen Meldestand '+summary.missingRises+(selectedPhases?' · ohne eindeutige Phase '+summary.missingPhase+' (Ausschlussgründe können sich überschneiden)':'')+
+      ' · Beispielvorgaben '+summary.low+'–'+summary.high+' min · Präsenz-Haltezeit im Modell '+compare('presenceHold',duration)+
+      ' · Rückkehr strikt vor Präsenzgrenze '+compare('presenceCovered')+' · Grenzgleichheit '+compare('presenceBoundary')+
+      (stages.length>1?' · zusätzlicher Lichtnachlauf '+compare('additionalHold',duration)+' · insgesamt ohne Doppelzählung '+compare('total',duration):'')+
+      '. Nur Beispiel; Recorder kann Lücken verschweigen. Keine historische oder aktuelle adaptive Makrolaufzeit belegt.';
+  }
+  for(const n of [group,bonus,cap])n.oninput=update;
+  update();return update;
+}
+
+function showPhaseTiming(box,r,model,currentDraft){
+  const p=r.phase_comparison,summary=el(box,'details','');summary.open=true;
+  el(summary,'summary','Tagesphasen · dieselben geschlossenen Freifenster');
+  el(summary,'p','HA-Zeitzone '+p.timezone+'. Rückwirkend werden die beim Lesen geprüften heutigen Entwurfsgrenzen angewandt. Die damalige Tagesphase ist nicht aufgezeichnet oder verifiziert. Phase beim Abgang gilt für das ganze Fenster; eine laufende Frist wird nicht am nächsten Phasenwechsel verkürzt.');
+  for(const row of p.effective)el(summary,'p',phaseLabel(row.phase)+' · '+row.after+' bis '+row.before+
+    (row.basis==='reported-interval'?' · gemeldetes Intervall, keine nachgewiesene Wiederholung':' · nativer Zeitbezug'));
+  const stages=model.stages.map(s=>s.parameter),base=stages[0].minutes,afterrun=stages[1]?.minutes??0;
+  const intervals=r.windows.map(([a,b])=>b-a),targets={},controls=[];
+  for(const a of p.assignments)if(a.status==='assigned')targets[a.phase]=base;
+  const first=phaseTimingStats(intervals,p.assignments,base,afterrun,targets);
+  if(!first)return;
+  const counts=first.counts;
+  el(summary,'p',counts.assigned+' Freifenster mit eindeutiger Entwurfsphase von '+intervals.length+
+    ' · ohne Phase '+counts.gap+' · überlappend '+counts.overlap+' · Zeitumstellung / mehrdeutig '+counts.dst+'. Nur diese '+counts.assigned+' Fenster werden in beiden Varianten verrechnet; keine stillschweigende Zuordnung der übrigen.');
+  el(summary,'p',counts.assigned<8?'Geringe Fallzahl: nur Beispiel, kein Optimierungswert.':
+    'Auch bei mehr Fällen nur Modellvergleich (Recorder-Abdeckung begrenzt), kein Qualitäts- oder Optimierungswert.');
+  if(r.coverage==='gaps')el(summary,'p','Die Historie hat erkennbare Lücken. Nur geschlossene, prüfbare Fenster sind enthalten; keine Hochrechnung.');
+  if(!counts.assigned){if(r.adaptive_example)showAdaptiveExample(summary,r,model,currentDraft,()=>({}));return;}
+  for(const phase of phaseNames.filter(k=>Object.hasOwn(targets,k))){
+    const input=el(el(summary,'label',phaseLabel(phase)+' · '+first.rows[phase]+' Fenster · Präsenz-Haltezeit'),'select');controls.push([phase,input]);
+    for(const n of stages[0].variants)el(input,'option',n+' min'+(n===base?' · Ist':'')).value=String(n);
+    input.value=String(base);
+  }
+  el(summary,'p',stages.length>1?'Zusätzlicher Lichtnachlauf für beide Zeitmodelle unverändert '+afterrun+' min.':'Nur die vorgelagerte Präsenz-Haltezeit ist belegt.');
+  el(summary,'p','Adaptive Regeln, Stufen und Sonderabschlüsse werden hier nicht nachgebildet. Dafür fehlen die jeweils wirksamen Eingaben bzw. Regelbelege.');
+  const report=el(summary,'p');report.setAttribute('aria-live','polite');
+  const phaseSelection=()=>Object.fromEntries(controls.map(([phase,control])=>[phase,Number(control.value)]));
+  const updateAdaptive=r.adaptive_example?showAdaptiveExample(summary,r,model,currentDraft,phaseSelection):()=>{};
+  function update(){
+    if(!currentDraft()){
+      report.textContent='Gemeinsamer Zeitentwurf geändert. Bitte den Vergleich erneut prüfen.';updateAdaptive();return;
+    }
+    const selected=phaseSelection();
+    if(!Object.values(selected).every(v=>stages[0].variants.includes(v)))return;
+    const comparison=phaseTimingStats(intervals,p.assignments,base,afterrun,selected);
+    if(!comparison)return;
+    const duration=us=>(us/1e6).toLocaleString('de-DE',{maximumFractionDigits:6})+' s';
+    const value=k=>duration(comparison.fixed[k])+' → '+duration(comparison.profile[k]);
+    report.textContent='Feste → tagesphasenbezogene Haltezeit '+value('presenceHold')+
+      ' · Rückkehr strikt vor Präsenzgrenze '+comparison.fixed.presenceCovered+' → '+comparison.profile.presenceCovered+
+      ' · genau an der Grenze '+comparison.fixed.presenceBoundary+' → '+comparison.profile.presenceBoundary+
+      (stages.length>1?' · zusätzlicher Lichtnachlauf '+value('additionalHold')+' · insgesamt ohne Doppelzählung '+value('total')+
+         ' · Rückkehr vor Gesamtgrenze '+comparison.fixed.covered+' → '+comparison.profile.covered+
+         ' · genau gleich '+comparison.fixed.boundary+' → '+comparison.profile.boundary:'')+
+      '. Keine Änderung, keine prognostizierte Gerätewirkung.';
+    updateAdaptive();
+  }
+  for(const [,input] of controls)input.onchange=update;
+  update();
+}
+
+function showTiming(box,r,model,currentDraft=()=>true){
   el(box,'p',insightWindow(r)+' · Gemeinsamer Meldestand '+(r.common_us/1e6).toLocaleString('de-DE',{maximumFractionDigits:2})+
-    ' von 900 s (Recorder kann Lücken verschweigen). '+r.windows.length+' geschlossene Freifenster.');
+    ' von 900 s (Recorder kann Lücken verschweigen). '+r.windows.length+' geschlossene Freifenster mit beobachteter Rückkehr.');
   const x=r.excluded;
   el(box,'p','Nicht verrechnet · linker Rand '+x.left_edge+' · laufender rechter Rand '+x.right_edge+' · gebrochene Fenster '+x.broken+
     ' · früheres Aus/Sonderende '+x.early_end+' · Ausgang nicht ein/eindeutig '+x.unset_target+'.');
-  el(box,'p','Nur Modell der gemeldeten Bewegungspausen mit heutiger Konfiguration. Die Meldung ist keine echte Abwesenheit. Manuelle Eingriffe, Sonderlogik, Meldeverzögerungen und fehlende Ereignisse können die Wirkung verändern. Keine Laufzeitprognose oder Energieeinsparung.');
-  if(!r.windows.length)return;
+  el(box,'p','Rückkehrvorschau auf denselben abgeschlossenen Fenstern. Eine erst nach der Vergleichsfrist gemeldete Rückkehr ist kein bewiesener Fall ohne Rückkehr. Rechts abgeschnittene oder unterbrochene Fenster bleiben unbekannt; selbst ein langer gemeinsamer Meldestand belegt keine vollständige Beobachtung. Kein Vergleich mit sicher ausgebliebener Rückkehr und kein Optimalscore.');
+  el(box,'p','Nur Modell der gemeldeten Bewegungspausen mit heutiger Konfiguration. Die Meldung ist keine echte Abwesenheit. Manuelle Eingriffe, Sonderlogik, Meldeverzögerungen und fehlende Ereignisse können die Wirkung verändern. Auch ein Neustart oder Neuladen einer HA-Regel kann die laufende native Frist unterbrechen, ohne dass der Recorder einen Wechsel meldet. Keine Laufzeitprognose oder Energieeinsparung.');
+  if(r.phase_comparison)showPhaseTiming(box,r,model,currentDraft);
+  else if(r.adaptive_example)showAdaptiveExample(box,r,model,currentDraft);
+  if(!r.windows.length){
+    el(box,'p','Keine abgeschlossene Rückkehr belegt. Für diese Fenster wird kein Nachlaufvergleich verrechnet.');
+    return;
+  }
   const list=el(box,'div');
   const controls=model.stages.map((s,i)=>{
     const p=s.parameter,title=i?'Lichtnachlauf':'Präsenz-Haltezeit';
@@ -380,10 +565,13 @@ function showTiming(box,r,model){
     if(!values.every((n,i)=>model.stages[i].parameter.variants.includes(n))){report.textContent='';return;}
     const variant=timingStats(intervals,...values),duration=us=>(us/1e6).toLocaleString('de-DE',{maximumFractionDigits:6})+' s';
     const change=k=>duration(base[k])+' → '+duration(variant[k]);
+    const later=(stats,hit,edge)=>intervals.length-stats[hit]-stats[edge];
     report.textContent='Präsenz-Haltezeit im Modell '+change('presenceHold')+' · Rückkehr strikt vor Ablauf '+base.presenceCovered+' → '+variant.presenceCovered+
       ' von '+intervals.length+' · genau an der Grenze '+base.presenceBoundary+' → '+variant.presenceBoundary+
+      ' · Rückkehr erst nach Ablauf '+later(base,'presenceCovered','presenceBoundary')+' → '+later(variant,'presenceCovered','presenceBoundary')+
       (controls.length>1?' · zusätzlicher Lichtnachlauf '+change('additionalHold')+' · insgesamt ohne Doppelzählung '+change('total')+
-        ' · Rückkehr vor Gesamtgrenze '+base.covered+' → '+variant.covered+' · genau gleich '+base.boundary+' → '+variant.boundary:'')+
+        ' · Rückkehr vor Gesamtgrenze '+base.covered+' → '+variant.covered+' · genau gleich '+base.boundary+' → '+variant.boundary+
+        ' · Rückkehr erst nach Gesamtgrenze '+later(base,'covered','boundary')+' → '+later(variant,'covered','boundary'):'')+
       '. Grenzfälle: Reihenfolge offen. Keine Gerätewirkung belegt.';
   }
   for(const input of controls)input.onchange=update;
@@ -515,24 +703,36 @@ export function bindInsights(doc,view,zone,current,selectZone,reveal,evidence,af
   });
   if(models.length){
     const box=el(sections,'section');el(box,'h2','Was wäre wenn · Präsenz und Nachlauf');
-    el(box,'p','Ein unabhängiger Melder, exakt gebundene native Zeithelfer. Nur direkte belegte Kette. Mehrfachmelder, Vorfilter, adaptive Regeln und Sonderpfade benötigen eine eigene Modellgrundlage.');
+    el(box,'p','Ein direkt referenzierter, gerätegebundener Bewegungsmelder ohne erkannte Ableitung, exakt gebundene native Zeithelfer. Nur die gemeldeten Zustandswechsel der belegten Kette; keine Aussage über interne Filter des Sensortreibers. Mehrfachmelder, Vorfilter, adaptive Regeln und Sonderpfade benötigen eine eigene Modellgrundlage.');
     const select=el(el(box,'label','Zeitkette wählen'),'select');
     el(select,'option','Zeitkette wählen').value='';
     for(const [i,m] of models.entries())el(select,'option',m.stages.map(s=>s.parameter.entity_id).join(' → ')).value=String(i);
     const chosen=()=>select.value===''?null:models[Number(select.value)];
     let source=null,job=null;
+    const phaseLabelBox=el(box,'label');const phaseChoice=el(phaseLabelBox,'input');phaseChoice.type='checkbox';
+    el(phaseLabelBox,'span','Tagesphasenentwurf der Anwesenheit mitvergleichen (nur beim bewussten Lesen)');
+    const phaseTip=el(box,'p','Dazu zuerst in den Hauseinstellungen native Tageszeitquellen ausdrücklich auswählen. Deutliche Abzweigungen bleiben Beispiele; tatsächliche frühere Tagesphasen werden nicht behauptet.');
+    phaseChoice.disabled=phaseLabelBox.hidden=phaseTip.hidden=!zone.timeDraft?.sources?.size;
+    phaseChoice.onchange=()=>reset(true);
+    const adaptiveBox=el(box,'label'),adaptiveChoice=el(adaptiveBox,'input');adaptiveChoice.type='checkbox';
+    el(adaptiveBox,'span','Adaptive Impuls-Beispielrechnung mitvergleichen (keine vorhandene Makroformel)');
+    adaptiveChoice.onchange=()=>reset(true);
     const ready=()=>chosen()&&timingCandidates(view,zone).includes(chosen());
     const go=button(box,'Meldepausen vergleichen',async()=>{
       if(!current()||!panel.open||!go.isConnected||job||!ready())return;
-      const model=chosen(),request=new AbortController();job=request;
+      const model=chosen(),request=new AbortController();
+      const draft=phaseChoice.checked?timingPhaseDraft(zone):null,revision=zone.timeDraft?.revision,adaptive=adaptiveChoice.checked;
+      if(phaseChoice.checked&&!draft){report.replaceChildren();note.textContent='Bitte zuerst einen gültigen Anwesenheits-Tagesphasenentwurf mit nativen Quellen zuordnen.';return;}
+      job=request;
       go.disabled=true;report.replaceChildren();note.textContent='Recorder wird gelesen …';
       const still=()=>job===request&&current()&&panel.open&&go.isConnected&&chosen()===model;
+      const unchanged=()=>!draft||zone.timeDraft?.revision===revision&&equalJson(timingPhaseDraft(zone),draft);
       try{
-        const r=await exchange('insights',{ref:view.layout_ref,mode:'timing',members:model.members},AbortSignal.any([request.signal,AbortSignal.timeout(45000)]));
+        const r=await exchange('insights',{ref:view.layout_ref,mode:'timing',members:model.members,...(draft?{phase_draft:draft}:{}),...(adaptive?{adaptive_example:true}:{})},AbortSignal.any([request.signal,AbortSignal.timeout(45000)]));
         if(!still())return;
-        if(!ready()||!validTimingResult(r,model))throw Error('selection_expired');
+        if(!ready()||!unchanged()||!validTimingResult(r,model)||!validTimingPhase(r,draft)||!validAdaptiveExample(r,adaptive))throw Error('selection_expired');
         note.textContent='Vergleich auf Basis der Werte beim expliziten Lesen.';
-        showTiming(report,r,model);
+        showTiming(report,r,model,unchanged);
       }catch(error){if(still())note.textContent=error.message==='selection_expired'?'Auswahl oder Istwert geändert. Bitte aktualisieren.':'Verlauf nicht eindeutig verfügbar.';}
       finally{if(still()){job=null;go.disabled=!ready();}}
     });
@@ -541,12 +741,19 @@ export function bindInsights(doc,view,zone,current,selectZone,reveal,evidence,af
       if(origin.isConnected&&visit(origin)){reset();if(!wasOpen)panel.open=false;}
     });back.hidden=true;
     const note=el(box,'p');note.setAttribute('role','status');const report=el(box,'div','','insight-report');
-    function reset(){job?.abort();job=null;source=null;back.hidden=true;report.replaceChildren();note.textContent='';go.disabled=!ready();}
-    select.onchange=reset;reset();cancel.push(reset);
-    openTiming=(ruleId,memberId,origin,visit)=>{
+    function reset(preserveReturn=false){job?.abort();job=null;if(!preserveReturn){source=null;back.hidden=true;}report.replaceChildren();note.textContent='';go.disabled=!ready();}
+    select.onchange=()=>reset();reset();cancel.push(()=>reset());
+    openTiming=(ruleId,memberId,origin,visit,chainMembers=null)=>{
       if(!current()||!origin?.isConnected||!go.isConnected)return false;
-      const eligible=timingCandidates(view,zone);
-      const model=eligible.filter(m=>m.stages.some(s=>s.rule_id===ruleId&&s.parameter.member_id===memberId)).sort((a,b)=>b.stages.length-a.stages.length)[0];
+      const eligible=timingCandidates(view,zone).filter(m=>m.stages.some(s=>s.rule_id===ruleId&&s.parameter.member_id===memberId));
+      const longest=Math.max(0,...eligible.map(m=>m.stages.length));
+      const longestModels=eligible.filter(m=>m.stages.length===longest);
+      // A shared upstream helper must not silently choose one of several
+      // same-length downstream targets. Exact module shortcuts name the
+      // intended chain; the old helper entry defaults to presence-only if
+      // several equally qualified downstream chains exist.
+      const model=chainMembers?eligible.find(m=>equalJson(m.members,chainMembers)):
+        longestModels.length===1?longestModels[0]:eligible.find(m=>m.stages.length===1);
       if(!model)return false;
       const wasOpen=panel.open;select.value=String(models.indexOf(model));reset();
       if(!ready())return false;

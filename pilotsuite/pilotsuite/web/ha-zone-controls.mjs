@@ -668,6 +668,55 @@ export function stepLinks(zone,rule,nodeId){
   return ids.filter(id=>byId.has(id)).map(id=>byId.get(id));
 }
 
+// Describe the same read-only configured steps, not a second end rule.
+// A timer and switch in the same rule do not prove which alternative ran,
+// which branch reached the command, or whether the helper changed state.
+export function configuredEndExcerpt(zone,rules,rule){
+  const {graph,moduleSteps}=rule?.program??{};
+  if(!graph||!Array.isArray(moduleSteps)||moduleSteps.length!==graph.nodes.length||
+     !moduleSteps.some(s=>s?.kind==='trigger'&&s.operation==='timer.finished')||
+     !moduleSteps.some(s=>s?.kind==='action'&&s.operation==='input_boolean.turn_off')||
+     brainLineRule(zone,rules,zone.scope,rule.id,rule.revision)!==rule)return null;
+  const entries=[];
+  for(const [i,node] of graph.nodes.entries()){
+    const step=moduleSteps[i],ids=node.member_ids??(node.member_id?[node.member_id]:[]);
+    if(node.node_id!=='n'+i||step?.kind!==node.kind||typeof step.operation!=='string'||
+       !Array.isArray(ids)||!Array.isArray(step.ids)||
+       ids.length!==step.ids.length||ids.some((id,j)=>id!==step.ids[j]))return null;
+    const endpoint=(step.kind==='trigger'&&step.operation==='timer.finished')||
+      (step.kind==='action'&&step.operation==='input_boolean.turn_off');
+    const rows=endpoint&&ids.length===1?stepLinks(zone,rule,node.node_id):[];
+    const exact=ids.length===1&&rows.length===1&&rows[0].member_id===ids[0]&&step.primary===ids[0]?
+      rows[0]:null;
+    entries.push({i:i+1,step,exact});
+  }
+  const sources=entries.filter(e=>e.step.kind==='trigger');
+  const timers=sources.filter(e=>e.step.operation==='timer.finished'&&e.exact?.domain==='timer'&&
+    e.exact.entity_id.startsWith('timer.'));
+  const helpers=entries.filter(e=>e.step.kind==='action'&&e.step.operation==='input_boolean.turn_off'&&
+    e.exact?.domain==='input_boolean'&&e.exact.entity_id.startsWith('input_boolean.'));
+  if(!timers.length||sources.length<2||!helpers.length)return null;
+  const triggerText=new Map([['time_pattern','Periodische Prüfung · Intervall offen'],
+    ['homeassistant','HA-Lebenszyklus · Ereignis offen'],['event','HA-Ereignis · Art offen']]);
+  return {
+    sources:sources.map(e=>({position:e.i,
+      ...(Number.isSafeInteger(e.step.triggerPosition)&&e.step.triggerPosition>e.i?{haPosition:e.step.triggerPosition}:{}),
+      text:timers.includes(e)?
+      'Timerablauf vorgesehen · '+e.exact.entity_id:
+      e.step.operation==='timer.finished'?'Timer-Auslöser · Zuordnung offen':
+        triggerText.get(e.step.operation)??stepCaption(e.step.operation)})),
+    helpers:helpers.map(e=>({position:e.i,entity:e.exact.entity_id})),
+    open:[
+      [entries.some(e=>e.step.kind==='condition'),'Bedingungserfüllung'],
+      [entries.some(e=>e.step.kind==='action'&&['choose','if'].includes(e.step.operation)),'Zweigwahl'],
+      [entries.some(e=>e.step.operation==='template'||e.step.operation==='wait_template'),'Vorlagenauswertung'],
+      [entries.some(e=>e.step.kind==='action'&&(e.step.operation==='script'||e.step.operation.startsWith('script.'))),'Skriptwirkung'],
+      [entries.some(e=>e.step.kind==='action'&&['delay','wait_template','wait_for_trigger'].includes(e.step.operation)),'Wartephase'],
+      [entries.some(e=>e.step.kind==='action'&&e.step.operation==='repeat'),'Wiederholungsablauf']
+    ].filter(([present])=>present).map(([,label])=>label)
+  };
+}
+
 export function ruleSignal(rule,recent){
   const start=recent.get(rule.id);
   return start&&rule.revision&&start.revision===rule.revision?start.started:null;
@@ -1111,7 +1160,7 @@ function runExcerpt(zone,name,body,reply,lightId){
      keys.some(k=>reply[k]!==body[k]))return null;
   const run=reply.observation;
   if(run===null)return {text:'Kein eindeutig zugeordneter Lauf verfügbar.'};
-  if(!exact(run,['start','outcome','trigger','check','actions']))return null;
+  if(!exact(run,['start','outcome','trigger','check','actions',...(body.timer_details===true?['timer_calls']:[])]))return null;
   const {start,outcome,trigger,check,actions}=run;
   if(typeof start!=='string'||!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?Z$/.test(start)||
      !Number.isFinite(Date.parse(start))||new Date(start).toISOString().slice(0,19)!==start.slice(0,19)||
@@ -1147,10 +1196,63 @@ function runExcerpt(zone,name,body,reply,lightId){
     if(!title)return null;
     if(!lightId||action.entity===lightId)commands.push('Befehl · '+title+' · '+runCommands[action.operation]);
   }
+  if(body.timer_details===true){
+    const calls=run.timer_calls;
+    if(lightId||!Array.isArray(calls)||calls.length>8)return null;
+    const matches=zone.programs.filter(p=>p.row.entity_id===body.entity_id&&p.startRevision===body.revision);
+    if(matches.length!==1)return null;
+    const program=matches[0],shown=new Set();
+    for(const c of calls){
+      if(!exact(c,['entity','operation','argument','seconds'])||!/^timer\.[a-z0-9_]{1,192}$/.test(c.entity)||
+         !['timer.start','timer.change'].includes(c.operation)||!['recorded','unresolved','not_explicit'].includes(c.argument)||
+         (c.argument==='recorded'?(!Number.isSafeInteger(c.seconds)||Math.abs(c.seconds)>2147483647||c.operation==='timer.start'&&c.seconds<0):c.seconds!==null)||
+         c.operation==='timer.change'&&c.argument==='not_explicit')return null;
+      const rows=zone.input.deviceContent.entity_metadata.filter(x=>x.entity_id===c.entity);
+      if(rows.length!==1||rows[0].domain!=='timer'||rows[0].snapshot_id!==zone.scope.snapshot_id||!program.references?.includes(rows[0])||!local(c.entity))return null;
+      const description=c.operation==='timer.start'?'Startwert im protokollierten Befehl':'Änderungsbetrag im protokollierten Befehl (Delta)';
+      parts.push(local(c.entity)+' · '+description+' · '+(c.argument==='recorded'?(c.operation==='timer.change'&&c.seconds>0?'+':'')+c.seconds+' s':
+        c.argument==='not_explicit'?'keine explizite Dauer':'Zahlenwert nicht eindeutig belegt'));
+      if(!shown.has(c.entity)){
+        const timer=rows[0],roles=(program.adaptiveParameters??[]).filter(r=>r.timer===timer);
+        if(roles.length)parts.push('Konfigurierte Makroargumente: '+roles.map(r=>r.role==='basisnachlauf'?'Basis':'Maximum').join(' / ')+'. Kein berechneter Makroverlauf belegt');
+        else parts.push('Keine eindeutige adaptive Rollenbindung belegt');
+        const fact=zone.timerFacts?.get(timer);
+        if(Number.isFinite(fact?.deadline)&&Number.isFinite(new Date(fact.deadline).getTime()))parts.push('Davon unabhängig aktuell gemeldetes Timerende '+new Date(fact.deadline).toISOString()+' (UTC)');
+        else if(fact?.state==='paused'||fact?.state==='idle')parts.push('Davon unabhängig aktuell '+(fact.state==='paused'?'pausiert':'inaktiv')+' gemeldet');
+        else parts.push('Aktuelle native Timerfrist offen');
+        shown.add(c.entity);
+      }
+    }
+    if(!calls.length)parts.push('Kein eindeutiger lokaler Start- oder Änderungswert im Lauf-Ausschnitt belegt');
+    parts.push('Timerbefehle sind ein Ausschnitt: Start und Delta werden nicht addiert, aktuelle Frist nicht diesem Lauf zugerechnet. Tatsächlicher Gesamtverlauf und Ursache offen');
+  }
   if(lightId&&commands.length)return {text:parts.join('. ')+'.',highlight:commands.join('. ')+'.'};
   if(lightId)parts.push('Im Ausschnitt ist kein Befehl für dieses Licht belegt');
   if(commands.length)parts.push(...commands,runEffect);
   return {text:parts.join('. ')+(commands.length?'':'.')};
+}
+
+// Review must return exactly the same server-admitted configured path.
+// Never reinterpret an active deadline or an unknown value as idle duration.
+export function fixedTimerReviewMatches(reply,path){
+  const exact=(value,keys)=>value&&typeof value==='object'&&!Array.isArray(value)&&
+    Object.keys(value).length===keys.length&&keys.every(k=>Object.hasOwn(value,k));
+  const fields=['zone_id','label_id','revision','source','timer','branches','timer_state',
+    'idle_duration_seconds','status','all_writers_proven','write_supported'];
+  const b=reply?.path;
+  const ref=(a,c)=>exact(a,['entity_id','member_id'])&&exact(c,['entity_id','member_id'])&&
+    a.entity_id===c.entity_id&&a.member_id===c.member_id;
+  return exact(reply,['status','zone_id','label_id','path'])&&reply.status==='fixed_timer_review'&&
+    reply.zone_id===path?.zone_id&&reply.label_id===path?.label_id&&exact(path,fields)&&exact(b,fields)&&
+    path.status==='configured_partial'&&path.all_writers_proven===false&&path.write_supported===false&&
+    /^[a-f0-9]{64}$/.test(path.revision)&&['idle','active','paused','unknown','unavailable'].includes(path.timer_state)&&
+    (path.idle_duration_seconds===null||path.timer_state==='idle'&&Number.isSafeInteger(path.idle_duration_seconds)&&
+      path.idle_duration_seconds>0&&path.idle_duration_seconds<=2147483647)&&
+    fields.filter(k=>!['source','timer','branches'].includes(k)).every(k=>b[k]===path[k])&&
+    ref(b.source,path.source)&&ref(b.timer,path.timer)&&
+    exact(b.branches,['on','off'])&&exact(path.branches,['on','off'])&&
+    b.branches.on==='timer.cancel'&&b.branches.off==='timer.start'&&
+    path.branches.on===b.branches.on&&path.branches.off===b.branches.off;
 }
 
 export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,zones,zone,facts,selected,labels,index,visit,current,showMember,
@@ -2310,7 +2412,10 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
         !zone.input.deviceContent.entity_metadata.some(r=>r.member_id===member_id||r.entity_id===entity_id)&&
         !zone.hints.some(other=>other!==item&&(other.member_id===member_id||other.entity_id===entity_id)));
     if(!bound())return;
-    const body={ref,mode:'rule-run',zone_id,label_id,member_id,entity_id,revision};
+    // The existing exact rule-run read optionally exposes bounded timer
+    // argument evidence. Unassigned hints and single-light reads stay unchanged.
+    const timerDetails=!!rule&&!light&&rule.refs?.some(r=>r.domain==='timer');
+    const body={ref,mode:'rule-run',zone_id,label_id,member_id,entity_id,revision,...(timerDetails?{timer_details:true}:{})};
     const title=(rule?name(item):entity_id)+(light?' · '+name(light):'');
     const toggle=make(bar??tools(line),'',async()=>{
       if(note&&!note.hidden){closeRun?.();return;}
@@ -3494,6 +3599,20 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
     }
     append(settings,'small','ps-z-meta','Istmeldungen sind keine Laufbelege. Der vorhandene Helferentwurf oder Regeleditor prüft Änderungen separat.');
   }
+  function endExcerpt(parent,r){
+    const summary=configuredEndExcerpt(zone,view.rules,r);
+    if(!summary)return;
+    const box=append(parent,'div','ps-z-meta');
+    box.dataset.configuredEndExcerpt=r.id;
+    append(box,'strong','','Timer und Abschalten · Konfigurationsausschnitt');
+    append(box,'div','','Auslöser sind Alternativen, keine Abfolge.');
+    for(const entry of summary.sources)append(box,'div','','Auslöser '+entry.position+
+      (entry.haPosition?' (HA-Auslöser '+entry.haPosition+')':'')+' · '+entry.text);
+    for(const entry of summary.helpers)append(box,'div','','Schritt '+entry.position+
+      ' · Abschaltbefehl vorgesehen · Lokaler Boolean-Helfer '+entry.entity);
+    append(box,'div','',(summary.open.length?'Nicht ausgewertet: '+summary.open.join(', ')+'. ':'')+
+      'Kein Beleg für protokollierten Befehl oder beobachteten Zustandswechsel. Wirkung und vollständiger Weg offen.');
+  }
   // One local rule can cover several modules. Link the mounted path directly:
   // opening a managed rule through goRule would open its editor instead.
   function moduleRow(paths,r,path,summary,roles,state,helpers){
@@ -3511,6 +3630,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
     badges.get(r).planStamp=append(heading,'strong','ps-z-live');
     paths.entries.set(r.program,{entry,heading});
     append(entry,'small','ps-z-meta',r.id+' · '+state+(r.partial?' · Ausschnitt':''));
+    endExcerpt(entry,r);
     if(assigned.length){
       append(entry,'strong','','Zugeordnete Blueprint-Eingänge');
       const inputs=append(entry,'ul');
@@ -4996,6 +5116,66 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
       }
     }
     if(id==='climate'){climateAssignment(section);for(const kind of ['temperature','humidity']){firstClimateReference(section,kind);climateMeasurementPreview(section,kind);}}
+    if(id==='presence'){
+      const fixed=zone.programs.filter(p=>p.fixedTimerPath&&p.startRevision===p.fixedTimerPath.path.revision);
+      if(fixed.length){
+        const paths=append(section,'details','ps-helper-set');paths.dataset.fixedTimerPaths='';
+        append(paths,'summary','','Nativer Festtimer · konfigurierter Teilpfad');
+        append(paths,'small','ps-z-meta','Ein lokaler Binäreingang und ein nativer Timer. Der Teilpfad ist weder ein vollständiger Anwesenheitsanker noch ein Nachweis tatsächlicher Laufzeit oder alleiniger Timersteuerung.');
+        for(const p of fixed){
+          const {source,timer,path}=p.fixedTimerPath;
+          if(!setupMember(source)||!setupMember(timer)||!setupMember(p.row))continue;
+          const line=append(paths,'div','ps-helper-set');line.dataset.fixedTimerRule=p.row.member_id;
+          append(line,'strong','',name(source)+' → '+name(timer));
+          append(line,'div','ps-z-meta','Konfigurierter Zustandsauslöser Ein → Timer abbrechen · Aus → Timer starten ohne explizites Dauerargument.');
+          const duration=path.idle_duration_seconds;
+          const currentText=()=>{
+            if(path.timer_state==='idle'&&Number.isSafeInteger(duration)&&duration>0)
+              return 'HA meldet im Ruhezustand bei Abruf den nativen Zeitwert: '+duration+' s ('+(duration/60).toLocaleString('de-DE',{maximumFractionDigits:2})+' min).';
+            return path.timer_state==='active'?'Timer beim Abruf aktiv · feste Grunddauer offen.':
+              path.timer_state==='paused'?'Timer beim Abruf pausiert · feste Grunddauer offen.':'Native feste Grunddauer beim Abruf nicht eindeutig belegt.';
+          };
+          const note=append(line,'div','ps-z-meta',currentText());
+          note.setAttribute('aria-live','polite');
+          const actionsRow=tools(line),rule=view.rules.filter(r=>r.program===p);
+          if(rule.length===1)make(actionsRow,'Regelpfad ansehen',b=>goRule(rule[0].id,b));
+          make(actionsRow,'Binäreingang öffnen',b=>show(source,b));
+          make(actionsRow,'Timer öffnen',b=>show(timer,b));
+          make(actionsRow,'Festtimerpfad erneut prüfen',async b=>{
+            b.disabled=true;note.textContent='Aktuellen lokalen Festtimerpfad prüfen …';
+            try{
+              const response=await serviceRequest('zone-services',{mode:'fixed-timer-review',ref,
+                zone_id:zone.scope.zone_id,label_id:zone.scope.tag,member_id:p.row.member_id,
+                entity_id:p.row.entity_id,revision:path.revision},AbortSignal.timeout(30000));
+              if(!current()||!b.isConnected)return;
+              if(!fixedTimerReviewMatches(response,path))throw Error('invalid_response');
+              note.textContent='Teilpfad erneut bestätigt. '+currentText()+' Keine Änderung.';
+            }catch(_){
+              if(current()&&b.isConnected)note.textContent='Teilpfad oder Zeitwert derzeit nicht erneut belegt. Bitte Zone aktualisieren.';
+            }finally{if(current()&&b.isConnected)b.disabled=false;}
+          });
+          append(line,'div','ps-z-meta','Die bei Ruhe gemeldete Dauer wird nicht einem historischen Startbefehl oder einer aktiven Deadline zugeschrieben.');
+        }
+      }
+    }
+    if(['presence','light'].includes(id)){
+      const models=(insights?.timings??[]).filter(m=>m.zone_id===zone.scope.zone_id&&
+        (id==='presence'||m.stages.length===2));
+      if(models.length){
+        const paths=append(section,'details','ps-helper-set');paths.dataset.moduleTiming=id;
+        append(paths,'summary','','Meldepausen & Nachlauf · Varianten vergleichen');
+        append(paths,'small','ps-z-meta','Gleiche belegte Zeitkette in beiden Modulen. Erst der ausdrückliche Vergleich liest die Recorder-Fenster. Feste und gegebenenfalls tagesphasenbezogene Entwürfe bleiben ohne Regeländerung.');
+        for(const m of models){
+          const stage=m.stages[id==='light'?1:0];
+          const target=zone.input.deviceContent.entity_metadata.find(row=>row.member_id===m.members.at(-1));
+          if(!stage||!target||!setupMember(target))continue;
+          const title=m.stages.length===1?'Präsenz-Haltezeit':'Präsenz + Lichtnachlauf · '+name(target);
+          const b=make(paths,title,origin=>insights.openTiming(stage.rule_id,stage.parameter.member_id,origin,
+            destination=>current()&&visit(destination),m.members));
+          b.dataset.timingChain=m.members.join('|');
+        }
+      }
+    }
     const explanation=doc.createElement('details');explanation.className='ps-helper-set ps-module-explanation';
     append(explanation,'summary','','Was bedeutet diese Einrichtung?');
     append(explanation,'small','ps-z-meta','Bedarf gilt, wenn du das Modul nutzt. Vorhandenes, Vorschläge und gemeldete Werte ändern keine HA-Zuordnung. Nach einer Änderung Regeln und Verknüpfungen separat prüfen.');
@@ -5446,6 +5626,7 @@ export function showZoneControls({deviceSymbol,house,host,chooser,scopeChanged,z
       append(box,'p','ps-z-meta','Vorschlag für diese Präsenz-Licht-Regel · Prüfe unten, welche festen Werte du über Zonenhelfer einstellen möchtest. Vorhandene Bindungen bleiben bestehen.');
     }
     append(box,'small','ps-z-meta','Konfigurierter Regelpfad · '+r.id+(r.partial?' · '+(r.program.excerpt||'Ausschnitt'):''));
+    endExcerpt(box,r);
     const flow=append(box,'ol','ps-flow-items');
     // Numbered destinations come only from the same directed graph shown in the Brain.
     for(const node of graph.nodes){

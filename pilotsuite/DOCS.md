@@ -1,8 +1,134 @@
 # PilotSuite für Home Assistant
 
-> Dokumentation für PilotSuite 0.1.0-alpha.202.
+> Dokumentation für PilotSuite 0.1.0-alpha.203.
 
-- Release: `0.1.0-alpha.202`
+- Release: `0.1.0-alpha.203`
+
+## Alpha 203: Meldepausen, Nachlauf und native Regelpfade
+
+Die folgende Ergänzung beschreibt die App-Fassung Alpha 203 auf Grundlage
+von Alpha 202. Bedienung hängt von der tatsächlich geladenen Version und
+den belegten nativen Quellen ab; die Beschreibung allein belegt keine
+konkrete Installation oder separate native Veröffentlichung.
+
+**Anwesenheit / Licht → Meldepausen & Nachlauf · Varianten vergleichen:** Ein
+nachgewiesener direkter Einzelmelder und passende native Anwesenheits-
+/Licht-Nachlaufregeln führen aus beiden Modulen zur identischen Zeitkette.
+Wähle sie ausdrücklich. Erst der Vergleich liest ein gemeinsames
+15-Minuten-Recorderfenster der genau zugeordneten Entitäten. Die gemeldeten
+geschlossenen Bewegungspausen werden mit den aktuell belegten Helferwerten
+verglichen. Die tatsächliche Anwesenheit oder Regelwirkung ist damit nicht
+bewiesen. Rohmelder aus Gruppen oder abgeleiteten Entitäten und historische
+Gruppenmarker sind keine unabhängigen Rohmeldungen.
+
+Die feste Präsenz-Haltezeit belegt zuerst einen Teil derselben Pause; der
+zusätzliche Lichtnachlauf beginnt erst danach. Die Summe zählt dieselbe
+Zeit dadurch nicht doppelt. Frühere Ausschaltungen, unklare Daten,
+Ausgang bereits aus und unvollständige Randfenster werden gesondert
+genannt statt als sichere Modellbelege verrechnet.
+
+Wenn ein gültiger Hauszeitentwurf vorliegt, wähle den Tagesphasenvergleich
+zusätzlich. Die heute verifizierten Grenzen samt gewählter Zeitverschiebung
+werden hypothetisch auf die Abgangszeit derselben Fenster angewandt.
+Das ist kein nachgewiesener historischer Tageszeitplan. Lücken,
+Überlappungen oder mehrdeutige Zeitumstellung werden nicht automatisch
+zugeordnet. Vergleiche dieselbe Teilmenge mit den heutigen festen und den
+hypothetischen Phasenwerten. Die reale HA-Frist wird hierbei nicht
+geändert oder beim nächsten Phasenwechsel verkürzt.
+
+**Gültigkeit:** Die Ansicht setzt einen aktuellen exakt passenden
+eindeutigen lokalen Regelbestand voraus. Neu auftretende oder aktivierte
+Konkurrenz, unlesbare lokale Regeldefinitionen, entwertete Helfer oder
+Quellen verhindern einen alten Modellvergleich. Undurchsichtige oder
+fremde Verbraucher sind dadurch nicht als vollständig geprüft belegt.
+Auch ein Neustart oder Neuladen einer HA-Regel kann die laufende native Frist unterbrechen, ohne dass der Recorder einen Wechsel meldet. Adaptive Regeln, Sonderabschlüsse und tatsächliche
+Energieeinsparung werden nicht aus diesem Modell abgeleitet. Alle
+Varianten bleiben lesend.
+
+### Native Timerbefehle und adaptive Beispielwerte
+
+Über den ausdrücklich gewählten belegten direkten Regel-Laufausschnitt
+kann zusätzlich die Timer-Befehlsinformation gelesen werden. Sie setzt
+die zu genau dieser Regelrevision passend belegte native Timeridentität
+voraus. Der alte Laufausschnitt ohne diese Zusatzabfrage bleibt unverändert.
+Eine aufgezeichnete Startdauer und ein vorzeichenbehafteter
+Änderungsparameter sind zwei Befehlswerte. Fehlende oder nicht eindeutig
+aufgelöste Werte bleiben sichtbar offen. Diese Werte werden nicht zu einer
+Laufzeit addiert. Das aktuell von HA gemeldete Timerende oder eine Pause
+ist unabhängig davon und beweist nicht, dass derselbe Lauf noch wirkt.
+Auch eine belegte Konfigurationsrolle für Basis oder Maximum ist keine
+tatsächlich ausgewertete adaptive Makroformel.
+
+Optional **Adaptive Beispielrechnung** im Meldepausenvergleich: Verwende
+dieselben geschlossenen Freifenster des belegten Rohmelders und ausschließlich
+die gemeldeten Aus→Ein-Wechsel einer kontinuierlich beobachteten gemeinsamen
+fünfminütigen Vorgeschichte. Fehlt diese, zählt das nicht als null Wechsel,
+sondern bleibt offen. Wähle frei eine Gruppengröße, den Bonus je
+vollständiger Gruppe und ein Beispielmaximum. Die feste Basis oder
+aktuell gewählte hypothetische Entwurfsphase bildet die Ausgangszahl;
+der Bonus ist nur eine frei gewählte Beispielrechnung, **nicht das
+bestehende HA-Makro**. Der Vergleich benutzt dieselbe belegte Teilmenge
+für feste, gegebenenfalls phasenbezogene und adaptive Modellwerte und
+verrechnet den zusätzlichen Lichtnachlauf ohne doppelte Zeit. Ändere
+Beispielparameter ohne weitere Historienabfrage und ohne Regel- oder
+Timeränderung.
+
+Recorder-Ereignisse können fehlen. Tatsächlich abgelaufene native
+adaptive Fristen, Pausen, Abbruch, Restore und kumulierte Dauer sind
+durch Befehlsparameter und Beispielrechnung nicht belegt; daraus folgt
+keine automatische Optimierung oder Änderung des HA-Bestands.
+
+### Nativer Festtimer-Teilpfad und Rückkehrvorschau
+
+Wenn das Anwesenheitsmodul eine eindeutig belegte lokale native Regel
+mit zwei passenden Zustandsauslösern, einem gerätegebundenen Binäreingang
+und demselben nativen Timer erkennt, kann es exakt diesen
+konfigurierten Ein→Timer-abbrechen-/Aus→Timer-starten-Pfad öffnen.
+Dabei wird nur ein positives eindeutiges natives Dauerfeld bei
+aktuell ruhendem Timer als gemeldeter Grundzeitwert dargestellt.
+Die Regel-, Binäreingang- und Timerkarten bleiben gezielt erreichbar.
+Der ausdrückliche erneute Abgleich prüft Regelrevision, Identitäten
+und lokalen gegebenenfalls konkurrierenden Regelbestand. Ein nicht
+erneut belegter Teilpfad verlangt einen frischen Zonenstand.
+Eine aktive oder pausierte Timeranzeige ist kein Nachweis der festen
+Grunddauer. Der Teilpfad steht unabhängig vom historischen
+Startargument, dem aktuellen Ablaufende und dem Anwesenheitsmodell.
+Er zeigt keine vollständige Zonenankerkette, keine alleinige
+Steuerung durch die erkannte Regel und keine tatsächliche Laufdauer.
+Es wird nichts konfiguriert, gestartet, geändert oder gespeichert.
+
+Die Modellzahlen des Meldepausenvergleichs sind eine hypothetische
+**Rückkehrvorschau** für geschlossen beobachtete Pausen. Ein
+rechts offenes Fenster ohne aufgezeichnete Rückkehr und eine
+unterbrochene Beobachtung bleiben unbekannt. Auch eine erst nach
+der betrachteten Modellfrist aufgezeichnete Rückkehr ist eine
+beobachtete spätere Rückkehr, kein Beleg, dass niemand zurückkam.
+Fehlende native Neustart-/Reload-Ereignisse oder tatsächliche
+Fristunterbrechungen bleiben nicht beobachtbar. Eine allgemeine
+Ausbleibens-, Optimierungs- oder Wirkungsquote folgt daraus nicht.
+
+### Bedingte gemeinsame Endregel
+
+Der vorhandene native Regelpfad kann eine partielle gemeinsame Endregel
+verständlich erklären, wenn der konkrete lokale Timer-Ereignisauslöser,
+weitere native Auslöser und der lokale Boolean-Ausschaltbefehl eindeutig
+in demselben revisionsgebundenen Regelpfad belegt sind. Zeitmuster und
+HA-Lebenszyklus können weitere konfigurierte **Alternativen** sein;
+es werden keine Sequenz tatsächlich eingetretener Auslöser, kein
+HA-Start ohne entsprechenden Beleg und keine Rangfolge behauptet.
+Unvollständig typisierte Ereignisse erhalten keinen Timer-Ende-Beleg.
+
+Bedingungen, Zweigwahl, Templateauswertung, Skriptwirkung, Wartephase und
+Wiederholungsablauf werden nur für jeweils tatsächlich projizierte
+Kategorien als nicht ausgewertet gekennzeichnet. Ein
+konfigurierter Boolean-Ausschaltbefehl ist keine protokollierte
+Ausführung und kein Beweis einer beobachteten Zustandsänderung oder
+des Endes der Anwesenheit. Die eigentliche native Zustandsanzeige
+bleibt separat; das Ziel bleibt der belegte lokale Boolean-Helfer,
+nicht eine neu zugewiesene Anwesenheitsrolle. Dieselben Regel-/Entitätskarten führen zu
+den bestehenden Originalinformationen. Es entsteht keine zweite
+Regel oder Graphengine, kein zusätzlicher Trace-/Historienabruf,
+keine neue Zonenregel und keine Schreibberechtigung.
 
 ## Alpha 202: Zonenmodule gezielt verknüpfen
 
