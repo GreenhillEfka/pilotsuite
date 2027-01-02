@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.1.0-alpha.204] - 2027-01-02
+
+**Native Lichtziele gezielt umstellen und Musikvorauswahl lesend prüfen.** Alpha 204 baut auf Alpha 203 auf. Die native Begleitfassung 0.1.75 im Quellstand enthält die dazu passende Dokumentation. Dieser Eintrag beschreibt die Fassung, nicht den Nachweis einer konkreten Installation oder einer separaten nativen Veröffentlichung. Die neuen Zielwechsel betreffen nur exakt qualifizierte eigene V1-Lichtregeln; Gruppenmitgliedschaften, Farbregelmigration, Klima-Referenzwechsel, Heizprofile und Musik-Schreibpfade werden nicht neu freigegeben.
+
+- **Native Musikvorauswahl genauer zuordnen:** Beim bewussten lesenden Review kennzeichnet eine eindeutig belegte wörtliche Controller-Raumkennung, die genau einem nativen Saver-Schlüssel nach begrenztem lokalem Abgleich ohne bekannte widersprüchliche Zuordnung entspricht, den passenden vorhandenen Raum-Helfer als Kandidaten. Originalkarte und erneut gelesener Speicherwert bleiben unter dem bestehenden nativen Benutzer-/Revisionsvertrag. Der Schlüsselvergleich allein beweist weder tatsächlichen Controller-Konsum noch Musikwirkung.
+- **Sonos-Katalog und Haushaltsbindung getrennt halten:** Ein gemeinsamer Config-Entry, ein sichtbarer Katalog oder gleiche Titel/Favoriten-IDs beweisen keine Player-Haushaltsbindung. Lokale und geteilte Player-Zuordnungen und ihre Zustandsmeldungen bleiben getrennt von einer noch offenen Katalog-/Player-Beziehung; kein neuer Playback-/Schreibweg. Musikvorschau kompakt auch auf kleinen Breiten.
+
+- **Fehlenden Controller-Leseweg konkret erklären:** Der vorhandene native Speicherreview benennt, dass die tatsächlich geladene Skript-/Vorlagenlogik zum konkreten gespeicherten Schlüssel nicht nachgewiesen ist. Raumschlüssel, übereinstimmende Speicherwerte und gemeldeter Startplan sind keine Konsum-/Ausführungsbelege. Der Sonos-Katalog-/Player-Haushalt bleibt ein eigener offener Beleg. Kein zusätzlicher Lese- oder Schreibpfad.
+
+- **Vorhandene Lichtregel gezielt auf anderes Lichtziel umstellen:** Für genau qualifizierte, aktive eigene V1-Präsenzlichtregeln im selben Zonenanker kann im Modulplan die passende vorhandene Leuchte oder native Lichtgruppe als neues Ziel gewählt werden. Die alten und neuen Blattmengen müssen vollständig belegt und disjunkt sein. Expliziter separater Entwurf, Vorschau, Bestätigung und native Rücklesung sichern dieselbe Regel-ID und ausschließlich den Zielwechsel; alle anderen Felder einschließlich Helfer-, Zeit- und Musikdefinition sowie der native Regelname bleiben unverändert. Bekannte direkte konkurrierende Befehle am neuen Ziel verhindern die Umstellung, ebenso widersprüchliche Identitäten, Definitionen und erkannter Regelbestandsdrift. Ist das Ergebnis nach einmaligem Speichern nicht belegbar, keine Wiederholung oder automatische Rücknahme. Keine neue Gruppe, keine Ankeränderung, keine Fremdregel, kein Beweis aller indirekten Verbraucher oder atomarer HA-Vergleich.
+
 ## [0.1.0-alpha.203] - 2027-01-02
 
 **Nachlauf und native Regelpfade verständlicher prüfen.** Alpha 203 baut auf Alpha 202 auf. Die native Begleitfassung 0.1.74 im Quellstand enthält die dazu passende Dokumentation. Dieser Eintrag beschreibt die Fassung, nicht den Nachweis einer konkreten Installation oder einer separaten nativen Veröffentlichung. Neue Gruppenoptions- und Heizprofil-Schreibpfade bleiben gesperrt.

@@ -115,7 +115,7 @@ function musicProgramme(){return program({music_preview:{catalog:REV,binding:'e'
 test('Native Musikplan und verwerfbare Vorschau: identische Titel, geteilter Player, null Schaltaufrufe',async()=>{
   const f=await mount(musicProgramme(),musicCatalogue());
   const box=find(f.box,n=>n.dataset.musicPreview===C);
-  assert.ok(box);assert.match(words(box),/Startplan beim Abruf · Favorit vorgesehen · Twin/);
+  assert.ok(box);assert.match(words(box),/Startplan beim Abruf · Favorit vorgesehen · Katalogtreffer: Twin \(Haushalt offen\)/);
   assert.match(words(box),/Abgangsplan beim Abruf · Aus Gruppe lösen · Koordinator außerhalb/);
   assert.match(words(box),/Zeit-\/Bedingungspfad bleibt offen/);
   const choice=find(box,n=>n.dataset.musicFavorite!==undefined),target=find(box,n=>n.dataset.musicTarget!==undefined);
@@ -125,8 +125,8 @@ test('Native Musikplan und verwerfbare Vorschau: identische Titel, geteilter Pla
   assert.match(target.children[1].textContent,/Mehrere Zonen/);
   const note=find(box,n=>n.dataset.musicDraft!==undefined);
   choice.value=K2;target.value=PLAYER;choice.onchange();
-  assert.match(note.textContent,/Entwurf beim nächsten passenden Präsenzstart · Twin/);
-  assert.match(note.textContent,/Regelziel nicht dadurch bestätigt. Keine Änderung gespeichert./);
+  assert.match(note.textContent,/Entwurf · Katalogfavorit Twin · möglicher Player/);
+  assert.match(note.textContent,/Katalog-\/Player-Haushalt nicht belegt.*Regelziel nicht bestätigt. Keine Änderung gespeichert./);
   assert.deepEqual(f.calls,[]);
   find(box,n=>n.tag==='button'&&n.textContent==='Vorschau verwerfen').onclick();
   assert.equal(choice.value,'');assert.equal(target.value,'');assert.equal(note.textContent,'Keine Auswahl gespeichert.');
@@ -165,12 +165,12 @@ test('expliziter Rückleseweg bleibt neutral, veraltete Antwort wird ignoriert',
   assert.equal(req.mode,'music-choice');assert.equal(req.favorite,K2);assert.equal(req.player,PLAYER);
   assert.equal(req.rule,C);assert.equal(req.catalog,REV);assert.equal(req.binding,'e'.repeat(64));
   assert.equal(req.revision,'a'.repeat(64));assert.equal(req.ref,'ref-readonly');
-  const answer=(q)=>({...q,status:'music_choice',native_binding:'unresolved',effect:'none',write_supported:false,
+  const answer=(q)=>({...q,status:'music_choice',native_binding:'unresolved',player_household_binding:'unresolved',effect:'none',write_supported:false,
       plan:{favorite:K1,operation:'blocked'}});
   pending[0].resolve(answer(req));await run;
-  assert.match(verified.textContent,/erneut im nativen Bestand gefunden/);
+  assert.match(verified.textContent,/Katalog und lokales Gerät getrennt erneut gefunden · Katalog-\/Player-Haushalt nicht belegt/);
   assert.match(verified.textContent,/Blockiert/);
-  assert.match(verified.textContent,/Zuordnung.*weiterhin offen; Gruppenangabe aus ursprünglichem Abruf. keine Änderung gespeichert/);
+  assert.match(verified.textContent,/Zuordnung.*weiterhin offen; Gruppenangabe aus ursprünglichem Abruf. Keine Änderung gespeichert/);
   run=check.onclick(check);assert.equal(pending.length,2);
   choice.value=K1;choice.onchange();
   pending[1].resolve(answer(pending[1].data));await run;
@@ -179,8 +179,11 @@ test('expliziter Rückleseweg bleibt neutral, veraltete Antwort wird ignoriert',
   pending[2].resolve({...answer(pending[2].data),favorite:K2});await run;
   assert.match(verified.textContent,/nicht erneut bestätigt/);
   run=check.onclick(check);assert.equal(pending.length,4);
-  f.expire();pending[3].resolve(answer(pending[3].data));await run;
-  assert.doesNotMatch(verified.textContent,/erneut im nativen Bestand gefunden/);
+  pending[3].resolve({...answer(pending[3].data),player_household_binding:'confirmed'});await run;
+  assert.match(verified.textContent,/nicht erneut bestätigt/);
+  run=check.onclick(check);assert.equal(pending.length,5);
+  f.expire();pending[4].resolve(answer(pending[4].data));await run;
+  assert.doesNotMatch(verified.textContent,/Katalog und lokales Gerät getrennt erneut gefunden · Katalog-\/Player-Haushalt nicht belegt/);
   assert.deepEqual(f.calls,[]);
 });
 
@@ -211,4 +214,55 @@ test('Native Dauerwahl zeigt externe Vorgabe und lokale Kandidaten; Identitäten
   assert.match(words(result),/nicht eindeutig lesbar/);assert.equal(find(result,n=>n.dataset.musicNativeOriginal!==undefined),undefined);
   job=check.onclick(check);f.expire();requests[2].resolve(reply(requests[2].data,[a,b]));await job;
   assert.equal(find(result,n=>n.dataset.musicNativeOriginal!==undefined),undefined);assert.deepEqual(f.calls,[]);
+});
+
+test('AP17a: nur exakt gebundener Raumkandidat bevorzugt, Zentrale und Player bleiben getrennt',async()=>{
+  let requests=[];
+  const f=await mount(musicProgramme(),musicCatalogue(),(path,data)=>new Promise(resolve=>requests.push({path,data,resolve})));
+  const box=find(f.box,n=>n.dataset.musicPreview===C),native=find(box,n=>n.dataset.musicNativeHelpers!==undefined),
+    check=find(native,n=>n.dataset.musicHelperReview!==undefined),result=find(native,n=>n.dataset.musicHelpersResult!==undefined);
+  const a={entity_id:'input_select.global_fixture',member_id:'registry:'+'a'.repeat(32),option_role:'default-option',zone_label:false,
+    current:{kind:'favorite',favorite:K1},remembered:{kind:'favorite',favorite:K1},agrees:true};
+  const b={entity_id:'input_select.room_fixture',member_id:'registry:'+'b'.repeat(32),option_role:'inherit-option',zone_label:false,
+    current:{kind:'inherit',favorite:null},remembered:{kind:'favorite',favorite:K2},agrees:false};
+  const c={entity_id:'input_select.other_fixture',member_id:'registry:'+'c'.repeat(32),option_role:'inherit-option',zone_label:true,
+    current:{kind:'favorite',favorite:K1},remembered:{kind:'favorite',favorite:K1},agrees:true};
+  const hint={member_id:b.member_id,reason:'native_saver_key_matches_controller_room'};
+  const reply=(request,room_candidate)=>({status:'music_helpers',mapping:'unresolved',native_user_required:true,write_supported:false,
+      zone_id:request.zone_id,label_id:request.label_id,catalog:request.catalog,binding:request.binding,review:'2'.repeat(64),
+      candidates:[c,b,a],room_candidate});
+  const read=async hint=>{let job=check.onclick(check),q=requests.at(-1);q.resolve(reply(q.data,hint));await job;};
+  await read(hint);
+  const candidate=find(result,n=>n.dataset.musicRoomCandidate===b.member_id);
+  assert.ok(candidate);
+  assert.match(words(candidate),/Vermutlicher eigener Zonenwert.*Speicherkennung passt zur Raumkennung der Regel/);
+  assert.match(words(candidate),/Controller-Nutzung und ausschließliche Zonenbindung offen/);
+  const gap=find(result,n=>n.dataset.musicControllerGap==='unproven');
+  assert.ok(gap);
+  assert.match(words(gap),/Controller-Nutzung nicht belegt:.*aktuell geladene Skript- oder Vorlagenlogik.*gespeicherten Schlüssel.*Leseweg nicht/);
+  assert.match(words(gap),/Sonos-Haushaltsbindung separat nicht belegt/);
+  assert.doesNotMatch(words(gap),/Wirkung bestätigt|gesichert verbunden|Player zugeordnet/);
+  assert.match(words(candidate),/Auswahl · Zentrale Vorauswahl · Speicher gemeldet · Twin · Variante 2/);
+  assert.match(words(candidate),/Eigener Favorit weiterhin im Speicher; tatsächliche Vererbung bleibt offen/);
+  assert.doesNotMatch(words(candidate),/Twin · Variante 1/);
+  assert.match(words(result),/Vorauswahl, gespeicherter Wert, Startplan und aktuelle Wiedergabe am Player sind getrennte Aussagen/);
+  const extra=find(result,n=>n.tag==='details'&&words(n).includes('Weitere native Auswahlhelfer'));
+  assert.ok(extra);
+  assert.deepEqual(all(result).filter(n=>n.dataset.musicNativeOriginal!==undefined).map(n=>n.dataset.musicNativeOriginal),[a.member_id,b.member_id,c.member_id]);
+  assert.deepEqual(all(extra).filter(n=>n.dataset.musicNativeOriginal!==undefined).map(n=>n.dataset.musicNativeOriginal),[c.member_id]);
+  assert.equal(f.sample(M).state,'playing');
+  assert.deepEqual(f.calls,[]);
+  for(const bad of [{...hint,member_id:a.member_id},{...hint,member_id:'registry:'+'d'.repeat(32)},
+    {...hint,reason:'proven'},{...hint,room_key:'secret'},false,[],{}]){
+    await read(bad);
+    assert.match(words(result),/nicht eindeutig lesbar/);assert.equal(find(result,n=>n.dataset.musicNativeOriginal!==undefined),undefined);
+    assert.equal(find(result,n=>n.dataset.musicControllerGap!==undefined),undefined);
+  }
+  await read(null);
+  assert.equal(find(result,n=>n.dataset.musicRoomCandidate!==undefined),undefined);
+  assert.match(words(find(result,n=>n.dataset.musicControllerGap==='unproven')),/Controller-Nutzung nicht belegt/);
+  assert.deepEqual(all(result).filter(n=>n.dataset.musicNativeOriginal!==undefined).map(n=>n.dataset.musicNativeOriginal),[a.member_id,c.member_id,b.member_id]);
+  const pending=check.onclick(check);f.expire();requests.at(-1).resolve(reply(requests.at(-1).data,hint));await pending;
+  assert.equal(find(result,n=>n.dataset.musicRoomCandidate!==undefined),undefined);
+  assert.deepEqual(f.calls,[]);
 });

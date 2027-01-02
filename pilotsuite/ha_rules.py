@@ -3,6 +3,7 @@
 Only the exact receipt-backed, unchanged native definition can be revised.
 A receipt contains a hash. HA remains the sole editable definition.
 """
+from copy import deepcopy
 from http.client import HTTPConnection, HTTPException
 from hashlib import sha256
 import json
@@ -839,7 +840,7 @@ def _scoped_target_review(key, raw, local, members, layout, zone, tag, target, a
 
 
 
-def _opposed_light_selection(configs,raw,editing,anchor,transition,target,selected):
+def _opposed_light_selection(configs,raw,editing,anchor,transition,target,selected,*,include_same=False):
     """Recognize a bounded, literal competing branch conservatively.
 
     A matching direct command may still have additional conditions. This is
@@ -850,6 +851,11 @@ def _opposed_light_selection(configs,raw,editing,anchor,transition,target,select
     rows={r["entity_id"]:r for r in raw["entities"]}
     wanted={r["entity_id"] for r in selected}|{target}
     opposite="light.turn_off" if transition=="on" else "light.turn_on"
+    commands={opposite}
+    if include_same:
+        # A target-only replacement must not duplicate another known
+        # direct command on the same transition, even in the same direction.
+        commands.add("light.turn_on" if transition=="on" else "light.turn_off")
     before="off" if transition=="on" else "on"
     def known_targets(eid,seen=None):
         if not isinstance(eid,str) or not eid.startswith("light."):return set()
@@ -892,7 +898,8 @@ def _opposed_light_selection(configs,raw,editing,anchor,transition,target,select
                 continue
             if "stop" in step:
                 return False,True
-            if step.get("action",step.get("service"))==opposite:
+            command=step.get("action",step.get("service"))
+            if isinstance(command,str) and command in commands:
                 binding=step.get("target")
                 if isinstance(binding,dict) and set(binding)=={"entity_id"}:
                     seq=binding["entity_id"]
@@ -995,6 +1002,114 @@ def _selected_light_proof(raw, local, members, layout, zone, tag, target, refs, 
                       device.get("labels"),device.get("area_id"),area.get("labels")])
     return signature(proof)
 
+def replacement_light_snapshot(raw, member_keys, roots=None):
+    """Private, non-persistent fingerprint of the already admitted light trees.
+
+    Native UUID/registry identity can change without changing the displayed
+    entity_id or browser member_id. Bind the native root and nested members
+    since the same owner snapshot, not merely since clicking Preview.
+    No extra HA request and no state/brightness value in this fingerprint.
+    """
+    admitted={key[-1] for key in member_keys if key[-1].startswith("light.")}
+    entities={row["entity_id"]:row for row in raw["entities"]}
+    states={row["entity_id"]:row for row in raw["states"]}
+    devices={row["id"]:row for row in raw["devices"]}
+    areas={row["area_id"]:row for row in raw["areas"]}
+    registry_fields=("id","entity_id","platform","unique_id","config_entry_id","device_id","area_id","labels","hidden_by","disabled_by")
+    device_fields=("id","identifiers","connections","area_id","labels","hidden_by","disabled_by")
+    area_fields=("area_id","labels")
+    result={}
+    for root in sorted(admitted if roots is None else admitted.intersection(roots)):
+        stamp={}
+        active=set()
+        def visit(eid):
+            if eid not in admitted or eid in active or len(active)>=12:
+                return False
+            if eid in stamp:
+                return True
+            if len(stamp)>=256:
+                return False
+            row=entities.get(eid,{})
+            state=states.get(eid,{})
+            attrs=state.get("attributes")
+            if (not isinstance(row.get("unique_id"),str) or not row["unique_id"]
+                    or not isinstance(attrs,dict) or state.get("state") not in ("on","off")
+                    or any(attrs.get(flag,False) is not False for flag in ("restored","assumed_state"))):
+                return False
+            group=row.get("platform")=="group" or ha.has_light_members(attrs) or attrs.get("is_hue_group",False) is not False
+            children=[]
+            if group:
+                seq=attrs.get("entity_id")
+                if (row.get("platform")!="group" or attrs.get("is_hue_group",False) is not False
+                        or not isinstance(seq,list) or not 1<=len(seq)<=128
+                        or not all(isinstance(e,str) and e.startswith("light.") for e in seq)
+                        or len(set(seq))!=len(seq) or attrs.get("group_entities",seq)!=seq):
+                    return False
+                children=sorted(seq)
+            device=devices.get(row.get("device_id"),{})
+            area=areas.get(row.get("area_id") or device.get("area_id"),{})
+            stamp[eid]=[{k:row.get(k) for k in registry_fields},
+                        {k:device.get(k) for k in device_fields},
+                        {k:area.get(k) for k in area_fields},children]
+            active.add(eid)
+            complete=all(visit(child) for child in children)
+            active.remove(eid)
+            return complete
+        if visit(root):
+            result[root]=signature(stamp)
+    return result
+
+
+def _replacement_snapshot_proof(raw,members,layout,zone,tag,roots):
+    current=replacement_light_snapshot(raw,(k for k in members if k[:2]==(zone,tag)),roots)
+    prior=getattr(layout,"rule_light_identities",{})
+    if set(current)!=set(roots) or any(prior.get(eid)!=sig for eid,sig in current.items()):
+        raise Problem("selection_expired")
+    return signature(current)
+
+
+def _replacement_light_refs(value,when,action):
+    """Explicit old target and expected native leaves, not a second service target."""
+    if (not isinstance(value,dict) or set(value)!={"entity_id","member_id","light_targets"}
+            or not isinstance(value["entity_id"],str) or not re.fullmatch(r"light\.[a-z0-9_]{1,192}",value["entity_id"])
+            or not isinstance(value["member_id"],str) or not re.fullmatch(r"registry:[a-f0-9]{32}",value["member_id"])):
+        raise Problem("invalid_request")
+    return dict(entity_id=value["entity_id"],member_id=value["member_id"],
+                light_targets=_selected_light_refs(value["light_targets"],when,action))
+
+
+def _replacement_light_proof(key,raw,local,members,layout,zone,tag,replacement,action):
+    """Bind the previous root AND all its current qualified leaves."""
+    target=replacement["entity_id"];member=replacement["member_id"]
+    k=(zone,tag,member,target)
+    if (member!="registry:"+str(local.get(target,{}).get("id"))
+            or k not in members or members[k]!=layout.members.get(k)):
+        raise Problem("selection_expired")
+    root_proof,review=_scoped_target_review(key,raw,local,members,layout,zone,tag,target,action)
+    leaves=_selected_light_proof(raw,local,members,layout,zone,tag,target,replacement["light_targets"],review)
+    return signature([target,member,root_proof,leaves])
+
+
+def _retarget_v1_definition(old,previous,target,action):
+    """Only call after checking the exact canonical V1 declaration/receipt.
+
+    Change the one literal light target; do not reconstruct any helper,
+    time, music, trigger or other part of the old native document.
+    """
+    cfg=deepcopy(old)
+    try:
+        command,=cfg["actions"]
+        if "parallel" in command:
+            light,music=command["parallel"]
+            command,=light["sequence"]
+        if command.get("action")!=action or command.get("target")!={"entity_id":previous}:
+            return None
+        command["target"]={"entity_id":target}
+        return cfg
+    except (TypeError,KeyError,ValueError,AttributeError):
+        return None
+
+
 class Rules:
     def __init__(self, directory, *, group_summaries=None):
         self.directory = directory
@@ -1036,7 +1151,7 @@ class Rules:
             raise Problem("invalid_request")
         required = {"ref","zone_id","label_id","when","target","action","minutes","lux","below"}
         presence = fields.get("presence_source")
-        if (set(fields)-{"edit","helpers","time_window","time_helpers","time_offset_minutes","freeze_time_helpers","music_script","presence_source","recipe_version","color_temperature","light_targets"} != required
+        if (set(fields)-{"edit","helpers","time_window","time_helpers","time_offset_minutes","freeze_time_helpers","music_script","presence_source","recipe_version","color_temperature","light_targets","replace_light_target"} != required
                 or ("presence_source" in fields and (not isinstance(presence, str)
                     or not re.fullmatch(r"binary_sensor\.[a-z0-9_]{1,192}", presence)))):
             raise Problem("invalid_request")
@@ -1053,6 +1168,13 @@ class Rules:
                     or type(below) is not int or not 1<=below<=200000))):
             raise Problem("invalid_request")
         selected_lights=_selected_light_refs(fields["light_targets"],when,action) if "light_targets" in fields else None
+        retarget=_replacement_light_refs(fields["replace_light_target"],when,action) if "replace_light_target" in fields else None
+        if retarget is not None:
+            if (not edit or selected_lights is None or retarget["entity_id"]==target
+                    or any(k in fields for k in ("presence_source","recipe_version","color_temperature","freeze_time_helpers"))
+                    or {r["entity_id"] for r in retarget["light_targets"]}.intersection(r["entity_id"] for r in selected_lights)
+                    or {r["member_id"] for r in retarget["light_targets"]}.intersection(r["member_id"] for r in selected_lights)):
+                raise Problem("invalid_request")
         if selected_lights is not None and presence and not edit:
             raise Problem("invalid_request")
         options = {k: fields[k] for k in ("time_window","time_helpers","time_offset_minutes", "music_script","recipe_version","color_temperature") if k in fields}
@@ -1178,6 +1300,14 @@ class Rules:
         editing = None
         if edit:
             editing = edit["entity_id"]
+            # The deterministic creation ID is retained after an explicit
+            # target-only edit. An existing rule must instead use its
+            # snapshot-bound native UID, verified below against registry,
+            # state, receipt, exact native definition and zone recipe.
+            key=getattr(layout,"program_keys",{}).get(editing)
+            if not isinstance(key,tuple) or len(key)!=2 or not isinstance(key[0],str) or not ID.fullmatch(key[0]):
+                raise Problem("selection_expired")
+            uid=key[0]
             row = local.get(editing)
             matches = [s for s in raw["states"] if s["entity_id"].startswith("automation.")
                        and (s.get("attributes") or {}).get("id")==uid]
@@ -1188,6 +1318,7 @@ class Rules:
                     or any(r["entity_id"]!=editing and r["entity_id"].startswith("automation.") and
                            r.get("unique_id")==uid for r in raw["entities"])
                     or len(matches)!=1 or matches[0]["entity_id"]!=editing or matches[0].get("state") not in ("on","off")
+                    or (retarget is not None and matches[0].get("state")!="on")
                     or any(matches[0]["attributes"].get(flag, False) is not False for flag in ("assumed_state","restored"))
                     or getattr(layout,"program_keys",{}).get(editing)!=(uid,edit["revision"])):
                 raise Problem("selection_expired")
@@ -1231,14 +1362,24 @@ class Rules:
             identities.append(["selected_light_targets",selection_proof])
             preview["light_targets"]=selected_lights
             preview["_selected_light_stamp"]=selection_proof
-        focus=_literal_independence(cfg,raw)
+        if retarget is not None:
+            old_light_stamp=_replacement_light_proof(app.key,raw,local,members,layout,zone,tag,retarget,action)
+            snapshot_proof=_replacement_snapshot_proof(raw,members,layout,zone,tag,(retarget["entity_id"],target))
+            identities.append(["replace_light_target",old_light_stamp,snapshot_proof])
+            preview["replace_light_target"]=retarget
+            preview["_replace_light_stamp"]=old_light_stamp
+        focus=None if retarget is not None else _literal_independence(cfg,raw)
         # Compound scenes, derived sources and opaque helpers retain the full
         # census. This deliberately does not relax module-helper confirmations.
         reviewed={} if selected_lights is not None else None
         rule_census=_automation_revision_review(raw,link,focus=focus,protected=(editing,) if editing else (),
                                                 reviewed_configs=reviewed)
+        if retarget is not None:
+            # One explicit target-only edit; preserve the exact bounded
+            # loaded-rule census for a post-save comparison (not native CAS).
+            preview["_replace_rule_census"]=rule_census
         if selected_lights is not None and _opposed_light_selection(
-                reviewed,raw,editing,trigger_entity,trigger["to"],target,selected_lights):
+                reviewed,raw,editing,trigger_entity,trigger["to"],target,selected_lights,include_same=retarget is not None):
             raise Problem("rule_target_conflict")
         if target_review:
             preview["target_review"]=target_review
@@ -1255,6 +1396,11 @@ class Rules:
             # complete V1 light declaration can migrate, under the same UID;
             # no existing media branch can disappear in the migration.
             old_options=rule_options(old,local)
+            if retarget is not None:
+                exact=(None if old_options is None or "recipe_version" in old_options
+                       else _retarget_v1_definition(old,retarget["entity_id"],target,action))
+                if exact!=dict(cfg,id=uid,alias=old["alias"]):
+                    raise Problem("rule_options_review_required")
             if selected_lights is not None:
                 # The selected-light review secures endpoints, not removal
                 # of a previous independently configured module. Existing
@@ -1341,7 +1487,7 @@ class Rules:
             # never infer a downgrade from an omitted colour or a bad shape.
             prior_prefix="PilotSuite · Bestätigte Zonenregel · "+tag+COLOR_SUFFIXES.get(old_version,"")
             if (prev.get("entity_id")!=trigger_entity or prev.get("from")!=trigger["from"] or prev.get("to")!=trigger["to"]
-                    or previous.get("target")!={"entity_id":target}
+                    or previous.get("target")!={"entity_id":retarget["entity_id"] if retarget is not None else target}
                     or old_description!=prior_prefix):
                 raise Problem("selection_expired")
             if selected_lights is not None and previous.get("action")!=action:
@@ -1366,7 +1512,7 @@ class Rules:
         return draft, signature([uid,cfg,identities,legacy,rule_census,target_proof,recreate])
 
     @staticmethod
-    def _verified_binding(app, user, link, fields, expected, labels, selected_light_stamp=None, combined_color_stamp=None):
+    def _verified_binding(app, user, link, fields, expected, labels, selected_light_stamp=None, combined_color_stamp=None, replacement_light_stamp=None, replacement_rule_census=None):
         """Check identity and both HA definitions after editing or around labelling.
 
         Missing state may mean the initial reload is pending. Every other
@@ -1430,6 +1576,26 @@ class Rules:
             _,target_review=_scoped_target_review(app.key,raw,local,members,layout,*zone,fields["target"],fields["action"])
             if _selected_light_proof(raw,local,members,layout,*zone,fields["target"],refs,target_review)!=selected_light_stamp:
                 raise Problem("rule_receipt_mismatch")
+        if "replace_light_target" in fields:
+            replacement=_replacement_light_refs(fields["replace_light_target"],fields["when"],fields["action"])
+            if _replacement_light_proof(app.key,raw,local,members,layout,*zone,replacement,fields["action"])!=replacement_light_stamp:
+                raise Problem("rule_receipt_mismatch")
+            _replacement_snapshot_proof(raw,members,layout,*zone,(replacement["entity_id"],fields["target"]))
+            # A confirmed target-only edit does not certify the other
+            # writers. Observe the same census once more, with just this
+            # exact native definition expected to have changed.
+            if not isinstance(replacement_rule_census,list):
+                raise Problem("rule_receipt_mismatch")
+            wanted=deepcopy(replacement_rule_census)
+            edited=[r for r in wanted if r[0]==eid]
+            if len(edited)!=1:
+                raise Problem("rule_receipt_mismatch")
+            edited[0][-1]=signature(expected)
+            observed={}
+            if (_automation_revision_review(raw,link,protected=(eid,),reviewed_configs=observed)!=wanted
+                    or _opposed_light_selection(observed,raw,eid,expected["triggers"][0]["entity_id"],
+                        expected["triggers"][0]["to"],fields["target"],refs,include_same=True)):
+                raise Problem("rule_receipt_mismatch")
         link.human(user, owner=True)
         return eid, registry_id
 
@@ -1444,6 +1610,8 @@ class Rules:
                 self.pending[user]=(ticket,scope,monotonic()+120,dict(data),proof)
                 draft.pop("_selected_light_stamp",None)
                 draft.pop("_combined_color_stamp",None)
+                draft.pop("_replace_light_stamp",None)
+                draft.pop("_replace_rule_census",None)
                 return dict(status="rule_preview",ticket=ticket,**draft)
             if (not previous or set(data) not in ({"ticket"},{"ticket","recreate"},{"ticket","edit"})
                     or ("recreate" in data and data["recreate"] is not True)
@@ -1468,6 +1636,8 @@ class Rules:
             expected=dict(cfg,id=uid)
             stamp=draft.get("_selected_light_stamp")
             color_stamp=draft.get("_combined_color_stamp")
+            replacement_stamp=draft.get("_replace_light_stamp")
+            replacement_census=draft.get("_replace_rule_census")
             if "editing" in draft:
                 # The stock HA endpoint has no conditional update. Re-read
                 # directly before the single confirmed write. On uncertainty,
@@ -1496,7 +1666,7 @@ class Rules:
                         return {"status":"rule_uncertain"}
                     # A matching document and registry row alone cannot
                     # certify a disabled, restored or replaced live rule.
-                    binding = self._verified_binding(app, user, link, fields, expected, [fields["label_id"]], stamp,color_stamp)
+                    binding = self._verified_binding(app, user, link, fields, expected, [fields["label_id"]], stamp,color_stamp,replacement_stamp,replacement_census)
                     if (not binding or binding[0] != eid or
                             (fields["zone_id"], fields["label_id"], "registry:"+binding[1], eid)
                             not in app.layouts[user].members):

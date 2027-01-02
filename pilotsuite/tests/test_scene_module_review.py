@@ -275,3 +275,124 @@ class SelectedLightTargets(TestCase):
         self.assertEqual(posts,[d["rule_id"]])
         self.assertEqual(self.sim.db[d["rule_id"]]["actions"],old["actions"])
         self.assertEqual(self.sim.db[d["rule_id"]]["triggers"][0]["for"]["minutes"],8)
+
+    def _create_and_replace(self):
+        initial=self.preview()
+        self.assertEqual(initial["status"],"rule_preview",initial)
+        self.assertEqual(self.call("/rule-create",dict(ticket=initial["ticket"]))["status"],"rule_created")
+        uid=initial["rule_id"]
+        old=deepcopy(self.sim.db[uid])
+        snap=self.call("/snapshot")
+        fields=dict(self.fields,ref=snap["layout_ref"],
+                    edit=dict(entity_id="automation.fresh",revision=snap["rows"]["programs"]["automation.fresh"]["revision"]),
+                    target=self.ids[2],light_targets=[self.reference(self.ids[2])],
+                    replace_light_target=dict(self.reference(self.group),light_targets=self.fields["light_targets"]))
+        return uid,old,fields
+
+    def _record_edit(self,posts,after_write=lambda:None):
+        def save(key,uid,config=None):
+            if config is not None:
+                posts.append(uid)
+                self.sim.db[uid]=self.sim.client.rules["automation.fresh"]=dict(config,id=uid)
+                after_write()
+            return self.sim.db[uid]
+        return patch("ha_rules.config_request",side_effect=save)
+
+    def test_explicit_target_replacement_and_return_keep_document_identity(self):
+        uid,old,fields=self._create_and_replace()
+        ordinary=dict(fields)
+        ordinary.pop("replace_light_target")
+        self.assertNotEqual(self.call("/rule-preview",ordinary)["status"],"rule_preview")
+        self.assertNotEqual(self.call("/rule-preview",dict(fields,minutes=1))["status"],"rule_preview")
+        overlap=dict(fields,target=self.ids[0],light_targets=[self.reference(self.ids[0])])
+        self.assertNotEqual(self.call("/rule-preview",overlap)["status"],"rule_preview")
+        reply=self.call("/rule-preview",fields)
+        self.assertEqual(reply["status"],"rule_preview",reply)
+        self.assertEqual(reply["rule_id"],uid)
+        self.assertEqual(reply["replace_light_target"],fields["replace_light_target"])
+        self.assertNotIn("_replace_rule_census",reply)
+        self.assertNotIn("_replace_light_stamp",reply)
+        expected=deepcopy(old)
+        expected["actions"][0]["target"]={"entity_id":self.ids[2]}
+        posts=[]
+        with self._record_edit(posts):
+            outcome=self.call("/rule-create",dict(ticket=reply["ticket"],edit=True))
+        self.assertEqual(outcome["status"],"rule_updated",outcome)
+        self.assertEqual(posts,[uid])
+        self.assertEqual(self.sim.db[uid],expected)
+        snap=self.call("/snapshot")
+        back=dict(fields,ref=snap["layout_ref"],target=self.group,light_targets=self.fields["light_targets"],
+                  edit=dict(entity_id="automation.fresh",revision=snap["rows"]["programs"]["automation.fresh"]["revision"]),
+                  replace_light_target=dict(self.reference(self.ids[2]),light_targets=[self.reference(self.ids[2])]))
+        reply=self.call("/rule-preview",back)
+        self.assertEqual(reply["status"],"rule_preview",reply)
+        with self._record_edit(posts):
+            outcome=self.call("/rule-create",dict(ticket=reply["ticket"],edit=True))
+        self.assertEqual(outcome["status"],"rule_updated",outcome)
+        self.assertEqual(posts,[uid,uid])
+        self.assertEqual(self.sim.db[uid],old)
+        self.assertEqual(len(self.sim.posts),1)
+        self.assertEqual(self.sim.client.writes,[])
+
+    def test_replacement_drift_before_confirmation_and_after_save(self):
+        uid,old,fields=self._create_and_replace()
+        reply=self.call("/rule-preview",fields)
+        self.assertEqual(reply["status"],"rule_preview",reply)
+        self.attrs["entity_id"]=[self.ids[0],self.ids[2]]
+        posts=[]
+        with self._record_edit(posts):
+            outcome=self.call("/rule-create",dict(ticket=reply["ticket"],edit=True))
+        self.assertNotEqual(outcome["status"],"rule_updated",outcome)
+        self.assertEqual(posts,[])
+        self.assertEqual(self.sim.db[uid],old)
+        self.attrs["entity_id"]=self.ids[:2]
+        reply=self.call("/rule-preview",fields)
+        self.assertEqual(reply["status"],"rule_preview",reply)
+        receipt=self.sim.access.app.rules.directory/uid
+        before=receipt.read_bytes()
+        with self._record_edit(posts,lambda:self.attrs.update(entity_id=[self.ids[0],self.ids[2]])):
+            outcome=self.call("/rule-create",dict(ticket=reply["ticket"],edit=True))
+        self.assertEqual(outcome["status"],"rule_uncertain",outcome)
+        self.assertEqual(posts,[uid])
+        self.assertEqual(receipt.read_bytes(),before)
+        self.assertEqual(self.call("/rule-create",dict(ticket=reply["ticket"],edit=True))["status"],"expired")
+        self.assertEqual(self.sim.client.writes,[])
+
+    def test_existing_target_editor_after_replacement_uses_same_owned_uid(self):
+        uid,old,fields=self._create_and_replace()
+        reply=self.call("/rule-preview",fields)
+        self.assertEqual(reply["status"],"rule_preview",reply)
+        posts=[]
+        with self._record_edit(posts):
+            outcome=self.call("/rule-create",dict(ticket=reply["ticket"],edit=True))
+        self.assertEqual(outcome["status"],"rule_updated",outcome)
+        snap=self.call("/snapshot")
+        ordinary=dict(fields,ref=snap["layout_ref"],minutes=8,
+                      edit=dict(entity_id="automation.fresh",revision=snap["rows"]["programs"]["automation.fresh"]["revision"]))
+        ordinary.pop("replace_light_target")
+        reply=self.call("/rule-preview",ordinary)
+        self.assertEqual(reply["status"],"rule_preview",reply)
+        self.assertEqual(reply["rule_id"],uid)
+        with self._record_edit(posts):
+            outcome=self.call("/rule-create",dict(ticket=reply["ticket"],edit=True))
+        self.assertEqual(outcome["status"],"rule_updated",outcome)
+        self.assertEqual(self.sim.db[uid]["actions"][0]["target"],{"entity_id":self.ids[2]})
+        self.assertEqual(self.sim.db[uid]["triggers"][0]["for"]["minutes"],8)
+        self.assertEqual(posts,[uid,uid])
+        self.assertEqual(len(self.sim.posts),1)
+        self.assertEqual(self.sim.client.writes,[])
+
+    def test_native_target_identity_since_same_snapshot_is_not_just_member_id(self):
+        uid,old,fields=self._create_and_replace()
+        self.assertNotIn("_rule_light_identities",self.call("/snapshot")["rows"])
+        # Snapshot deliberately refreshed only before the request. The
+        # retained member and entity IDs cannot authorize a replacement
+        # native object after that read.
+        snap=self.call("/snapshot")
+        fields["ref"]=snap["layout_ref"]
+        for eid in (self.group,*self.ids):
+            with self.subTest(eid=eid),patch.dict(self.rows[eid],unique_id="replacement-fixture"):
+                self.assertNotEqual(self.call("/rule-preview",fields)["status"],"rule_preview")
+        self.assertEqual(self.call("/rule-preview",fields)["status"],"rule_preview")
+        self.assertEqual(self.sim.db[uid],old)
+        self.assertEqual(len(self.sim.posts),1)

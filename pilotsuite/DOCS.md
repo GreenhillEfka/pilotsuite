@@ -1,8 +1,47 @@
 # PilotSuite für Home Assistant
 
-> Dokumentation für PilotSuite 0.1.0-alpha.203.
+> Dokumentation für PilotSuite 0.1.0-alpha.204.
 
-- Release: `0.1.0-alpha.203`
+- Release: `0.1.0-alpha.204`
+
+## Alpha 204: Lichtzielwechsel, native Musikvorauswahl und Haushalt
+
+Die folgende Ergänzung beschreibt die App-Fassung Alpha 204 auf Grundlage
+von Alpha 203. Bedienung hängt von der tatsächlich geladenen Version und
+den belegten nativen Quellen ab; die Beschreibung allein belegt keine
+konkrete Installation oder separate native Veröffentlichung. Der neue
+Weg **Nur Ziel ersetzen** gilt ausschließlich für exakt qualifizierte
+eigene V1-Lichtregeln, siehe **Ein bestimmtes Licht prüfen**. Keine
+neuen Gruppenoptions-, Klima-Referenzwechsel-, Heizprofil-, Farbregel-
+oder Musik-Schreibwege.
+
+Im vorhandenen Musikmodul werden die exakte native Startregel, ihr
+erneut geprüfter Controller und der vorhandene Katalog/Saver verglichen.
+Eine eindeutig wörtlich belegte Controller-Raumkennung und genau
+passender nativer Saver-Trigger-Key nach begrenztem lokalem Abgleich
+ohne bekannte widersprüchliche Zuordnung kennzeichnen einen **Raum-Helfer-Kandidaten**, keine
+ausgeführte oder dauerhaft nachgewiesene Controller-Verknüpfung.
+Der native Original-Select bleibt gezielt über die bestehende
+Originalkarte im angemeldeten HA-Benutzerkontext erreichbar.
+Anschließend können Auswahl, Erboption und getrennt gemeldeter
+Speicherwert bewusst erneut gelesen werden. Die App speichert
+keinen eigenen Favoriten und startet keine Wiedergabe. Die
+tatsächliche dynamische Vorlagen-/Controller-Nutzung bleibt offen.
+Der Speicherreview benennt den fehlenden Bindungsbeleg: die
+tatsächlich geladene native Skript- oder Vorlagenlogik, die genau
+den gespeicherten Schlüssel für diese Regel liest. Ein passender
+Raumschlüssel, übereinstimmende Werte beim Abruf oder ein
+gemeldeter Startplan ersetzen den Leseweg nicht. Das ist keine
+zusätzliche Ausführungsprüfung und kein neuer Schreibpfad.
+
+**Sonos-Haushaltsbindung:** Gleicher Config-Entry, gleicher Titel,
+gleiche Favoriten-ID und auch ein einziger sichtbarer Katalog
+beweisen keine Zugehörigkeit eines Players zum Katalog-Haushalt.
+Die lokal vorhandenen und gegebenenfalls in mehreren Zonen
+verwendeten Player sowie ihre Zustände werden getrennt von
+der nur lesenden Katalogvorschau betrachtet. Eine nicht belegte
+Katalog-/Player-Beziehung bleibt offen; sie wird nicht durch
+Gruppen-, Rollen- oder Namensannahmen bestätigt.
 
 ## Alpha 203: Meldepausen, Nachlauf und native Regelpfade
 
@@ -498,6 +537,25 @@ Bei zwei aktiven direkten Regeln weist **Möglicher Gegenbefehl** auf entgegenge
 Falls **Labelprüfung im Haus offen** erscheint, kannst du über **Labelprüfung vertiefen** gezielt nach weiteren Bezügen suchen. Auch eine Regel ohne direktes Zonenlabel kann zum Anker und zum Licht der Zone passen. Prüfe die angezeigte Regel vor einer Zuordnung. Die Prüfung allein ändert keine Labels.
 
 **Präsenzlicht für dieses Ziel vergleichen** öffnet bei geeignetem Ziel und einer eindeutigen Helligkeitsquelle einen lokalen Entwurf. Wähle die Luxgrenze selbst. Bei bekanntem Regel- oder Szenenbezug, offenen Labelhinweisen zum Licht, gemeinsamen Geräten oder unvollständiger Prüfung entfällt die Vorwahl. Weitere indirekte Verbindungen sind möglich.
+
+**Nur Ziel ersetzen** ist ein separater Weg unter **Lichtziele prüfen**,
+wenn eine bestehende aktive, eigene V1-Lichtregel und ein anderes
+vollständig belegtes Ziel derselben Zone gewählt werden können.
+Wähle die vorhandene Leuchte oder exakt passende native Gruppe,
+deren Blattmenge vom bisherigen Ziel disjunkt ist; der Wechsel ist
+für EIN und AUS getrennt. Prüfe alte und neue Lichtmenge, Regel und
+alle unveränderten Optionen in der Vorschau; erst deine Bestätigung
+speichert dieselbe native Regel mit einem anderen Zielverweis.
+Der Name, Auslöser, Helfer, Zeitfenster oder Zeithelferpaar/Versatz
+und eine bereits passende Musikoption bleiben bytegetreu erhalten.
+Bekannte direkte Konkurrenz am neuen Ziel, fehlende Belege oder
+erkannte Bestandsänderungen sperren die Umstellung. Bei unklarer
+nativer Rücklesung nach einem Speicherauftrag aktualisiere den
+Bestand und prüfe die Originalregel; es wird nicht automatisch
+wiederholt oder rückgängig gemacht. Keine neue Gruppe,
+keine fremde Regel, kein anderer Zonenanker, keine Farbregel,
+keine Aussage über alle indirekten Aktionen, kein atomarer
+HA-Vergleich und keine sofortige Geräteschaltung.
 
 ### Nachlauf richtig lesen
 

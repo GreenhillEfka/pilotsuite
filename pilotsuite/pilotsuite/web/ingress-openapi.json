@@ -1079,7 +1079,7 @@
         "summary": "Ziele und Profile der gewählten Zone",
         "x-pilotsuite-kind": "read",
         "x-pilotsuite-try": false,
-        "description": "Je nach Modus HomeKit-Ziel, Kommunikationsprofil oder vorhandene Dashboard-Verweise. Keine Kopplung und kein Versand. Der time-policy-Modus ist ein ausschließlich lesender, eigentümergebundener Vorschauvergleich aktueller nativer Zeitkandidaten: Hausquelle → Zonenverschiebung/-grenzen → engere Modulausnahme. Keine gespeicherte Zuordnung, kein Ticket, kein HA-Schaltbefehl. ToD-Datumsgrenzen sind beobachtete Intervalle, nicht gesicherte tägliche Einstellungen. Module können die Hausphasen direkt erben oder alle Grenzen um einen eigenen signierten Versatz relativ zur unveränderten Hausbasis verschieben; Zonenlayer optional. Engere Modul-Ausnahme und hypothetische Änderung einzelner Hausgrenzen bleiben getrennte Entwürfe. Keine Änderung nativer Ruhe-/Sicherheitsfenster. Der music-choice-Modus prüft ausdrücklich die gewählte Katalog- und Zielidentität einer bereits gelesenen nativen Musikregel erneut. Eigentümergebunden und rein lesend; keine Zuordnung zum dynamischen Favoritenhelfer, kein Schreibpfad. Der music-helpers-Modus prüft eine vorhandene native Benutzer-Speicherautomation und ihre exakt benannten SoundCloud-Auswahlhelfer. Dynamische Raumzuordnung bleibt offen; kein Schreibbefehl. Der macro-roles-Modus vergleicht ausdrücklich ausgewählte, zuvor beobachtete wörtliche Makro-Importnamen in einer flüchtigen Kopie der bereits zugelassenen aktuellen Regeln. Nur Eigentümer, keine Datei- oder Jinja-Ausführung, keine behauptete Semantik, kein Schreibpfad, keine persistente Zuordnung. fixed-timer-review ist eine ausschliesslich lesende Eigentümer-Nachprüfung einer direkt belegten lokalen Restart-Regel, mit wörtlichen Ein-/Aus-Trigger-IDs und demselben nativen Einzel-Timer. Keine rekonstruierte Laufzeit, Anwesenheit oder Gesamtsteuerung; nur aktuell gemeldete positive Ruhezustandsdauer, soweit eindeutig; begrenzter lokaler Regel-Census, nicht alle möglichen Schreiber belegt.",
+        "description": "Je nach Modus HomeKit-Ziel, Kommunikationsprofil oder vorhandene Dashboard-Verweise. Keine Kopplung und kein Versand. Der time-policy-Modus ist ein ausschließlich lesender, eigentümergebundener Vorschauvergleich aktueller nativer Zeitkandidaten: Hausquelle → Zonenverschiebung/-grenzen → engere Modulausnahme. Keine gespeicherte Zuordnung, kein Ticket, kein HA-Schaltbefehl. ToD-Datumsgrenzen sind beobachtete Intervalle, nicht gesicherte tägliche Einstellungen. Module können die Hausphasen direkt erben oder alle Grenzen um einen eigenen signierten Versatz relativ zur unveränderten Hausbasis verschieben; Zonenlayer optional. Engere Modul-Ausnahme und hypothetische Änderung einzelner Hausgrenzen bleiben getrennte Entwürfe. Keine Änderung nativer Ruhe-/Sicherheitsfenster. Der music-choice-Modus prüft die gewählte Katalogidentität und lokale Player-Identität einer bereits gelesenen nativen Musikregel ausdrücklich getrennt erneut. Sonos-Config-Entry und gleiche Favoriten-ID belegen keinen gemeinsamen Haushalt. Eigentümergebunden und rein lesend; keine Haushaltsbindung, keine Zuordnung zum dynamischen Favoritenhelfer, kein Schreibpfad. Der music-helpers-Modus prüft eine vorhandene native Benutzer-Speicherautomation und ihre exakt benannten SoundCloud-Auswahlhelfer. Dynamische Raumzuordnung bleibt offen; kein Schreibbefehl. Der macro-roles-Modus vergleicht ausdrücklich ausgewählte, zuvor beobachtete wörtliche Makro-Importnamen in einer flüchtigen Kopie der bereits zugelassenen aktuellen Regeln. Nur Eigentümer, keine Datei- oder Jinja-Ausführung, keine behauptete Semantik, kein Schreibpfad, keine persistente Zuordnung. fixed-timer-review ist eine ausschliesslich lesende Eigentümer-Nachprüfung einer direkt belegten lokalen Restart-Regel, mit wörtlichen Ein-/Aus-Trigger-IDs und demselben nativen Einzel-Timer. Keine rekonstruierte Laufzeit, Anwesenheit oder Gesamtsteuerung; nur aktuell gemeldete positive Ruhezustandsdauer, soweit eindeutig; begrenzter lokaler Regel-Census, nicht alle möglichen Schreiber belegt.",
         "x-pilotsuite-max-request-bytes": 16384,
         "parameters": [
           {
@@ -2298,6 +2298,7 @@
                         "effect",
                         "write_supported",
                         "native_binding",
+                        "player_household_binding",
                         "plan"
                       ],
                       "properties": {
@@ -2346,6 +2347,10 @@
                         },
                         "native_binding": {
                           "const": "unresolved"
+                        },
+                        "player_household_binding": {
+                          "const": "unresolved",
+                          "description": "Katalog und lokale Player-Identität sind getrennt gelesen. Ein gleicher Sonos-Config-Entry, ein FV-Katalogtreffer oder gemeldete Gruppenmitgliedschaft belegen keinen gemeinsamen Haushalt."
                         },
                         "plan": {
                           "type": "object",
@@ -2397,6 +2402,31 @@
                         },
                         "write_supported": {
                           "const": false
+                        },
+                        "room_candidate": {
+                          "description": "Optionaler bevorzugter Kandidat aus exakter Gleichheit von literal konfigurierter Controller-Raumkennung und nativer Saver-Schluessel-ID. Keine dynamische Controller-Bindung, keine Wirkung oder Schreibfreigabe. Der Verweis muss genau einen bereitgestellten inherit-option-Kandidaten benennen.",
+                          "oneOf": [
+                            {
+                              "type": "null"
+                            },
+                            {
+                              "type": "object",
+                              "additionalProperties": false,
+                              "required": [
+                                "member_id",
+                                "reason"
+                              ],
+                              "properties": {
+                                "member_id": {
+                                  "type": "string",
+                                  "pattern": "^registry:[a-f0-9]{32}$"
+                                },
+                                "reason": {
+                                  "const": "native_saver_key_matches_controller_room"
+                                }
+                              }
+                            }
+                          ]
                         },
                         "review": {
                           "type": "string",
@@ -4869,7 +4899,7 @@
         "summary": "Regel entwerfen",
         "x-pilotsuite-kind": "draft",
         "x-pilotsuite-try": false,
-        "description": "Zonenregel mit Nachlauf in Minuten. lux und below werden zusammen angegeben oder sind beide null. Für Zeitfenster gelten unterschiedliche HA-Ortszeiten in HH:MM. Ein optionaler Bearbeitungsbezug enthält ID und Revision. Das Ticket gilt höchstens 120 Sekunden.",
+        "description": "Zonenregel mit Nachlauf in Minuten. Ein ausdrücklicher replace_light_target bearbeitet nur eine bestehende eigene kanonische V1-Lichtregel mit unverändertem übrigen Regelinhalt und zwei disjunkten, exakt belegten nativen Zielmengen. lux und below werden zusammen angegeben oder sind beide null. Für Zeitfenster gelten unterschiedliche HA-Ortszeiten in HH:MM. Ein optionaler Bearbeitungsbezug enthält ID und Revision. Das Ticket gilt höchstens 120 Sekunden.",
         "x-pilotsuite-max-request-bytes": 16384,
         "parameters": [
           {
@@ -4904,6 +4934,9 @@
                     "ticket": {
                       "type": "string",
                       "minLength": 1
+                    },
+                    "replace_light_target": {
+                      "$ref": "#/components/schemas/LightTargetReplacement"
                     },
                     "target_review": {
                       "type": "object",
@@ -5506,8 +5539,51 @@
           }
         }
       },
+      "LightTargetReplacement": {
+        "type": "object",
+        "description": "Explicit previous target of one receipt-backed canonical V1 light rule. Native target and expected old leaves only; no group membership change.",
+        "additionalProperties": false,
+        "required": ["entity_id", "member_id", "light_targets"],
+        "properties": {
+          "entity_id": {"type": "string", "pattern": "^light\\.[a-z0-9_]{1,192}$"},
+          "member_id": {"type": "string", "pattern": "^registry:[a-f0-9]{32}$"},
+          "light_targets": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 255,
+            "uniqueItems": true,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["entity_id", "member_id"],
+              "properties": {
+                "entity_id": {"type": "string", "pattern": "^light\\.[a-z0-9_]{1,192}$"},
+                "member_id": {"type": "string", "pattern": "^registry:[a-f0-9]{32}$"}
+              }
+            }
+          }
+        }
+      },
       "RuleDraft": {
         "type": "object",
+        "allOf": [
+          {
+            "if": {"required": ["replace_light_target"]},
+            "then": {
+              "required": ["edit", "light_targets"],
+              "not": {"anyOf": [
+                {"required": ["presence_source"]},
+                {"required": ["recipe_version"]},
+                {"required": ["color_temperature"]},
+                {"required": ["freeze_time_helpers"]}
+              ]},
+              "oneOf": [
+                {"properties": {"when": {"const": "entered"}, "action": {"const": "light.turn_on"}}},
+                {"properties": {"when": {"const": "left"}, "action": {"const": "light.turn_off"}}}
+              ]
+            }
+          }
+        ],
         "if": {"required": ["time_helpers"]},
         "then": {
           "properties": {
@@ -5632,6 +5708,9 @@
                 "brightness"
               ]
             }
+          },
+          "replace_light_target": {
+            "$ref": "#/components/schemas/LightTargetReplacement"
           },
           "light_targets": {
             "type": "array",
