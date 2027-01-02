@@ -18,6 +18,7 @@ const kinds={
 const methods={min:'Minimum',max:'Maximum',mean:'Mittelwert',median:'Median'};
 const states=new Map([['unknown','Unbekannt'],['unavailable','Nicht verfügbar'],['on','Ein'],['off','Aus']]);
 const errors=new Map([
+  ['room_pilot_read_only','Lesender Raum-Pilot aktiv. Zonen-Konfiguration nicht freigegeben. Pilot bewusst beenden und neu auswählen.'],
   ['helper_exists','Dieser Helfer ist bereits vorhanden. Bitte prüfe ihn in Home Assistant.'],
   ['helper_unavailable','Home Assistant kann diesen Helfer derzeit nicht bereitstellen.'],
   ['selection_expired','Die Zonenauswahl ist veraltet. Bitte aktualisiere die Zone.'],
@@ -262,7 +263,24 @@ export function moduleProposals(zone,view,module){
 
 // With several lamps only an explicit current row is eligible. Keep
 // time, brightness, extra scripts and the threshold for the user.
+function multipleLightRooms(zone){
+  const areas=zone.discovery_areas;
+  if(!Array.isArray(areas)||areas.length<2)return false;
+  const rooms=new Set();
+  for(const row of zone.input.deviceContent.entity_metadata){
+    const room=zone.parts?.get(row);
+    if(!areas.includes(room)||grouped(zone,row)||zone.lightKinds?.get(row.member_id)==='group')continue;
+    if(row.domain==='sensor'&&['diagnostic','config'].includes(zone.nativeCategories?.get(row.member_id)))continue;
+    if(['light','climate'].includes(row.domain)||
+       row.domain==='binary_sensor'&&['motion','occupancy','presence'].includes(row.device_class)||
+       row.domain==='sensor'&&['illuminance','temperature','humidity'].includes(row.device_class))
+      rooms.add(room);
+  }
+  return rooms.size>1;
+}
+
 export function presenceLightDraft(zone,view,target=null){
+  if(multipleLightRooms(zone))return null;
   if(zone.incomplete!==false||
      !['on','off'].includes(view.presence)||view.groups.lux.length!==1)return null;
   const local=members(zone,view),lamps=view.groups.light.filter(e=>e.row.domain==='light');
@@ -271,6 +289,11 @@ export function presenceLightDraft(zone,view,target=null){
   if(matches.length!==1||p.status!=='prepared'||reference(zone,local,'presence').unresolved||
      !['anchor','tag','zone_id','revision','snapshot_id'].every(k=>p.scope?.[k]===zone.scope[k]))return null;
   const {row:light}=matches[0],{row:lux}=view.groups.lux[0];
+  // A separate technical reporter is still visible, not an automatically
+  // chosen independent room source.
+  if(['diagnostic','config'].includes(zone.nativeCategories?.get(lux.member_id)))return null;
+  const a=zone.parts?.get(light),b=zone.parts?.get(lux);
+  if(a&&b&&a!==b&&zone.discovery_areas?.includes(a)&&zone.discovery_areas?.includes(b))return null;
   if(!local.has(light)||!local.has(lux)||!available(local.get(light))||!available(local.get(lux))||
      !suitable(kinds.lux,lux,local.get(lux)))return null;
   const group=zone.aggregates?.get(lux);

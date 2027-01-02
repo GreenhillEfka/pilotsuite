@@ -1,8 +1,197 @@
 # PilotSuite für Home Assistant
 
-> Dokumentation für PilotSuite 0.1.0-alpha.205.
+> Dokumentation für PilotSuite 0.1.0-alpha.206.
 
-- Release: `0.1.0-alpha.205`
+- Release: `0.1.0-alpha.206`
+
+## Alpha 206: Belegte Wirkungsketten und lokale Klima-Regelprüfung
+
+Dieser Abschnitt beschreibt die App-Fassung Alpha 206 auf Grundlage
+von Alpha 205, nicht den Nachweis einer konkreten Installation,
+einer separaten nativen Veröffentlichung oder realen Hausabnahme.
+
+Im Gesundheitsblick kannst du „Belegte HA-Wirkungsketten“ öffnen.
+Haus, Zone und Brain nutzen dieselben bereits bestätigten positiven
+Wirkungsbelege der Brain-Ansicht. Sichtbar werden der beobachtete
+binäre Eingang (Aus→Ein) mit Zeitpunkt, der zugehörige HA-Regelstart,
+der beobachtete zugeordnete Einzelziel-Aufruf sowie der bestätigte
+Zielwechsel mit letzter Bestätigung. Die Zwischenstufen tragen keine
+eigenen übermittelten Zeitpunkte. Geteilte Belege zählen nicht
+doppelt; die Zonenansicht zeigt nur ihren belegten Ausschnitt.
+Bekannte Gruppen-/virtuelle Lichtziele sind wie im bestehenden
+nativen Belegweg ausgeschlossen, bei unbekannter Alt-Zielart bleibt
+die tatsächliche Einzelgeräte-Eigenschaft offen. Weitere Zweige,
+physischer Tastendruck und Bedienabsicht sind nicht bestätigt.
+Keine oder nicht mehr gültige Kette bedeutet nicht, dass eine
+Funktion ausgefallen ist; aus AUS oder fehlender Meldung wird kein
+Fehler abgeleitet. Die früheren passiven Meldungshinweise sind davon
+getrennt. Kein neuer Lese-/Probe-/Schreibweg.
+
+Beim bereits belegten nativen Temperatur-/Feuchte-Referenzentwurf
+wählst du eine geeignete alternative lokale Einzelmessstelle und
+kannst „Regelbezüge im eingelesenen Bestand prüfen“ öffnen.
+Der Vergleich benennt sichtbar eingelesene lokale Regeln,
+wörtliche Fundstellen und direkte Entity-ID-Bezüge an Zustands-
+oder numerischen Auslösern/Bedingungen. Andere Verweise, Teilpfade
+und unbekannte Stellen sind getrennt. Es handelt sich um
+Konfiguration, nicht um gemessene Ausführung. Öffne bei Bedarf
+den zugehörigen Regelpfad; bei der Rückkehr gilt nur dieselbe
+Auswahl im selben Abruf. Bereichsreferenzen allein ändern keine
+direkt benannte Entity-ID. Skript-/Szenenaufrufe, Vorlagen,
+indirekte Bereichsauswahl, weitere Zonen und Integrationen können
+anders wirken und werden nicht vollständig aufgelöst. Die
+angezeigte Zahl geprüfter Regeln und Kürzungen sind keine Garantie
+eines vollständigen Verbraucherkatalogs. Kein Treffer im Ausschnitt
+bedeutet nicht „keine Verbraucher“. Kein neuer HA-/Recorder-Abruf,
+keine Speicherfreigabe; native Referenz, Gruppen und Regeln bleiben
+unverändert. Wechsel oder „Entwurf zurücksetzen“ verwirft den
+Vergleich.
+
+Die Messstellenwahl, die gemeinsame Detailkarte und der Detailtext
+des gewählten Brain-Punkts kennzeichnen bei einer nativen
+Temperatur-/Feuchte-Sammelreferenz die belegte Zugehörigkeit.
+Nur ein vollständig belegter lokaler nativer Quellenbestand mit
+passendem Abruf und übereinstimmenden verfügbaren Referenzangaben
+erlaubt die Aussage „Teil“ oder „Nicht Teil“. Offene, fehlende oder
+widersprüchliche Quellenbezüge bleiben offen; eine Einzelreferenz
+wird nicht als Gruppe eingeordnet. Die native Sammelreferenz bleibt
+als solche sichtbar. Die Angabe gilt für den Stand beim Einlesen:
+keine neue unabhängige Messstelle, Berechnung, Graphkante, Freigabe
+oder Änderung der Referenz, ihrer Gruppe oder ihrer Werte. Keine
+zusätzliche HA- oder Historienabfrage.
+
+**Konkurrenzprüfung für alle Lichtregel-Einstiege.** Das native
+Ziel und die belegte Gruppen-Zielmenge werden auch ohne vom Browser
+mitgelieferte Einzellichtliste gleich geprüft. Aktive gleich- oder
+gegenläufige native Lichtbefehle mit möglicher gleicher wörtlicher
+Zustandsflanke und überlappender Zielmenge sperren neue oder
+geänderte Steuerungen; prüfe den vorhandenen Regelpfad zur
+Wiederverwendung. Wörtliche State-Trigger und bedingte Zweige
+(einschließlich Wiederholungssequenzen) und belegte Gruppenroster
+werden begrenzt verglichen. Relevante opake Ziele, Pfade oder
+erschöpfte Grenzen bleiben offen und sperren die Übernahme.
+Definitiv andere Flanken/Ziele und ausgeschaltete Fremdregeln
+werden nicht pauschal blockiert. Ein receipt-gebundener eigener
+logischer Zielplatz bleibt nach reinem Zielwechsel auch unter alter
+UID belegt; niemals automatisch eine zweite UID erzeugen.
+Ein früherer Besitzbeleg, der nach unbestätigter Bearbeitung nicht
+mehr zur aktuellen nativen Definition dieser logischen Kombination
+passt, reicht nicht zur Neuanlage oder Übernahme, auch wenn dieser
+Pfad inzwischen deaktiviert ist. Eine fremd geänderte Beschreibung
+oder Bedingung allein widerlegt einen weiterhin möglichen
+überlappenden Lichtpfad nicht. Aus einer bloßen fremden UID-Form
+wird kein Eigentum abgeleitet. Preview,
+Bestätigung und Readback vor/nach Label binden denselben Zielroster
+und prüfen bekannte Konkurrenz erneut. Eine nicht bestätigte
+native Speicherung kann schon aktiv sein: Originalregel prüfen,
+nicht erneut anlegen. Keine laufenden Aktionen werden abgebrochen,
+keine alten Regeln automatisch deaktiviert oder zurückgerollt. Bei
+Ausführungsunsicherheit bleibt Ersatz ein Vergleich, keine Freigabe.
+Aktive Läufe sind für einen zukünftigen Übernahme-/Ersatzweg ein
+gesondertes Pflichtkriterium. Kein neuer Gerätebefehl, kein
+vollständiger Kausalitätsbeleg oder atomarer nativer Schreibvertrag.
+
+**Ein aktueller Gruppenpfad darf seinen beobachteten Roster
+nicht über eine Änderung hinweg als denselben Wirkungsbeleg
+fortführen.** Geänderte oder widersprüchliche native Mitglieder-/
+Registry-Identitäten bzw. gemeldete Gruppenart entwerten alte
+Layout-/Wirkungsbindungen; gleiche Zahl allein genügt nicht.
+Bloße Reihenfolge ist kein Mitgliederwechsel.
+Meldet ein zuvor direkt belegtes Gruppenmitglied jetzt selbst
+Gruppenmerkmale, entwertet das ebenfalls die frühere Bindung, auch
+wenn die Elternliste gleich bleibt. Alte Meldungszeitpunkte werden
+nicht als neuere Änderung übernommen. Bei unvollständigem
+oder uneinheitlichem beobachtetem Bestand bleibt die neue
+Gruppen-Wirkungsbindung offen; erst ein kohärenter zugelassener
+Abruf kann eine erneute Bindung eröffnen. Ein alter Ereignisstand
+oder ein inzwischen gerissener Abruf wird nicht erneut als aktuell
+ausgegeben. Keine Rekonstruktion einer nicht gemeldeten
+Gruppenoption, keine neuen öffentlichen Roster-Rohdaten, kein
+zusätzlicher Abruf oder Schreibweg.
+
+**Begrenzter Teilbereichsschutz.** Bei nachweislich mehreren
+physischen Nutzräumen desselben Zonenkontexts oder klarer
+Querzuordnung von direktem Ziel und Luxmessstelle wird keine neue
+zonenweite Lichtregel und keine neue Ziel- oder Luxbindung
+freigegeben. Eine unveränderte bereits vorhandene Verknüpfung
+bleibt im bisherigen Bestandsweg; manuelle Einzelbedienung und
+Anzeige vorhandener Regeln werden nicht verändert. Die
+Auto-Vorschau lässt bekannten Mehrraum- oder Querbezug aus; eine
+noch nicht gemeldete Registry-Entität kann einen zweiten belegten
+Raum nachweisen, weshalb der Server erneut prüft. Explizit nativ
+als Diagnose/Konfiguration markierte unbeteiligte Umweltmessungen
+zählen nicht als physischer Nutzraum; ausgewählte fremde
+Luxquellen und beteiligte Präsenz-/Lichtpfade bleiben in der
+Ortsprüfung. Nur das bekannte Enum als sichtbarer nativer Hinweis,
+keine neue automatische Quellwahl oder Freigabe. Ein fehlender
+Treffer ist gerade **kein** Nachweis zulässiger örtlicher
+Zuordnung; unklare alte Orts-, Rollen- und Quellenbezüge bleiben
+offen. Diese negative Wache allein begründet keine
+Teilbereichszugehörigkeit, Raum-Freigabe, zusätzliche Zonenregel
+oder Schreibberechtigung.
+
+**Lesender Raum-Pilot.** Ein Eigentümer kann bewusst genau eine
+zugelassene Zone als lesenden Pilot öffnen. Dazu wird das vorhandene
+Habituszonen-Dashboard über den bestehenden nativen Leseweg einmal
+abgerufen; bekannte Registry-/Zonen-/Entitätsbindungen und aktuelle
+Auswahl werden vor und nach dem Abruf geprüft. Die bereits vorhandene Owner-Inventur bindet verwendete native
+Identitäten/Rollen flüchtig an denselben Reader; Messwerte/Zeitpunkte
+werden nicht als Identität verwendet. Keine neuen Registry-Abfragen
+durch die Snapshot-Projektion. Nur minimierte
+Raumreferenzen und Reihenfolge der erklärten Raumkarten, keine
+Rohkonfiguration, keine fremden Dashboardabrufe, keine Ausführung
+von Vorlagen. Eine eindeutige native Bereichszuordnung bleibt ohne
+zweite Raumrollenbestätigung erhalten, unklare Zuordnung und
+unvollständige Verbraucherlogik bleiben ausdrücklich offen.
+Gesamt-Anwesenheit ist ausschließlich die native Sammelmeldung. Belegt
+unterschiedliche native Zonen- und Raummeldungen werden nur
+als Hinweis mit offener Ursache kenntlich, nicht als zweiter
+berechneter Präsenzsensor oder als „alle Räume frei“.
+Keine Zonen-Nachlauf-, Timer-, Sensorwahl- oder Versatzkonfiguration
+im Pilot. Teilräume haben jeweils ihren lokalen lesenden Ausschnitt;
+lokale Meldungen, belegte Bestandsregeln und fehlende Abdeckung
+bleiben getrennt. Nur weiterhin passend gebundene native
+Bereichs-Messreferenzen liefern den Raumwert; bei Identitäts- oder
+Zugehörigkeitsdrift wird er nicht in ein Gesamtmaß umgerechnet.
+Eine fehlende Gruppenquellenbindung bleibt als offene Abdeckung
+kenntlich, nicht als neue unabhängige Messstelle.
+Ein Zonen-Ø ist nur bei vollständiger, belegter Raumabdeckung
+sichtbar. Er nutzt letzte gemeldete HA-Raumwerte mit möglicherweise
+unterschiedlichen Messzeitpunkten; kein zeitgleicher Verlauf oder
+Frischenachweis. Bei Teilwerten werden ausschließlich belegte Räume
+und ihre Herkunft genannt, kein scheinbarer Gesamt-Ø. Keine neue
+Abfrage. „Letzte HA-Werte · Messzeiten können abweichen“ kennzeichnet
+diesen Stand.
+Signalisiert der bestehende Ereignisabgleich eine nicht vollständig
+übertragene Änderung oder einen neuen Stream-Gap, bleibt die alte
+Raumstruktur lesend erreichbar, aber die bisherige Messwertabdeckung
+ist nicht mehr verifiziert. Kein früherer Gesamt-Ø oder 2/2-Wert.
+Individuelle zuletzt gemeldete Werte sind ausdrücklich nicht neu
+verifiziert; es wird kein konkreter Ausfall oder neue Messung
+geraten. Erst die ohnehin vorhandene frische Snapshot-/bewusste
+Dashboardbindung kann wieder korrekte Abdeckung bestätigen.
+Keine zusätzliche Abfrage oder neue Poll-Strecke. Brain und Raumansicht verwenden denselben aktuellen
+Scope, keine künstliche Entität oder neue Wirkungsbeziehung.
+
+Der Start des Piloten setzt vor der nativen Dashboardlesung eine
+flüchtige Verweigerung für den selben Eigentümer und nativen
+Zonenanker. Auch bestehende Auswahlfenster dürfen damit keine
+bisherigen Zonenregelschreibwege, Helferanlagen oder gebundene
+Helfer-/Klima-Referenzänderungen bestätigen. Zugehörige alte
+Bestätigungstickets verfallen; ein erfolgloser Abruf, Struktur- oder
+Autorisierungswechsel aktiviert sie nicht wieder. Nur ausdrücklich
+bestätigtes Beenden mit aktuellem Owner-Reader löst die Verweigerung.
+Eine neue Konfiguration setzt danach eine neue Auswahl/Vorschau
+und die unveränderten bisherigen Schutzprüfungen voraus. Bei
+einem nicht mehr zugelassenen, zuvor lokal genau bekannten
+Pilotanker ist bewusstes Beenden aus der Hausübersicht möglich;
+nur mit aktuellem Owner-Reader, keine Offenlegung entzogener
+Kennungen. Andere Zonen und Nutzer sowie manuelle native Originalsteuerung bleiben
+unberührt. Kein Timerstart, keine neue/zusätzliche Raum- oder
+Zonenregel, keine Übernahme oder Deaktivierung vorhandener Regeln,
+keine Behauptung über komplette tatsächliche Verbraucherlisten.
+Die hier beschriebenen Quellfunktionen werden mit fiktiven
+Room-/Dashboard-/Registry-Daten geprüft, nicht am produktiven Haus.
 
 ## Alpha 205: passive Gesundheit, Matter-Originalnavigation und Klima-Alternativentwurf
 

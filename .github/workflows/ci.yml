@@ -58,6 +58,8 @@ jobs:
             exit 1
           fi
           python scripts/release_preflight.py --candidate "$CANDIDATE_SHA" --published "$COMPARISON_SHA" --allow-unchanged
+      - name: Install runtime and source-audit test dependencies
+        run: python -m pip install --disable-pip-version-check --requirement pilotsuite/requirements.txt PyYAML==6.0.3 jsonschema==4.26.0
       - name: Check frontend syntax and selection model
         run: |
           node --check pilotsuite/pilotsuite/web/zone-presence.js
@@ -77,8 +79,6 @@ jobs:
           node --test pilotsuite/tests/*.test.cjs
           python scripts/sync_app_panel_assets.py --check
           node --test scripts/test_app_panel_contract.cjs scripts/test_stock_panel_capability.cjs scripts/test_styx_local_app_handoff.cjs scripts/test_legacy_habitus_session.cjs scripts/test_legacy_zone_history.cjs scripts/test_app_borrowed_host_actual.cjs scripts/test_recovered_native_grouped_secondary_finder_memory.cjs scripts/test_recovered_native_zone_device_group_memory.cjs scripts/test_recovered_native_zone_primary_authority_memory.cjs scripts/*.test.cjs
-      - name: Install runtime and source-audit test dependencies
-        run: python -m pip install --disable-pip-version-check --requirement pilotsuite/requirements.txt PyYAML==6.0.3
       - name: Compile Python
         run: python -m compileall -q pilotsuite/pilotsuite pilotsuite/tests
       - name: Run unit tests

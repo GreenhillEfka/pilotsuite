@@ -704,6 +704,102 @@ def scene_config_request(key, uid):
         conn.close()
 
 
+def _light_group_candidate(platform, attrs):
+    return (platform == "group" or ha.has_light_members(attrs)
+            or any(key in attrs for key in ("group_members", "members", "source_entity_id"))
+            or attrs.get("is_group", False) is not False
+            or attrs.get("is_hue_group", False) is not False)
+
+
+def _literal_light_children(platform, attrs):
+    """One bounded native light-group roster, or None if it is opaque."""
+    if not _light_group_candidate(platform, attrs):
+        return ()
+    ids = attrs.get("entity_id")
+    if (platform != "group" or attrs.get("is_hue_group", False) is not False
+            or "source_entity_id" in attrs or not isinstance(ids, list)
+            or not 1 <= len(ids) <= 128
+            or not all(isinstance(eid, str) and re.fullmatch(r"light\.[a-z0-9_]{1,192}", eid) for eid in ids)
+            or len(set(ids)) != len(ids)
+            or any(attrs.get(key, ids) != ids for key in ("group_entities", "group_members", "members"))):
+        return None
+    return tuple(sorted(ids))
+
+
+def _literal_light_tree(rows, states, root, *, strict=False):
+    """Bounded current registry/roster projection, not physical effect proof.
+
+    Unresolved aggregate branches never establish disjointness. A direct
+    literal identity is retained even for legacy lights without a typed
+    leaf declaration; strict competing projections with a virtual/derived
+    endpoint remain open. No additional HA read.
+    """
+    roster, active = {}, set()
+    opaque = {"template","switch_as_x","universal","proxy","script","automation"}
+    def visit(eid):
+        if eid in active or len(active) >= 12:
+            raise Problem("rule_target_review_required")
+        if eid in roster:
+            return
+        if len(roster) >= 256:
+            raise Problem("rule_target_review_required")
+        row, state = rows.get(eid), states.get(eid)
+        attrs = state.get("attributes") if isinstance(state, dict) else None
+        if (not isinstance(row, dict) or not isinstance(attrs, dict)
+                or not isinstance(row.get("id"),str)
+                or not re.fullmatch(r"[a-f0-9]{32}", row["id"])
+                or row.get("disabled_by",True) is not None
+                or row.get("hidden_by",True) is not None
+                or any(attrs.get(flag,False) is not False for flag in ("restored","assumed_state"))):
+            raise Problem("rule_target_review_required")
+        children = _literal_light_children(row.get("platform"), attrs)
+        if children is None or (children and state.get("state") not in ("on","off")):
+            raise Problem("rule_target_review_required")
+        if not children and strict and row.get("platform") in opaque:
+            raise Problem("rule_target_review_required")
+        roster[eid] = children
+        active.add(eid)
+        for child in children:
+            visit(child)
+        active.remove(eid)
+    visit(root)
+    return roster
+
+
+def _light_rule_binding(raw, local, members, layout, zone, tag, target, target_review):
+    """Same server-qualified target tree for every light draft and readback.
+
+    Only identities/rosters, not current ON/OFF/brightness values or a
+    global label-recipient census, enter this private stamp: the one new
+    automation is intentionally labelled between the two readbacks.
+    """
+    rows={r["entity_id"]:r for r in raw["entities"]}
+    states={r["entity_id"]:r for r in raw["states"]}
+    tree=_literal_light_tree(rows,states,target)
+    leaves=sorted(eid for eid,children in tree.items() if not children)
+    group=bool(tree[target])
+    if (group and (not target_review or target_review.get("kind")!="group" or target_review.get("members")!=leaves)
+            or not group and target_review is not None):
+        raise Problem("rule_target_review_required")
+    devices={r["id"]:r for r in raw["devices"]}
+    areas={r["area_id"]:r for r in raw["areas"]}
+    registry_fields=("id","entity_id","platform","unique_id","config_entry_id","device_id","area_id","labels","hidden_by","disabled_by")
+    device_fields=("id","identifiers","connections","area_id","labels","hidden_by","disabled_by")
+    proof=[]
+    for eid,children in sorted(tree.items()):
+        r=rows[eid]
+        k=(zone,tag,"registry:"+r["id"],eid)
+        if (eid not in local or k not in members or members[k]!=layout.members.get(k) or members[k] is None
+                or group and local[eid].get("labels")!=[tag]):
+            raise Problem("selection_expired")
+        dev=devices.get(r.get("device_id"),{})
+        area=areas.get(r.get("area_id") or dev.get("area_id"),{})
+        proof.append([eid,{key:r.get(key) for key in registry_fields},
+                      {key:dev.get(key) for key in device_fields},
+                      {key:area.get(key) for key in ("area_id","labels")},list(children)])
+    return signature(proof), set(tree)
+
+
 def _scoped_target_review(key, raw, local, members, layout, zone, tag, target, action):
     """Bind the directly declared target and exact expanded group roster.
 
@@ -721,10 +817,7 @@ def _scoped_target_review(key, raw, local, members, layout, zone, tag, target, a
     # A vendor roster cannot become a single leaf just because it does
     # not use HA's standard entity_id attribute. Keep this classification
     # aligned with the inventory and the effect evidence on reconnect.
-    def group_candidate(platform, a):
-        return (platform == "group" or ha.has_light_members(a)
-                or a.get("is_hue_group", False) is not False)
-    group = action.startswith("light.") and group_candidate(row.get("platform"), attrs)
+    group = action.startswith("light.") and _light_group_candidate(row.get("platform"), attrs)
     if not scene and not group:
         return None, None
     scope = (zone,tag)
@@ -768,12 +861,13 @@ def _scoped_target_review(key, raw, local, members, layout, zone, tag, target, a
         a = reading(eid)
         require(not eid.startswith(("group.","scene.","script.","automation.")))
         scope_kind = obj.get("platform")
-        if group_candidate(scope_kind, a):
-            # Only the existing typed light-group pattern is qualified. A
-            # vendor fixture with nested endpoints may have opaque effects.
-            require(scope_kind == "group" and eid.startswith("light."))
-            children = listed(a)
-            require(all(e.startswith("light.") for e in children))
+        if _light_group_candidate(scope_kind, a):
+            # The same bounded native roster resolver is used for competing
+            # literal light targets. A vendor/derived aggregate remains open.
+            require(eid.startswith("light."))
+            children = _literal_light_children(scope_kind, a)
+            require(children is not None and bool(children))
+            children = list(children)
         else:
             children = []
         stamp[eid] = [{k:obj.get(k) for k in registry_keys},children]
@@ -840,110 +934,226 @@ def _scoped_target_review(key, raw, local, members, layout, zone, tag, target, a
 
 
 
-def _opposed_light_selection(configs,raw,editing,anchor,transition,target,selected,*,include_same=False):
-    """Recognize a bounded, literal competing branch conservatively.
+def _competing_light_selection(configs, raw, editing, anchor, transition, wanted, *, prior_receipt_scope=()):
+    """Bounded possible same-entry light writers, not actual HA execution.
 
-    A matching direct command may still have additional conditions. This is
-    a reason to require separate review, never a proof that it will execute.
-    Opaque targets and templates remain outside the provable set.
+    Both same-direction and opposing commands require native review. Only
+    literal state-edge matches and existing target identities are compared.
+    Unknown relevant target/branch information is not proof of disjointness.
+    Other HA engines, scripts/scenes and indirect effects are not resolved.
     """
     states={r["entity_id"]:r for r in raw["states"]}
     rows={r["entity_id"]:r for r in raw["entities"]}
-    wanted={r["entity_id"] for r in selected}|{target}
-    opposite="light.turn_off" if transition=="on" else "light.turn_on"
-    commands={opposite}
-    if include_same:
-        # A target-only replacement must not duplicate another known
-        # direct command on the same transition, even in the same direction.
-        commands.add("light.turn_on" if transition=="on" else "light.turn_off")
     before="off" if transition=="on" else "on"
-    def known_targets(eid,seen=None):
-        if not isinstance(eid,str) or not eid.startswith("light."):return set()
-        seen=set() if seen is None else seen
-        if eid in seen or len(seen)>=256:return set()
-        seen.add(eid)
-        result={eid}
-        attrs=states.get(eid,{}).get("attributes")
-        if rows.get(eid,{}).get("platform")!="group" or not isinstance(attrs,dict):
-            return result
-        ids=attrs.get("entity_id")
-        if (isinstance(ids,list) and 1<=len(ids)<=128 and all(isinstance(v,str) for v in ids)
-                and len(set(ids))==len(ids) and attrs.get("group_entities",ids)==ids):
-            for member in ids:result|=known_targets(member,seen)
-        return result
-    def listed(value,match):
-        return value==match or (isinstance(value,list) and 1<=len(value)<=128
-                and all(isinstance(v,str) for v in value) and match in value)
-    def matching_trigger(t):
-        return (isinstance(t,dict) and t.get("enabled",True) is True
-             and t.get("trigger",t.get("platform"))=="state" and listed(t.get("entity_id"),anchor)
-             and listed(t.get("to"),transition) and listed(t.get("from",before),before)
-             and not listed(t.get("not_to"),transition) and not listed(t.get("not_from"),before))
-    def possible(actions, budget, depth=0):
-        """A literal direct opposition, and unconditional sequential stop.
-        Conditional branches can establish possible opposition without
-        proving their predicates. A conditional stop cannot suppress a
-        subsequent potentially reachable command. An exhausted bound is
-        incompleteness, not proof of disjointness.
-        """
+    commands={"light.turn_on","light.turn_off","light.toggle",
+              "homeassistant.turn_on","homeassistant.turn_off","homeassistant.toggle"}
+    def sequence(value, *, optional=False, cap=128):
+        if value is None and optional:
+            return []
+        if isinstance(value,dict):
+            value=[value]
+        if not isinstance(value,list) or cap is not None and len(value)>cap:
+            raise Problem("rule_target_review_required")
+        return value
+    def strings(value):
+        seq=value if isinstance(value,list) else [value]
+        if (not 1<=len(seq)<=128 or not all(isinstance(v,str) and v for v in seq)
+                or len(set(seq))!=len(seq)):
+            raise Problem("rule_target_review_required")
+        return seq
+    def possible_triggers(triggers):
+        matches=False
+        budget=[128]
+        def visit(nodes, depth=0):
+            nonlocal matches
+            if depth>8:
+                raise Problem("rule_target_review_required")
+            for t in sequence(nodes):
+                budget[0]-=1
+                if budget[0]<0 or not isinstance(t,dict):
+                    raise Problem("rule_target_review_required")
+                if t.get("enabled",True) is False:
+                    continue
+                if t.get("enabled",True) is not True:
+                    raise Problem("rule_target_review_required")
+                if "triggers" in t:
+                    if "trigger" in t or "platform" in t:
+                        raise Problem("rule_target_review_required")
+                    visit(t["triggers"],depth+1)
+                    continue
+                if "trigger" in t and "platform" in t and t["trigger"]!=t["platform"]:
+                    raise Problem("rule_target_review_required")
+                kind=t.get("trigger",t.get("platform"))
+                if not isinstance(kind,str) or not kind:
+                    raise Problem("rule_target_review_required")
+                if kind!="state":
+                    continue
+                ids=strings(t.get("entity_id"))
+                if not all(re.fullmatch(r"[a-z0-9_]{1,48}\.[a-z0-9_]{1,192}",eid) for eid in ids):
+                    raise Problem("rule_target_review_required")
+                if anchor not in ids:
+                    continue
+                # A native state trigger with either side absent/null is
+                # not an exact exclusion. Attribute-oriented triggers are
+                # not a proven exclusion of this coinciding state change.
+                if t.get("attribute") is not None:
+                    raise Problem("rule_target_review_required")
+                qualified=True
+                for pos,neg,v in (("from","not_from",before),("to","not_to",transition)):
+                    a,b=t.get(pos),t.get(neg)
+                    if a is not None and b is not None:
+                        raise Problem("rule_target_review_required")
+                    if a is not None:
+                        aa=strings(a)
+                        if any("{{" in x or "{%" in x or x.startswith("!input ") for x in aa):
+                            raise Problem("rule_target_review_required")
+                        qualified &= v in aa
+                    if b is not None:
+                        bb=strings(b)
+                        if any("{{" in x or "{%" in x or x.startswith("!input ") for x in bb):
+                            raise Problem("rule_target_review_required")
+                        qualified &= v not in bb
+                matches |= qualified
+        visit(triggers)
+        return matches
+    cache={}
+    def target_match(step):
+        # Literal current HA target, including legacy service syntax.
+        # Mixed device/area/label selectors and templates cannot establish
+        # disjointness. Never silently substitute the entity list.
+        target=step.get("target",{})
+        data=step.get("data",{})
+        if not isinstance(target,dict) or not isinstance(data,dict) or step.get("data_template") is not None:
+            raise Problem("rule_target_review_required")
+        if not set(target)<={"entity_id"} or any(k in data or k in step for k in ("device_id","area_id","label_id","floor_id")):
+            raise Problem("rule_target_review_required")
+        sources=[strings(v) for v in (target.get("entity_id"),step.get("entity_id"),data.get("entity_id")) if v is not None]
+        if not sources or any(set(x)!=set(sources[0]) for x in sources[1:]):
+            raise Problem("rule_target_review_required")
+        for eid in sources[0]:
+            if not re.fullmatch(r"[a-z0-9_]{1,48}\.[a-z0-9_]{1,192}",eid):
+                raise Problem("rule_target_review_required")
+            if eid in wanted:
+                return True
+            if not eid.startswith("light."):
+                if eid.startswith(("group.","scene.","script.","automation.")):
+                    raise Problem("rule_target_review_required")
+                # A generic homeassistant service may select another domain.
+                # A light service with a mismatched domain is not a valid
+                # disjoint target declaration.
+                if step.get("action",step.get("service","")).startswith("light."):
+                    raise Problem("rule_target_review_required")
+                continue
+            if eid not in cache:
+                cache[eid]=set(_literal_light_tree(rows,states,eid,strict=True))
+            if wanted & cache[eid]:
+                return True
+        return False
+    def possible(actions,budget,depth=0,*,optional=False):
         if depth>16:
             raise Problem("rule_target_review_required")
-        if not isinstance(actions,list):
-            return False,False
-        for step in actions:
+        for step in sequence(actions,optional=optional,cap=None):
             budget[0]-=1
-            if budget[0]<0:
+            if budget[0]<0 or not isinstance(step,dict):
                 raise Problem("rule_target_review_required")
-            if not isinstance(step,dict) or step.get("enabled",True) is not True:
+            if step.get("enabled",True) is False:
                 continue
+            if step.get("enabled",True) is not True:
+                raise Problem("rule_target_review_required")
+            kinds=int("action" in step or "service" in step)+sum(
+                key in step for key in ("stop","sequence","choose","if","repeat","parallel",
+                    "condition","delay","wait_template","wait_for_trigger","variables"))
+            if kinds!=1:
+                raise Problem("rule_target_review_required")
             if "stop" in step:
+                if set(step)-{"stop","error","alias","enabled"}:
+                    raise Problem("rule_target_review_required")
                 return False,True
-            command=step.get("action",step.get("service"))
-            if isinstance(command,str) and command in commands:
-                binding=step.get("target")
-                if isinstance(binding,dict) and set(binding)=={"entity_id"}:
-                    seq=binding["entity_id"]
-                    if isinstance(seq,str):seq=[seq]
-                    if (isinstance(seq,list) and 1<=len(seq)<=128 and all(isinstance(eid,str) for eid in seq)
-                            and any(wanted & known_targets(eid) for eid in seq)):
-                        return True,False
-            if isinstance(step.get("sequence"),list):
+            if "action" in step or "service" in step:
+                if "action" in step and "service" in step:
+                    raise Problem("rule_target_review_required")
+                command=step.get("action",step.get("service"))
+                if not isinstance(command,str) or not re.fullmatch(r"[a-z0-9_]+\.[a-z0-9_]+",command):
+                    raise Problem("rule_target_review_required")
+                if command in commands and target_match(step):
+                    return True,False
+                if command.startswith(("script.","scene.","automation.")):
+                    # The directly relevant trigger reaches an opaque writer;
+                    # never infer its targets or steal the existing path.
+                    raise Problem("rule_target_review_required")
+                continue
+            if "sequence" in step:
                 found,stopped=possible(step["sequence"],budget,depth+1)
                 if found or stopped:
                     return found,stopped
-            branches=step.get("choose")
-            if isinstance(branches,list):
-                for branch in branches:
+                continue
+            if "choose" in step:
+                for branch in sequence(step["choose"]):
                     budget[0]-=1
-                    if budget[0]<0:
+                    if budget[0]<0 or not isinstance(branch,dict):
                         raise Problem("rule_target_review_required")
-                    if isinstance(branch,dict) and branch.get("enabled",True) is True:
-                        found,_=possible(branch.get("sequence"),budget,depth+1)
-                        if found:
-                            return True,False
-                found,_=possible(step.get("default"),budget,depth+1)
-                if found:
-                    return True,False
-            if "if" in step:
-                for key in ("then","else"):
-                    found,_=possible(step.get(key),budget,depth+1)
+                    if branch.get("enabled",True) is False:
+                        continue
+                    if branch.get("enabled",True) is not True:
+                        raise Problem("rule_target_review_required")
+                    found,_=possible(branch.get("sequence"),budget,depth+1)
                     if found:
                         return True,False
-            if isinstance(step.get("parallel"),list):
-                for branch in step["parallel"]:
+                found,_=possible(step.get("default"),budget,depth+1,optional=True)
+                if found:
+                    return True,False
+                continue
+            if "if" in step:
+                for key in ("then","else"):
+                    found,_=possible(step.get(key),budget,depth+1,optional=True)
+                    if found:
+                        return True,False
+                continue
+            if "parallel" in step:
+                # A stop in one branch does not exclude other branches.
+                for branch in sequence(step["parallel"],cap=None):
                     found,_=possible([branch],budget,depth+1)
                     if found:
                         return True,False
+                continue
+            if "repeat" in step:
+                repeat=step["repeat"]
+                if (not isinstance(repeat,dict) or "sequence" not in repeat
+                        or len(set(repeat)&{"count","for_each","while","until"})!=1
+                        or not set(repeat)<={"sequence","count","for_each","while","until"}):
+                    raise Problem("rule_target_review_required")
+                if type(repeat.get("count")) is int and repeat["count"]==0:
+                    continue
+                found,_=possible(repeat["sequence"],budget,depth+1)
+                if found:
+                    return True,False
+                continue
+            if any(k in step for k in ("condition","delay","wait_template","wait_for_trigger","variables")):
+                continue
+            raise Problem("rule_target_review_required")
         return False,False
     for rid,cfg in configs.items():
-        if rid==editing or states.get(rid,{}).get("state")!="on" or not isinstance(cfg,dict):
+        if rid==editing or (states.get(rid,{}).get("state")!="on" and rid not in prior_receipt_scope):
             continue
-        triggers=cfg.get("triggers",cfg.get("trigger"))
-        if isinstance(triggers,dict):triggers=[triggers]
-        actions=cfg.get("actions",cfg.get("action"))
-        if isinstance(actions,dict):actions=[actions]
-        if (isinstance(triggers,list) and len(triggers)<=128 and any(matching_trigger(t) for t in triggers)
-                and possible(actions,[4096])[0]):
+        if not isinstance(cfg,dict):
+            raise Problem("rule_target_review_required")
+        try:
+            if "triggers" in cfg and "trigger" in cfg:
+                raise Problem("rule_target_review_required")
+            matches=possible_triggers(cfg.get("triggers",cfg.get("trigger")))
+        except Problem:
+            # Even a trigger bound/malformed selector cannot certify a
+            # potentially overlapping target. A proven disjoint action
+            # remains unrelated and is not blocked by another function.
+            matches=None
+        if matches is False:
+            continue
+        if "actions" in cfg and "action" in cfg:
+            raise Problem("rule_target_review_required")
+        found,_=possible(cfg.get("actions",cfg.get("action")),[4096])
+        if found:
+            if matches is None:
+                raise Problem("rule_target_review_required")
             return True
     return False
 
@@ -1110,6 +1320,70 @@ def _retarget_v1_definition(old,previous,target,action):
         return None
 
 
+def _multi_room_light_guard(raw, rows, marker, zone, tag, fields):
+    """Negative guard only; a room hint cannot authorize local rules."""
+    places={a["area_id"]:a for a in raw["areas"]
+            if isinstance(a.get("labels"),list) and tag in a["labels"]}
+    if len(places)<2:
+        return
+    devices={d["id"]:d for d in raw["devices"]}
+    states={r["entity_id"]:r for r in raw["states"]}
+    admitted = {}
+    confirmed=set()
+    def marks(r):
+        labels=r.get("labels",[])
+        return {x for x in labels if isinstance(x,str)} if isinstance(labels,list) else set()
+    def classification(r):
+        attrs=states.get(r["entity_id"],{}).get("attributes")
+        attrs=attrs if isinstance(attrs,dict) else {}
+        cls=attrs.get("device_class") or r.get("device_class") or r.get("original_device_class")
+        return attrs,cls
+    def aggregate(r,attrs):
+        return (r.get("platform") in ("group","min_max") or
+                any(k in attrs for k in ("entity_id","group_members","group_entities","source_entity_id","members")) or
+                any(attrs.get(k,False) is not False for k in ("is_group","is_hue_group")))
+    for r in raw["entities"]:
+        tags=marks(r)
+        eid=r["entity_id"]
+        if marker in tags:
+            continue
+        if r.get("disabled_by") is not None or r.get("hidden_by") is not None:
+            continue
+        device=devices.get(r.get("device_id"),{})
+        if device and device.get("disabled_by") is None and device.get("hidden_by") is None:
+            tags |= marks(device)
+        if tag not in tags:
+            continue
+        attrs,cls=classification(r)
+        area=r.get("area_id")
+        if area is None:
+            area=device.get("area_id")
+        admitted[eid]=(r,attrs,cls,area)
+        if aggregate(r,attrs):
+            continue
+        # An explicitly categorized, unrelated technical environmental
+        # reporter is not a second occupied room. Retain the identity in
+        # admitted: a deliberately selected foreign lux still conflicts.
+        # Neither the category nor this negative guard grants permission.
+        if (eid.startswith("sensor.") and cls in ("illuminance","temperature","humidity")
+                and r.get("entity_category") in ("diagnostic","config") and eid!=fields.get("lux")):
+            continue
+        if (eid.startswith(("light.","climate."))
+                or eid.startswith("binary_sensor.") and cls in ("motion","occupancy","presence")
+                or eid.startswith("sensor.") and cls in ("illuminance","temperature","humidity")):
+            if isinstance(area,str) and area in places:
+                confirmed.add(area)
+    if len(confirmed)>1:
+        raise Problem("rule_area_unresolved")
+    # Positive contradiction only. Empty declared areas do not prove a
+    # second physical room. Shared physical areas still count for denial.
+    target=admitted.get(fields["target"])
+    lux=admitted.get(fields.get("lux"))
+    if (target and lux and not aggregate(target[0],target[1]) and not aggregate(lux[0],lux[1])
+        and isinstance(target[3],str) and isinstance(lux[3],str) and target[3] in places and lux[3] in places and target[3]!=lux[3]):
+        raise Problem("rule_area_unresolved")
+
+
 class Rules:
     def __init__(self, directory, *, group_summaries=None):
         self.directory = directory
@@ -1125,6 +1399,53 @@ class Rules:
             return (self.directory / uid).read_text() == signature(config)
         except (OSError,ValueError):
             return False
+
+    def _owned_light_slot(self, configs, raw, local, tag, anchor, transition, target, wanted, editing):
+        """A previous receipt can withhold a duplicate, never grant ownership.
+
+        A native rule may have retained its UID across an unverified edit
+        and later external description/condition changes. Exact current
+        recipe/receipt identity may establish an existing slot; an older
+        receipt plus a possible overlapping native path only requires review,
+        even if the native rule is currently disabled. Do not equate copied
+        names, role labels or UID-shaped strings without a prior receipt.
+        """
+        rows={r["entity_id"]:r for r in raw["entities"]}
+        states={r["entity_id"]:r for r in raw["states"]}
+        for eid,cfg in configs.items():
+            if eid==editing:
+                continue
+            uid=cfg.get("id")
+            native_uids={v for v in (uid,rows.get(eid,{}).get("unique_id"),
+                                      (states.get(eid,{}).get("attributes") or {}).get("id"))
+                         if isinstance(v,str) and ID.fullmatch(v)}
+            for previous_uid in sorted(native_uids):
+                try:
+                    recorded=(self.directory/previous_uid).read_bytes()
+                except FileNotFoundError:
+                    continue
+                except OSError:
+                    # An unreadable prior receipt is no current ownership proof.
+                    recorded=None
+                if (previous_uid==uid and recorded==signature(cfg).encode()
+                        and _declaration(cfg,local) is not None
+                        and cfg.get("description") in {
+                            "PilotSuite · Bestätigte Zonenregel · "+suffix_tag
+                            for suffix_tag in (tag,*(tag+x for x in COLOR_SUFFIXES.values()))}):
+                    tr=cfg["triggers"][0]
+                    cmd=cfg["actions"][0]
+                    if "parallel" in cmd:
+                        cmd=cmd["parallel"][0]["sequence"][0]
+                    if (tr.get("entity_id")==anchor and tr.get("to")==transition
+                            and cmd.get("action") in ("light.turn_on","light.turn_off")
+                            and cmd.get("target")=={"entity_id":target}):
+                        return True
+                # A changed or not fully recognized receipt-bound native
+                # definition is an uncertain writer, not a second free UID.
+                if _competing_light_selection({eid:cfg},raw,editing,anchor,transition,wanted,
+                                                prior_receipt_scope={eid}):
+                    raise Problem("rule_target_review_required")
+        return False
 
     def _presence_group(self, raw, rows, marker, zone, tag, eid, group):
         # Reuse the same admission and coverage check as the zone view. Keep the
@@ -1210,6 +1531,8 @@ class Rules:
         group = (self._presence_group(raw, rows, app.marker, zone, tag, presence, local.get(presence, {}))
                  if presence else {})
         trigger_entity = presence or anchor
+        if action in ("light.turn_on","light.turn_off") and (not edit or retarget is not None):
+            _multi_room_light_guard(raw,rows,app.marker,zone,tag,fields)
         identities = []
         pair=options.get("time_helpers")
         if pair:
@@ -1330,6 +1653,11 @@ class Rules:
                     or signature(old)!=edit["revision"] or link.ask("automation/config",entity_id=editing).get("config")!=old):
                 raise Problem("rule_receipt_mismatch")
             identities.append([editing,row["id"],edit["revision"]])
+            old_conditions=old.get("conditions",[])
+            old_lux=old_conditions[0].get("entity_id") if old_conditions and isinstance(old_conditions[0],dict) and old_conditions[0].get("condition")=="numeric_state" else None
+            area_rebind=bool(action in ("light.turn_on","light.turn_off") and lux is not None and old_lux!=lux)
+            if area_rebind:
+                _multi_room_light_guard(raw,rows,app.marker,zone,tag,fields)
         elif (any(s["entity_id"].startswith("automation.") and (s.get("attributes") or {}).get("id")==uid
                 for s in raw["states"])
                 or any(r["entity_id"].startswith("automation.") and r.get("unique_id")==uid
@@ -1343,6 +1671,7 @@ class Rules:
         cfg = {"alias":f"PilotSuite · {name[:60]} · {label} · {target[:70]}",
                "description":"PilotSuite · Bestätigte Zonenregel · "+tag+COLOR_SUFFIXES.get(options.get("recipe_version"),""), **steps, "mode":"single"}
         preview = {"helper_values": helper_values} if helpers else {}
+        if editing and area_rebind:preview["_area_rebind"]=True
         offset=options.get("time_offset_minutes",0)
         if pair:
             preview.update(time_helpers=pair,time_values=time_values)
@@ -1355,6 +1684,11 @@ class Rules:
         legacy = sorted((eid,row["id"],states[eid].get("state")) for eid,row in local.items()
                         if eid.startswith("automation."))
         target_proof,target_review=_scoped_target_review(app.key,raw,local,members,layout,zone,tag,target,action)
+        is_light=action in ("light.turn_on","light.turn_off")
+        if is_light:
+            light_binding, wanted=_light_rule_binding(raw,local,members,layout,zone,tag,target,target_review)
+            identities.append(["light_rule_binding",light_binding])
+            preview["_light_rule_binding"]=light_binding
         if selected_lights is not None:
             if states[anchor].get("state") not in ("on","off"):
                 raise Problem("selection_expired")
@@ -1371,16 +1705,18 @@ class Rules:
         focus=None if retarget is not None else _literal_independence(cfg,raw)
         # Compound scenes, derived sources and opaque helpers retain the full
         # census. This deliberately does not relax module-helper confirmations.
-        reviewed={} if selected_lights is not None else None
+        reviewed={} if is_light else None
         rule_census=_automation_revision_review(raw,link,focus=focus,protected=(editing,) if editing else (),
                                                 reviewed_configs=reviewed)
         if retarget is not None:
             # One explicit target-only edit; preserve the exact bounded
             # loaded-rule census for a post-save comparison (not native CAS).
             preview["_replace_rule_census"]=rule_census
-        if selected_lights is not None and _opposed_light_selection(
-                reviewed,raw,editing,trigger_entity,trigger["to"],target,selected_lights,include_same=retarget is not None):
-            raise Problem("rule_target_conflict")
+        if is_light:
+            if self._owned_light_slot(reviewed,raw,local,tag,trigger_entity,trigger["to"],target,wanted,editing):
+                raise Problem("rule_exists")
+            if _competing_light_selection(reviewed,raw,editing,trigger_entity,trigger["to"],wanted):
+                raise Problem("rule_target_conflict")
         if target_review:
             preview["target_review"]=target_review
         if editing:
@@ -1512,7 +1848,7 @@ class Rules:
         return draft, signature([uid,cfg,identities,legacy,rule_census,target_proof,recreate])
 
     @staticmethod
-    def _verified_binding(app, user, link, fields, expected, labels, selected_light_stamp=None, combined_color_stamp=None, replacement_light_stamp=None, replacement_rule_census=None):
+    def _verified_binding(app, user, link, fields, expected, labels, selected_light_stamp=None, combined_color_stamp=None, replacement_light_stamp=None, replacement_rule_census=None, light_rule_binding=None, *, area_rebind=False):
         """Check identity and both HA definitions after editing or around labelling.
 
         Missing state may mean the initial reload is pending. Every other
@@ -1569,13 +1905,20 @@ class Rules:
             proof=_color_review(raw,rows,local,states,target,color,zone[1])
             if _combined_color_stamp(raw,local,states,target,color,proof)!=combined_color_stamp:
                 raise Problem("rule_receipt_mismatch")
-        if "light_targets" in fields:
+        is_light=fields["action"] in ("light.turn_on","light.turn_off")
+        if is_light:
+            if "edit" not in fields or "replace_light_target" in fields or area_rebind:
+                _multi_room_light_guard(raw,rows,app.marker,*zone,fields)
             local={r["entity_id"]:r for r in rows["entities"] if zone[1] in r["labels"]}
             members=candidates(rows,app.marker)
-            refs=_selected_light_refs(fields["light_targets"],fields["when"],fields["action"])
             _,target_review=_scoped_target_review(app.key,raw,local,members,layout,*zone,fields["target"],fields["action"])
-            if _selected_light_proof(raw,local,members,layout,*zone,fields["target"],refs,target_review)!=selected_light_stamp:
+            current_binding,wanted_lights=_light_rule_binding(raw,local,members,layout,*zone,fields["target"],target_review)
+            if current_binding!=light_rule_binding:
                 raise Problem("rule_receipt_mismatch")
+            if "light_targets" in fields:
+                refs=_selected_light_refs(fields["light_targets"],fields["when"],fields["action"])
+                if _selected_light_proof(raw,local,members,layout,*zone,fields["target"],refs,target_review)!=selected_light_stamp:
+                    raise Problem("rule_receipt_mismatch")
         if "replace_light_target" in fields:
             replacement=_replacement_light_refs(fields["replace_light_target"],fields["when"],fields["action"])
             if _replacement_light_proof(app.key,raw,local,members,layout,*zone,replacement,fields["action"])!=replacement_light_stamp:
@@ -1591,10 +1934,16 @@ class Rules:
             if len(edited)!=1:
                 raise Problem("rule_receipt_mismatch")
             edited[0][-1]=signature(expected)
+        if is_light:
+            # A post-write race can leave an active native path. Withhold
+            # the receipt, never retry/roll back the write or label another
+            # rule. Reuse the existing bounded native census on both sides
+            # of the one intentional label update.
             observed={}
-            if (_automation_revision_review(raw,link,protected=(eid,),reviewed_configs=observed)!=wanted
-                    or _opposed_light_selection(observed,raw,eid,expected["triggers"][0]["entity_id"],
-                        expected["triggers"][0]["to"],fields["target"],refs,include_same=True)):
+            actual=_automation_revision_review(raw,link,protected=(eid,),reviewed_configs=observed)
+            if ("replace_light_target" in fields and actual!=wanted
+                    or _competing_light_selection(observed,raw,eid,expected["triggers"][0]["entity_id"],
+                        expected["triggers"][0]["to"],wanted_lights)):
                 raise Problem("rule_receipt_mismatch")
         link.human(user, owner=True)
         return eid, registry_id
@@ -1608,6 +1957,8 @@ class Rules:
                 link.human(user,owner=True)
                 ticket=secrets.token_urlsafe(24)
                 self.pending[user]=(ticket,scope,monotonic()+120,dict(data),proof)
+                draft.pop("_light_rule_binding",None)
+                draft.pop("_area_rebind",None)
                 draft.pop("_selected_light_stamp",None)
                 draft.pop("_combined_color_stamp",None)
                 draft.pop("_replace_light_stamp",None)
@@ -1634,6 +1985,7 @@ class Rules:
             if monotonic()>=previous[2]:
                 raise Problem("expired")
             expected=dict(cfg,id=uid)
+            light_binding=draft.get("_light_rule_binding")
             stamp=draft.get("_selected_light_stamp")
             color_stamp=draft.get("_combined_color_stamp")
             replacement_stamp=draft.get("_replace_light_stamp")
@@ -1666,7 +2018,7 @@ class Rules:
                         return {"status":"rule_uncertain"}
                     # A matching document and registry row alone cannot
                     # certify a disabled, restored or replaced live rule.
-                    binding = self._verified_binding(app, user, link, fields, expected, [fields["label_id"]], stamp,color_stamp,replacement_stamp,replacement_census)
+                    binding = self._verified_binding(app, user, link, fields, expected, [fields["label_id"]], stamp,color_stamp,replacement_stamp,replacement_census,light_binding,area_rebind=draft.get("_area_rebind") is True)
                     if (not binding or binding[0] != eid or
                             (fields["zone_id"], fields["label_id"], "registry:"+binding[1], eid)
                             not in app.layouts[user].members):
@@ -1693,7 +2045,7 @@ class Rules:
                 for pause in (0,.25,.5,1,1.5):
                     if pause:
                         sleep(pause)
-                    before = self._verified_binding(app, user, link, fields, expected, [], stamp,color_stamp)
+                    before = self._verified_binding(app, user, link, fields, expected, [], stamp,color_stamp,light_rule_binding=light_binding)
                     if before is None:
                         continue
                     eid, _ = before
@@ -1701,7 +2053,7 @@ class Rules:
                         break
                     labels = [fields["label_id"]]
                     link.ask("config/entity_registry/update", entity_id=eid, labels=labels)
-                    if self._verified_binding(app, user, link, fields, expected, labels, stamp,color_stamp) != before:
+                    if self._verified_binding(app, user, link, fields, expected, labels, stamp,color_stamp,light_rule_binding=light_binding) != before:
                         break
                     # A new receipt must not grant ownership on partial success.
                     if draft["recreate"]:

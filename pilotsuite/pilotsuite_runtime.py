@@ -14,7 +14,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import NamedTuple
 
-VERSION = "0.1.0-alpha.205"
+VERSION = "0.1.0-alpha.206"
 PORT = 8099
 SUPERVISOR_PEER = "172.30.32.2"
 ASSET_ROOT = Path(__file__).parent / "web"
@@ -47,6 +47,7 @@ ASSET_FILES = (
     "ha-member.mjs",
     "native-habitus-layout.js",
     "ha-zone-controls.mjs",
+    "ha-room-pilot.mjs",
     "ha-zone-helpers.mjs",
     "ha-zone-data.mjs",
     "ha-network-map.mjs",

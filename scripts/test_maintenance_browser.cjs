@@ -177,28 +177,37 @@ async function confirmRestoreWithKeyboard(page){
     await review.waitFor({state:'visible'});
     const changedAgain=await f.command({action:'change_zone'});
     await confirmRestoreWithKeyboard(page);
-    let releaseResponse;
-    const held=new Promise(resolve=>{releaseResponse=resolve;});
     const restorePattern='**/api/v1/maintenance/savepoints/*/restore';
-    await page.route(restorePattern,async route=>{
-      const target=new URL(route.request().url());
-      target.pathname=target.pathname.slice(ingressPrefix.length);
-      const response=await route.fetch({url:target.href});
-      await held;
-      await route.fulfill({response});
-    },{times:1});
+    // The disposable server holds the real conflict result; the browser uses
+    // its original request, rather than Playwright route.fetch/route.fulfill.
+    assert.deepEqual(await f.command({action:'arm_restore_reply'}),{armed:true});
     const recoveryLink=page.locator('#maintenance-helpers a');
+    const pendingRestoreAttempts=[];
+    const notePendingRestore=request=>{
+      if(request.method()==='POST'&&/\/api\/v1\/maintenance\/savepoints\/[^/]+\/restore$/.test(new URL(request.url()).pathname))
+        pendingRestoreAttempts.push(request);
+    };
+    page.on('request',notePendingRestore);
     const [response]=await Promise.all([
       page.waitForResponse(restorePattern),
       (async()=>{
         try{
-          await Promise.all([page.waitForRequest(restorePattern),page.keyboard.press('Enter')]);
+          const [request]=await Promise.all([page.waitForRequest(restorePattern),page.keyboard.press('Enter')]);
+          assert.equal(request.method(),'POST');
+          const captured=await f.command({action:'wait_restore_reply'});
+          const observedPath=new URL(request.url()).pathname;
+          // Ingress route.continue may report the already-rewritten request
+          // URL. Match the exact same native path in either representation.
+          const nativePath=ingressPrefix&&observedPath.startsWith(ingressPrefix+'/')?
+            observedPath.slice(ingressPrefix.length):observedPath;
+          assert.match(nativePath,/^\/api\/v1\/maintenance\/savepoints\/[0-9a-f]{32}\/restore$/);
+          assert.deepEqual(captured,{held:true,status:409,method:'POST',path:nativePath});
           assert.equal(await apply.isDisabled(),true);
           for(let tab=0;tab<40 && !(await recoveryLink.evaluate(el=>el===document.activeElement));tab++){
             await page.keyboard.press('Tab');
           }
           assert.equal(await recoveryLink.evaluate(el=>el===document.activeElement),true,'Tab reaches the link outside the pending preview');
-        } finally {releaseResponse();}
+        } finally {assert.deepEqual(await f.command({action:'release_restore_reply'}),{released:true});}
       })(),
     ]);
     assert.equal(response.status(),409);
@@ -206,6 +215,8 @@ async function confirmRestoreWithKeyboard(page){
     assert.match(await page.locator('#maintenance-message').innerText(),/seit Vorschau.*Status neu lesen/);
     assert.equal(await recoveryLink.evaluate(el=>el===document.activeElement),true,'stale response must not steal focus');
     assert.deepEqual(await f.command({action:'snapshot'}),changedAgain);
+    page.off('request',notePendingRestore);
+    assert.equal(pendingRestoreAttempts.length,1,'one restore attempt while response is held, no retry');
     console.log(`ok - stale response preserves focus moved by Tab while pending (${ingressPrefix||'direct'})`);
 
     for(const width of [390,1440]){

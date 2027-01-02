@@ -160,10 +160,11 @@ test('Späte Antwort, gelöste Ansicht, veralteter Bezug und Wechsel des Mitglie
 });
 
 test('Ausdrückliche Ablehnung verlangt neue Prüfung. Unklare Anlage sperrt Wiederholung und Erfolgsanzeige',async()=>{
-  for(const code of ['helper_exists','helper_unavailable','selection_expired','invalid_request','expired','owner_required']){
+  for(const code of ['helper_exists','helper_unavailable','selection_expired','invalid_request','expired','owner_required','room_pilot_read_only']){
     const f=await fixture();f.change('kind','duration');f.change('value','0');await f.check();
     f.save=()=>{throw Error(code);};await f.create();await f.create();
     assert.equal(f.loads,0);assert.equal(f.calls.length,2);assert(!f.button('Vorschau prüfen').disabled);
+    if(code==='room_pilot_read_only')assert.match(f.panel.textContent,/Lesender Raum-Pilot aktiv.*bewusst beenden/);
   }
   for(const result of [null,{status:'helper_uncertain'},{status:'helper_created',kind:'duration',entity_id:'timer.falsch'},
     {status:'helper_created',kind:'timer',entity_id:'input_number.falsch'},

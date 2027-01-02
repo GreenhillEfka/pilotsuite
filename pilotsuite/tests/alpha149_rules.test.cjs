@@ -128,7 +128,7 @@ test('inconclusive creation never enables blind retries or requests a refresh au
 });
 
 test('a definite refusal before creation restores editing but discards the old confirmation',async()=>{
-  for(const reason of ['rule_exists','selection_expired','rule_receipt_mismatch','unlisted','rule_unavailable','read_unavailable']){
+  for(const reason of ['rule_exists','selection_expired','rule_receipt_mismatch','unlisted','rule_unavailable','read_unavailable','room_pilot_read_only']){
     const f=await form(()=>{throw Error(reason);});
     await f.check.onclick();await f.confirm();
     assert.equal(f.fields.disabled,false,reason);
@@ -136,6 +136,7 @@ test('a definite refusal before creation restores editing but discards the old c
     assert.ok(f.save.hidden&&f.save.disabled&&!f.accept.checked,reason);
     assert.equal(f.minutes.value,7);assert.equal(f.target.value,'1');
     assert.equal(f.calls.length,2);assert.equal(f.refreshes(),0);
+    if(reason==='room_pilot_read_only')assert.match(f.note.textContent,/Lesender Raum-Pilot aktiv.*bewusst beenden/);
   }
 });
 

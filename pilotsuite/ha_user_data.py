@@ -861,6 +861,11 @@ def narrow(rows, marker):
             continue
         row = take(r, "entity_id id area_id device_id platform name original_name device_class original_device_class hidden_by disabled_by")
         row["labels"] = [marker, anchors[eid]] if marker in labels else [l for l in labels if l in tags]
+        # Only the two explicitly reported native diagnostic categories.
+        # Useful to keep technical environmental readings from becoming
+        # physical-room hints; absent/unknown is not a classification.
+        if r.get("entity_category") in ("diagnostic","config"):
+            row["entity_category"]=r["entity_category"]
         entities.append(row)
         s = states[eid]
         rpt = take(s, "entity_id state last_updated last_reported")

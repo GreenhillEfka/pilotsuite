@@ -37,6 +37,7 @@ export function outcome(data){
     ' Die Gerätewirkung ist offen.');
 }
 const messages=new Map([
+  ['room_pilot_read_only','Lesender Raum-Pilot aktiv. Zonen-Konfiguration nicht freigegeben. Pilot bewusst beenden und neu auswählen.'],
   ['owner_required','Nur das aktive HA-Eigentümerkonto kann Aktionen bestätigen.'],
   ['admin_required','Bitte mit einem aktiven Administratorkonto in Home Assistant öffnen.'],
   ['open_in_ha','Die Herkunft des Aufrufs ist unklar. Öffne PilotSuite erneut im Home-Assistant-Menü. Falls das im WLAN weiter auftritt, verwende die sichere HA-Adresse.'],
