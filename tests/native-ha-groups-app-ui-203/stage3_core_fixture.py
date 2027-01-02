@@ -17,10 +17,9 @@ import tempfile
 from n10_core_diagnostic import core as witness
 witness.mark('imports')
 try:
-    from homeassistant import loader, config_entries
+    from homeassistant import loader, config_entries, bootstrap, core_config, requirements
     from homeassistant.auth.const import GROUP_ID_ADMIN
     from homeassistant.config_entries import SIGNAL_CONFIG_ENTRY_CHANGED
-    from homeassistant.bootstrap import async_from_config_dict
     from homeassistant.components import frontend
     from homeassistant.components.network import network
     from homeassistant.const import __version__, EVENT_CALL_SERVICE, EVENT_STATE_CHANGED
@@ -31,6 +30,7 @@ try:
 
     from stage3_isolation import isolated
     from homeassistant.setup import async_setup_component
+    from native_bootstrap_witness import observed_bootstrap
 except BaseException as exc:
     witness.fail(exc)
     raise
@@ -162,9 +162,10 @@ async def main():
                 "api":{},"websocket_api":{},"config":{},"frontend":{}}
         try:
             witness.mark("core_bootstrap")
-            assert await async_from_config_dict(config,hass) is hass
+            assert await observed_bootstrap(bootstrap,core_config,requirements,config,hass,witness) is hass
             witness.mark("bootstrap_components")
             assert {"frontend","http","api","websocket_api","config"}<=hass.config.components
+            assert hass.auth.get_auth_mfa_module("totp") is not None, "native default MFA must remain loaded"
             witness.mark("native_panel")
             frontend.async_register_built_in_panel(hass,"app",frontend_url_path=SLUG,
                       sidebar_title="Fixture PilotSuite App",sidebar_icon="mdi:brain",

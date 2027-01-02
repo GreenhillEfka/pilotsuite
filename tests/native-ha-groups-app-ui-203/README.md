@@ -94,3 +94,54 @@ The follow-up must be a single exact test-only commit directly after
 all earlier test files and pinned public source identity unchanged except
 this enumerated correction. Core execution remains to be demonstrated in
 isolated CI, and all 66 full cases remain open.
+
+## Exact offline-bootstrap dependency correction
+
+Second isolated UI attempt run 53320830750 on
+`8a2b60a5d7898d270db60930bf008cb2556f76d8` reported `core_bootstrap`,
+`pin_or_assertion`, `process_exit`, before `bootstrap_components`. This
+is not an N10 result. At pinned Core `88cf139…`, bootstrap can return None
+at exactly four locations: base storage loading failure (551), essential
+Core integrations failure (569), invalid Core config (580), or caught
+HomeAssistantError while processing Core config (585). The old assertion
+did not distinguish them.
+
+A concrete provisioning omission is evidenced by the same pinned upstream
+source: `core_config.py` 367–376 sets up the **default TOTP MFA module**;
+`auth/mfa_modules/totp.py` declares `pyotp==2.10.0` and
+`PyQRCode==1.2.1`, which `_load_mfa_module` resolves before authentication
+is ready. Our earlier online provisioning explicitly installed neither;
+the Core/pytest packages do not directly require them. The real product CI
+fixture runs normal Core with public package provisioning available; the
+native pytest predecessor fixtures cover smaller setup scopes. The N10
+runtime is already loopback-only, so absent dependencies cannot be fetched
+there. This is a source-proved provisioning deficiency and a plausible
+explanation of the previous None, not retrospective proof of its exact
+branch or installed transitive package state.
+
+The follow-up verifies the actual native default+fixture startup domain
+set and its mandatory/after/discovery dependency closure directly from
+immutable public Core source. Exactly 89 roots and 116 native manifest
+blobs contribute a bounded list of 23 exact package pins (including the
+existing Core packages, native frontend and two default TOTP requirements).
+Only absent exact pins are installed in the already authorized public PyPI
+provisioning stage; an installed incompatible version blocks. Exact pins
+and interpreter dependency checks are repeated before runtime. No broad
+all-integrations install, no network expansion, no skipping native package
+checks, no disabling default MFA/auth, and no new native host or Gateway
+command is introduced. Actual MFA module presence is asserted at startup.
+
+`native_bootstrap_witness.py` temporarily observes only two code objects
+from the exact SHA-bound native `bootstrap.py` and `core_config.py` files;
+no Core function is replaced, and no frame locals, exception text or raw
+logs are read for public output. The four source-verified literal None
+returns have separate fixed phase names; the config-error branch additionally
+reports the exact `RequirementsNotFound` exception class subtype when
+actually observed. An unknown source/branch or nonidentical Core object
+blocks. The line observer is restored, and actual native auth/fixture/group
+and UI tests remain unchanged. No actual Core UI success is inferred from
+this local source and coroutine-tracer work. All 66 full cases remain open.
+
+The new test-only delta must form one commit directly after
+`8a2b60a5d7898d270db60930bf008cb2556f76d8`. The old workflow, UI/read/wire
+boundaries and previous 24+7+4 qualifications are otherwise unchanged.

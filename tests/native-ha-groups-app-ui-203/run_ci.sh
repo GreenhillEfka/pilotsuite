@@ -290,10 +290,21 @@ stage2_count=4; phase=ui_provision
 # Predecessors' drivers and exact tests completed unmodified. Provision the
 # pinned frontend and actual browser separately, with public registry only;
 # no live credentials, no product import or launch while egress is present.
-env -i HOME="$LAB_ROOT/provision-home" PATH="$venv/bin:$PATH" LANG=C.UTF-8 \
-  PYTHONDONTWRITEBYTECODE=1 PIP_CONFIG_FILE=/dev/null PIP_DISABLE_PIP_VERSION_CHECK=1 \
-  "$venv/bin/python" -B -m pip install --no-input --no-cache-dir --index-url https://pypi.org/simple \
-  --constraint "$core/homeassistant/package_constraints.txt" home-assistant-frontend==20261125.7
+# Normal Core bootstrap resolves default MFA plus default integration,
+# mandatory/after/discovery dependencies. Earlier source-only pytest tests
+# exercise a smaller scope, and the isolated runtime cannot fetch missing
+# packages. Verify the exact pinned public source plan; install only absent
+# official exact package pins here, never disable default MFA/skip_pip.
+"$venv/bin/python" -B "$ui_suite/native_ui_dependencies.py" prepare "$core" \
+  "$ui_suite/native-ui-bootstrap-plan.json" "$LAB_ROOT/provision-output/ui-missing-pins.txt"
+mapfile -t ui_missing < "$LAB_ROOT/provision-output/ui-missing-pins.txt"
+if (( ${#ui_missing[@]} )); then
+  env -i HOME="$LAB_ROOT/provision-home" PATH="$venv/bin:$PATH" LANG=C.UTF-8 \
+    PYTHONDONTWRITEBYTECODE=1 PIP_CONFIG_FILE=/dev/null PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    "$venv/bin/python" -B -m pip install --no-input --no-cache-dir --index-url https://pypi.org/simple \
+    --constraint "$core/homeassistant/package_constraints.txt" "${ui_missing[@]}"
+fi
+"$venv/bin/python" -B "$ui_suite/native_ui_dependencies.py" verify "$core" "$ui_suite/native-ui-bootstrap-plan.json"
 "$venv/bin/python" -B -m pip check
 "$venv/bin/python" -B -c 'from importlib.metadata import version; assert version("homeassistant")=="2026.12.3" and version("home-assistant-frontend")=="20261125.7" and version("aiohttp")=="3.14.5"'
 browser_deps="$LAB_ROOT/browser-deps"; mkdir -m700 "$browser_deps"

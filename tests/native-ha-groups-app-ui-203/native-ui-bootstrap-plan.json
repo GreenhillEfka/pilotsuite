@@ -1,0 +1,1143 @@
+{
+  "core_commit": "88cf139e2cae5a6b00e7c4ee747b0cf28178b572",
+  "core_tree": "f8acf2f6ed4339d4d5f0892394c280404efd0252",
+  "source_blobs": {
+    "bootstrap": "2c64dadf406fa0dbf41372d06e1d24359a912051",
+    "core_config": "1bbc5f13c48e185e50bcd149cb33ceafc9a1078e",
+    "platforms": "8f6ad27a8f3eb9b0c3f25486e293d7a20c11a8bd",
+    "requirements": "d02656874633cbacbc46d2b986049279b9d7e063",
+    "totp": "e9335868e0abe1e420e4f66f722c31e531b748d8",
+    "mfa_loader": "786527563ba39c7f7d74d84f2300574997c03f1f"
+  },
+  "roots": [
+    "ai_task",
+    "air_quality",
+    "alarm_control_panel",
+    "analytics",
+    "api",
+    "application_credentials",
+    "assist_satellite",
+    "automation",
+    "backup",
+    "battery",
+    "binary_sensor",
+    "brands",
+    "button",
+    "camera",
+    "climate",
+    "config",
+    "conversation",
+    "counter",
+    "cover",
+    "date",
+    "datetime",
+    "device_tracker",
+    "door",
+    "event",
+    "fan",
+    "frontend",
+    "garage_door",
+    "gate",
+    "geo_location",
+    "group",
+    "hardware",
+    "homeassistant",
+    "http",
+    "humidifier",
+    "humidity",
+    "illuminance",
+    "image",
+    "image_processing",
+    "infrared",
+    "input_boolean",
+    "input_button",
+    "input_datetime",
+    "input_number",
+    "input_select",
+    "input_text",
+    "labs",
+    "lawn_mower",
+    "light",
+    "lock",
+    "logger",
+    "marketplace",
+    "media_player",
+    "moisture",
+    "motion",
+    "network",
+    "notify",
+    "number",
+    "occupancy",
+    "persistent_notification",
+    "person",
+    "power",
+    "radio_frequency",
+    "remote",
+    "scene",
+    "schedule",
+    "script",
+    "select",
+    "sensor",
+    "siren",
+    "stt",
+    "switch",
+    "system_health",
+    "tag",
+    "temperature",
+    "text",
+    "time",
+    "timer",
+    "timer_list",
+    "tts",
+    "update",
+    "vacuum",
+    "valve",
+    "vibration",
+    "wake_word",
+    "water_heater",
+    "weather",
+    "websocket_api",
+    "window",
+    "zone"
+  ],
+  "manifests": {
+    "ai_task": {
+      "blob": "d05faf18055355fbe287e83a5ec21124e6618167",
+      "requirements": [],
+      "dependencies": [
+        "conversation",
+        "media_source"
+      ],
+      "after_dependencies": [
+        "camera"
+      ],
+      "discovery": []
+    },
+    "air_quality": {
+      "blob": "6e08dc4618b9c26455dfb02c6cd97c575370564b",
+      "requirements": [],
+      "dependencies": [],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "alarm_control_panel": {
+      "blob": "fbcf5adfb6ba17b85fc863123ca977525472ca68",
+      "requirements": [],
+      "dependencies": [],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "analytics": {
+      "blob": "b021fcf849066d79933ecfa04487661bdea10ee3",
+      "requirements": [],
+      "dependencies": [
+        "api",
+        "websocket_api",
+        "http"
+      ],
+      "after_dependencies": [
+        "energy",
+        "hassio",
+        "recorder"
+      ],
+      "discovery": []
+    },
+    "api": {
+      "blob": "bdadbef32797d22b4cf39f27846abde8309e7815",
+      "requirements": [],
+      "dependencies": [
+        "http"
+      ],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "application_credentials": {
+      "blob": "80566448af85ed716be8005bb211c938dfc0dde3",
+      "requirements": [],
+      "dependencies": [
+        "auth",
+        "websocket_api"
+      ],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "assist_pipeline": {
+      "blob": "8943e0b8cad0fd86c16c3d259fa5d029d00082df",
+      "requirements": [
+        "pymicro-vad==1.0.1",
+        "pyspeex-noise==1.0.2"
+      ],
+      "dependencies": [
+        "conversation",
+        "stt",
+        "tts",
+        "wake_word",
+        "voice_support"
+      ],
+      "after_dependencies": [
+        "repairs"
+      ],
+      "discovery": []
+    },
+    "assist_satellite": {
+      "blob": "a025be2aa187bb1311a192cc615ea69fdb777ab5",
+      "requirements": [
+        "hassil==3.13.1"
+      ],
+      "dependencies": [
+        "assist_pipeline",
+        "http",
+        "stt",
+        "tts"
+      ],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "auth": {
+      "blob": "58e925de9e98c187ee8a4b6a4c0231f85f57af86",
+      "requirements": [],
+      "dependencies": [
+        "http"
+      ],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "automation": {
+      "blob": "a22abbee3b2f49d086c535bfb4144cd8106c9ced",
+      "requirements": [],
+      "dependencies": [
+        "blueprint",
+        "trace"
+      ],
+      "after_dependencies": [
+        "device_automation",
+        "webhook"
+      ],
+      "discovery": []
+    },
+    "backup": {
+      "blob": "2b870aa6c6c52ce4912da20f84a917261a67d226",
+      "requirements": [
+        "cronsim==2.8",
+        "securetar==2026.10.0"
+      ],
+      "dependencies": [
+        "http",
+        "websocket_api"
+      ],
+      "after_dependencies": [
+        "hassio"
+      ],
+      "discovery": []
+    },
+    "battery": {
+      "blob": "8facc0bc264a8f1ac4546768df0b54e62ec0d6c5",
+      "requirements": [],
+      "dependencies": [],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "binary_sensor": {
+      "blob": "48a7c337dc331a1a3f7886701f5f325dc6d10fb7",
+      "requirements": [],
+      "dependencies": [],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "blueprint": {
+      "blob": "25cc7a35e50f9b07367315908b5c56742cfecd1e",
+      "requirements": [],
+      "dependencies": [],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "brands": {
+      "blob": "ad3bbbf8da7f6161cc68a342f9f6d0c2cadb3321",
+      "requirements": [],
+      "dependencies": [
+        "http",
+        "websocket_api"
+      ],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "button": {
+      "blob": "a21de7ce9c528ee6832088d27d5e8bbcf542e2d9",
+      "requirements": [],
+      "dependencies": [],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "camera": {
+      "blob": "24e3b9e8ae1ab9a9011a3a727d6cd4f98e317e22",
+      "requirements": [
+        "PyTurboJPEG==1.8.3"
+      ],
+      "dependencies": [
+        "http",
+        "web_rtc"
+      ],
+      "after_dependencies": [
+        "media_player"
+      ],
+      "discovery": []
+    },
+    "climate": {
+      "blob": "463a7fd5ac1d70a42162f77f7294719b4b542976",
+      "requirements": [],
+      "dependencies": [],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "config": {
+      "blob": "32aacff2c6fc2096829df4a1270b2f8346e28e31",
+      "requirements": [],
+      "dependencies": [
+        "http"
+      ],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "conversation": {
+      "blob": "95a7c31bdef89d4c1c49bc0b554cd399f4319a7b",
+      "requirements": [
+        "gazetteer-matcher==1.1.0",
+        "hassil==3.13.1",
+        "home-assistant-intents==2026.12.1"
+      ],
+      "dependencies": [
+        "http",
+        "intent",
+        "llm"
+      ],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "counter": {
+      "blob": "987560673f189ae101f4a3ab9fb313f9e906cc08",
+      "requirements": [],
+      "dependencies": [],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "cover": {
+      "blob": "9b860a12144f66d4574d1e0144b8663ff8d4f444",
+      "requirements": [],
+      "dependencies": [],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "date": {
+      "blob": "f0e51390ebfc8626a61e513bf86858ac32a6ed13",
+      "requirements": [],
+      "dependencies": [],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "datetime": {
+      "blob": "469d9a8bd988cebc3f912cc4a0e6f396104fed4d",
+      "requirements": [],
+      "dependencies": [],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "device_automation": {
+      "blob": "f445bce0ee330c18d89b20093a98943ccffb07f3",
+      "requirements": [],
+      "dependencies": [],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "device_tracker": {
+      "blob": "aea2c5c5e5ae5db98cb4f6ddf1875cb528063b5d",
+      "requirements": [],
+      "dependencies": [
+        "zone"
+      ],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "diagnostics": {
+      "blob": "a2a877f05eeb3de53536e7875288f8843056765a",
+      "requirements": [],
+      "dependencies": [
+        "http"
+      ],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "door": {
+      "blob": "917ddaa5098e3af5d1264cb9f4cf54fb62290454",
+      "requirements": [],
+      "dependencies": [],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "energy": {
+      "blob": "cec5c50510ca5f7463afc2ad71ddae12fe2f10da",
+      "requirements": [],
+      "dependencies": [
+        "websocket_api",
+        "history",
+        "recorder"
+      ],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "event": {
+      "blob": "2da0940012a6609660bbcb93b6f03398691f2d46",
+      "requirements": [],
+      "dependencies": [],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "fan": {
+      "blob": "d85b303d8413c434419f0665c0fedbc585f570da",
+      "requirements": [],
+      "dependencies": [],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "ffmpeg": {
+      "blob": "085db6791b33e81fd32a78f895f8d30c2613d1cf",
+      "requirements": [
+        "ha-ffmpeg==3.2.2"
+      ],
+      "dependencies": [],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "file_upload": {
+      "blob": "e0c88842ad769cb25978f4c409710369a1596407",
+      "requirements": [],
+      "dependencies": [
+        "http"
+      ],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "frontend": {
+      "blob": "e07ce345b7331a2d7e3d21084d23071f6c030103",
+      "requirements": [
+        "home-assistant-frontend==20261125.7"
+      ],
+      "dependencies": [
+        "api",
+        "auth",
+        "config",
+        "device_automation",
+        "diagnostics",
+        "file_upload",
+        "http",
+        "lovelace",
+        "map_tiles",
+        "onboarding",
+        "repairs",
+        "search",
+        "system_log",
+        "websocket_api"
+      ],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "garage_door": {
+      "blob": "f9ea106efcbad26acdab6b45c16b8fb8949a3932",
+      "requirements": [],
+      "dependencies": [],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "gate": {
+      "blob": "d20b1e238241bf3494bdcfad2f7210becf0e37ab",
+      "requirements": [],
+      "dependencies": [],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "geo_location": {
+      "blob": "e8df3d59c752bf846fb2bb5db6b43da766f4dfcb",
+      "requirements": [],
+      "dependencies": [],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "group": {
+      "blob": "ad3bca128dff1799d91dfdb7c229db2f8d4d7bff",
+      "requirements": [],
+      "dependencies": [],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "hardware": {
+      "blob": "f2772e609db4ff730bde21f5bb321cfc18d2d525",
+      "requirements": [
+        "psutil-home-assistant==0.0.1"
+      ],
+      "dependencies": [],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "hassio": {
+      "blob": "2d176bc69d471b1b758e15f582db86a8cee5e624",
+      "requirements": [
+        "aiohasupervisor==0.11.0"
+      ],
+      "dependencies": [
+        "http",
+        "network",
+        "repairs"
+      ],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "history": {
+      "blob": "ff6bb34708e6bfc2a1c9d397f49287599223ddf2",
+      "requirements": [],
+      "dependencies": [
+        "http",
+        "recorder"
+      ],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "homeassistant": {
+      "blob": "c10e99e845466af084100ace7aad05ce5309020a",
+      "requirements": [],
+      "dependencies": [],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "http": {
+      "blob": "fb804251edc0358eee56596864eb0b61851aee6f",
+      "requirements": [],
+      "dependencies": [],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "humidifier": {
+      "blob": "b0818bc2066cb21f18127c1d5d6b02eaca66633d",
+      "requirements": [],
+      "dependencies": [],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "humidity": {
+      "blob": "857036a96db7bf00414c1e89d4376fd45e08e6ac",
+      "requirements": [],
+      "dependencies": [],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "illuminance": {
+      "blob": "95428992f57adf5910b1718c186def5c7fb7acb1",
+      "requirements": [],
+      "dependencies": [],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "image": {
+      "blob": "0335710a30bb483a84f5c2177475f9239f3c4e22",
+      "requirements": [],
+      "dependencies": [
+        "http"
+      ],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "image_processing": {
+      "blob": "89c67e1453d966b84874bef04c00763624f36f58",
+      "requirements": [],
+      "dependencies": [
+        "camera"
+      ],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "image_upload": {
+      "blob": "0afa75bafa3d832abaa53e32f05c13ce97af592a",
+      "requirements": [
+        "Pillow==13.0.0"
+      ],
+      "dependencies": [
+        "http"
+      ],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "infrared": {
+      "blob": "8f872d49233e32228f38a2ed5b6ee8ca10f9b2fd",
+      "requirements": [
+        "infrared-protocols==10.9.0"
+      ],
+      "dependencies": [],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "input_boolean": {
+      "blob": "c5689f89af8826145d70fbf7749cf007812cf2ca",
+      "requirements": [],
+      "dependencies": [],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "input_button": {
+      "blob": "dcba0f0a63c27ad0104f891ecd4b4dc75d150aaf",
+      "requirements": [],
+      "dependencies": [],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "input_datetime": {
+      "blob": "d26fd21b35f9d3be2ebce7aba212328f9cc9a50a",
+      "requirements": [],
+      "dependencies": [],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "input_number": {
+      "blob": "d3bbd3e1d4c668ba91451807bb29e05a5c65b25e",
+      "requirements": [],
+      "dependencies": [],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "input_select": {
+      "blob": "91ca2e1d50cd7acf7b5b703f0a94f086ef5abee8",
+      "requirements": [],
+      "dependencies": [],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "input_text": {
+      "blob": "41fda5f0c7197c0978ac181d11efda5a456be1b0",
+      "requirements": [],
+      "dependencies": [],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "intent": {
+      "blob": "9bb580dd842f8e89d0b84bf197ce5bd95aa39642",
+      "requirements": [],
+      "dependencies": [
+        "http"
+      ],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "labs": {
+      "blob": "5a97f72a09f7099ea2e3a0970c3fd666774dd437",
+      "requirements": [],
+      "dependencies": [],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "lawn_mower": {
+      "blob": "9c115f84f5002edcd47a2a591fdf15502684b215",
+      "requirements": [],
+      "dependencies": [],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "light": {
+      "blob": "2130241b6dcd4230f9e6705d859f24a4fa1ac6c9",
+      "requirements": [],
+      "dependencies": [],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "llm": {
+      "blob": "c58559a46022c2a791746587935b9ecb613b1a0d",
+      "requirements": [],
+      "dependencies": [],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "lock": {
+      "blob": "a752f617ae41a1266222ac7a71eed74a61947e8d",
+      "requirements": [],
+      "dependencies": [],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "logger": {
+      "blob": "eed80c3f4608bb16b878266db0063af22942a773",
+      "requirements": [],
+      "dependencies": [],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "lovelace": {
+      "blob": "ed55142ee773f5f8c4830143af3d3baee807caba",
+      "requirements": [],
+      "dependencies": [
+        "onboarding"
+      ],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "map_tiles": {
+      "blob": "c14e45b1c6d7f1b9127cab0370ff48cf684ab2f7",
+      "requirements": [],
+      "dependencies": [
+        "http",
+        "websocket_api"
+      ],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "marketplace": {
+      "blob": "e6a7ba95d951db87b82819bebef77cd83c9e193d",
+      "requirements": [
+        "aiogithubapi==26.0.0"
+      ],
+      "dependencies": [
+        "frontend",
+        "http",
+        "lovelace",
+        "repairs",
+        "websocket_api"
+      ],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "media_player": {
+      "blob": "ab17db103a74c16b846e4e9d634beae6a02f50b1",
+      "requirements": [],
+      "dependencies": [
+        "http"
+      ],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "media_source": {
+      "blob": "ef5840e45f669c623ebcc58a577926c05ee3d63c",
+      "requirements": [],
+      "dependencies": [
+        "http"
+      ],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "moisture": {
+      "blob": "56360c4171b0ef63cf2ace6365b62609782981c4",
+      "requirements": [],
+      "dependencies": [],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "motion": {
+      "blob": "62ac119f5f0cf296ee22bd87db4c33244eb185ff",
+      "requirements": [],
+      "dependencies": [],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "network": {
+      "blob": "7dee6332f58303b1b08f1e7483a3e351e47fcb36",
+      "requirements": [
+        "ifaddr==0.2.0"
+      ],
+      "dependencies": [],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "notify": {
+      "blob": "62b69bb2df24ff9c1ba20e09be08873f57438c3b",
+      "requirements": [],
+      "dependencies": [
+        "repairs"
+      ],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "number": {
+      "blob": "f6e5c45fdf8db4d83c3b983340649b6e0fe9624f",
+      "requirements": [],
+      "dependencies": [],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "occupancy": {
+      "blob": "db5ba9ebebe9d5dbfe0c8ab80620f3ff2092cbcb",
+      "requirements": [],
+      "dependencies": [],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "onboarding": {
+      "blob": "e57857896e05bc668bad6887ff8c3218f1e06454",
+      "requirements": [],
+      "dependencies": [
+        "auth",
+        "http"
+      ],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "persistent_notification": {
+      "blob": "e1839e28f3a5c14e4e65fa15d49165b2d0a27c2a",
+      "requirements": [],
+      "dependencies": [],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "person": {
+      "blob": "46ccf85db4a69e3bb745d8025526b719dd9e3da5",
+      "requirements": [],
+      "dependencies": [
+        "image_upload",
+        "http",
+        "zone"
+      ],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "power": {
+      "blob": "94d9f5a987b0e876a6bdef7b845c8dc7d6757461",
+      "requirements": [],
+      "dependencies": [],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "radio_frequency": {
+      "blob": "319ca4b534c75477d301556042043b1934f5e18e",
+      "requirements": [
+        "rf-protocols==4.3.0"
+      ],
+      "dependencies": [
+        "websocket_api"
+      ],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "recorder": {
+      "blob": "3ba87e4a007b1e7df9939f1c5db48bf015bded3a",
+      "requirements": [
+        "SQLAlchemy==2.1.9",
+        "fnv-hash-fast==2.0.3",
+        "psutil-home-assistant==0.0.1"
+      ],
+      "dependencies": [],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "remote": {
+      "blob": "e89d1d0c1370423c16cdb8ebb71a8b60de456cae",
+      "requirements": [],
+      "dependencies": [],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "repairs": {
+      "blob": "218bea3555e25d5c7b2b48dc408d5a9443b77a70",
+      "requirements": [],
+      "dependencies": [
+        "http"
+      ],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "scene": {
+      "blob": "ea3f52ebf7d7b1aacb0a3ea289184057f9b22eac",
+      "requirements": [],
+      "dependencies": [],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "schedule": {
+      "blob": "df190889ef70326a189de94be90d382ba74bdf83",
+      "requirements": [],
+      "dependencies": [],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "script": {
+      "blob": "d2252689a0a7de24d49f4a31ca3bfb85012ff88e",
+      "requirements": [],
+      "dependencies": [
+        "blueprint",
+        "trace"
+      ],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "search": {
+      "blob": "42a54fe8b552662b8e921795541b7a8280c81f2a",
+      "requirements": [],
+      "dependencies": [
+        "websocket_api"
+      ],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "select": {
+      "blob": "7125ee682478b6bcb0827f96f6ddc145b45ccc04",
+      "requirements": [],
+      "dependencies": [],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "sensor": {
+      "blob": "f2531f6d3ccc2eb1c730ac1c9d58fdc31d3cac50",
+      "requirements": [],
+      "dependencies": [],
+      "after_dependencies": [
+        "recorder"
+      ],
+      "discovery": []
+    },
+    "siren": {
+      "blob": "fa673e4c48df8d23218a1e2db1886d2abf8c83ce",
+      "requirements": [],
+      "dependencies": [],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "stt": {
+      "blob": "265c3363e2b467c30bf66d0f25b3094363a36841",
+      "requirements": [],
+      "dependencies": [
+        "http"
+      ],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "switch": {
+      "blob": "0ea122d9ffe74d3709526e23602bf6e50bffab7b",
+      "requirements": [],
+      "dependencies": [],
+      "after_dependencies": [
+        "switch_as_x"
+      ],
+      "discovery": []
+    },
+    "switch_as_x": {
+      "blob": "5f6fb548c2ee577210d2da2eedd427eb5ebef931",
+      "requirements": [],
+      "dependencies": [],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "system_health": {
+      "blob": "cbbe1caf8032c2547bdc0914fcc998999e4a8512",
+      "requirements": [],
+      "dependencies": [
+        "http"
+      ],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "system_log": {
+      "blob": "e9a24cfe1e1d04b774b3c8cc4ca334c9913c60ce",
+      "requirements": [],
+      "dependencies": [],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "tag": {
+      "blob": "d7b695b68442fab9574047a84fac17bbfe19093d",
+      "requirements": [],
+      "dependencies": [],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "temperature": {
+      "blob": "690896259ba297a70cbe0bbf28d61c9df938cfe9",
+      "requirements": [],
+      "dependencies": [],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "text": {
+      "blob": "7ff619a594670f316b72aa840a1a2bed9e44fd06",
+      "requirements": [],
+      "dependencies": [],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "time": {
+      "blob": "f3c243e0005a90dfcf3080590c4e5ef72dd0b5c1",
+      "requirements": [],
+      "dependencies": [],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "timer": {
+      "blob": "80f1ddc80c468b1a2ec381b8faac6d1d97a8a927",
+      "requirements": [],
+      "dependencies": [],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "timer_list": {
+      "blob": "ba13f0c3f069d4bfd9e820e855c7d8d0c0698c04",
+      "requirements": [],
+      "dependencies": [
+        "websocket_api"
+      ],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "trace": {
+      "blob": "d9cc9ef35e0a3ae2b8b232acb284bb2a5628aef5",
+      "requirements": [],
+      "dependencies": [],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "tts": {
+      "blob": "2ff8ed1757585f241abbe69650b608cce42924c4",
+      "requirements": [
+        "mutagen==1.48.1"
+      ],
+      "dependencies": [
+        "http",
+        "ffmpeg"
+      ],
+      "after_dependencies": [
+        "media_player"
+      ],
+      "discovery": []
+    },
+    "update": {
+      "blob": "c2dcb59324dbaf167c039070d33b32b7dc4d0e89",
+      "requirements": [],
+      "dependencies": [],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "vacuum": {
+      "blob": "6c3592881f64a48f02e6a2574d6b60033dca3357",
+      "requirements": [],
+      "dependencies": [],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "valve": {
+      "blob": "28563f0976cfb9ee80069e58cc1e628b74e41043",
+      "requirements": [],
+      "dependencies": [],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "vibration": {
+      "blob": "e875b7c6c583b3fe2b965588e05a22e23c453c45",
+      "requirements": [],
+      "dependencies": [],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "voice_support": {
+      "blob": "936a2bf0eeacf170420a9cc0c8a34d6936d10fa6",
+      "requirements": [],
+      "dependencies": [],
+      "after_dependencies": [
+        "hassio"
+      ],
+      "discovery": [
+        "zeroconf"
+      ]
+    },
+    "wake_word": {
+      "blob": "7834fad665c96df9a214e54bc6156fde9bbd615d",
+      "requirements": [],
+      "dependencies": [],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "water_heater": {
+      "blob": "96a663e5c330a502a2f868793c6a7971ec8d9f54",
+      "requirements": [],
+      "dependencies": [],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "weather": {
+      "blob": "59218fef5f3f54c6b25be7e05b41bf965546d04f",
+      "requirements": [],
+      "dependencies": [],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "web_rtc": {
+      "blob": "7944cd7e7040b5d8c5d3018239ec01f4f9034c9f",
+      "requirements": [],
+      "dependencies": [],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "webhook": {
+      "blob": "43f5321d9f636f6bb9735db586aea448b27f39ba",
+      "requirements": [],
+      "dependencies": [
+        "http"
+      ],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "websocket_api": {
+      "blob": "315411ea4cf88f1fddfc571ccbe3742826cbc63c",
+      "requirements": [],
+      "dependencies": [
+        "http"
+      ],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "window": {
+      "blob": "f378cffc0c9077932fa083bdef9ead6253419231",
+      "requirements": [],
+      "dependencies": [],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "zeroconf": {
+      "blob": "281dc54bbb5fb88e5283ac3519cb0440f1c1d9c0",
+      "requirements": [
+        "zeroconf==0.154.0"
+      ],
+      "dependencies": [
+        "network",
+        "api"
+      ],
+      "after_dependencies": [],
+      "discovery": []
+    },
+    "zone": {
+      "blob": "ea92d71d387516d7d2994322853a60155988161d",
+      "requirements": [],
+      "dependencies": [],
+      "after_dependencies": [],
+      "discovery": []
+    }
+  },
+  "totp_pins": [
+    "pyotp==2.10.0",
+    "PyQRCode==1.2.1"
+  ],
+  "pins": [
+    "Pillow==13.0.0",
+    "PyQRCode==1.2.1",
+    "PyTurboJPEG==1.8.3",
+    "SQLAlchemy==2.1.9",
+    "aiogithubapi==26.0.0",
+    "aiohasupervisor==0.11.0",
+    "cronsim==2.8",
+    "fnv-hash-fast==2.0.3",
+    "gazetteer-matcher==1.1.0",
+    "ha-ffmpeg==3.2.2",
+    "hassil==3.13.1",
+    "home-assistant-frontend==20261125.7",
+    "home-assistant-intents==2026.12.1",
+    "ifaddr==0.2.0",
+    "infrared-protocols==10.9.0",
+    "mutagen==1.48.1",
+    "psutil-home-assistant==0.0.1",
+    "pymicro-vad==1.0.1",
+    "pyotp==2.10.0",
+    "pyspeex-noise==1.0.2",
+    "rf-protocols==4.3.0",
+    "securetar==2026.10.0",
+    "zeroconf==0.154.0"
+  ]
+}

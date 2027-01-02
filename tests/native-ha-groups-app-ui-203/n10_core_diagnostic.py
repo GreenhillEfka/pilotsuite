@@ -3,7 +3,7 @@ This only reports phases of the artificial fixture on its private stdout pipe.
 """
 import json
 
-PHASES=frozenset({'imports','isolation','versions','core_initialize','core_bootstrap','bootstrap_components','native_panel','native_owner','fixture_login','service_auth','core_started','native_http','group_component','fixture_labels','fixture_sources','group_flow_menu','group_flow_form','group_flow_submit','group_entry_loaded','zone_reference','house_reference','snapshot','event_monitor','seed_ready','native_audit'})
+PHASES=frozenset({'imports','isolation','versions','core_initialize','core_bootstrap','bootstrap_base','bootstrap_core_components','bootstrap_core_config','bootstrap_remaining_components','bootstrap_base_false','bootstrap_core_components_false','bootstrap_core_config_invalid','bootstrap_core_config_error','bootstrap_core_config_requirements','bootstrap_components','native_panel','native_owner','fixture_login','service_auth','core_started','native_http','group_component','fixture_labels','fixture_sources','group_flow_menu','group_flow_form','group_flow_submit','group_entry_loaded','zone_reference','house_reference','snapshot','event_monitor','seed_ready','native_audit'})
 ROLES=frozenset({'none','presence','temperature','humidity','house_lux'})
 FAILURES=frozenset({'none','missing_module','import_error','pin_or_assertion','attribute_error','type_error','value_error','runtime_error','os_error','timeout','cancelled','other_error'})
 

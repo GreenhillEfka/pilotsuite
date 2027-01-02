@@ -37,3 +37,53 @@ class CoreDiagnosticBoundary(unittest.TestCase):
             root=Path(d);(root/'n10-private').mkdir();p=root/'n10-private/outcome.json';secret='PRIVATE_DUMMY_DO_NOT_PUBLISH'
             p.write_text(json.dumps({'status':'BLOCKED_NOT_QUALIFIED','phase':'core_start','blocker':'core_fixture_startup_failed','diagnostic_command':'not_reported','core_diagnostic':{'phase':'group_flow_form','role':'humidity','failure':'type_error','ipc':secret},'full_app_gate':False}))
             a=result(root,(24,7,4),'n10_393','not_reached',2);self.assertNotIn(secret,json.dumps(a));self.assertEqual(a['core_diagnostic'],{'phase':'group_flow_form','role':'humidity','failure':'type_error','ipc':'none'})
+
+
+from native_ui_dependencies import missing_pins
+from native_bootstrap_witness import BootstrapLineObserver
+import asyncio, ast, inspect, textwrap, sys
+import importlib.metadata as md
+
+class FakeRequirementsError(Exception):pass
+class FakeConfigError(Exception):pass
+
+async def fake_core_config(variant):
+    if variant=='invalid':raise FakeConfigError()
+    if variant=='requirements':raise FakeRequirementsError()
+    if variant=='other':raise RuntimeError('private')
+
+async def fake_bootstrap(variant):
+    if variant=='base':return None
+    if variant=='components':return None
+    try:await fake_core_config(variant)
+    except FakeConfigError:return None
+    except (FakeRequirementsError,RuntimeError):return None
+    return 'native_object_sentinel'
+
+class NativeBootstrapObservation(unittest.TestCase):
+    def test_exact_pins_only_missing_and_mismatch_fails(self):
+        def installed(name):
+            if name=='PyQRCode':raise md.PackageNotFoundError(name)
+            if name=='pyotp':return '2.10.0'
+            return '0'
+        self.assertEqual(missing_pins(['pyotp==2.10.0','PyQRCode==1.2.1'],installed),['PyQRCode==1.2.1'])
+        with self.assertRaises(ValueError):missing_pins(['pyotp==2.9.0'],installed)
+    def test_four_caught_native_branches_and_requirements_subtype_observed_without_mutating_return(self):
+        node=ast.parse(textwrap.dedent(inspect.getsource(fake_bootstrap))).body[0]
+        exits=sorted(x.lineno+fake_bootstrap.__code__.co_firstlineno-1 for x in ast.walk(node) if isinstance(x,ast.Return) and isinstance(x.value,ast.Constant) and x.value.value is None)
+        failures=dict(zip(exits,['bootstrap_base_false','bootstrap_core_components_false','bootstrap_core_config_invalid','bootstrap_core_config_error'],strict=True))
+        async def run(variant):
+            seen=[];d=Diagnostic(seen.append);obs=BootstrapLineObserver(fake_bootstrap.__code__,fake_core_config.__code__,FakeRequirementsError,d,progress={},failures=failures)
+            prior=sys.gettrace();sys.settrace(obs.global_trace)
+            try:value=await fake_bootstrap(variant)
+            finally:sys.settrace(prior)
+            return value,obs.branch,seen
+        for variant,expected in [('base','bootstrap_base_false'),('components','bootstrap_core_components_false'),('invalid','bootstrap_core_config_invalid'),('other','bootstrap_core_config_error'),('requirements','bootstrap_core_config_requirements'),('success',None)]:
+            value,actual,seen=asyncio.run(run(variant));self.assertEqual(actual,expected)
+            self.assertEqual(value,'native_object_sentinel' if expected is None else None)
+            if expected:self.assertEqual(seen[-1]['phase'],expected)
+    def test_bootstrap_return_phase_is_safe_public_vocabulary(self):
+        with TemporaryDirectory() as d:
+            root=Path(d);(root/'n10-private').mkdir();p=root/'n10-private/outcome.json';p.write_text(json.dumps({'status':'BLOCKED_NOT_QUALIFIED','phase':'core_start','blocker':'core_fixture_startup_failed','diagnostic_command':'not_reported','core_diagnostic':{'phase':'bootstrap_core_config_requirements','role':'none','failure':'pin_or_assertion','ipc':'process_exit'},'full_app_gate':False}))
+            a=result(root,(24,7,4),'n10_393','not_reached',2)
+            self.assertEqual(a['core_diagnostic']['phase'],'bootstrap_core_config_requirements');self.assertEqual(a['full_app_variants_still_open'],66)
